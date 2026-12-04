@@ -1,4 +1,6 @@
+---@class Runtime : AitherRuntime
 local Runtime = {}
+Runtime.__index = Runtime
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -19,8 +21,16 @@ function Runtime.new(config)
         config = config or {},
         state  = RuntimeState.CREATED
     }
-    return self
+    return setmetatable(self, Runtime)
+end
+
+---@return AitherRuntimeState state Current runtime state.
+function Runtime:status()
+    return self.state
+end
+
+function Runtime:start()
+
 end
 
 return Runtime
-
