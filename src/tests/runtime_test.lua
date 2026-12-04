@@ -10,7 +10,7 @@ local args = {
 local runtime = Aither.new(args);
 
 ---@param value table
----@param indent number default 0 
+---@param indent number|nil default 0 
 local function inspect(value, indent)
     indent = indent or 0
 
