@@ -1,0 +1,2 @@
+# AITHER
+Embeddable AI Runtime
