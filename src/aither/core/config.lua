@@ -3,9 +3,9 @@ local Config = {}
 Config.__index = Config
 
 ---@param config AitherConfig
----@return AitherConfig
+---@return Config
 function Config.new(config)
-    ---@Type Config
+    ---@type Config
     local self = setmetatable({}, Config)
 
     self.max_agents = config.max_agents
