@@ -1,6 +1,7 @@
 local Aither = require("aither")
 local HTTP = require("aither.protocols.http")
 local JSON = require("aither.codecs.json")
+local OllamaChat = require("aither.providers.ollama_chat")
 local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
 
 local function assert_error(callback, expected_message)
@@ -32,6 +33,7 @@ assert_error(function() runtime:embed("hello") end, "RUNNING")
 
 runtime:start()
 assert(runtime:status() == "RUNNING")
+assert_error(function() runtime:chat({ { role = "user", content = "hello" } }) end, "No chat provider")
 
 local result = runtime:embed("hello")
 assert(result.model == "fake-embeddings-v1")
@@ -43,6 +45,9 @@ assert_error(function() runtime:embed("  ") end, "non-empty string")
 runtime:stop()
 assert(runtime:status() == "STOPPED")
 assert_error(function() runtime:embed("hello") end, "RUNNING")
+assert_error(function()
+    runtime:chat({ { role = "user", content = "hello" } })
+end, "RUNNING")
 
 local no_provider = Aither.new({
     max_agents = 1,
@@ -159,6 +164,76 @@ local request_body = captured_request.request:match("\r\n\r\n(.*)$")
 local decoded_request = JSON.decode(request_body)
 assert(decoded_request.model == "nomic-embed-text:latest")
 assert(decoded_request.input == "Aither provider test")
+
+local chat_payload = {
+    model = "qwen3:latest",
+    message = {
+        role = "assistant",
+        content = "Hello from Aither"
+    },
+    done_reason = "stop",
+    prompt_eval_count = 12,
+    eval_count = 4
+}
+local chat_transport, captured_chat_request = make_fake_transport(make_http_response(
+    "200",
+    JSON.encode(chat_payload)
+))
+local chat_provider = OllamaChat.new({
+    model = "qwen3:latest",
+    transport = chat_transport
+})
+local chat_runtime = Aither.new({
+    max_agents = 1,
+    debug = false,
+    timeout = 9,
+    chat_provider = chat_provider
+})
+chat_runtime:start()
+
+local history = {
+    { role = "system", content = "Be concise." },
+    { role = "user", content = "Say hello." }
+}
+local chat_result = chat_runtime:chat(history, {
+    options = { temperature = 0.2 },
+    keep_alive = "5m"
+})
+assert(chat_result.model == "qwen3:latest")
+assert(chat_result.message.role == "assistant")
+assert(chat_result.message.content == "Hello from Aither")
+assert(chat_result.finish_reason == "stop")
+assert(chat_result.usage.prompt_tokens == 12)
+assert(chat_result.usage.completion_tokens == 4)
+assert(chat_result.usage.total_tokens == 16)
+assert(captured_chat_request.host == "127.0.0.1")
+assert(captured_chat_request.port == 11434)
+assert(captured_chat_request.timeout_ms == 9000)
+assert(captured_chat_request.closed)
+assert(captured_chat_request.request:find("POST /api/chat HTTP/1.1", 1, true))
+local decoded_chat_request = JSON.decode(
+    captured_chat_request.request:match("\r\n\r\n(.*)$")
+)
+assert(decoded_chat_request.model == "qwen3:latest")
+assert(decoded_chat_request.stream == false)
+assert(decoded_chat_request.messages[1].role == "system")
+assert(decoded_chat_request.messages[2].content == "Say hello.")
+assert(decoded_chat_request.options.temperature == 0.2)
+assert(decoded_chat_request.keep_alive == "5m")
+
+local non_streaming_provider = OllamaChat.new({
+    model = "qwen3:latest",
+    transport = chat_transport
+})
+assert_error(function()
+    non_streaming_provider:chat(history, { stream = true })
+end, "streaming is not supported")
+assert_error(function()
+    chat_runtime:chat({})
+end, "non-empty array")
+assert_error(function()
+    chat_runtime:chat({ { role = "developer", content = "not supported" } })
+end, "invalid role")
 
 assert_error(function()
     OllamaEmbeddings.new({

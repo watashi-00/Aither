@@ -18,6 +18,7 @@ function Config.new(config)
     self.debug      = config.debug
     self.timeout    = config.timeout
     self.embedding_provider = config.embedding_provider
+    self.chat_provider = config.chat_provider
 
     return self
 end
@@ -53,6 +54,12 @@ function Config.validate(config)
         return false, "embedding_provider must expose an embed function"
     end
 
+    if config.chat_provider ~= nil
+        and (type(config.chat_provider) ~= "table"
+            or type(config.chat_provider.chat) ~= "function") then
+        return false, "chat_provider must expose a chat function"
+    end
+
     return true
 end
 
@@ -61,6 +68,7 @@ end
 ---@field debug boolean
 ---@field timeout number
 ---@field embedding_provider AitherEmbeddingProvider?
+---@field chat_provider AitherChatProvider?
 
 ---@class AitherEmbeddingProvider
 ---@field embed fun(self: AitherEmbeddingProvider, input: string, options: table): AitherEmbeddingProviderResponse
@@ -68,6 +76,26 @@ end
 ---@class AitherEmbeddingProviderResponse
 ---@field vector number[]
 ---@field model string
+
+---@class AitherChatProvider
+---@field chat fun(self: AitherChatProvider, messages: AitherChatMessage[], options: table): AitherChatProviderResponse
+
+---@class AitherChatMessage
+---@field role "system"|"user"|"assistant"|"tool"
+---@field content string|table
+
+---@class AitherChatProviderResponse
+---@field message AitherChatMessage
+---@field model string
+---@field finish_reason string?
+---@field usage AitherChatUsage?
+
+---@class AitherChatUsage
+---@field prompt_tokens number?
+---@field completion_tokens number?
+---@field total_tokens number?
+
+---@class AitherChatResponse : AitherChatProviderResponse
 
 ---@class AitherEmbeddingResponse
 ---@field vector number[]

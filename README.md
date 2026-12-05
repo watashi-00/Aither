@@ -44,13 +44,61 @@ The example uses an illustrative vector, not a real semantic embedding. A real
 provider can call an API or a local model. The HTTP service, batching, and vector
 storage are outside this first MVP.
 
+## Chat models
+
+Chat generation is a separate capability from embeddings. Embeddings turn input
+into vectors for semantic search and retrieval; chat models generate assistant
+messages. The host calls the Runtime API directly, while the configured provider
+communicates with its model service over the provider's wire protocol.
+
+The initial chat API is stateless and non-streaming. The host owns conversation
+history and supplies it on each call; Aither does not create sessions or persist
+messages. The chat contract and provider are separate from the Runtime facade,
+so providers can evolve independently and future capabilities can be added
+without moving provider logic into the Runtime.
+
+```lua
+local Aither = require("aither")
+local OllamaChat = require("aither.providers.ollama_chat")
+
+local runtime = Aither.new({
+    max_agents = 10,
+    debug = false,
+    timeout = 30,
+    chat_provider = OllamaChat.new({
+        mode = "local",
+        model = "qwen3:latest"
+    })
+})
+
+runtime:start()
+local result = runtime:chat({
+    { role = "system", content = "Be concise." },
+    { role = "user", content = "What is Aither?" }
+})
+
+print(result.message.content)
+print(result.model, result.finish_reason)
+runtime:stop()
+```
+
+For a local native-transport smoke test, build the native module as described
+below, then run `lua .\examples\native_chat_ollama.lua llama3.2:latest`.
+
+`runtime:chat(messages, options)` accepts a dense message array with `system`,
+`user`, `assistant`, or `tool` roles. Messages are passed through to the
+provider, allowing provider-supported message fields to be added without
+changing the Runtime API. The response contains an assistant `message`, the
+model name, and optional finish reason and token usage. The Ollama adapter
+supports request options such as `options` (generation settings), `format`,
+`tools`, `keep_alive`, and `think`. Streaming is deliberately not enabled yet.
+The host can inject a transport just as it can for the embeddings provider.
+
 ## Ollama provider
 
-Aither includes an adapter for Ollama's `POST /api/embed` endpoint. It maps
-Ollama's response to the same `{ vector, model }` provider contract, so other
-providers can be added without changing the runtime. HTTP/1.1 framing and JSON
-encoding/decoding are separate Lua modules; the native layer only supplies a
-byte channel.
+Aither includes adapters for Ollama's `POST /api/embed` and `POST /api/chat`
+endpoints. HTTP/1.1 framing and JSON encoding/decoding are separate Lua
+modules; the native layer only supplies a byte channel.
 
 ```lua
 local Aither = require("aither")

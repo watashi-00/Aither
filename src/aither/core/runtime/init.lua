@@ -1,5 +1,6 @@
 local Config = require("aither.core.config")
 local Embeddings = require("aither.core.embeddings")
+local Chat = require("aither.core.chat")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -8,6 +9,7 @@ local Embeddings = require("aither.core.embeddings")
 ---@field start fun(self: AitherRuntime): AitherRuntime
 ---@field stop fun(self: AitherRuntime)
 ---@field embed fun(self: AitherRuntime, input: string): AitherEmbeddingResponse
+---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
 
 ---@class Runtime : AitherRuntime
 local Runtime = {}
@@ -63,6 +65,17 @@ function Runtime:embed(input)
     end
 
     return Embeddings.generate(self.config, input)
+end
+
+---@param messages AitherChatMessage[]
+---@param options table?
+---@return AitherChatResponse
+function Runtime:chat(messages, options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to send chat messages", 2)
+    end
+
+    return Chat.complete(self.config, messages, options)
 end
 
 return Runtime
