@@ -286,7 +286,10 @@ class ProcessResourceMonitor:
             return "ollama"
         if pid == self._root_pid:
             return "benchmark_runner"
-        if "aither_embedding_host" in normalized_name:
+        if (
+            "aither_embedding_host" in normalized_name
+            or "aither_chat_benchmark_host" in normalized_name
+        ):
             return "aither_host"
         if normalized_name.startswith("lua"):
             return "lua_workload"

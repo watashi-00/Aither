@@ -5,30 +5,39 @@ machine/software, lifecycle, memory/resources, agents/scheduler, chat/streaming,
 shim/interoperability, modules/extensions, and workload results. Sections
 without a valid implemented measurement are explicitly marked as not measured.
 
-The currently implemented workload compares three embedding clients against
-one local Ollama model:
+The suite compares three embedding clients against one Ollama model:
 
 - Aither's C host and native shim.
 - LangChain's `OllamaEmbeddings.embed_query`.
 - Direct Python HTTPX as a client-overhead control.
+
+It also compares three serial chat-streaming paths against a local Ollama chat
+model:
+
+- Aither's Runtime chat stream through the C shim host.
+- LangChain's `ChatOllama.stream`.
+- Direct Python HTTPX consuming Ollama's NDJSON stream.
 
 The same run also executes Aither's Agent Registry and scheduler-prototype
 scaling workloads with synthetic providers and writes their samples into the
 same report. These Aither-specific results are not presented as LangChain
 equivalents.
 
-All clients use the same local `/api/embed` endpoint, model, input text, and
-serial request order. The harness warms each path, randomizes client order per
-sample, checks vector dimensions and hashes, records raw measurements, and
-writes an environment snapshot and Markdown report. Aither is timed inside the
-C host with `QueryPerformanceCounter`; Python clients use `perf_counter_ns`.
+Each workload uses the same endpoint, model, input, and serial request order
+for all three clients. The harness warms each path, randomizes client order per
+sample, checks embedding dimensions and hashes, and records raw measurements.
+Chat uses matched prompt, temperature, seed, and output limit. Streaming
+chunks are not guaranteed to be individual tokens, so the report calls their
+interval and rate metrics inter-delta latency and deltas per second. Aither is
+timed inside its C hosts with `QueryPerformanceCounter`; Python clients use
+`perf_counter_ns`.
 
 ## Windows prerequisites
 
 - Build Aither's native targets with `cmake --build .\build\native`.
 - Have CMake, a C compiler, Python, Lua, and Ollama on `PATH`.
-- Start Ollama and install the model to benchmark (default:
-  `nomic-embed-text:latest`).
+- Start Ollama and install the models to benchmark (defaults:
+  `nomic-embed-text:latest` and `llama3.2:latest`).
 - Use an isolated Python environment for the pinned LangChain dependency:
 
 ```powershell
@@ -39,16 +48,28 @@ python -m venv "$env:TEMP\aither-bench"
   .\benchmarks\run_benchmarks.py --wait-for-gpu-idle
 ```
 
+The GPU-free integration checks use a local fake Ollama endpoint and exercise
+both native hosts, LangChain, HTTPX, and report generation:
+
+```powershell
+& "$env:TEMP\aither-bench\Scripts\python.exe" `
+  -m unittest discover -s benchmarks -p "test_*.py"
+```
+
 By default, the run measures 100 samples after 5 warm-ups for each of 128,
 1,024, and 4,096 character inputs. Use `--samples`, `--warmups`,
 `--input-chars`, `--model`, or `--output-dir` to configure the run. Each run
 produces exactly one `report.md`, with the measured embedding, lifecycle,
-Agent Registry, scheduler, and isolated resource sections plus clearly
-labeled unmeasured sections. `samples.csv`, `agents.csv`, `scheduler.csv`,
+chat-streaming, Agent Registry, scheduler, and isolated resource sections plus
+clearly labeled unmeasured sections. `samples.csv`, `chat_streams.csv`,
+`agents.csv`, `scheduler.csv`,
 `resource_samples.csv`, `gpu_process_samples.csv`, and JSON files are
 supporting data saved alongside it under `benchmarks/results/<run-id>/` by
-default. `--output-dir` overrides that location. Generated results and local
-Python bytecode are excluded from Git.
+default. `--output-dir` overrides that location. `--chat-model`,
+`--chat-samples`, `--chat-warmups`, `--chat-max-tokens`, and `--ollama-url`
+configure the streaming workload; defaults are 20 samples, 2 warm-ups, and a
+64-token output limit. Generated results and local Python bytecode are
+excluded from Git.
 
 `--wait-for-gpu-idle` waits until NVIDIA GPU utilization and total system CPU
 both stay at or below 10% for 60 seconds (up to 15 minutes) before capturing
@@ -65,14 +86,14 @@ baseline and records GPU activity throughout the run.
 `gpu_process_samples.csv` includes the sampled PID, process name, group,
 adapter LUIDs, engine types, and dedicated/shared memory counters.
 
-The current Aither embedding API is synchronous, so this harness deliberately
-uses one outstanding request. It does not claim to measure same-Runtime
-concurrency. Embedding results are warm steady-state latency, not cold model
-startup or semantic-quality scores. Lifecycle setup phases are reported
-independently and are not presented as equivalent cold-start numbers. Python
-HTTP clients can reuse connections, while the current Aither HTTP
-implementation closes each connection; that difference is part of the
-measured real-world client paths and is called out in each report.
+The current Aither embedding API is synchronous, so embedding requests and chat
+streams are measured serially; this does not measure same-Runtime concurrency.
+Embedding results are warm steady-state latency, not cold model startup or
+semantic-quality scores. Lifecycle setup phases are reported independently
+and are not presented as equivalent cold-start numbers. Python HTTP clients
+can reuse connections, while the current Aither HTTP implementation closes
+each connection; that difference is part of the measured real-world client
+paths and is called out in each report.
 
 See [metric-matrix.md](metric-matrix.md) for which lifecycle, memory, agent,
 scheduler, streaming, shim, system, and module metrics can be compared with

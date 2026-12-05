@@ -12,19 +12,21 @@ import json
 import os
 import platform
 import random
+import statistics
 import subprocess
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
-from langchain_ollama import OllamaEmbeddings
+from langchain_ollama import ChatOllama, OllamaEmbeddings
 
 from benchmark_utils import (
     ProcessResourceMonitor,
     gpu_snapshot,
     optional_command,
     powershell_metadata,
+    percentile,
     run_command,
     summarize,
     vector_signature,
@@ -39,6 +41,13 @@ TEXT_BODY = (
     "and support material. "
 )
 CLIENTS = ("aither_native", "langchain_ollama", "python_httpx")
+CHAT_CLIENTS = (
+    "aither_native_stream",
+    "langchain_ollama_stream",
+    "python_httpx_stream",
+)
+CHAT_PROMPT = "Reply with one short sentence explaining what an embedding is."
+CHAT_TEMPERATURE = 0.0
 GPU_PROCESS_COLUMNS = [
     "timestamp",
     "phase",
@@ -54,8 +63,12 @@ GPU_PROCESS_COLUMNS = [
 ]
 
 
-def ollama_model_metadata(client: httpx.Client, model: str) -> dict:
-    tags_response = client.get(f"{OLLAMA_URL}/api/tags")
+def ollama_installed_model_metadata(
+    client: httpx.Client,
+    model: str,
+    base_url: str,
+) -> dict:
+    tags_response = client.get(f"{base_url}/api/tags")
     tags_response.raise_for_status()
     models = tags_response.json().get("models", [])
     matching = next(
@@ -73,7 +86,7 @@ def ollama_model_metadata(client: httpx.Client, model: str) -> dict:
         )
 
     show_response = client.post(
-        f"{OLLAMA_URL}/api/show",
+        f"{base_url}/api/show",
         json={"model": model},
     )
     show_response.raise_for_status()
@@ -88,11 +101,21 @@ def ollama_model_metadata(client: httpx.Client, model: str) -> dict:
         "family": details.get("family"),
         "parameter_size": details.get("parameter_size"),
         "quantization_level": details.get("quantization_level"),
+    }
+
+
+def ollama_model_metadata(
+    client: httpx.Client,
+    model: str,
+    base_url: str,
+) -> dict:
+    return {
+        **ollama_installed_model_metadata(client, model, base_url),
         "embedding_dimensions": 768,
     }
 
 
-def build_aither_host() -> Path:
+def build_aither_hosts() -> tuple[Path, Path]:
     native_dir = ROOT / "build" / "native"
     required = [
         native_dir / "aither_shim.dll",
@@ -120,14 +143,29 @@ def build_aither_host() -> Path:
     )
     run_command(["cmake", "--build", str(build_dir), "--config", "Release"])
 
-    candidates = [
+    embedding_candidates = [
         build_dir / "aither_embedding_host.exe",
         build_dir / "Release" / "aither_embedding_host.exe",
     ]
-    for candidate in candidates:
+    chat_candidates = [
+        build_dir / "aither_chat_benchmark_host.exe",
+        build_dir / "Release" / "aither_chat_benchmark_host.exe",
+    ]
+    embedding_host = None
+    chat_host = None
+    for candidate in embedding_candidates:
         if candidate.is_file():
-            return candidate
-    raise RuntimeError("CMake completed without producing aither_embedding_host.exe")
+            embedding_host = candidate
+            break
+    for candidate in chat_candidates:
+        if candidate.is_file():
+            chat_host = candidate
+            break
+    if embedding_host is None or chat_host is None:
+        raise RuntimeError(
+            "CMake completed without producing both benchmark hosts"
+        )
+    return embedding_host, chat_host
 
 
 def run_lua_workload(
@@ -182,13 +220,13 @@ def make_input(target_chars: int, sample_number: int) -> str:
 
 
 class AitherHost:
-    def __init__(self, executable: Path, model: str) -> None:
+    def __init__(self, executable: Path, model: str, base_url: str) -> None:
         environment = os.environ.copy()
         native_dir = str(ROOT / "build" / "native")
         environment["PATH"] = native_dir + os.pathsep + environment.get("PATH", "")
         started = time.perf_counter_ns()
         self.process = subprocess.Popen(
-            [str(executable), model],
+            [str(executable), model, base_url],
             cwd=ROOT,
             env=environment,
             stdin=subprocess.PIPE,
@@ -248,6 +286,94 @@ class AitherHost:
         self.process.stderr.close()
 
 
+class AitherChatHost:
+    def __init__(
+        self,
+        executable: Path,
+        model: str,
+        base_url: str,
+        seed: int,
+        max_tokens: int,
+    ) -> None:
+        environment = os.environ.copy()
+        native_dir = str(ROOT / "build" / "native")
+        environment["PATH"] = native_dir + os.pathsep + environment.get("PATH", "")
+        started = time.perf_counter_ns()
+        self.process = subprocess.Popen(
+            [str(executable), model, base_url],
+            cwd=ROOT,
+            env=environment,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        ready = self.process.stdout.readline().strip()
+        if ready != "READY":
+            error = self.process.stderr.read()
+            raise RuntimeError(
+                f"Aither chat benchmark host did not become ready: "
+                f"{error or ready}"
+            )
+        self.startup_ms = (time.perf_counter_ns() - started) / 1_000_000
+        self.model = model
+        self.seed = seed
+        self.max_tokens = max_tokens
+
+    def stream(self, sample_id: str, prompt: str) -> dict:
+        if any(character in prompt for character in "\t\r\n"):
+            raise ValueError("Chat prompts cannot contain tabs or newlines")
+        self.process.stdin.write(
+            f"{sample_id}\t{self.seed}\t{self.max_tokens}\t{prompt}\n"
+        )
+        self.process.stdin.flush()
+        line = self.process.stdout.readline().rstrip("\r\n")
+        fields = line.split("\t")
+        if len(fields) != 7 or fields[0] != sample_id:
+            error = self.process.stderr.read()
+            raise RuntimeError(
+                f"Invalid Aither chat benchmark response: {line!r}; {error}"
+            )
+        if fields[6] != self.model:
+            raise RuntimeError(
+                f"Aither chat host used model {fields[6]!r}; "
+                f"expected {self.model!r}"
+            )
+        return {
+            "stream_open_ms": float(fields[1]) / 1000.0,
+            "first_delta_ms": float(fields[2]) / 1000.0,
+            "mean_inter_delta_ms": (
+                float(fields[3]) / 1000.0
+                if int(fields[5]) > 1
+                else None
+            ),
+            "completion_ms": float(fields[4]) / 1000.0,
+            "delta_count": int(fields[5]),
+            "model": fields[6],
+        }
+
+    def close(self) -> None:
+        started = time.perf_counter_ns()
+        if self.process.poll() is None:
+            self.process.stdin.write("STOP\n")
+            self.process.stdin.flush()
+            response = self.process.stdout.readline().strip()
+            return_code = self.process.wait(timeout=30)
+            if response != "BYE" or return_code != 0:
+                error = self.process.stderr.read()
+                raise RuntimeError(
+                    f"Aither chat benchmark host shut down unexpectedly: "
+                    f"{response!r}; {error}"
+                )
+        self.shutdown_ms = (time.perf_counter_ns() - started) / 1_000_000
+        self.process.stdin.close()
+        self.process.stdout.close()
+        self.process.stderr.close()
+
+
 def timed_python_embedding(embedding, text: str) -> tuple[float, list[float]]:
     started = time.perf_counter_ns()
     vector = embedding.embed_query(text)
@@ -255,10 +381,15 @@ def timed_python_embedding(embedding, text: str) -> tuple[float, list[float]]:
     return elapsed_us, vector
 
 
-def timed_httpx_embedding(client: httpx.Client, model: str, text: str):
+def timed_httpx_embedding(
+    client: httpx.Client,
+    model: str,
+    text: str,
+    base_url: str,
+):
     started = time.perf_counter_ns()
     response = client.post(
-        f"{OLLAMA_URL}/api/embed",
+        f"{base_url}/api/embed",
         json={"model": model, "input": text},
     )
     response.raise_for_status()
@@ -266,6 +397,195 @@ def timed_httpx_embedding(client: httpx.Client, model: str, text: str):
     vector = payload["embeddings"][0]
     elapsed_us = (time.perf_counter_ns() - started) / 1000.0
     return elapsed_us, payload.get("model", model), vector
+
+
+def chat_text_delta(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            block["text"]
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        )
+    raise RuntimeError(f"Unsupported chat chunk content: {type(content).__name__}")
+
+
+def new_chat_metrics(started_ns: int, stream_opened_ns: int | None = None) -> dict:
+    return {
+        "stream_open_ms": (
+            (stream_opened_ns - started_ns) / 1_000_000
+            if stream_opened_ns is not None
+            else None
+        ),
+        "first_delta_at_ns": None,
+        "previous_delta_at_ns": None,
+        "inter_delta_total_ns": 0,
+        "delta_count": 0,
+    }
+
+
+def record_chat_delta(metrics: dict, observed_ns: int) -> None:
+    if metrics["first_delta_at_ns"] is None:
+        metrics["first_delta_at_ns"] = observed_ns
+    if metrics["previous_delta_at_ns"] is not None:
+        metrics["inter_delta_total_ns"] += (
+            observed_ns - metrics["previous_delta_at_ns"]
+        )
+    metrics["previous_delta_at_ns"] = observed_ns
+    metrics["delta_count"] += 1
+
+
+def finish_chat_metrics(metrics: dict, started_ns: int, completed_ns: int) -> dict:
+    if metrics["delta_count"] == 0:
+        raise RuntimeError("Chat stream completed without text deltas")
+    return {
+        "stream_open_ms": metrics["stream_open_ms"],
+        "first_delta_ms": (
+            metrics["first_delta_at_ns"] - started_ns
+        ) / 1_000_000,
+        "mean_inter_delta_ms": (
+            metrics["inter_delta_total_ns"]
+            / (metrics["delta_count"] - 1)
+            / 1_000_000
+            if metrics["delta_count"] > 1
+            else None
+        ),
+        "completion_ms": (completed_ns - started_ns) / 1_000_000,
+        "delta_count": metrics["delta_count"],
+    }
+
+
+def timed_langchain_chat_stream(
+    chat_model: ChatOllama,
+    prompt: str,
+) -> dict:
+    started_ns = time.perf_counter_ns()
+    metrics = new_chat_metrics(started_ns)
+    for chunk in chat_model.stream(prompt):
+        delta = chat_text_delta(chunk.content)
+        if delta:
+            record_chat_delta(metrics, time.perf_counter_ns())
+    completed_ns = time.perf_counter_ns()
+    result = finish_chat_metrics(metrics, started_ns, completed_ns)
+    result["model"] = chat_model.model
+    return result
+
+
+def timed_httpx_chat_stream(
+    client: httpx.Client,
+    model: str,
+    base_url: str,
+    prompt: str,
+    seed: int,
+    max_tokens: int,
+) -> dict:
+    started_ns = time.perf_counter_ns()
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": True,
+        "options": {
+            "temperature": CHAT_TEMPERATURE,
+            "seed": seed,
+            "num_predict": max_tokens,
+        },
+    }
+    metrics = new_chat_metrics(started_ns)
+    reported_model = model
+    completed_ns = None
+    with client.stream(
+        "POST",
+        f"{base_url}/api/chat",
+        json=payload,
+    ) as response:
+        response.raise_for_status()
+        metrics["stream_open_ms"] = (
+            time.perf_counter_ns() - started_ns
+        ) / 1_000_000
+        for line in response.iter_lines():
+            if not line:
+                continue
+            event = json.loads(line)
+            if isinstance(event.get("error"), str):
+                raise RuntimeError(f"Ollama chat stream failed: {event['error']}")
+            message = event.get("message")
+            if not isinstance(message, dict):
+                raise RuntimeError("Ollama returned an invalid chat stream event")
+            delta = message.get("content", "")
+            if not isinstance(delta, str):
+                raise RuntimeError("Ollama returned a non-text chat delta")
+            if delta:
+                record_chat_delta(metrics, time.perf_counter_ns())
+            if event.get("done") is True:
+                reported_model = event.get("model", model)
+                completed_ns = time.perf_counter_ns()
+                break
+    if completed_ns is None:
+        raise RuntimeError("Ollama chat stream ended before completion")
+    result = finish_chat_metrics(metrics, started_ns, completed_ns)
+    result["model"] = reported_model
+    return result
+
+
+def summarize_chat_streams(rows: list[dict], samples: int) -> list[dict]:
+    summaries = []
+    for client in CHAT_CLIENTS:
+        client_rows = [row for row in rows if row["client"] == client]
+        if not client_rows:
+            continue
+        summary = {
+            "client": client,
+            "samples": len(client_rows),
+            "stream_open_median_ms": None,
+            "first_delta_median_ms": None,
+            "first_delta_p95_ms": None,
+            "first_delta_p99_ms": None,
+            "mean_inter_delta_ms": None,
+            "completion_median_ms": statistics.median(
+                row["completion_ms"] for row in client_rows
+            ),
+            "completion_p95_ms": percentile(
+                [row["completion_ms"] for row in client_rows],
+                95,
+            ),
+            "completion_p99_ms": (
+                percentile(
+                    [row["completion_ms"] for row in client_rows],
+                    99,
+                )
+                if samples >= 1000
+                else None
+            ),
+            "deltas_per_second": (
+                sum(row["delta_count"] for row in client_rows)
+                / (sum(row["completion_ms"] for row in client_rows) / 1000.0)
+            ),
+        }
+        open_values = [
+            row["stream_open_ms"]
+            for row in client_rows
+            if row["stream_open_ms"] is not None
+        ]
+        if open_values:
+            summary["stream_open_median_ms"] = statistics.median(open_values)
+        inter_delta_values = [
+            row["mean_inter_delta_ms"]
+            for row in client_rows
+            if row["mean_inter_delta_ms"] is not None
+        ]
+        if inter_delta_values:
+            summary["mean_inter_delta_ms"] = statistics.fmean(inter_delta_values)
+        first_values = [row["first_delta_ms"] for row in client_rows]
+        summary["first_delta_median_ms"] = statistics.median(first_values)
+        summary["first_delta_p95_ms"] = percentile(first_values, 95)
+        summary["first_delta_p99_ms"] = (
+            percentile(first_values, 99) if samples >= 1000 else None
+        )
+        summaries.append(summary)
+    return summaries
 
 
 def collect_git_metadata() -> dict:
@@ -292,6 +612,8 @@ def write_report(
     summaries: list[dict],
     signature_mismatches: list[dict],
     rows: list[dict],
+    chat_summaries: list[dict],
+    chat_rows: list[dict],
     sample_count: int,
     warmups: int,
 ) -> None:
@@ -311,6 +633,10 @@ def write_report(
         "language-runtime microbenchmark.",
         "Ollama runs locally on the same machine and serves the same installed "
         "model for all three clients.",
+        "Chat streaming uses the same local model, prompt, temperature, seed, "
+        "and output limit for Aither, LangChain, and direct HTTPX.",
+        "Inter-delta latency measures response chunks, which are not guaranteed "
+        "to correspond to individual tokens.",
     ]
     if gpu_start_util is not None:
         try:
@@ -334,13 +660,14 @@ def write_report(
         f"- Run: `{metadata['run_id']}`",
         f"- Captured: {metadata['captured_at']}",
         f"- Model: `{metadata['model']['requested_model']}`",
+        f"- Chat model: `{metadata['chat_model']['requested_model']}`",
         f"- Ollama digest: `{metadata['model'].get('digest')}`",
         f"- Samples per client/input size: {sample_count}",
         f"- Warm-up calls per client/input size: {warmups}",
         f"- Timer: Windows QueryPerformanceCounter for Aither; "
         "Python `perf_counter_ns` for LangChain and HTTPX.",
         "- Primary result: this Markdown report. `samples.csv`, "
-        "`agents.csv`, `scheduler.csv`, `resource_samples.csv`, "
+        "`chat_streams.csv`, `agents.csv`, `scheduler.csv`, `resource_samples.csv`, "
         "`gpu_process_samples.csv`, "
         "`environment.json`, and `summary.json` are supporting data.",
         "",
@@ -394,14 +721,31 @@ def write_report(
         f"| HTTPX client construction ms | not applicable | "
         f"{lifecycle['httpx_client_init_ms']:.3f} | "
         "Direct HTTP control client only. |",
+        f"| Aither chat Runtime readiness ms | "
+        f"{lifecycle['aither_chat_runtime_init_ms']:.3f} | not measured | "
+        "Includes process start, shim, Lua VM, bootstrap, and chat provider. |",
+        f"| ChatOllama object configuration ms | not comparable | "
+        f"{lifecycle['langchain_chat_object_init_ms']:.3f} | "
+        "Excludes Python startup/imports and the first chat request. |",
+        f"| Chat HTTPX client construction ms | not applicable | "
+        f"{lifecycle['httpx_chat_client_init_ms']:.3f} | "
+        "Direct HTTP streaming client only. |",
         f"| Aither shutdown ms | {lifecycle['aither_shutdown_ms']:.3f} | "
         "not measured | Includes Runtime stop and host exit. |",
         f"| HTTPX client close ms | not applicable | "
         f"{lifecycle['httpx_close_ms']:.3f} | "
         "LangChain client close is not separately measured. |",
+        f"| Aither chat Runtime shutdown ms | "
+        f"{lifecycle['aither_chat_shutdown_ms']:.3f} | not measured | "
+        "Includes stream Runtime stop and host exit. |",
+        f"| Chat HTTPX client close ms | not applicable | "
+        f"{lifecycle['httpx_chat_close_ms']:.3f} | "
+        "ChatOllama client close is not separately measured. |",
         "",
         "Provider construction and module loading occur inside "
         "`aither_process_runtime_init_ms` and are not independently timed. "
+        "Chat provider construction is included in "
+        "`aither_chat_runtime_init_ms`. "
         "These setup phases are intentionally reported separately, not "
         "presented as equivalent cold-start numbers.",
         "",
@@ -654,16 +998,101 @@ def write_report(
             "",
             "## 7. Chat and streaming",
             "",
-            "Not measured in this run. A future section can compare Aither and "
-            "LangChain chat streaming with the same local chat model, prompt, "
-            "generation limits, and cancellation point.",
+            f"Model: `{metadata['chat_model']['requested_model']}`; "
+            f"{metadata['configuration']['chat_samples_per_client']} measured "
+            "samples and "
+            f"{metadata['configuration']['chat_warmups_per_client']} warm-ups "
+            "per client. "
+            "All requests are serial with the same prompt and decoding options.",
+            "",
+            "| Client | n | Stream open p50 ms | First delta p50/p95/p99 ms | "
+            "Mean inter-delta ms | Completion p50/p95/p99 ms | Deltas/s |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for item in chat_summaries:
+        stream_open = (
+            f"{item['stream_open_median_ms']:.3f}"
+            if item["stream_open_median_ms"] is not None
+            else "n/a"
+        )
+        mean_inter_delta = (
+            f"{item['mean_inter_delta_ms']:.3f}"
+            if item["mean_inter_delta_ms"] is not None
+            else "n/a"
+        )
+        first_delta_p99 = (
+            f"{item['first_delta_p99_ms']:.3f}"
+            if item["first_delta_p99_ms"] is not None
+            else "omitted (n < 1,000)"
+        )
+        completion_p99 = (
+            f"{item['completion_p99_ms']:.3f}"
+            if item["completion_p99_ms"] is not None
+            else "omitted (n < 1,000)"
+        )
+        lines.append(
+            f"| {item['client']} | {item['samples']} | {stream_open} | "
+            f"{item['first_delta_median_ms']:.3f}/"
+            f"{item['first_delta_p95_ms']:.3f}/{first_delta_p99} | "
+            f"{mean_inter_delta} | "
+            f"{item['completion_median_ms']:.3f}/"
+            f"{item['completion_p95_ms']:.3f}/{completion_p99} | "
+            f"{item['deltas_per_second']:.2f} |"
+        )
+    lines.extend(
+        [
+            "",
+            "Stream-open time ends when response headers are available and is "
+            "not exposed by LangChain's high-level `stream()` iterator; its "
+            "value is therefore `n/a`. First-delta time includes request "
+            "opening for every client. Inter-delta latency measures the "
+            "interval between non-empty response chunks, not guaranteed "
+            "individual tokens. Completion is measured to the final Ollama "
+            "`done` event for Aither/HTTPX and iterator exhaustion for "
+            "LangChain.",
+            "",
+            "| Sample | Client | Stream open ms | First delta ms | "
+            "Mean inter-delta ms | Completion ms | Deltas |",
+            "|---|---|---:|---:|---:|---:|---:|",
+        ]
+    )
+    measured_chat_rows = [
+        row for row in chat_rows if row["sample_id"].startswith("chat-sample-")
+    ]
+    for row in sorted(
+        measured_chat_rows,
+        key=lambda item: (item["sample_id"], item["client"]),
+    ):
+        stream_open = (
+            f"{row['stream_open_ms']:.3f}"
+            if row["stream_open_ms"] is not None
+            else "n/a"
+        )
+        mean_inter_delta = (
+            f"{row['mean_inter_delta_ms']:.3f}"
+            if row["mean_inter_delta_ms"] is not None
+            else "n/a"
+        )
+        lines.append(
+            f"| {row['sample_id']} | {row['client']} | {stream_open} | "
+            f"{row['first_delta_ms']:.3f} | "
+            f"{mean_inter_delta} | "
+            f"{row['completion_ms']:.3f} | {row['delta_count']} |"
+        )
+    lines.extend(
+        [
+            "",
+            "Streamed response text is consumed but not compared for exact "
+            "equality; model output can vary across clients even with matched "
+            "decoding settings.",
             "",
             "## 8. Shim and interoperability",
             "",
-            "Aither embedding latency includes the C ABI call and value "
-            "conversion. Isolated `ffi_call_latency_ns`, value conversion, "
-            "handle lifecycle, and JNI metrics are not measured here and have "
-            "no direct LangChain equivalent.",
+            "Aither embedding and chat-streaming latency include the C ABI "
+            "call and value conversion. Isolated `ffi_call_latency_ns`, value "
+            "conversion, handle lifecycle, and JNI metrics are not measured "
+            "here and have no direct LangChain equivalent.",
             "",
             "## 9. Modules and extensions",
             "",
@@ -679,11 +1108,11 @@ def write_report(
     lines.extend(
         [
             "",
-            "The three paths are Aither's C embedding host calling the native "
-            "shim, `OllamaEmbeddings.embed_query` from LangChain, and a direct "
-            "Python HTTPX request as a client-overhead control. Each receives "
-            "the exact same generated input for a sample. Vector dimensions "
-            "and signatures are checked across clients.",
+            "The embedding paths are Aither's C host calling the native shim, "
+            "`OllamaEmbeddings.embed_query` from LangChain, and a direct Python "
+            "HTTPX request. The chat paths are the Aither C host's Runtime "
+            "stream API, LangChain `ChatOllama.stream`, and direct HTTPX against "
+            "the same Ollama endpoint.",
             "",
             "Raw samples, environment metadata, and summary JSON are stored next "
             "to this report.",
@@ -695,9 +1124,14 @@ def write_report(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ollama-url", default=OLLAMA_URL)
     parser.add_argument("--model", default="nomic-embed-text:latest")
+    parser.add_argument("--chat-model", default="llama3.2:latest")
     parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("--warmups", type=int, default=5)
+    parser.add_argument("--chat-samples", type=int, default=20)
+    parser.add_argument("--chat-warmups", type=int, default=2)
+    parser.add_argument("--chat-max-tokens", type=int, default=64)
     parser.add_argument(
         "--input-chars",
         type=int,
@@ -720,8 +1154,15 @@ def main() -> int:
     parser.add_argument("--gpu-idle-stable-seconds", type=int, default=60)
     parser.add_argument("--gpu-idle-timeout-seconds", type=int, default=900)
     arguments = parser.parse_args()
+    arguments.ollama_url = arguments.ollama_url.rstrip("/")
+    if not arguments.ollama_url.startswith(("http://", "https://")):
+        parser.error("--ollama-url must start with http:// or https://")
     if arguments.samples < 2 or arguments.warmups < 0:
         parser.error("--samples must be >= 2 and --warmups must be >= 0")
+    if arguments.chat_samples < 2 or arguments.chat_warmups < 0:
+        parser.error("--chat-samples must be >= 2 and --chat-warmups must be >= 0")
+    if not 1 <= arguments.chat_max_tokens <= 4096:
+        parser.error("--chat-max-tokens must be between 1 and 4096")
     if not 0 <= arguments.gpu_idle_threshold_percent <= 100:
         parser.error("--gpu-idle-threshold-percent must be between 0 and 100")
     if not 0 <= arguments.system_cpu_idle_threshold_percent <= 100:
@@ -732,9 +1173,18 @@ def main() -> int:
         parser.error("--input-chars values must be between 64 and 32768")
 
     with httpx.Client(timeout=90.0, trust_env=False) as metadata_client:
-        model = ollama_model_metadata(metadata_client, arguments.model)
+        model = ollama_model_metadata(
+            metadata_client,
+            arguments.model,
+            arguments.ollama_url,
+        )
+        chat_model = ollama_installed_model_metadata(
+            metadata_client,
+            arguments.chat_model,
+            arguments.ollama_url,
+        )
 
-    host_executable = build_aither_host()
+    host_executable, chat_host_executable = build_aither_hosts()
     gpu_idle_wait = None
     if arguments.wait_for_gpu_idle:
         gpu_idle_wait = wait_for_gpu_idle(
@@ -765,6 +1215,7 @@ def main() -> int:
         "run_id": run_id,
         "captured_at": datetime.now().astimezone().isoformat(),
         "model": model,
+        "chat_model": chat_model,
         "machine": machine,
         "gpu_start": gpu_start,
         "gpu_idle_wait": gpu_idle_wait,
@@ -786,14 +1237,21 @@ def main() -> int:
             ).splitlines(),
             "git": collect_git_metadata(),
             "benchmark_host": str(host_executable.relative_to(ROOT)),
+            "chat_benchmark_host": str(chat_host_executable.relative_to(ROOT)),
         },
         "configuration": {
-            "endpoint": OLLAMA_URL,
+            "endpoint": arguments.ollama_url,
             "input_chars": arguments.input_chars,
             "samples_per_client_per_size": arguments.samples,
             "warmups_per_client_per_size": arguments.warmups,
             "seed": arguments.seed,
             "request_model": arguments.model,
+            "chat_request_model": arguments.chat_model,
+            "chat_prompt": CHAT_PROMPT,
+            "chat_samples_per_client": arguments.chat_samples,
+            "chat_warmups_per_client": arguments.chat_warmups,
+            "chat_max_tokens": arguments.chat_max_tokens,
+            "chat_temperature": CHAT_TEMPERATURE,
             "max_outstanding_requests": 1,
             "gpu_idle_threshold_percent": arguments.gpu_idle_threshold_percent,
             "system_cpu_idle_threshold_percent": (
@@ -813,7 +1271,7 @@ def main() -> int:
     langchain_init_started = time.perf_counter_ns()
     langchain = OllamaEmbeddings(
         model=arguments.model,
-        base_url=OLLAMA_URL,
+        base_url=arguments.ollama_url,
     )
     langchain_object_init_ms = (
         time.perf_counter_ns() - langchain_init_started
@@ -826,7 +1284,11 @@ def main() -> int:
     rows = []
     signatures = {}
     randomizer = random.Random(arguments.seed)
-    aither = AitherHost(host_executable, arguments.model)
+    aither = AitherHost(
+        host_executable,
+        arguments.model,
+        arguments.ollama_url,
+    )
     lifecycle = {
         "aither_process_runtime_init_ms": aither.startup_ms,
         "langchain_object_init_ms": langchain_object_init_ms,
@@ -850,6 +1312,7 @@ def main() -> int:
                 direct_http,
                 arguments.model,
                 text,
+                arguments.ollama_url,
             )
             dimensions = len(vector)
             signature = vector_signature(vector)
@@ -911,6 +1374,90 @@ def main() -> int:
             time.perf_counter_ns() - httpx_close_started
         ) / 1_000_000
 
+    resource_monitor.set_phase("chat_streaming")
+    chat_init_started = time.perf_counter_ns()
+    langchain_chat = ChatOllama(
+        model=arguments.chat_model,
+        base_url=arguments.ollama_url,
+        temperature=CHAT_TEMPERATURE,
+        seed=arguments.seed,
+        num_predict=arguments.chat_max_tokens,
+    )
+    langchain_chat_init_ms = (
+        time.perf_counter_ns() - chat_init_started
+    ) / 1_000_000
+    chat_httpx_init_started = time.perf_counter_ns()
+    chat_httpx = httpx.Client(timeout=90.0, trust_env=False)
+    chat_httpx_init_ms = (
+        time.perf_counter_ns() - chat_httpx_init_started
+    ) / 1_000_000
+    chat_aither = AitherChatHost(
+        chat_host_executable,
+        arguments.chat_model,
+        arguments.ollama_url,
+        arguments.seed,
+        arguments.chat_max_tokens,
+    )
+    chat_lifecycle = {
+        "aither_chat_runtime_init_ms": chat_aither.startup_ms,
+        "langchain_chat_object_init_ms": langchain_chat_init_ms,
+        "httpx_chat_client_init_ms": chat_httpx_init_ms,
+    }
+    chat_rows = []
+
+    def execute_chat(client_name: str, sample_id: str) -> None:
+        if client_name == "aither_native_stream":
+            measured = chat_aither.stream(sample_id, CHAT_PROMPT)
+        elif client_name == "langchain_ollama_stream":
+            measured = timed_langchain_chat_stream(langchain_chat, CHAT_PROMPT)
+        else:
+            measured = timed_httpx_chat_stream(
+                chat_httpx,
+                arguments.chat_model,
+                arguments.ollama_url,
+                CHAT_PROMPT,
+                arguments.seed,
+                arguments.chat_max_tokens,
+            )
+        if measured["model"] != chat_model["reported_model"]:
+            raise RuntimeError(
+                f"{client_name} used model {measured['model']!r}; expected "
+                f"{chat_model['reported_model']!r}"
+            )
+        chat_rows.append(
+            {
+                "client": client_name,
+                "sample_id": sample_id,
+                "prompt_sha256": hashlib.sha256(
+                    CHAT_PROMPT.encode("utf-8")
+                ).hexdigest(),
+                **measured,
+            }
+        )
+
+    try:
+        for warmup in range(arguments.chat_warmups):
+            sample_id = f"chat-warmup-{warmup:04d}"
+            order = list(CHAT_CLIENTS)
+            randomizer.shuffle(order)
+            for client_name in order:
+                execute_chat(client_name, sample_id)
+        for sample_index in range(arguments.chat_samples):
+            sample_id = f"chat-sample-{sample_index:04d}"
+            order = list(CHAT_CLIENTS)
+            randomizer.shuffle(order)
+            for client_name in order:
+                execute_chat(client_name, sample_id)
+    finally:
+        chat_aither.close()
+        chat_lifecycle["aither_chat_shutdown_ms"] = chat_aither.shutdown_ms
+        chat_httpx_close_started = time.perf_counter_ns()
+        chat_httpx.close()
+        chat_lifecycle["httpx_chat_close_ms"] = (
+            time.perf_counter_ns() - chat_httpx_close_started
+        ) / 1_000_000
+    lifecycle.update(chat_lifecycle)
+
     resource_monitor.set_phase("agent_registry")
     agent_rows = run_lua_workload(
         "agent_scale.lua",
@@ -966,8 +1513,16 @@ def main() -> int:
                 )
 
     summaries = summarize(measured_rows, arguments.samples)
+    measured_chat_rows = [
+        row for row in chat_rows if row["sample_id"].startswith("chat-sample-")
+    ]
+    chat_summaries = summarize_chat_streams(
+        measured_chat_rows,
+        arguments.chat_samples,
+    )
     metadata["gpu_end"] = gpu_snapshot()
     metadata["vector_hash_mismatches"] = len(mismatches)
+    metadata["chat_summaries"] = chat_summaries
     metadata["lifecycle"] = lifecycle
     metadata["resource_metrics"] = resource_metrics
     (output_dir / "environment.json").write_text(
@@ -975,6 +1530,7 @@ def main() -> int:
         encoding="utf-8",
     )
     write_csv(output_dir / "samples.csv", measured_rows)
+    write_csv(output_dir / "chat_streams.csv", measured_chat_rows)
     write_csv(output_dir / "agents.csv", agent_rows)
     write_csv(output_dir / "scheduler.csv", scheduler_rows)
     write_csv(output_dir / "resource_samples.csv", resource_monitor.csv_rows())
@@ -987,11 +1543,13 @@ def main() -> int:
     summary = {
         "run_id": run_id,
         "model": model,
+        "chat_model": chat_model,
         "lifecycle": lifecycle,
         "resources": resource_metrics,
         "agents": agent_rows,
         "scheduler": scheduler_rows,
         "summaries": summaries,
+        "chat_summaries": chat_summaries,
         "vector_hash_mismatches": mismatches,
     }
     (output_dir / "summary.json").write_text(
@@ -1008,6 +1566,8 @@ def main() -> int:
         summaries,
         mismatches,
         measured_rows,
+        chat_summaries,
+        measured_chat_rows,
         arguments.samples,
         arguments.warmups,
     )
@@ -1020,6 +1580,14 @@ def main() -> int:
             f"{item['mean_us'] / 1000:.3f},{item['median_us'] / 1000:.3f},"
             f"{item['p95_us'] / 1000:.3f},"
             f"{item['serial_calls_per_second']:.2f}"
+        )
+    print("client,samples,first_delta_p50_ms,completion_p50_ms,deltas_per_second")
+    for item in chat_summaries:
+        print(
+            f"{item['client']},{item['samples']},"
+            f"{item['first_delta_median_ms']:.3f},"
+            f"{item['completion_median_ms']:.3f},"
+            f"{item['deltas_per_second']:.2f}"
         )
     print(f"Vector hash mismatches: {len(mismatches)}")
     if gpu_start:

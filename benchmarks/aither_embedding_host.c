@@ -105,24 +105,33 @@ static int invoke(
     return 0;
 }
 
-static int create_shim(const char *model, aither_shim **out_shim)
+static int create_shim(
+    const char *model,
+    const char *base_url,
+    aither_shim **out_shim
+)
 {
-    aither_shim_value embedding_entries_values[3] = {
+    aither_shim_value embedding_entries_values[4] = {
         provider_name,
         local_mode,
         {
             AITHER_SHIM_VALUE_STRING,
             { .string = { model, strlen(model) } }
+        },
+        {
+            AITHER_SHIM_VALUE_STRING,
+            { .string = { base_url, strlen(base_url) } }
         }
     };
-    aither_shim_entry embedding_entries[3] = {
+    aither_shim_entry embedding_entries[4] = {
         { "provider", &embedding_entries_values[0] },
         { "mode", &embedding_entries_values[1] },
-        { "model", &embedding_entries_values[2] }
+        { "model", &embedding_entries_values[2] },
+        { "base_url", &embedding_entries_values[3] }
     };
     aither_shim_value embedding = {
         AITHER_SHIM_VALUE_OBJECT,
-        { .object = { embedding_entries, 3 } }
+        { .object = { embedding_entries, 4 } }
     };
     aither_shim_value debug_mode = {
         AITHER_SHIM_VALUE_BOOLEAN,
@@ -273,14 +282,17 @@ static int run_sample(aither_shim *shim, char *line)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2 || argv[1][0] == '\0') {
-        fprintf(stderr, "Usage: aither_embedding_host <ollama-model>\n");
+    if (argc != 3 || argv[1][0] == '\0' || argv[2][0] == '\0') {
+        fprintf(
+            stderr,
+            "Usage: aither_embedding_host <ollama-model> <base-url>\n"
+        );
         return 2;
     }
 
     timer_initialize();
     aither_shim *shim = NULL;
-    if (!create_shim(argv[1], &shim)) {
+    if (!create_shim(argv[1], argv[2], &shim)) {
         return 1;
     }
 
