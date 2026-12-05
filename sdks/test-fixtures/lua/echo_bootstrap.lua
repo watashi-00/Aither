@@ -16,10 +16,21 @@ return function(config)
         timeout = 5,
         chat_provider = {
             chat = function(_, messages)
+                if messages[1].role ~= "system"
+                    or messages[1].content ~= config.expected_instructions then
+                    error("Agent instructions were not included in the chat context", 2)
+                end
+
+                local user_turns = 0
+                for _, message in ipairs(messages) do
+                    if message.role == "user" then
+                        user_turns = user_turns + 1
+                    end
+                end
                 return {
                     message = {
                         role = "assistant",
-                        content = messages[#messages].content
+                        content = user_turns .. ":" .. messages[#messages].content
                     },
                     model = config.model,
                     finish_reason = "stop",

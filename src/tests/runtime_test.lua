@@ -238,6 +238,111 @@ assert_error(function()
     chat_runtime:chat({ invalid_role_message })
 end, "invalid role")
 
+local agent_runtime = Aither.new({
+    max_agents = 1,
+    debug = false,
+    timeout = 9,
+    chat_provider = {
+        chat = function(_, messages)
+            assert(messages[1].role == "system")
+            assert(messages[1].content == "Be concise and remember the conversation.")
+            local user_turns = 0
+            for _, message in ipairs(messages) do
+                if message.role == "user" then
+                    user_turns = user_turns + 1
+                end
+            end
+            return {
+                message = {
+                    role = "assistant",
+                    content = user_turns .. ":" .. messages[#messages].content
+                },
+                model = "agent-test-model"
+            }
+        end
+    }
+})
+local agent_config = {
+    name = "assistant",
+    instructions = "Be concise and remember the conversation."
+}
+assert_error(function()
+    agent_runtime:create_agent(agent_config)
+end, "RUNNING")
+agent_runtime:start()
+local agent_id = agent_runtime:create_agent(agent_config)
+assert_error(function()
+    agent_runtime:create_agent({ name = "another" })
+end, "Maximum number of active agents")
+
+local first_agent_response = agent_runtime:agent_chat(
+    agent_id,
+    { role = "user", content = "first" }
+)
+assert(first_agent_response.message.content == "1:first")
+local second_agent_response = agent_runtime:agent_chat(
+    agent_id,
+    { role = "user", content = "second" }
+)
+assert(second_agent_response.message.content == "2:second")
+agent_runtime:clear_agent_history(agent_id)
+local reset_agent_response = agent_runtime:agent_chat(
+    agent_id,
+    { role = "user", content = "after reset" }
+)
+assert(reset_agent_response.message.content == "1:after reset")
+
+agent_runtime:destroy_agent(agent_id)
+local replacement_agent_id = agent_runtime:create_agent({ name = "replacement" })
+assert(replacement_agent_id ~= agent_id)
+agent_runtime:stop()
+
+local observed_previous_content
+local mutating_agent_runtime = Aither.new({
+    max_agents = 1,
+    debug = false,
+    timeout = 9,
+    chat_provider = {
+        chat = function(_, messages)
+            local current_message = messages[#messages]
+            if #messages > 2 then
+                observed_previous_content = messages[#messages - 2].content.parts[1]
+            end
+            if type(current_message.content) == "table" then
+                assert(current_message.content.nullable == JSON.null)
+                current_message.content.parts[1] = "provider mutation"
+                current_message.content.metadata.key = "provider mutation"
+            end
+            return {
+                message = {
+                    role = "assistant",
+                    content = "ok"
+                },
+                model = "mutating-agent-test-model"
+            }
+        end
+    }
+})
+mutating_agent_runtime:start()
+local mutating_agent_id = mutating_agent_runtime:create_agent({ name = "mutating" })
+local structured_message = {
+    role = "user",
+    content = {
+        parts = JSON.array({ "original" }),
+        metadata = { key = "original" },
+        nullable = JSON.null
+    }
+}
+mutating_agent_runtime:agent_chat(mutating_agent_id, structured_message)
+assert(structured_message.content.parts[1] == "original")
+assert(structured_message.content.metadata.key == "original")
+mutating_agent_runtime:agent_chat(mutating_agent_id, {
+    role = "user",
+    content = "next turn"
+})
+assert(observed_previous_content == "original")
+mutating_agent_runtime:stop()
+
 assert_error(function()
     OllamaEmbeddings.new({
         mode = "cloud",

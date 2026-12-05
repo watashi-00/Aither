@@ -64,7 +64,7 @@ function Config.validate(config)
 end
 
 ---@class AitherConfig
----@field max_agents number
+---@field max_agents integer
 ---@field debug boolean
 ---@field timeout number
 ---@field embedding_provider AitherEmbeddingProvider?

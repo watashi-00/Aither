@@ -37,6 +37,41 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
+    public record AgentConfig(String name, String instructions) {
+        public AgentConfig {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(instructions, "instructions");
+            if (name.isBlank()) {
+                throw new IllegalArgumentException("Agent name must not be blank");
+            }
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        public static final class Builder {
+            private String name;
+            private String instructions = "";
+
+            private Builder() {}
+
+            public Builder name(String name) {
+                this.name = name;
+                return this;
+            }
+
+            public Builder instructions(String instructions) {
+                this.instructions = instructions;
+                return this;
+            }
+
+            public AgentConfig build() {
+                return new AgentConfig(name, instructions);
+            }
+        }
+    }
+
     public record ChatUsage(Long promptTokens, Long completionTokens, Long totalTokens) {}
 
     public record ChatResponse(
@@ -53,6 +88,59 @@ public final class AitherRuntime implements AutoCloseable {
 
         public int dimensions() {
             return vector.size();
+        }
+    }
+
+    public static final class Agent implements AutoCloseable {
+        private final AitherRuntime runtime;
+        private final long id;
+        private final AgentConfig configuration;
+        private boolean closed;
+
+        private Agent(AitherRuntime runtime, long id, AgentConfig configuration) {
+            this.runtime = runtime;
+            this.id = id;
+            this.configuration = configuration;
+        }
+
+        public String name() {
+            return configuration.name();
+        }
+
+        public String instructions() {
+            return configuration.instructions();
+        }
+
+        public synchronized ChatResponse chat(ChatMessage message) {
+            return chat(message, Map.of());
+        }
+
+        public synchronized ChatResponse chat(
+            ChatMessage message,
+            Map<String, ?> options
+        ) {
+            ensureOpen();
+            return runtime.chatAgent(id, message, options);
+        }
+
+        public synchronized void clearHistory() {
+            ensureOpen();
+            runtime.clearAgentHistory(id);
+        }
+
+        @Override
+        public synchronized void close() {
+            if (closed) {
+                return;
+            }
+            runtime.destroyAgent(id);
+            closed = true;
+        }
+
+        private void ensureOpen() {
+            if (closed) {
+                throw new IllegalStateException("Agent has been closed");
+            }
         }
     }
 
@@ -114,13 +202,7 @@ public final class AitherRuntime implements AutoCloseable {
                 luaCPath,
                 hostConfiguration
             );
-            try {
-                nativeInvoke(handle, "start", new Object[0], false);
-                return new AitherRuntime(handle);
-            } catch (RuntimeException | Error error) {
-                nativeDestroy(handle);
-                throw error;
-            }
+            return new AitherRuntime(handle);
         }
 
         Builder hostConfiguration(Map<String, ?> values) {
@@ -156,6 +238,7 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     private long handle;
+    private boolean started;
 
     private AitherRuntime(long handle) {
         this.handle = handle;
@@ -165,14 +248,43 @@ public final class AitherRuntime implements AutoCloseable {
         return new Builder();
     }
 
+    public synchronized AitherRuntime start() {
+        ensureOpen();
+        if (started) {
+            throw new IllegalStateException("Runtime has already been started");
+        }
+        nativeInvoke(handle, "start", new Object[0], false);
+        started = true;
+        return this;
+    }
+
+    public synchronized Agent createAgent(AgentConfig configuration) {
+        Objects.requireNonNull(configuration, "configuration");
+        ensureStarted();
+        Object result = invokeInternal(
+            "create_agent",
+            new Object[] {
+                Map.of(
+                    "name", configuration.name(),
+                    "instructions", configuration.instructions()
+                )
+            },
+            true
+        );
+        return new Agent(this, requirePositiveLong(result, "agent identifier"), configuration);
+    }
+
+    @Deprecated
     public synchronized ChatResponse chat(List<ChatMessage> messages) {
         return chat(messages, Map.of());
     }
 
+    @Deprecated
     public synchronized ChatResponse chat(
         List<ChatMessage> messages,
         Map<String, ?> options
     ) {
+        ensureStarted();
         Objects.requireNonNull(messages, "messages");
         Objects.requireNonNull(options, "options");
         List<Map<String, Object>> request = new ArrayList<>(messages.size());
@@ -180,26 +292,13 @@ public final class AitherRuntime implements AutoCloseable {
             request.add(Objects.requireNonNull(message, "message").toMap());
         }
 
-        Object result = invokeInternal("chat", new Object[] { request, options }, true);
-        Map<?, ?> response = requireMap(result, "chat response");
-        Map<?, ?> message = requireMap(response.get("message"), "chat message");
-        String role = requireString(message.get("role"), "chat message role");
-        Object content = message.get("content");
-        if (content == null) {
-            throw new IllegalStateException("Chat response is missing message content");
-        }
-
-        Object rawUsage = response.get("usage");
-        ChatUsage usage = rawUsage == null ? null : readUsage(rawUsage);
-        return new ChatResponse(
-            new ChatMessage(role, content),
-            requireString(response.get("model"), "chat model"),
-            optionalString(response.get("finish_reason"), "finish reason"),
-            usage
+        return readChatResponse(
+            invokeInternal("chat", new Object[] { request, options }, true)
         );
     }
 
     public synchronized Embedding embed(String input) {
+        ensureStarted();
         Objects.requireNonNull(input, "input");
         Map<?, ?> response = requireMap(
             invokeInternal("embed", new Object[] { input }, true),
@@ -229,6 +328,7 @@ public final class AitherRuntime implements AutoCloseable {
         if (method.equals("start") || method.equals("stop")) {
             throw new IllegalArgumentException("Runtime lifecycle is managed by the SDK");
         }
+        ensureStarted();
         return invokeInternal(method, arguments, true);
     }
 
@@ -239,18 +339,95 @@ public final class AitherRuntime implements AutoCloseable {
         }
         long currentHandle = handle;
         handle = 0;
+        boolean stopRuntime = started;
+        started = false;
         try {
-            nativeInvoke(currentHandle, "stop", new Object[0], false);
+            if (stopRuntime) {
+                nativeInvoke(currentHandle, "stop", new Object[0], false);
+            }
         } finally {
             nativeDestroy(currentHandle);
         }
     }
 
+    private synchronized ChatResponse chatAgent(
+        long id,
+        ChatMessage message,
+        Map<String, ?> options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(message, "message");
+        Objects.requireNonNull(options, "options");
+        return readChatResponse(
+            invokeInternal(
+                "agent_chat",
+                new Object[] { id, message.toMap(), options },
+                true
+            )
+        );
+    }
+
+    private synchronized void clearAgentHistory(long id) {
+        ensureStarted();
+        invokeInternal("clear_agent_history", new Object[] { id }, false);
+    }
+
+    private synchronized void destroyAgent(long id) {
+        if (handle == 0) {
+            return;
+        }
+        ensureStarted();
+        invokeInternal("destroy_agent", new Object[] { id }, false);
+    }
+
+    private static ChatResponse readChatResponse(Object result) {
+        Map<?, ?> response = requireMap(result, "chat response");
+        Map<?, ?> message = requireMap(response.get("message"), "chat message");
+        String role = requireString(message.get("role"), "chat message role");
+        Object content = message.get("content");
+        if (content == null) {
+            throw new IllegalStateException("Chat response is missing message content");
+        }
+
+        Object rawUsage = response.get("usage");
+        ChatUsage usage = rawUsage == null ? null : readUsage(rawUsage);
+        return new ChatResponse(
+            new ChatMessage(role, content),
+            requireString(response.get("model"), "chat model"),
+            optionalString(response.get("finish_reason"), "finish reason"),
+            usage
+        );
+    }
+
     private Object invokeInternal(String method, Object[] arguments, boolean captureResult) {
+        ensureOpen();
+        return nativeInvoke(handle, method, arguments, captureResult);
+    }
+
+    private void ensureOpen() {
         if (handle == 0) {
             throw new IllegalStateException("Runtime has been closed");
         }
-        return nativeInvoke(handle, method, arguments, captureResult);
+    }
+
+    private void ensureStarted() {
+        ensureOpen();
+        if (!started) {
+            throw new IllegalStateException("Runtime has not been started");
+        }
+    }
+
+    private static long requirePositiveLong(Object value, String description) {
+        if (value instanceof Number number) {
+            double numericValue = number.doubleValue();
+            if (Double.isFinite(numericValue)
+                && numericValue > 0
+                && numericValue <= Long.MAX_VALUE
+                && numericValue == Math.rint(numericValue)) {
+                return (long)numericValue;
+            }
+        }
+        throw new IllegalStateException("Expected a positive integer for " + description);
     }
 
     private static Map<?, ?> requireMap(Object value, String description) {

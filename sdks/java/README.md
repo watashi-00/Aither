@@ -1,20 +1,28 @@
 # Java SDK
 
 The Java SDK manages the embedded Runtime lifecycle and provides typed chat
-and embedding APIs. Applications configure providers and work with Java
-messages and response types; native loading and Lua bootstrap paths are
-internal SDK details.
+and embedding APIs. The Runtime owns logical agents, while applications
+configure providers and work with Java messages and response types; native
+loading and Lua bootstrap paths are internal SDK details.
 
 ```java
 import io.aither.sdk.AitherRuntime;
-import java.util.List;
 
 try (AitherRuntime runtime = AitherRuntime.builder()
     .chatProvider("ollama", "llama3.2:latest")
     .embeddingProvider("ollama", "nomic-embed-text:latest")
-    .build()) {
-    AitherRuntime.ChatResponse response = runtime.chat(
-        List.of(AitherRuntime.ChatMessage.user("What is Aither?"))
+    .maxAgents(10_000)
+    .timeoutSeconds(90)
+    .build()
+    .start()) {
+    AitherRuntime.Agent agent = runtime.createAgent(
+        AitherRuntime.AgentConfig.builder()
+            .name("assistant")
+            .instructions("You are a helpful assistant.")
+            .build()
+    );
+    AitherRuntime.ChatResponse response = agent.chat(
+        AitherRuntime.ChatMessage.user("What is Aither?")
     );
     System.out.println(response.message().content());
 
@@ -23,8 +31,12 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 }
 ```
 
-`build()` starts the Runtime, and closing it stops and releases native
-resources. Provider selection and model behavior remain in Lua. To pass
+`build()` creates the Runtime and `start()` starts it. Closing it stops the
+Runtime and releases native resources. Each Agent keeps its chat history in
+memory and applies its instructions to each request; `clearHistory()` resets
+that history, and `close()` removes the Agent and frees one `maxAgents` slot.
+The limit counts active logical Agents, not threads. Embeddings remain
+Runtime-level. Provider selection and model behavior remain in Lua. To pass
 provider-specific options, use the map overload:
 
 ```java
@@ -38,9 +50,11 @@ AitherRuntime.builder()
     ));
 ```
 
-Chat generation options can be passed as a map to `chat(messages, options)`.
-The generic `invoke(method, arguments...)` method remains available for custom
-Lua Runtime extensions.
+Chat generation options can be passed as a map to `agent.chat(message, options)`.
+The former `runtime.chat(messages)` API remains temporarily available but is
+deprecated; new code should create an Agent. The generic
+`invoke(method, arguments...)` method remains available for custom Lua Runtime
+extensions.
 
 ## Native packaging
 

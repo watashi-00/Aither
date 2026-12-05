@@ -51,11 +51,11 @@ into vectors for semantic search and retrieval; chat models generate assistant
 messages. The host calls the Runtime API directly, while the configured provider
 communicates with its model service over the provider's wire protocol.
 
-The initial chat API is stateless and non-streaming. The host owns conversation
-history and supplies it on each call; Aither does not create sessions or persist
-messages. The chat contract and provider are separate from the Runtime facade,
-so providers can evolve independently and future capabilities can be added
-without moving provider logic into the Runtime.
+The low-level `runtime:chat(messages, options)` API is stateless and
+non-streaming: the host supplies conversation history on each call. The
+Runtime's logical Agent API can keep an in-memory history per agent, without
+persisting messages across Runtime lifecycles. The chat contract and provider
+are separate from the Runtime facade, so providers can evolve independently.
 
 ```lua
 local Aither = require("aither")
@@ -93,6 +93,35 @@ model name, and optional finish reason and token usage. The Ollama adapter
 supports request options such as `options` (generation settings), `format`,
 `tools`, `keep_alive`, and `think`. Streaming is deliberately not enabled yet.
 The host can inject a transport just as it can for the embeddings provider.
+
+## Logical agents
+
+The Runtime can manage multiple logical Agents with independent instructions
+and in-memory chat histories. `max_agents` limits the number of active Agents;
+it does not create a thread or load a model per Agent. In the Lua API, agent
+creation returns an opaque identifier used for chat and cleanup:
+
+```lua
+local agent_id = runtime:create_agent({
+    name = "assistant",
+    instructions = "You are a helpful assistant."
+})
+
+local response = runtime:agent_chat(agent_id, {
+    role = "user",
+    content = "What is Aither?"
+})
+print(response.message.content)
+
+runtime:clear_agent_history(agent_id)
+runtime:destroy_agent(agent_id)
+```
+
+Language SDKs wrap this identifier in an Agent object. For example, Java
+exposes `runtime.createAgent(...)` and `agent.chat(...)`. Agent history is
+cleared explicitly with `clearHistory()`, when the Agent is destroyed, or when
+the Runtime stops. Task scheduling, cancellation, and persistent memory remain
+future capabilities.
 
 ## Ollama provider
 
