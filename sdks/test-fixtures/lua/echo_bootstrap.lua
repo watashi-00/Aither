@@ -40,6 +40,45 @@ return function(config)
                         total_tokens = 3
                     }
                 }
+            end,
+            chat_stream = function(_, messages)
+                if messages[1].role ~= "system"
+                    or messages[1].content ~= config.expected_instructions then
+                    error("Agent instructions were not included in the chat context", 2)
+                end
+
+                local user_turns = 0
+                for _, message in ipairs(messages) do
+                    if message.role == "user" then
+                        user_turns = user_turns + 1
+                    end
+                end
+                local content = user_turns .. ":" .. messages[#messages].content
+                local events = {
+                    { type = "delta", content = content:sub(1, 2) },
+                    { type = "delta", content = content:sub(3) },
+                    {
+                        type = "completed",
+                        response = {
+                            message = { role = "assistant", content = content },
+                            model = config.model,
+                            finish_reason = "stop",
+                            usage = {
+                                prompt_tokens = 1,
+                                completion_tokens = 2,
+                                total_tokens = 3
+                            }
+                        }
+                    }
+                }
+                local position = 0
+                return {
+                    next = function()
+                        position = position + 1
+                        return events[position]
+                    end,
+                    close = function() end
+                }
             end
         },
         embedding_provider = {

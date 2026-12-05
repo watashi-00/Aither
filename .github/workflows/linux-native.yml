@@ -130,7 +130,9 @@ jobs:
           LUA_PATH: ./src/?.lua;./src/?/init.lua;;
           LUA_CPATH: ./build/native/lua/?.so;;
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
-        run: lua src/tests/runtime_test.lua
+        run: |
+          lua src/tests/runtime_test.lua
+          lua src/tests/chat_stream_test.lua
 
   java-compatibility:
     needs: [changes, linux-native]

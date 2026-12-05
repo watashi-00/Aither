@@ -52,8 +52,27 @@ Runtime and releases native resources. Each Agent keeps its chat history in
 memory and applies its instructions to each request; `clearHistory()` resets
 that history, and `close()` removes the Agent and frees one `maxAgents` slot.
 The limit counts active logical Agents, not threads. Embeddings remain
-Runtime-level. Provider selection and model behavior remain in Lua. To pass
-provider-specific options, use the map overload:
+Runtime-level. Provider selection and model behavior remain in Lua. To consume
+chat incrementally, use the pull-based `ChatStream` API:
+
+```java
+try (var stream = agent.chatStream(AitherRuntime.ChatMessage.user("What is Aither?"))) {
+    for (AitherRuntime.ChatStreamEvent event : stream) {
+        if (event.type().equals("delta")) {
+            System.out.print(event.content());
+        } else if (event.type().equals("completed")) {
+            System.out.println("\nModel: " + event.response().model());
+        }
+    }
+}
+```
+
+`hasNext()` blocks until provider output arrives or a transport read times out.
+Use try-with-resources when ending iteration early so the transport is released.
+An Agent's history includes the streamed turn only after successful completion.
+The built-in Ollama provider supports streaming; custom providers must implement
+the Lua `chat_stream(messages, options)` contract. To pass provider-specific
+options, use the map overload:
 
 ```java
 import java.util.Map;

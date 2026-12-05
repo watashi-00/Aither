@@ -11,6 +11,7 @@ chat and embeddings. Logical agents add independent, in-memory chat histories.
 
 - A shared runtime for working with AI models through configured providers.
 - Chat and logical agents with independent, in-memory conversation histories.
+- Pull-based chat streaming through the Lua Runtime and Java SDK.
 - An embedding API with normalized provider results.
 - Ollama adapters for embeddings and chat.
 - Trusted Lua extensions that can be loaded at runtime without extension-specific
@@ -126,8 +127,42 @@ provider, allowing provider-supported message fields to be added without
 changing the Runtime API. The response contains an assistant `message`, the
 model name, and optional finish reason and token usage. The Ollama adapter
 supports request options such as `options` (generation settings), `format`,
-`tools`, `keep_alive`, and `think`. Streaming is deliberately not enabled yet.
-The host can inject a transport just as it can for the embeddings provider.
+`tools`, `keep_alive`, and `think`. Providers that implement `chat_stream`
+support pull-based streaming; the Ollama adapter streams its newline-delimited
+JSON response.
+
+```lua
+local stream = runtime:chat_stream({
+    { role = "user", content = "What is Aither?" }
+})
+
+while true do
+    local event = stream:next()
+    if event == nil then
+        break
+    elseif event.type == "delta" then
+        io.write(event.content)
+    elseif event.type == "completed" then
+        print("\nModel:", event.response.model)
+    end
+end
+```
+
+`next()` blocks while waiting for provider output. Events are content `delta`s
+followed by a `completed` event containing the normalized response. Agents use
+`runtime:agent_chat_stream(agent_id, message, options)`; their history is updated
+only when the stream completes. Call `close()` when stopping early. It releases
+the transport and discards an incomplete Agent turn; a read already in progress
+returns according to the configured transport timeout.
+The current Ollama streaming contract is text-only; returned tool calls,
+thinking content, or image content produce an explicit unsupported-feature
+error rather than being silently dropped.
+
+A custom chat provider enables streaming by implementing
+`chat_stream(messages, options)` and returning an object with `next()` and
+`close()` methods. `next()` yields `{ type = "delta", content = "..." }`
+events, then one `{ type = "completed", response = ... }` event, and returns
+`nil` afterward. Provider failures are raised to the caller.
 
 ## Logical agents
 

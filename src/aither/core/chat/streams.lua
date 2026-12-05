@@ -1,0 +1,148 @@
+local ChatStreams = {}
+local Streams = {}
+Streams.__index = Streams
+
+local function close_record(record)
+    if record.closed then
+        return
+    end
+    record.closed = true
+    record.stream:close()
+end
+
+local function aggregate_errors(errors)
+    if #errors == 0 then
+        return nil
+    end
+    return table.concat(errors, "; ")
+end
+
+function Streams:add(stream, agent_id)
+    self.next_id = self.next_id + 1
+    self.active[self.next_id] = {
+        stream = stream,
+        agent_id = agent_id,
+        completed = false,
+        closed = false
+    }
+    return self.next_id
+end
+
+function Streams:next(id)
+    if type(id) ~= "number" or id % 1 ~= 0 or id < 1 then
+        error("Chat stream identifier must be a positive integer", 2)
+    end
+    local record = self.active[id]
+    if not record then
+        error("Chat stream is not active", 2)
+    end
+    if record.completed then
+        self:close(id)
+        return nil
+    end
+
+    local ok, event = pcall(function()
+        return record.stream:next()
+    end)
+    if not ok then
+        self.active[id] = nil
+        local close_ok, close_error = pcall(close_record, record)
+        if not close_ok then
+            error(
+                tostring(event) .. "; failed to close chat stream: " .. tostring(close_error),
+                0
+            )
+        end
+        error(event, 0)
+    end
+    if event == nil then
+        self:close(id)
+        return nil
+    end
+    if event.type == "completed" then
+        record.completed = true
+        self:close(id)
+    end
+    return event
+end
+
+function Streams:close(id)
+    local record = self.active[id]
+    if not record then
+        return
+    end
+    self.active[id] = nil
+    close_record(record)
+end
+
+function Streams:reader(id)
+    local streams = self
+    local closed = false
+    return {
+        next = function()
+            if closed then
+                return nil
+            end
+            local event = streams:next(id)
+            if event == nil or event.type == "completed" then
+                closed = true
+            end
+            return event
+        end,
+        close = function()
+            if closed then
+                return
+            end
+            closed = true
+            streams:close(id)
+        end
+    }
+end
+
+function Streams:close_owner(agent_id)
+    local ids = {}
+    for id, record in pairs(self.active) do
+        if record.agent_id == agent_id then
+            ids[#ids + 1] = id
+        end
+    end
+
+    local errors = {}
+    for _, id in ipairs(ids) do
+        local ok, err = pcall(function()
+            self:close(id)
+        end)
+        if not ok then
+            errors[#errors + 1] = tostring(err)
+        end
+    end
+    return aggregate_errors(errors)
+end
+
+function Streams:close_all()
+    local ids = {}
+    for id in pairs(self.active) do
+        ids[#ids + 1] = id
+    end
+
+    local errors = {}
+    for _, id in ipairs(ids) do
+        local ok, err = pcall(function()
+            self:close(id)
+        end)
+        if not ok then
+            errors[#errors + 1] = tostring(err)
+        end
+    end
+    return aggregate_errors(errors)
+end
+
+---@return AitherChatStreams
+function ChatStreams.new()
+    return setmetatable({
+        next_id = 0,
+        active = {}
+    }, Streams)
+end
+
+return ChatStreams

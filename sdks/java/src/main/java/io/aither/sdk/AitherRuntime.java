@@ -81,6 +81,15 @@ public final class AitherRuntime implements AutoCloseable {
         ChatUsage usage
     ) {}
 
+    /**
+     * A streamed content delta or the final normalized chat response.
+     *
+     * @param type event type: {@code delta} or {@code completed}
+     * @param content incremental text for {@code delta} events
+     * @param response final response for {@code completed} events
+     */
+    public record ChatStreamEvent(String type, String content, ChatResponse response) {}
+
     public record Embedding(String model, List<Double> vector) {
         public Embedding {
             vector = List.copyOf(vector);
@@ -121,6 +130,31 @@ public final class AitherRuntime implements AutoCloseable {
         ) {
             ensureOpen();
             return runtime.chatAgent(id, message, options);
+        }
+
+        /**
+         * Opens a pull-based stream for this Agent's next chat turn.
+         *
+         * @param message user message for the next turn
+         * @return the stream of response events
+         */
+        public synchronized ChatStream chatStream(ChatMessage message) {
+            return chatStream(message, Map.of());
+        }
+
+        /**
+         * Opens a pull-based stream with provider-specific generation options.
+         *
+         * @param message user message for the next turn
+         * @param options provider-specific generation options
+         * @return the stream of response events
+         */
+        public synchronized ChatStream chatStream(
+            ChatMessage message,
+            Map<String, ?> options
+        ) {
+            ensureOpen();
+            return runtime.openAgentChatStream(id, message, options);
         }
 
         public synchronized void clearHistory() {
@@ -297,6 +331,42 @@ public final class AitherRuntime implements AutoCloseable {
         );
     }
 
+    /**
+     * Opens a pull-based stream for a stateless chat request.
+     *
+     * @param messages conversation history for the request
+     * @return the stream of response events
+     */
+    public synchronized ChatStream chatStream(List<ChatMessage> messages) {
+        return chatStream(messages, Map.of());
+    }
+
+    /**
+     * Opens a pull-based stream with provider-specific generation options.
+     *
+     * @param messages conversation history for the request
+     * @param options provider-specific generation options
+     * @return the stream of response events
+     */
+    public synchronized ChatStream chatStream(
+        List<ChatMessage> messages,
+        Map<String, ?> options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(messages, "messages");
+        Objects.requireNonNull(options, "options");
+        List<Map<String, Object>> request = new ArrayList<>(messages.size());
+        for (ChatMessage message : messages) {
+            request.add(Objects.requireNonNull(message, "message").toMap());
+        }
+        Object result = invokeInternal(
+            "open_chat_stream",
+            new Object[] { request, options },
+            true
+        );
+        return new ChatStream(this, requirePositiveLong(result, "chat stream identifier"));
+    }
+
     public synchronized Embedding embed(String input) {
         ensureStarted();
         Objects.requireNonNull(input, "input");
@@ -365,6 +435,58 @@ public final class AitherRuntime implements AutoCloseable {
                 true
             )
         );
+    }
+
+    private synchronized ChatStream openAgentChatStream(
+        long id,
+        ChatMessage message,
+        Map<String, ?> options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(message, "message");
+        Objects.requireNonNull(options, "options");
+        Object result = invokeInternal(
+            "open_agent_chat_stream",
+            new Object[] { id, message.toMap(), options },
+            true
+        );
+        return new ChatStream(
+            this,
+            requirePositiveLong(result, "Agent chat stream identifier")
+        );
+    }
+
+    synchronized Object nextChatStream(long id) {
+        ensureStarted();
+        return invokeInternal("next_chat_stream", new Object[] { id }, true);
+    }
+
+    synchronized void closeChatStream(long id) {
+        if (handle == 0) {
+            return;
+        }
+        ensureStarted();
+        invokeInternal("close_chat_stream", new Object[] { id }, false);
+    }
+
+    static ChatStreamEvent readChatStreamEvent(Object value) {
+        Map<?, ?> event = requireMap(value, "chat stream event");
+        String type = requireString(event.get("type"), "chat stream event type");
+        if (type.equals("delta")) {
+            return new ChatStreamEvent(
+                type,
+                requireString(event.get("content"), "chat stream delta"),
+                null
+            );
+        }
+        if (type.equals("completed")) {
+            return new ChatStreamEvent(
+                type,
+                null,
+                readChatResponse(event.get("response"))
+            );
+        }
+        throw new IllegalStateException("Unsupported chat stream event type: " + type);
     }
 
     private synchronized void clearAgentHistory(long id) {

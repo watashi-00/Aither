@@ -164,6 +164,48 @@ public final class JniBoundarySmokeTest {
             if (!"1:after reset".equals(reset.message().content())) {
                 throw new AssertionError("Agent history was not cleared");
             }
+            StringBuilder streamedContent = new StringBuilder();
+            AitherRuntime.ChatResponse streamedResponse = null;
+            try (ChatStream stream = agent.chatStream(
+                AitherRuntime.ChatMessage.user("streamed turn")
+            )) {
+                for (AitherRuntime.ChatStreamEvent event : stream) {
+                    if (event.type().equals("delta")) {
+                        streamedContent.append(event.content());
+                    } else if (event.type().equals("completed")) {
+                        streamedResponse = event.response();
+                    } else {
+                        throw new AssertionError("Unexpected chat stream event");
+                    }
+                }
+            }
+            if (!"2:streamed turn".contentEquals(streamedContent)
+                || streamedResponse == null
+                || !"2:streamed turn".equals(streamedResponse.message().content())
+                || !"stop".equals(streamedResponse.finishReason())
+                || streamedResponse.usage() == null) {
+                throw new AssertionError("Agent chat stream did not deliver chunks and completion");
+            }
+            AitherRuntime.ChatResponse afterStream = agent.chat(
+                AitherRuntime.ChatMessage.user("after stream")
+            );
+            if (!"3:after stream".equals(afterStream.message().content())) {
+                throw new AssertionError("Agent history did not include the streamed response");
+            }
+            StringBuilder directStreamContent = new StringBuilder();
+            try (ChatStream stream = runtime.chatStream(List.of(
+                AitherRuntime.ChatMessage.system("You are a test assistant."),
+                AitherRuntime.ChatMessage.user("direct stream")
+            ))) {
+                for (AitherRuntime.ChatStreamEvent event : stream) {
+                    if (event.type().equals("delta")) {
+                        directStreamContent.append(event.content());
+                    }
+                }
+            }
+            if (!"1:direct stream".contentEquals(directStreamContent)) {
+                throw new AssertionError("Runtime chat stream did not deliver content deltas");
+            }
             agent.close();
             agent.close();
             assertIllegalState(

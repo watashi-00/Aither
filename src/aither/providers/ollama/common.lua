@@ -153,4 +153,66 @@ function Ollama.post_json(config, path, payload, options, provider_name)
     return decoded_body
 end
 
+---@param config table
+---@param path string
+---@param payload table
+---@param options table
+---@param provider_name string
+---@return table
+function Ollama.post_json_stream(config, path, payload, options, provider_name)
+    options = options or {}
+    if type(options) ~= "table" then
+        error(provider_name .. " request options must be a table", 3)
+    end
+
+    local headers = {
+        ["Content-Type"] = "application/json"
+    }
+    if config.api_key then
+        headers.Authorization = "Bearer " .. config.api_key
+    end
+
+    local response = HTTP.open_stream(
+        config.transport,
+        config.base_url .. path,
+        "POST",
+        headers,
+        JSON.encode(payload),
+        {
+            timeout_ms = timeout_to_milliseconds(options.timeout, provider_name),
+            max_response_bytes = config.max_response_bytes
+        }
+    )
+    if response.status >= 200 and response.status < 300 then
+        return response
+    end
+
+    local body_ok, body = pcall(function()
+        return response:read_all()
+    end)
+    local close_ok, close_error = pcall(function()
+        response:close()
+    end)
+    if not body_ok then
+        if not close_ok then
+            error(
+                tostring(body) .. "; failed to close HTTP response: " .. tostring(close_error),
+                3
+            )
+        end
+        error(body, 3)
+    end
+    if not close_ok then
+        error(close_error, 3)
+    end
+
+    local decoded_ok, decoded_body = pcall(JSON.decode, body)
+    local detail
+    if decoded_ok and type(decoded_body) == "table"
+        and type(decoded_body.error) == "string" then
+        detail = ": " .. decoded_body.error
+    end
+    error("Ollama API returned HTTP " .. response.status .. (detail or ""), 3)
+end
+
 return Ollama

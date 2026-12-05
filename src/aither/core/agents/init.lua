@@ -1,4 +1,5 @@
 local Chat = require("aither.core.chat")
+local AgentChatStream = require("aither.core.agents.chat_stream")
 local JSON = require("aither.codecs.json")
 
 local Agents = {}
@@ -46,8 +47,10 @@ end
 ---@field next_id integer
 ---@field active_count integer
 ---@field agents table<integer, AitherManagedAgent>
+---@field active_streams table<integer, table>
 ---@field create fun(self: AitherAgentManager, config: AitherAgentConfig): integer
 ---@field chat fun(self: AitherAgentManager, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
+---@field chat_stream fun(self: AitherAgentManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field clear_history fun(self: AitherAgentManager, id: integer)
 ---@field destroy fun(self: AitherAgentManager, id: integer)
 ---@field destroy_all fun(self: AitherAgentManager)
@@ -68,7 +71,8 @@ function Agents.new(max_agents, chat_provider, timeout)
         timeout = timeout,
         next_id = 0,
         active_count = 0,
-        agents = {}
+        agents = {},
+        active_streams = {}
     }, AgentManager)
 end
 
@@ -100,19 +104,11 @@ function AgentManager:create(config)
     return self.next_id
 end
 
----@param id integer
----@param message AitherChatMessage
----@param options table?
----@return AitherChatResponse
-function AgentManager:chat(id, message, options)
-    local agent = self.agents[id]
-    if not agent then
-        error("Agent is not active", 2)
-    end
+local function prepare_messages(agent, message)
     if type(message) ~= "table"
         or message.role ~= "user"
         or (type(message.content) ~= "string" and type(message.content) ~= "table") then
-        error("Agent chat requires a user message with string or structured content", 2)
+        error("Agent chat requires a user message with string or structured content", 3)
     end
 
     local messages = {}
@@ -127,6 +123,23 @@ function AgentManager:chat(id, message, options)
     end
     local user_message = copy_message(message)
     messages[#messages + 1] = copy_message(user_message)
+    return messages, user_message
+end
+
+---@param id integer
+---@param message AitherChatMessage
+---@param options table?
+---@return AitherChatResponse
+function AgentManager:chat(id, message, options)
+    local agent = self.agents[id]
+    if not agent then
+        error("Agent is not active", 2)
+    end
+    if self.active_streams[id] then
+        error("Agent already has an active chat stream", 2)
+    end
+
+    local messages, user_message = prepare_messages(agent, message)
 
     local response = Chat.complete({
         chat_provider = self.chat_provider,
@@ -138,10 +151,43 @@ function AgentManager:chat(id, message, options)
 end
 
 ---@param id integer
+---@param message AitherChatMessage
+---@param options table?
+---@return AitherChatStream
+function AgentManager:chat_stream(id, message, options)
+    local agent = self.agents[id]
+    if not agent then
+        error("Agent is not active", 2)
+    end
+    if self.active_streams[id] then
+        error("Agent already has an active chat stream", 2)
+    end
+
+    local messages, user_message = prepare_messages(agent, message)
+    local source = Chat.open_stream({
+        chat_provider = self.chat_provider,
+        timeout = self.timeout
+    }, messages, options)
+    local stream = AgentChatStream.new(
+        self,
+        id,
+        agent,
+        user_message,
+        source,
+        copy_message
+    )
+    self.active_streams[id] = stream
+    return stream
+end
+
+---@param id integer
 function AgentManager:clear_history(id)
     local agent = self.agents[id]
     if not agent then
         error("Agent is not active", 2)
+    end
+    if self.active_streams[id] then
+        error("Cannot clear Agent history while a chat stream is active", 2)
     end
     agent.history = {}
 end
@@ -150,6 +196,10 @@ end
 function AgentManager:destroy(id)
     if not self.agents[id] then
         error("Agent is not active", 2)
+    end
+    local stream = self.active_streams[id]
+    if stream then
+        stream:close()
     end
     self.agents[id] = nil
     self.active_count = self.active_count - 1

@@ -23,11 +23,11 @@ manifest identifies the extension and names its Lua entrypoint:
 
 ```lua
 return {
-    -- Identificador único da extensão no Runtime.
+    -- Unique identifier for this extension in the Runtime.
     name = "com.acme.greeting",
     version = "1.0.0",
     aither_api = 1,
-    -- Caminho relativo ao diretório deste manifest.lua.
+    -- Path relative to this manifest.lua file.
     entrypoint = "init.lua"
 }
 ```
@@ -39,7 +39,7 @@ return {
     initialize = function(runtime, config)
         local prefix = config.prefix or ""
         return {
-            -- Cada operação recebe uma tabela de argumentos.
+            -- Each operation receives an arguments table.
             greet = function(arguments)
                 return {
                     message = prefix .. arguments.name
@@ -105,7 +105,7 @@ An explicit path can be used when the host keeps extensions elsewhere:
 
 ```lua
 local loaded = runtime:load_extensions()
--- Alternativa: runtime:load_extensions("/opt/my-application/extensions")
+-- Alternatively: runtime:load_extensions("/opt/my-application/extensions")
 ```
 
 Every child directory containing a `manifest.lua` is loaded in path-sorted

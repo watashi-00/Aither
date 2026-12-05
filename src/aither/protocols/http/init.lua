@@ -1,3 +1,5 @@
+local HTTPStream = require("aither.protocols.http.stream")
+
 local HTTP = {}
 
 ---@class AitherHttpResponse
@@ -338,6 +340,100 @@ function HTTP.request(transport, url, method, headers, body, options)
     end
     if not close_ok then
         error(close_error, 0)
+    end
+
+    return response
+end
+
+---@param transport AitherTransport
+---@param url string
+---@param method string
+---@param headers table
+---@param body string
+---@param options table
+---@return table
+function HTTP.open_stream(transport, url, method, headers, body, options)
+    options = options or {}
+    if type(options) ~= "table" then
+        error("HTTP options must be a table", 2)
+    end
+    if type(transport) ~= "table" then
+        error("HTTP requires a transport module", 2)
+    end
+
+    local target = parse_url(url)
+    local open_channel
+    if target.scheme == "https" then
+        open_channel = transport.open_tls
+        if type(open_channel) ~= "function" then
+            error("The selected transport does not support TLS", 2)
+        end
+    else
+        open_channel = transport.open_tcp
+        if type(open_channel) ~= "function" then
+            error("The selected transport does not support TCP", 2)
+        end
+    end
+
+    local timeout_ms = options.timeout_ms or 5000
+    local max_response_bytes = options.max_response_bytes or DEFAULT_MAX_RESPONSE_BYTES
+    if type(timeout_ms) ~= "number"
+        or timeout_ms % 1 ~= 0
+        or timeout_ms <= 0
+        or timeout_ms > 4294967295 then
+        error("HTTP timeout_ms must be a positive 32-bit integer", 2)
+    end
+    if type(max_response_bytes) ~= "number"
+        or max_response_bytes % 1 ~= 0
+        or max_response_bytes <= 0 then
+        error("HTTP max_response_bytes must be a positive integer", 2)
+    end
+
+    local channel = open_channel(target.host, target.port, timeout_ms)
+    local success, response = pcall(function()
+        channel:send(build_request(method, target.path, target.authority, headers, body))
+
+        local raw = ""
+        local parsed
+        while not parsed do
+            if raw:find("\r\n\r\n", 1, true) then
+                parsed = parse_headers(raw, false)
+                break
+            end
+
+            local chunk = channel:receive(DEFAULT_RECEIVE_CAPACITY, timeout_ms)
+            if chunk == nil then
+                error("HTTP response ended before its headers were complete", 2)
+            end
+            if type(chunk) ~= "string" or #chunk == 0 then
+                error("HTTP transport returned an invalid response chunk", 2)
+            end
+            raw = raw .. chunk
+            if #raw > max_response_bytes then
+                error("HTTP response exceeded max_response_bytes", 2)
+            end
+        end
+
+        return HTTPStream.new(
+            channel,
+            parsed,
+            raw:sub(parsed.body_offset),
+            timeout_ms,
+            max_response_bytes
+        )
+    end)
+
+    if not success then
+        local close_ok, close_error = pcall(function()
+            channel:close()
+        end)
+        if not close_ok then
+            error(
+                tostring(response) .. "; failed to close HTTP channel: " .. tostring(close_error),
+                0
+            )
+        end
+        error(response, 0)
     end
 
     return response

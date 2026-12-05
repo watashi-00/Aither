@@ -81,6 +81,7 @@ end
 
 ---@class AitherChatProvider
 ---@field chat fun(self: AitherChatProvider, messages: AitherChatMessage[], options: table): AitherChatProviderResponse
+---@field chat_stream? fun(self: AitherChatProvider, messages: AitherChatMessage[], options: table): AitherChatProviderStream
 
 ---@class AitherChatMessage
 ---@field role AitherChatMessageRole
@@ -98,6 +99,17 @@ end
 ---@field total_tokens number?
 
 ---@class AitherChatResponse : AitherChatProviderResponse
+
+---@class AitherChatStreamEvent
+---@field type "delta"|"completed"
+---@field content string?
+---@field response AitherChatResponse?
+
+---@class AitherChatProviderStream
+---@field next fun(self: AitherChatProviderStream): AitherChatStreamEvent?
+---@field close fun(self: AitherChatProviderStream)
+
+---@class AitherChatStream : AitherChatProviderStream
 
 ---@class AitherEmbeddingResponse
 ---@field vector number[]
