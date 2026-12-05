@@ -104,15 +104,23 @@ operations. It does not interpret models, providers, HTTP, or gRPC. Protocol
 adapters in Lua will encode and decode their own wire formats. The initial
 driver supports plain TCP; TLS is not implemented yet.
 
-With CMake, Ninja, and a C compiler available:
+The C module is exposed to Lua as `aither.transport.native`. `receive` returns
+one byte chunk or `nil` at EOF. The model remains host configuration: the
+Ollama provider requires a model name and Lua puts it in the protocol payload;
+the native transport never selects or embeds a model.
+
+Building requires CMake, Ninja, a C compiler, and Lua 5.5 development headers
+and library:
 
 ```powershell
 cmake -S .\native -B .\build\native -G Ninja -DCMAKE_C_COMPILER=clang-cl
 cmake --build .\build\native
+$env:LUA_CPATH = ".\build\native\lua\?.dll;;"
+lua .\examples\native_transport_ollama.lua nomic-embed-text:latest
 ```
 
-The native library is a low-level channel implementation. The Lua-to-native
-binding and the Lua protocol adapter are separate integration steps.
+The Lua-to-native channel binding is in place. The Lua protocol adapter that
+replaces the temporary injected HTTP client remains a separate step.
 
 ## Development environment
 
