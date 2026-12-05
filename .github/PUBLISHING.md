@@ -6,8 +6,13 @@ usage instructions.
 
 ## Safe validation
 
-The regular Java SDK CI runs `mvn package` and JNI smoke tests on Java 17, 21,
-and 25. It does not run `mvn deploy` or submit a deployment to Maven Central.
+The regular CI selects tests by changed paths. Runtime Lua changes run the Lua
+runtime suite and Java SDK/JNI tests on Java 17, 21, and 25. Native changes run
+the Lua suite and Java SDK/JNI tests; Java SDK changes run the Java tests. Changes
+limited to documentation do not run the native build or test suites. Workflow
+changes run all CI checks. CI does not run `mvn deploy` or submit a deployment
+to Maven Central. Filters target source roots, so new files within those roots
+are included automatically; a new source root or test suite needs a CI update.
 
 To validate the complete release bundle before the MVP, run the **Publish Java
 SDK** workflow with `workflow_dispatch`. It builds the Windows and Linux native

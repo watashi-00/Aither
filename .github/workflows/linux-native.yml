@@ -1,11 +1,55 @@
-name: Java SDK CI
+name: Aither Runtime and Java SDK CI
 
 on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
+  changes:
+    runs-on: ubuntu-22.04
+    outputs:
+      runtime: ${{ steps.filter.outputs.runtime }}
+      native: ${{ steps.filter.outputs.native }}
+      java: ${{ steps.filter.outputs.java }}
+      workflow: ${{ steps.filter.outputs.workflow }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          base: >-
+            ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref
+                || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before)
+                || github.event.repository.default_branch }}
+          filters: |
+            runtime:
+              - 'src/**'
+              - 'examples/**/*.lua'
+              - 'extensions/**'
+            native:
+              - 'native/**'
+              - 'CMakeLists.txt'
+              - 'examples/**/*.c'
+              - 'sdks/java/src/main/c/**'
+            java:
+              - 'sdks/java/pom.xml'
+              - 'sdks/java/src/**'
+              - 'sdks/java/examples/**'
+              - 'sdks/test-fixtures/**'
+            workflow:
+              - '.github/workflows/**'
+              - '.github/actions/**'
+
   linux-native:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -45,7 +89,8 @@ jobs:
             build/native/libaither_java.so \
             build/native/libaither_shim.so \
             build/native/liblua5.5.so.0 \
-            build/native/lua/aither/transport/_native.so; do
+            build/native/lua/aither/transport/_native.so \
+            build/native/lua/aither/fs/_native.so; do
             test -f "$file" || {
               echo "Missing required native library: $file"
               exit 1
@@ -60,11 +105,36 @@ jobs:
             build/native/libaither_shim.so
             build/native/liblua5.5.so.0
             build/native/lua/aither/transport/_native.so
+            build/native/lua/aither/fs/_native.so
           if-no-files-found: error
           retention-days: 1
 
+  lua-runtime-tests:
+    needs: [changes, linux-native]
+    if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.native == 'true' || needs.changes.outputs.workflow == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-native-ci
+          path: build/native
+
+      - uses: leafo/gh-actions-lua@v13
+        with:
+          luaVersion: "5.5.1"
+
+      - name: Run Lua runtime suite
+        env:
+          LUA_PATH: ./src/?.lua;./src/?/init.lua;;
+          LUA_CPATH: ./build/native/lua/?.so;;
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
+        run: lua src/tests/runtime_test.lua
+
   java-compatibility:
-    needs: linux-native
+    needs: [changes, linux-native]
+    if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false

@@ -13,7 +13,12 @@ chat and embeddings. Logical agents add independent, in-memory chat histories.
 - Chat and logical agents with independent, in-memory conversation histories.
 - An embedding API with normalized provider results.
 - Ollama adapters for embeddings and chat.
+- Trusted Lua extensions that can be loaded at runtime without extension-specific
+  native or SDK changes.
 - Lua access and native C/Java host bindings to the same runtime.
+
+See the [Aither Extensions guide](docs/extensions.md) to create and load a
+custom Lua extension.
 
 Aither is a runtime, not a model provider or a vector database. It integrates
 with providers such as Ollama and can also use a provider supplied by the host.
@@ -305,9 +310,15 @@ lua -e "local Aither = require('aither'); print('Aither loaded successfully')"
 ### Tests
 
 ```powershell
+cmake --build .\build\native
 $env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
+$env:LUA_CPATH = ".\build\native\lua\?.dll;;"
 lua .\src\tests\runtime_test.lua
 ```
+
+Build the native targets first so the filesystem helper for extension
+discovery is available. On Linux, set `LUA_CPATH` to
+`./build/native/lua/?.so;;`.
 
 ### Requirements
 

@@ -62,6 +62,7 @@
                     <include>aither_shim.dll</include>
                     <include>lua55.dll</include>
                     <include>lua/aither/transport/_native.dll</include>
+                    <include>lua/aither/fs/_native.dll</include>
                 </includes>
             </resource>
             <resource>
@@ -73,6 +74,7 @@
                     <include>libaither_shim.so</include>
                     <include>liblua5.5.so.0</include>
                     <include>lua/aither/transport/_native.so</include>
+                    <include>lua/aither/fs/_native.so</include>
                 </includes>
             </resource>
         </resources>

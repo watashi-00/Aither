@@ -72,6 +72,33 @@ deprecated; new code should create an Agent. The generic
 `invoke(method, arguments...)` method remains available for custom Lua Runtime
 extensions.
 
+Load one Lua extension by passing its `manifest.lua` path to the generic
+Runtime API:
+
+```java
+import java.util.List;
+import java.util.Map;
+
+String manifestPath = "/path/to/extensions/com.acme.greeting/manifest.lua";
+runtime.invoke("load_extension", manifestPath, Map.of("prefix", "Hello, "));
+Object result = runtime.invoke(
+    "invoke_extension",
+    "com.acme.greeting",
+    "greet",
+    Map.of("name", "Ada")
+);
+```
+
+For multiple extensions, call `load_extensions()` instead; it discovers the
+immediate child directories of `extensions` under the host process's current
+working directory. Pass a root path to use a different directory. Do not load
+the same extension individually and through discovery in the same Runtime.
+The files can ship alongside the application; the SDK does not automatically
+extract custom extensions from JARs or other archives.
+
+See the [Aither Extensions guide](../../docs/extensions.md) for the package
+format and trust considerations.
+
 ## Native packaging
 
 The Maven JAR contains the Java SDK, shared Lua Runtime, shared host bootstrap,
