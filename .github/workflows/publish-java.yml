@@ -32,6 +32,13 @@ jobs:
       - name: Build Windows native libraries
         shell: pwsh
         run: |
+          python -m pip install --disable-pip-version-check cmake==4.5.1
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not install CMake 4.5.1 for Lua 5.5 support."
+          }
+          $pythonScripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          $env:PATH = "$pythonScripts;$env:PATH"
+          cmake --version
           $luaRoot = Join-Path $env:GITHUB_WORKSPACE ".lua"
           $luaIncludeDir = Join-Path $luaRoot "include"
           $luaLibrary = Join-Path (Join-Path $luaRoot "lib") "lua55.lib"
