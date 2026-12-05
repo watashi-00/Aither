@@ -346,4 +346,19 @@ function RuntimeScheduler:acknowledge_cancel(id)
     dispatch(self, now_ms(self))
 end
 
+---@param agent_id integer
+---@return boolean
+function RuntimeScheduler:has_agent_task(agent_id)
+    return self.agent_tasks[agent_id] ~= nil
+end
+
+---@return boolean
+function RuntimeScheduler:is_idle()
+    return self.queued_count == 0
+        and self.in_flight_count == 0
+        and #self.requests == 0
+        and #self.cancellations == 0
+        and #self.completions == 0
+end
+
 return Scheduler
