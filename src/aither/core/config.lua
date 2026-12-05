@@ -17,6 +17,7 @@ function Config.new(config)
     self.max_agents = config.max_agents
     self.debug      = config.debug
     self.timeout    = config.timeout
+    self.embedding_provider = config.embedding_provider
 
     return self
 end
@@ -24,6 +25,10 @@ end
 ---@param config AitherConfig
 ---@return boolean, string?
 function Config.validate(config)
+    if type(config) ~= "table" then
+        return false, "config must be a table"
+    end
+
     if type(config.max_agents) ~= "number"
         or config.max_agents % 1 ~= 0
         or config.max_agents <= 0 then
@@ -42,6 +47,12 @@ function Config.validate(config)
         return false, "timeout must be a finite positive number"
     end
 
+    if config.embedding_provider ~= nil
+        and (type(config.embedding_provider) ~= "table"
+            or type(config.embedding_provider.embed) ~= "function") then
+        return false, "embedding_provider must expose an embed function"
+    end
+
     return true
 end
 
@@ -49,3 +60,18 @@ end
 ---@field max_agents number
 ---@field debug boolean
 ---@field timeout number
+---@field embedding_provider AitherEmbeddingProvider?
+
+---@class AitherEmbeddingProvider
+---@field embed fun(self: AitherEmbeddingProvider, input: string, options: table): AitherEmbeddingProviderResponse
+
+---@class AitherEmbeddingProviderResponse
+---@field vector number[]
+---@field model string
+
+---@class AitherEmbeddingResponse
+---@field vector number[]
+---@field model string
+---@field dimensions number
+
+return Config
