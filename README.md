@@ -1,15 +1,45 @@
 # Aither
-### Embeddable AI Runtime
 
-## MVP: embedded embeddings
+### An embeddable AI runtime for applications
 
-The first MVP flow lets a host application use the Lua runtime as a library and
-provide its own embedding provider. Aither validates and normalizes the
-provider's response; it does not include a model or make network requests.
-The `Runtime` is the public facade and owns the lifecycle; feature behavior such
-as embedding is implemented in separate core modules. Core components are
-grouped under `src/aither/core/<component>/`, with `init.lua` as each module's
-entry point.
+Aither is a runtime embedded into host applications to make it easier to
+integrate AI models through a shared core. The host configures the provider and
+model, while Aither provides a consistent runtime API for capabilities such as
+chat and embeddings. Logical agents add independent, in-memory chat histories.
+
+**Today, Aither provides:**
+
+- A shared runtime for working with AI models through configured providers.
+- Chat and logical agents with independent, in-memory conversation histories.
+- An embedding API with normalized provider results.
+- Ollama adapters for embeddings and chat.
+- Lua access and native C/Java host bindings to the same runtime.
+
+Aither is a runtime, not a model provider or a vector database. It integrates
+with providers such as Ollama and can also use a provider supplied by the host.
+The same runtime can be used directly from Lua or through native host bindings:
+
+```text
+Lua application ───────────────────────────────┐
+C / Java application ── C Shim / SDK ──────────┴─> Aither Runtime
+                                                    │
+                                             Provider adapter
+                                                    │
+                                             Model provider
+```
+
+**Project status:** Aither is in early development. The current work is focused
+on completing the embeddable runtime; a standalone HTTP service that reuses the
+same runtime is planned, but is not available yet. Aither does not bundle model
+weights or provide vector storage.
+
+## Embeddings
+
+One initial MVP capability lets a host application use the Lua runtime as a
+library and provide its own embedding provider. Aither validates and normalizes
+the provider's response; it does not bundle model weights. The `Runtime` is the
+public facade and owns the lifecycle; embedding behavior is implemented in a
+separate core module.
 
 ```lua
 local Aither = require("aither")
@@ -41,8 +71,8 @@ The provider must implement `embed(text, options)` and return a table with a
 propagated to the host.
 
 The example uses an illustrative vector, not a real semantic embedding. A real
-provider can call an API or a local model. The HTTP service, batching, and vector
-storage are outside this first MVP.
+provider can call an API or a local model. The standalone service and vector
+storage are not part of the current MVP.
 
 ## Chat models
 
