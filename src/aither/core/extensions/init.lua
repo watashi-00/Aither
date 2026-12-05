@@ -81,11 +81,25 @@ local function extend_package_path(extension_path)
     end
 end
 
+local function extension_directory(manifest_path)
+    local normalized = manifest_path:gsub("\\", "/")
+    if normalized:match("[^/]+$") ~= "manifest.lua" then
+        error("Extension path must point to a manifest.lua file", 3)
+    end
+
+    local directory = normalized:match("^(.*)/[^/]+$") or "."
+    if directory == "" and normalized:sub(1, 1) == "/" then
+        return "/"
+    end
+    return directory
+end
+
 ---@class AitherExtensionManager
 ---@field runtime AitherRuntime
 ---@field extensions table<string, AitherLoadedExtension>
 ---@field order string[]
----@field load fun(self: AitherExtensionManager, path: string, config: table?): table
+---@field load fun(self: AitherExtensionManager, manifest_path: string, config: table?): table
+---@field load_all fun(self: AitherExtensionManager, root_path: string?): table[]
 ---@field invoke fun(self: AitherExtensionManager, name: string, method: string, arguments: table?): any
 ---@field shutdown_all fun(self: AitherExtensionManager): string?
 
@@ -104,23 +118,24 @@ function Extensions.new(runtime)
     }, ExtensionManager)
 end
 
----@param path string
+---@param manifest_path string
 ---@param config table?
 ---@return table
-function ExtensionManager:load(path, config)
-    if not non_empty_string(path) then
-        error("Extension path must be a non-empty string", 2)
+function ExtensionManager:load(manifest_path, config)
+    if not non_empty_string(manifest_path) then
+        error("Extension manifest path must be a non-empty string", 2)
     end
     if config ~= nil and type(config) ~= "table" then
         error("Extension configuration must be a table", 2)
     end
 
+    local directory = extension_directory(manifest_path)
     local previous_package_path = package.path
     local ok, result = pcall(function()
-        extend_package_path(path)
+        extend_package_path(directory)
 
         local manifest = load_lua_file(
-            join_path(path, "manifest.lua"),
+            manifest_path,
             "extension manifest"
         )
         local entrypoint = validate_manifest(manifest)
@@ -129,7 +144,7 @@ function ExtensionManager:load(path, config)
         end
 
         local definition = load_lua_file(
-            join_path(path, entrypoint),
+            join_path(directory, entrypoint),
             "extension entrypoint"
         )
         if type(definition) ~= "table" or type(definition.initialize) ~= "function" then
@@ -178,6 +193,24 @@ function ExtensionManager:load(path, config)
         error(result, 2)
     end
     return result
+end
+
+---@param root_path string?
+---@return table[]
+function ExtensionManager:load_all(root_path)
+    local use_default_root = root_path == nil
+    local root = use_default_root and "extensions" or root_path
+    if not non_empty_string(root) then
+        error("Extension root path must be a non-empty string", 2)
+    end
+
+    local FileSystem = require("aither.fs")
+    local manifests = FileSystem.list_extension_manifests(root, use_default_root)
+    local loaded = {}
+    for _, manifest_path in ipairs(manifests) do
+        loaded[#loaded + 1] = self:load(manifest_path)
+    end
+    return setmetatable(loaded, { __aither_array = true })
 end
 
 ---@param name string

@@ -158,11 +158,14 @@ int main(int argc, char **argv)
 
     aither_shim_value response = { 0 };
     if (extension_mode) {
-        static const char extension_path[] =
-            "examples\\extensions\\echo";
+        static const char extension_manifest_path[] =
+            "examples\\extensions\\echo\\manifest.lua";
         aither_shim_value path_value = {
             AITHER_SHIM_VALUE_STRING,
-            { .string = { extension_path, sizeof(extension_path) - 1 } }
+            { .string = {
+                extension_manifest_path,
+                sizeof(extension_manifest_path) - 1
+            } }
         };
         aither_shim_value load_arguments = {
             AITHER_SHIM_VALUE_ARRAY,

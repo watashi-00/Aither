@@ -14,7 +14,8 @@ local Extensions = require("aither.core.extensions")
 ---@field stop fun(self: AitherRuntime)
 ---@field embed fun(self: AitherRuntime, input: string): AitherEmbeddingResponse
 ---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
----@field load_extension fun(self: AitherRuntime, path: string, config: table?): table
+---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
+---@field load_extensions fun(self: AitherRuntime, root_path: string?): table[]
 ---@field invoke_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
 ---@field create_agent fun(self: AitherRuntime, config: AitherAgentConfig): integer
 ---@field agent_chat fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
@@ -100,14 +101,23 @@ function Runtime:chat(messages, options)
     return Chat.complete(self.config, messages, options)
 end
 
----@param path string
+---@param manifest_path string
 ---@param config table?
 ---@return table
-function Runtime:load_extension(path, config)
+function Runtime:load_extension(manifest_path, config)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to load an extension", 2)
     end
-    return self.extensions:load(path, config)
+    return self.extensions:load(manifest_path, config)
+end
+
+---@param root_path string?
+---@return table[]
+function Runtime:load_extensions(root_path)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to load extensions", 2)
+    end
+    return self.extensions:load_all(root_path)
 end
 
 ---@param name string

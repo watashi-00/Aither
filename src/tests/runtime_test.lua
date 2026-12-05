@@ -302,18 +302,24 @@ local extension_runtime = Aither.new({
     debug = false,
     timeout = 1
 })
-local extension_path = "examples/extensions/echo"
+local extension_manifest_path = "examples/extensions/echo/manifest.lua"
 assert_error(function()
-    extension_runtime:load_extension(extension_path)
+    extension_runtime:load_extension(extension_manifest_path)
 end, "RUNNING")
 extension_runtime:start()
 assert_error(function()
-    extension_runtime:load_extension("examples/extensions/missing")
+    extension_runtime:load_extension("examples/extensions/missing/manifest.lua")
 end, "Could not load extension manifest")
 assert_error(function()
-    extension_runtime:load_extension(extension_path, { prefix = 42 })
+    extension_runtime:load_extension(extension_manifest_path, { prefix = 42 })
 end, "prefix must be a string")
-local extension_info = extension_runtime:load_extension(extension_path, { prefix = "lua:" })
+assert_error(function()
+    extension_runtime:load_extension("examples/extensions/echo")
+end, "manifest.lua")
+local extension_info = extension_runtime:load_extension(
+    extension_manifest_path,
+    { prefix = "lua:" }
+)
 assert(extension_info.name == "example.echo")
 assert(extension_info.version == "1.0.0")
 assert(extension_info.state == "ACTIVE")
@@ -325,7 +331,7 @@ local extension_result = extension_runtime:invoke_extension(
 assert(extension_result.message == "lua:extension")
 assert(extension_result.runtime_state == "RUNNING")
 assert_error(function()
-    extension_runtime:load_extension(extension_path)
+    extension_runtime:load_extension(extension_manifest_path)
 end, "already loaded")
 assert_error(function()
     extension_runtime:invoke_extension("example.echo", "missing", {})
@@ -339,6 +345,32 @@ assert(extension_instance.closed)
 assert_error(function()
     extension_runtime:invoke_extension("example.echo", "echo", { message = "stopped" })
 end, "RUNNING")
+
+local discovered_runtime = Aither.new({
+    max_agents = 1,
+    debug = false,
+    timeout = 1
+})
+discovered_runtime:start()
+local discovered_extensions = discovered_runtime:load_extensions(
+    "src/tests/fixtures/extensions"
+)
+assert(#discovered_extensions == 2)
+assert(discovered_extensions[1].name == "example.test-first")
+assert(discovered_extensions[2].name == "example.test-second")
+local first_extension_result = discovered_runtime:invoke_extension(
+    "example.test-first",
+    "identify",
+    {}
+)
+assert(first_extension_result.name == "example.test-first")
+local second_extension_result = discovered_runtime:invoke_extension(
+    "example.test-second",
+    "identify",
+    {}
+)
+assert(second_extension_result.name == "example.test-second")
+discovered_runtime:stop()
 
 local observed_previous_content
 local mutating_agent_runtime = Aither.new({

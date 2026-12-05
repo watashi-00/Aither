@@ -39,8 +39,31 @@ set_target_properties(aither_transport_native PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/transport"
 )
 
+add_library(aither_fs_native MODULE
+    src/fs_module.c
+)
+
+target_include_directories(aither_fs_native
+    PRIVATE ${LUA_INCLUDE_DIR}
+)
+
+target_link_libraries(aither_fs_native
+    PRIVATE ${LUA_LIBRARIES}
+)
+
+set_target_properties(aither_fs_native PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "_native"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/fs"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/fs"
+)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_target_properties(aither_transport_native PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "$ORIGIN/../../.."
+    )
+    set_target_properties(aither_fs_native PROPERTIES
         BUILD_WITH_INSTALL_RPATH TRUE
         INSTALL_RPATH "$ORIGIN/../../.."
     )
