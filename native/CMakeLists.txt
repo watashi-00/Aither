@@ -4,6 +4,7 @@ project(AitherNative C)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Lua 5.5 REQUIRED)
+find_package(Threads REQUIRED)
 
 add_library(aither_transport STATIC
     src/tcp.c
@@ -14,6 +15,7 @@ target_include_directories(aither_transport
 )
 
 target_compile_features(aither_transport PUBLIC c_std_99)
+target_link_libraries(aither_transport PUBLIC Threads::Threads)
 set_target_properties(aither_transport PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(WIN32)
@@ -130,8 +132,11 @@ if(AITHER_BUILD_JAVA_SDK)
     )
 
     target_link_libraries(aither_java
-        PRIVATE aither_shim
+        PRIVATE aither_shim Threads::Threads
     )
+    if(WIN32)
+        target_link_libraries(aither_java PRIVATE ws2_32)
+    endif()
 
     set(AITHER_LUA_RUNTIME_LIBRARY "" CACHE FILEPATH "Path to the Lua runtime library")
     if(WIN32)

@@ -45,7 +45,7 @@ function Contract.validate_messages(messages)
     end
 end
 
-function Contract.copy_options(options, timeout)
+function Contract.copy_options(options, timeout, total_timeout)
     if options == nil then
         options = {}
     end
@@ -59,6 +59,9 @@ function Contract.copy_options(options, timeout)
     end
     if provider_options.timeout == nil then
         provider_options.timeout = timeout
+    end
+    if provider_options.total_timeout == nil then
+        provider_options.total_timeout = total_timeout or timeout
     end
     return provider_options
 end

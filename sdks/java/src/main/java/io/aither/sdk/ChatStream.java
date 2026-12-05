@@ -10,14 +10,18 @@ public final class ChatStream implements
     AutoCloseable {
     private final AitherRuntime runtime;
     private final long streamId;
+    private final long cancelToken;
+    private final Object stateLock = new Object();
     private AitherRuntime.ChatStreamEvent next;
     private boolean fetched;
     private boolean completed;
-    private boolean closed;
+    private boolean reading;
+    private volatile boolean closed;
 
-    ChatStream(AitherRuntime runtime, long streamId) {
+    ChatStream(AitherRuntime runtime, long streamId, long cancelToken) {
         this.runtime = runtime;
         this.streamId = streamId;
+        this.cancelToken = cancelToken;
     }
 
     @Override
@@ -26,31 +30,44 @@ public final class ChatStream implements
     }
 
     /**
-     * Reads whether another event exists, blocking until output arrives or the request times out.
+     * Reads whether another event exists, blocking until output arrives or a deadline expires.
      */
     @Override
-    public synchronized boolean hasNext() {
-        if (closed) {
-            return false;
-        }
-        if (fetched) {
-            return true;
-        }
-        if (completed) {
-            return false;
-        }
-
-        try {
-            Object value = runtime.nextChatStream(streamId);
-            if (value == null) {
-                closed = true;
+    public boolean hasNext() {
+        synchronized (stateLock) {
+            while (reading && !closed) {
+                try {
+                    stateLock.wait();
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(
+                        "Interrupted while waiting for the next chat stream event",
+                        error
+                    );
+                }
+            }
+            if (closed) {
                 return false;
             }
-            next = AitherRuntime.readChatStreamEvent(value);
-            completed = next.type().equals("completed");
-            fetched = true;
-            return true;
+            if (fetched) {
+                return true;
+            }
+            if (completed) {
+                return false;
+            }
+            reading = true;
+        }
+
+        Object value;
+        AitherRuntime.ChatStreamEvent event;
+        try {
+            value = runtime.nextChatStream(streamId);
+            event = value == null ? null : AitherRuntime.readChatStreamEvent(value);
         } catch (RuntimeException error) {
+            synchronized (stateLock) {
+                reading = false;
+                stateLock.notifyAll();
+            }
             try {
                 close();
             } catch (RuntimeException closeError) {
@@ -58,29 +75,64 @@ public final class ChatStream implements
             }
             throw error;
         }
+
+        boolean releaseToken = false;
+        boolean hasNext;
+        synchronized (stateLock) {
+            reading = false;
+            stateLock.notifyAll();
+            if (closed) {
+                return false;
+            }
+            if (value == null) {
+                completed = true;
+                closed = true;
+                releaseToken = true;
+                hasNext = false;
+            } else {
+                next = event;
+                completed = next.type().equals("completed");
+                fetched = true;
+                releaseToken = completed;
+                hasNext = true;
+            }
+        }
+        if (releaseToken) {
+            runtime.finishStream(cancelToken);
+        }
+        return hasNext;
     }
 
     /** Returns the next delta or completion event. */
     @Override
-    public synchronized AitherRuntime.ChatStreamEvent next() {
+    public AitherRuntime.ChatStreamEvent next() {
         if (!hasNext()) {
             throw new NoSuchElementException("Chat stream has completed");
         }
-        AitherRuntime.ChatStreamEvent result = next;
-        next = null;
-        fetched = false;
-        return result;
+        synchronized (stateLock) {
+            if (closed || !fetched) {
+                throw new NoSuchElementException("Chat stream has completed");
+            }
+            AitherRuntime.ChatStreamEvent result = next;
+            next = null;
+            fetched = false;
+            return result;
+        }
     }
 
-    /** Releases the stream. An in-progress native read is bounded by the configured timeout. */
+    /** Cancels any in-progress native read and releases the stream. */
     @Override
-    public synchronized void close() {
-        if (closed) {
-            return;
+    public void close() {
+        synchronized (stateLock) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            next = null;
+            fetched = false;
+            stateLock.notifyAll();
         }
-        closed = true;
-        next = null;
-        fetched = false;
-        runtime.closeChatStream(streamId);
+        runtime.cancelStream(cancelToken);
+        runtime.closeChatStream(streamId, cancelToken);
     }
 }

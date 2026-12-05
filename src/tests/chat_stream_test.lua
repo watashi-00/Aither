@@ -21,22 +21,44 @@ local function make_chunked_response(body)
     return table.concat(chunks)
 end
 
-local function make_fake_transport(response_bytes)
-    local state = {}
-    local function open_channel(_, _, timeout_ms)
+local function make_fake_transport(response_bytes, behavior)
+    behavior = behavior or {}
+    local state = {
+        now_ms = 0,
+        receive_count = 0,
+        receive_timeouts = {},
+        trickle_count = 0
+    }
+    local function open_channel(_, _, timeout_ms, total_timeout_ms)
         state.position = 1
         state.timeout_ms = timeout_ms
+        state.total_timeout_ms = total_timeout_ms
         state.closed = false
         return {
             send = function(_, bytes)
                 state.request = bytes
             end,
             receive = function(_, capacity, receive_timeout_ms)
-                assert(receive_timeout_ms == state.timeout_ms)
-                if state.position > #response_bytes then
+                assert(receive_timeout_ms <= state.timeout_ms)
+                state.receive_count = state.receive_count + 1
+                state.receive_timeouts[state.receive_count] = receive_timeout_ms
+                local after_response = state.position > #response_bytes
+                if not behavior.trickle_after_response or after_response then
+                    state.now_ms = state.now_ms + (behavior.receive_delay_ms or 0)
+                end
+                if behavior.trickle_reads and not behavior.trickle_after_response
+                    and state.receive_count <= behavior.trickle_reads then
+                    return "x"
+                end
+                if after_response then
+                    if behavior.trickle_after_response
+                        and state.trickle_count < behavior.trickle_reads then
+                        state.trickle_count = state.trickle_count + 1
+                        return "x"
+                    end
                     return nil
                 end
-                local size = math.min(capacity, 7)
+                local size = math.min(capacity, behavior.chunk_size or 7)
                 local chunk = response_bytes:sub(
                     state.position,
                     state.position + size - 1
@@ -51,7 +73,10 @@ local function make_fake_transport(response_bytes)
     end
     return {
         open_tcp = open_channel,
-        open_tls = open_channel
+        open_tls = open_channel,
+        monotonic_ms = function()
+            return state.now_ms
+        end
     }, state
 end
 
@@ -106,10 +131,45 @@ assert(completed.response.usage.prompt_tokens == 12)
 assert(completed.response.usage.completion_tokens == 4)
 assert(stream:next() == nil)
 assert(transport_state.closed)
+assert(transport_state.total_timeout_ms == 9000)
 local request_body = transport_state.request:match("\r\n\r\n(.*)$")
 assert(JSON.decode(request_body).stream == true)
 assert(transport_state.request:find("POST /api/chat HTTP/1.1", 1, true))
 runtime:stop()
+
+local trickle_transport, trickle_state = make_fake_transport(
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+    {
+        receive_delay_ms = 1000,
+        trickle_reads = 4,
+        trickle_after_response = true,
+        chunk_size = 8192
+    }
+)
+local deadline_runtime = Aither.new({
+    max_agents = 1,
+    debug = false,
+    timeout = 5,
+    total_timeout = 2.5,
+    chat_provider = OllamaChat.new({
+        model = "qwen3:latest",
+        transport = trickle_transport
+    })
+})
+deadline_runtime:start()
+local deadline_stream = deadline_runtime:chat_stream({
+    { role = "user", content = "Keep the connection open." }
+})
+assert(trickle_state.total_timeout_ms == 2500)
+assert_error(function()
+    deadline_stream:next()
+end, "total_timeout_ms")
+assert(trickle_state.receive_count == 4)
+assert(trickle_state.receive_timeouts[2] == 2500)
+assert(trickle_state.receive_timeouts[3] == 1500)
+assert(trickle_state.receive_timeouts[4] == 500)
+assert(trickle_state.closed)
+deadline_runtime:stop()
 
 local unsupported_body = JSON.encode({
     message = {

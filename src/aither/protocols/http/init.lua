@@ -376,6 +376,7 @@ function HTTP.open_stream(transport, url, method, headers, body, options)
     end
 
     local timeout_ms = options.timeout_ms or 5000
+    local total_timeout_ms = options.total_timeout_ms or timeout_ms
     local max_response_bytes = options.max_response_bytes or DEFAULT_MAX_RESPONSE_BYTES
     if type(timeout_ms) ~= "number"
         or timeout_ms % 1 ~= 0
@@ -383,15 +384,65 @@ function HTTP.open_stream(transport, url, method, headers, body, options)
         or timeout_ms > 4294967295 then
         error("HTTP timeout_ms must be a positive 32-bit integer", 2)
     end
+    if type(total_timeout_ms) ~= "number"
+        or total_timeout_ms % 1 ~= 0
+        or total_timeout_ms <= 0
+        or total_timeout_ms > 4294967295 then
+        error("HTTP total_timeout_ms must be a positive 32-bit integer", 2)
+    end
     if type(max_response_bytes) ~= "number"
         or max_response_bytes % 1 ~= 0
         or max_response_bytes <= 0 then
         error("HTTP max_response_bytes must be a positive integer", 2)
     end
+    if options.cancel_token ~= nil and transport.supports_cancellation ~= true then
+        error("The selected transport does not support cancellation", 2)
+    end
 
-    local channel = open_channel(target.host, target.port, timeout_ms)
+    if type(transport.monotonic_ms) ~= "function" then
+        error("The selected transport must provide monotonic_ms for stream deadlines", 2)
+    end
+    local started_at_ms = transport.monotonic_ms()
+    if type(started_at_ms) ~= "number"
+        or started_at_ms ~= started_at_ms
+        or started_at_ms == math.huge
+        or started_at_ms == -math.huge then
+        error("Transport monotonic_ms returned an invalid timestamp", 2)
+    end
+    local deadline_ms = started_at_ms + total_timeout_ms
+    local function operation_timeout_ms()
+        local remaining_ms = deadline_ms - transport.monotonic_ms()
+        if remaining_ms <= 0 then
+            error("HTTP request exceeded total_timeout_ms", 2)
+        end
+        return math.max(1, math.min(timeout_ms, math.ceil(remaining_ms)))
+    end
+    local function check_deadline()
+        operation_timeout_ms()
+    end
+    local function receive_with_deadline(channel, capacity)
+        local chunk = channel:receive(capacity, operation_timeout_ms())
+        if transport.monotonic_ms() >= deadline_ms then
+            error("HTTP request exceeded total_timeout_ms", 2)
+        end
+        return chunk
+    end
+
+    local channel = open_channel(
+        target.host,
+        target.port,
+        timeout_ms,
+        total_timeout_ms,
+        options.cancel_token
+    )
     local success, response = pcall(function()
-        channel:send(build_request(method, target.path, target.authority, headers, body))
+        channel:send(
+            build_request(method, target.path, target.authority, headers, body),
+            operation_timeout_ms()
+        )
+        if transport.monotonic_ms() >= deadline_ms then
+            error("HTTP request exceeded total_timeout_ms", 2)
+        end
 
         local raw = ""
         local parsed
@@ -401,7 +452,7 @@ function HTTP.open_stream(transport, url, method, headers, body, options)
                 break
             end
 
-            local chunk = channel:receive(DEFAULT_RECEIVE_CAPACITY, timeout_ms)
+            local chunk = receive_with_deadline(channel, DEFAULT_RECEIVE_CAPACITY)
             if chunk == nil then
                 error("HTTP response ended before its headers were complete", 2)
             end
@@ -418,7 +469,8 @@ function HTTP.open_stream(transport, url, method, headers, body, options)
             channel,
             parsed,
             raw:sub(parsed.body_offset),
-            timeout_ms,
+            receive_with_deadline,
+            check_deadline,
             max_response_bytes
         )
     end)

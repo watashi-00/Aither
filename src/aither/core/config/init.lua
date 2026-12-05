@@ -17,6 +17,7 @@ function Config.new(config)
     self.max_agents = config.max_agents
     self.debug      = config.debug
     self.timeout    = config.timeout
+    self.total_timeout = config.total_timeout or config.timeout
     self.embedding_provider = config.embedding_provider
     self.chat_provider = config.chat_provider
 
@@ -48,6 +49,15 @@ function Config.validate(config)
         return false, "timeout must be a finite positive number"
     end
 
+    if config.total_timeout ~= nil
+        and (type(config.total_timeout) ~= "number"
+            or config.total_timeout ~= config.total_timeout
+            or config.total_timeout == math.huge
+            or config.total_timeout == -math.huge
+            or config.total_timeout <= 0) then
+        return false, "total_timeout must be a finite positive number"
+    end
+
     if config.embedding_provider ~= nil
         and (type(config.embedding_provider) ~= "table"
             or type(config.embedding_provider.embed) ~= "function") then
@@ -67,6 +77,7 @@ end
 ---@field max_agents integer
 ---@field debug boolean
 ---@field timeout number
+---@field total_timeout number?
 ---@field embedding_provider AitherEmbeddingProvider?
 ---@field chat_provider AitherChatProvider?
 

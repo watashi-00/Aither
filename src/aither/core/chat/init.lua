@@ -39,7 +39,7 @@ function Chat.open_stream(config, messages, options)
 
     return ChatStream.new(provider:chat_stream(
         messages,
-        Contract.copy_options(options, config.timeout)
+        Contract.copy_options(options, config.timeout, config.total_timeout)
     ))
 end
 

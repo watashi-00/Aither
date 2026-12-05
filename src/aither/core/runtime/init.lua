@@ -48,7 +48,8 @@ function Runtime.new(config)
     self.agents = Agents.new(
         self.config.max_agents,
         self.config.chat_provider,
-        self.config.timeout
+        self.config.timeout,
+        self.config.total_timeout
     )
     self.chat_streams = ChatStreams.new()
     self.extensions = Extensions.new(self)

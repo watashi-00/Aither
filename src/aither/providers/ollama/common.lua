@@ -180,6 +180,11 @@ function Ollama.post_json_stream(config, path, payload, options, provider_name)
         JSON.encode(payload),
         {
             timeout_ms = timeout_to_milliseconds(options.timeout, provider_name),
+            total_timeout_ms = timeout_to_milliseconds(
+                options.total_timeout or options.timeout,
+                provider_name
+            ),
+            cancel_token = options._aither_cancel_token,
             max_response_bytes = config.max_response_bytes
         }
     )

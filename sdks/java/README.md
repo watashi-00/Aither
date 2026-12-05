@@ -67,7 +67,10 @@ try (var stream = agent.chatStream(AitherRuntime.ChatMessage.user("What is Aithe
 }
 ```
 
-`hasNext()` blocks until provider output arrives or a transport read times out.
+`hasNext()` blocks until provider output arrives, an operation times out, or the
+overall stream deadline expires. `close()` interrupts an in-progress native TCP
+read instead of waiting for its socket timeout. The overall deadline defaults
+to `timeoutSeconds`; use `totalTimeoutSeconds(...)` to configure it separately.
 Use try-with-resources when ending iteration early so the transport is released.
 An Agent's history includes the streamed turn only after successful completion.
 The built-in Ollama provider supports streaming; custom providers must implement
