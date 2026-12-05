@@ -73,6 +73,7 @@ if(AITHER_BUILD_JAVA_SDK)
 
     add_library(aither_java SHARED
         ../sdks/java/src/main/c/aither_jni.c
+        ../sdks/java/src/main/c/aither_jni_utils.c
     )
 
     target_include_directories(aither_java
