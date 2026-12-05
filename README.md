@@ -56,6 +56,10 @@ client that implements `post_json(url, payload, options)` and returns
 `options.headers`. On transport failure it may return `nil, error_message`;
 HTTP and provider errors are surfaced to the host.
 
+This injected HTTP client is a temporary seam in the Lua adapter. The native
+transport is being developed as a byte-channel API and will replace this seam
+when the Lua-to-native binding is in place.
+
 ```lua
 local Aither = require("aither")
 local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
@@ -90,6 +94,25 @@ local Ollama-compatible endpoints. A key over HTTP is allowed only for a
 loopback URL; remote endpoints must use HTTPS. Keep keys out of source control.
 For Cloud, load the key from the environment, for example with
 `os.getenv("OLLAMA_API_KEY")`.
+
+## Native byte transport
+
+The native transport API is protocol-agnostic: once the Lua binding is in
+place, Lua will supply connection parameters and byte buffers; the native
+layer will only open a TCP channel and provide `send`, `receive`, and `close`
+operations. It does not interpret models, providers, HTTP, or gRPC. Protocol
+adapters in Lua will encode and decode their own wire formats. The initial
+driver supports plain TCP; TLS is not implemented yet.
+
+With CMake, Ninja, and a C compiler available:
+
+```powershell
+cmake -S .\native -B .\build\native -G Ninja -DCMAKE_C_COMPILER=clang-cl
+cmake --build .\build\native
+```
+
+The native library is a low-level channel implementation. The Lua-to-native
+binding and the Lua protocol adapter are separate integration steps.
 
 ## Development environment
 
