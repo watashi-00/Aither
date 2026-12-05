@@ -297,6 +297,49 @@ local replacement_agent_id = agent_runtime:create_agent({ name = "replacement" }
 assert(replacement_agent_id ~= agent_id)
 agent_runtime:stop()
 
+local extension_runtime = Aither.new({
+    max_agents = 1,
+    debug = false,
+    timeout = 1
+})
+local extension_path = "examples/extensions/echo"
+assert_error(function()
+    extension_runtime:load_extension(extension_path)
+end, "RUNNING")
+extension_runtime:start()
+assert_error(function()
+    extension_runtime:load_extension("examples/extensions/missing")
+end, "Could not load extension manifest")
+assert_error(function()
+    extension_runtime:load_extension(extension_path, { prefix = 42 })
+end, "prefix must be a string")
+local extension_info = extension_runtime:load_extension(extension_path, { prefix = "lua:" })
+assert(extension_info.name == "example.echo")
+assert(extension_info.version == "1.0.0")
+assert(extension_info.state == "ACTIVE")
+local extension_result = extension_runtime:invoke_extension(
+    "example.echo",
+    "echo",
+    { message = "extension" }
+)
+assert(extension_result.message == "lua:extension")
+assert(extension_result.runtime_state == "RUNNING")
+assert_error(function()
+    extension_runtime:load_extension(extension_path)
+end, "already loaded")
+assert_error(function()
+    extension_runtime:invoke_extension("example.echo", "missing", {})
+end, "not available")
+assert_error(function()
+    extension_runtime:invoke_extension("example.echo", "echo", {})
+end, "Extension call failed")
+local extension_instance = extension_runtime.extensions.extensions["example.echo"].instance
+extension_runtime:stop()
+assert(extension_instance.closed)
+assert_error(function()
+    extension_runtime:invoke_extension("example.echo", "echo", { message = "stopped" })
+end, "RUNNING")
+
 local observed_previous_content
 local mutating_agent_runtime = Aither.new({
     max_agents = 1,

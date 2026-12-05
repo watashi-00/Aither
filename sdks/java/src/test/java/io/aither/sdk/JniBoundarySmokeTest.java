@@ -1,11 +1,14 @@
 package io.aither.sdk;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
 public final class JniBoundarySmokeTest {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws IOException {
         String input = "Olá, mundo 🌍";
         try (AitherRuntime ignored = AitherRuntime.builder().build()) {
         }
@@ -14,6 +17,45 @@ public final class JniBoundarySmokeTest {
             .chatProvider("ollama", "llama3.2:latest")
             .build()
             .start()) {
+        }
+
+        Path extensionPath = createTemporaryExtension();
+        Path namespacePath = extensionPath.resolve("aither_java_test_extension");
+        try {
+            try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
+                Object extensionInfo = runtime.invoke(
+                    "load_extension",
+                    extensionPath.toString(),
+                    Map.of("prefix", "jni:")
+                );
+                if (!(extensionInfo instanceof Map<?, ?> metadata)
+                    || !"example.java-echo".equals(metadata.get("name"))
+                    || !"ACTIVE".equals(metadata.get("state"))) {
+                    throw new AssertionError(
+                        "Lua extension did not load through generic invocation"
+                    );
+                }
+
+                Object extensionResponse = runtime.invoke(
+                    "invoke_extension",
+                    "example.java-echo",
+                    "echo",
+                    Map.of("message", input)
+                );
+                if (!(extensionResponse instanceof Map<?, ?> response)
+                    || !("jni:" + input).equals(response.get("message"))
+                    || !"RUNNING".equals(response.get("runtime_state"))) {
+                    throw new AssertionError(
+                        "Lua extension call did not cross the generic JNI boundary"
+                    );
+                }
+            }
+        } finally {
+            Files.deleteIfExists(namespacePath.resolve("format.lua"));
+            Files.deleteIfExists(namespacePath);
+            Files.deleteIfExists(extensionPath.resolve("init.lua"));
+            Files.deleteIfExists(extensionPath.resolve("manifest.lua"));
+            Files.deleteIfExists(extensionPath);
         }
 
         try (AitherRuntime runtime = AitherRuntime.builder()
@@ -116,7 +158,51 @@ public final class JniBoundarySmokeTest {
             }
         }
 
-        System.out.println("Java/JNI agent lifecycle, history, and UTF-8 smoke test passed.");
+        System.out.println(
+            "Java/JNI extension loading, agent lifecycle, history, and UTF-8 smoke test passed."
+        );
+    }
+
+    private static Path createTemporaryExtension() throws IOException {
+        Path extensionPath = Files.createTempDirectory("aither-test-extension-");
+        Path namespacePath = Files.createDirectories(
+            extensionPath.resolve("aither_java_test_extension")
+        );
+        Files.writeString(
+            extensionPath.resolve("manifest.lua"),
+            "return {\n"
+                + "    name = \"example.java-echo\",\n"
+                + "    version = \"1.0.0\",\n"
+                + "    aither_api = 1,\n"
+                + "    entrypoint = \"init.lua\"\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            extensionPath.resolve("init.lua"),
+            "local format_message = require(\"aither_java_test_extension.format\")\n"
+                + "return {\n"
+                + "    initialize = function(runtime, config)\n"
+                + "        return {\n"
+                + "            echo = function(arguments)\n"
+                + "                return {\n"
+                + "                    message = format_message(config.prefix, arguments.message),\n"
+                + "                    runtime_state = runtime:status()\n"
+                + "                }\n"
+                + "            end\n"
+                + "        }\n"
+                + "    end\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            namespacePath.resolve("format.lua"),
+            "return function(prefix, message)\n"
+                + "    return prefix .. message\n"
+                + "end\n",
+            StandardCharsets.UTF_8
+        );
+        return extensionPath;
     }
 
     private static void assertIllegalState(Runnable operation, String expectedMessage) {
