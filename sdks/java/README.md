@@ -50,11 +50,11 @@ these resources to a temporary directory, loads the native dependencies, and
 points the embedded Lua VM at the extracted Runtime. Application code does not
 need to set `java.library.path` or `aither.home`.
 
-The current native artifact bundles **Windows x86_64** libraries. Other
-platforms need their native build added to the JAR before they can use this
-SDK. Examples are not packaged.
+The SDK bundles **Windows x86_64** and **Linux x86_64 (glibc 2.17+)** native
+libraries. Linux builds use a Lua 5.5 shared library built against the same
+glibc baseline. Examples are not packaged.
 
-## Build and package
+## Build and package on Windows
 
 Build the native binaries first. CMake locates `lua55.dll` beside the `lua.exe`
 on `PATH`; if that is unavailable, pass its path explicitly:
@@ -76,6 +76,27 @@ command.
 
 The resulting `aither-java-0.1.0-SNAPSHOT.jar` includes the native DLLs and
 Lua Runtime assets. Examples and test fixtures are kept outside the JAR.
+
+## Build and package on Linux
+
+The Linux bundle targets x86_64 with glibc 2.17 or newer. Build the matching
+Lua shared library and native targets, then package the SDK:
+
+```bash
+bash native/scripts/setup_lua_linux.sh
+cmake -S native -B build/native -G Ninja \
+  -DAITHER_BUILD_JAVA_SDK=ON \
+  -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
+  -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
+  -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+cmake --build build/native
+mvn -f sdks/java/pom.xml clean package
+```
+
+The resulting JAR includes the Linux `.so` files under
+`META-INF/aither/native/linux-x86_64`. The Linux native build should use a
+glibc 2.17-compatible environment; `.github/workflows/linux-native.yml` uses
+manylinux2014 to check that baseline.
 
 ## Run the examples
 

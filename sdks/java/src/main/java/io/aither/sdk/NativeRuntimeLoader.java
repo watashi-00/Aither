@@ -34,9 +34,9 @@ final class NativeRuntimeLoader {
             );
 
             Path nativeRoot = root.resolve("native").resolve(platform);
-            loadLibrary(nativeRoot.resolve("lua55.dll"));
-            loadLibrary(nativeRoot.resolve("aither_shim.dll"));
-            loadLibrary(nativeRoot.resolve("aither_java.dll"));
+            loadLibrary(nativeRoot.resolve(luaLibraryName(platform)));
+            loadLibrary(nativeRoot.resolve(shimLibraryName(platform)));
+            loadLibrary(nativeRoot.resolve(javaLibraryName(platform)));
 
             return new RuntimeFiles(root, platform);
         } catch (IOException | URISyntaxException error) {
@@ -55,9 +55,32 @@ final class NativeRuntimeLoader {
             && (architecture.equals("amd64") || architecture.equals("x86_64"))) {
             return "windows-x86_64";
         }
+        if (operatingSystem.contains("linux")
+            && (architecture.equals("amd64") || architecture.equals("x86_64"))) {
+            return "linux-x86_64";
+        }
         throw new UnsatisfiedLinkError(
-            "This Aither Java artifact bundles native libraries for Windows x86_64 only"
+            "This Aither Java artifact supports Windows x86_64 and Linux x86_64 "
+                + "with glibc 2.17 or newer"
         );
+    }
+
+    private static String luaLibraryName(String platform) {
+        return platform.equals("windows-x86_64")
+            ? "lua55.dll"
+            : "liblua5.5.so.0";
+    }
+
+    private static String shimLibraryName(String platform) {
+        return platform.equals("windows-x86_64")
+            ? "aither_shim.dll"
+            : "libaither_shim.so";
+    }
+
+    private static String javaLibraryName(String platform) {
+        return platform.equals("windows-x86_64")
+            ? "aither_java.dll"
+            : "libaither_java.so";
     }
 
     private static void extractPrefix(
@@ -148,7 +171,8 @@ final class NativeRuntimeLoader {
         }
 
         String luaCPath() {
-            return runtimePath("native/" + platform + "/lua") + "/?.dll";
+            String extension = platform.equals("windows-x86_64") ? ".dll" : ".so";
+            return runtimePath("native/" + platform + "/lua") + "/?" + extension;
         }
 
         private String runtimePath(String path) {

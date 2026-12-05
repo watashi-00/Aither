@@ -30,6 +30,17 @@
                     <include>lua/aither/transport/_native.dll</include>
                 </includes>
             </resource>
+            <resource>
+                <directory>${project.basedir}/../../build/native</directory>
+                <targetPath>META-INF/aither/native/linux-x86_64</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>libaither_java.so</include>
+                    <include>libaither_shim.so</include>
+                    <include>liblua5.5.so.0</include>
+                    <include>lua/aither/transport/_native.so</include>
+                </includes>
+            </resource>
         </resources>
     </build>
 </project>

@@ -1,0 +1,45 @@
+name: Linux native
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build native libraries against glibc 2.17
+        shell: bash
+        run: |
+          docker run --rm \
+            --volume "${GITHUB_WORKSPACE}:/workspace" \
+            --volume "${JAVA_HOME}:/opt/aither-jdk:ro" \
+            --workdir /workspace \
+            --env JAVA_HOME=/opt/aither-jdk \
+            quay.io/pypa/manylinux2014_x86_64 \
+            bash -lc '
+              python3 -m pip install cmake ninja
+              bash native/scripts/setup_lua_linux.sh
+              cmake -S native -B build/native -G Ninja \
+                -DCMAKE_C_COMPILER=gcc \
+                -DAITHER_BUILD_JAVA_SDK=ON \
+                -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
+                -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
+                -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+              cmake --build build/native
+            '
+
+      - name: Package Java SDK
+        run: mvn -f sdks/java/pom.xml clean package
+
+      - name: Run Java/JNI smoke test
+        run: |
+          java -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
+            io.aither.sdk.JniBoundarySmokeTest

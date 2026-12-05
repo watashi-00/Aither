@@ -24,3 +24,7 @@ All bindings use the same production bootstrap at
 `src/aither/host/bootstrap.lua`. SDK-specific code should adapt the host
 language to the C ABI, not copy the Runtime bootstrap or provider-selection
 logic.
+
+Published SDK artifact names use the `aither-<language>` prefix, for example
+`aither-java`. The embedded Runtime, C Shim, and optional standalone service
+are separate distributions rather than SDK-specific copies.
