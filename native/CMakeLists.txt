@@ -78,7 +78,7 @@ add_executable(aither_shim_host_example
 )
 
 target_link_libraries(aither_shim_host_example
-    PRIVATE aither_shim
+    PRIVATE aither_shim ${LUA_LIBRARIES}
 )
 
 option(AITHER_BUILD_JAVA_SDK "Build the Java JNI SDK library" OFF)
