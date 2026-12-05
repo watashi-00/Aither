@@ -25,7 +25,9 @@ jobs:
             --env JAVA_HOME=/opt/aither-jdk \
             quay.io/pypa/manylinux2014_x86_64 \
             bash -lc '
-              python3 -m pip install cmake ninja
+              set -euo pipefail
+              export PATH="/opt/python/cp311-cp311/bin:$PATH"
+              python -m pip install --disable-pip-version-check cmake ninja
               bash native/scripts/setup_lua_linux.sh
               cmake -S native -B build/native -G Ninja \
                 -DCMAKE_C_COMPILER=gcc \
