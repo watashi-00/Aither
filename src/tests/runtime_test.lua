@@ -191,6 +191,7 @@ local chat_runtime = Aither.new({
 })
 chat_runtime:start()
 
+---@type AitherChatMessage[]
 local history = {
     { role = "system", content = "Be concise." },
     { role = "user", content = "Say hello." }
@@ -231,8 +232,10 @@ end, "streaming is not supported")
 assert_error(function()
     chat_runtime:chat({})
 end, "non-empty array")
+---@type any
+local invalid_role_message = { role = "developer", content = "not supported" }
 assert_error(function()
-    chat_runtime:chat({ { role = "developer", content = "not supported" } })
+    chat_runtime:chat({ invalid_role_message })
 end, "invalid role")
 
 assert_error(function()

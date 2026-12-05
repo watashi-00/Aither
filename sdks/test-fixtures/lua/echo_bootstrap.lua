@@ -2,6 +2,9 @@ require("aither.transport.native")
 
 local Aither = require("aither")
 
+---@class AitherEchoRuntime : AitherRuntime
+---@field echo fun(self: AitherEchoRuntime, value: any): any
+
 return function(config)
     if type(config.model) ~= "string" or config.model == "" then
         error("Echo bootstrap requires a host-selected model name", 2)
@@ -37,7 +40,8 @@ return function(config)
             end
         }
     })
-    runtime.echo = function(_, value)
+    ---@cast runtime AitherEchoRuntime
+    function runtime:echo(value)
         return value
     end
     return runtime
