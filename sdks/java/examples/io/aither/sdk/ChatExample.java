@@ -11,17 +11,24 @@ public final class ChatExample {
             .timeoutSeconds(90)
             .build()
             .start()) {
-            AitherRuntime.Agent agent = runtime.createAgent(
+            try (AitherRuntime.Agent agent = runtime.createAgent(
                 AitherRuntime.AgentConfig.builder()
                     .name("assistant")
                     .instructions("You are a helpful assistant.")
                     .build()
-            );
-            AitherRuntime.ChatResponse response = agent.chat(
-                AitherRuntime.ChatMessage.user(input)
-            );
-            System.out.println(response.message().content());
-            System.out.println("Model: " + response.model());
+            )) {
+                try (ChatStream stream = agent.chatStream(
+                    AitherRuntime.ChatMessage.user(input)
+                )) {
+                    for (AitherRuntime.ChatStreamEvent event : stream) {
+                        if (event.type().equals("delta")) {
+                            System.out.print(event.content());
+                        } else if (event.type().equals("completed")) {
+                            System.out.println("\nModel: " + event.response().model());
+                        }
+                    }
+                }
+            }
 
             AitherRuntime.Embedding embedding = runtime.embed(input);
             System.out.printf(
