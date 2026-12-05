@@ -139,11 +139,11 @@ final class NativeRuntimeLoader {
 
     record RuntimeFiles(Path root, String platform) {
         String bootstrapPath() {
-            return runtimePath("src/aither/shim_bootstrap.lua");
+            return runtimePath("aither/host/bootstrap.lua");
         }
 
         String luaPath() {
-            String source = runtimePath("src");
+            String source = runtimePath("");
             return source + "/?.lua;" + source + "/?/init.lua";
         }
 

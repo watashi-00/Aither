@@ -10,3 +10,17 @@ The shared C Shim owns Lua VM creation, bootstrap execution, generic method
 dispatch, and conversion between the C value tree and Lua values. New language
 bindings belong in their own subdirectories; see [`java/`](java/) for the typed
 chat and embedding facade.
+
+## Repository layout
+
+- `../native/` contains the shared C ABI and transport modules.
+- `../src/aither/` contains the shared Lua Runtime, host bootstrap, and provider
+  registry.
+- `java/` contains the Java/JNI binding, its public Java API, and Java examples.
+- `test-fixtures/lua/` contains deterministic Lua fixtures reusable by SDK
+  integration tests; these are not part of an SDK's runtime bundle.
+
+All bindings use the same production bootstrap at
+`src/aither/host/bootstrap.lua`. SDK-specific code should adapt the host
+language to the C ABI, not copy the Runtime bootstrap or provider-selection
+logic.

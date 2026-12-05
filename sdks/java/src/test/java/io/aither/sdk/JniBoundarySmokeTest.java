@@ -13,7 +13,7 @@ public final class JniBoundarySmokeTest {
         }
 
         try (AitherRuntime runtime = AitherRuntime.builder()
-            .runtimeBootstrap("sdks/java/examples/echo_bootstrap.lua")
+            .runtimeBootstrap("sdks/test-fixtures/lua/echo_bootstrap.lua")
             .hostConfiguration(Map.of("model", "host-selected-echo-model"))
             .build()) {
             Map<String, Object> inputValue = Map.of(

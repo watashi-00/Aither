@@ -13,7 +13,7 @@
         <resources>
             <resource>
                 <directory>${project.basedir}/../../src</directory>
-                <targetPath>META-INF/aither/runtime/src</targetPath>
+                <targetPath>META-INF/aither/runtime</targetPath>
                 <filtering>false</filtering>
                 <includes>
                     <include>aither/**/*.lua</include>
@@ -31,19 +31,5 @@
                 </includes>
             </resource>
         </resources>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-jar-plugin</artifactId>
-                <version>3.5.1</version>
-                <configuration>
-                    <excludes>
-                        <exclude>examples/**</exclude>
-                        <exclude>**/ChatExample.class</exclude>
-                        <exclude>**/JniBoundarySmokeTest.class</exclude>
-                    </excludes>
-                </configuration>
-            </plugin>
-        </plugins>
     </build>
 </project>

@@ -44,11 +44,11 @@ Lua Runtime extensions.
 
 ## Native packaging
 
-The Maven JAR contains the Java SDK, Lua Runtime sources, bootstrap, and the
-native libraries required by the SDK. At startup, the SDK extracts these
-resources to a temporary directory, loads the native dependencies, and points
-the embedded Lua VM at the extracted Runtime. Application code does not need
-to set `java.library.path` or `aither.home`.
+The Maven JAR contains the Java SDK, shared Lua Runtime, shared host bootstrap,
+and the native libraries required by the SDK. At startup, the SDK extracts
+these resources to a temporary directory, loads the native dependencies, and
+points the embedded Lua VM at the extracted Runtime. Application code does not
+need to set `java.library.path` or `aither.home`.
 
 The current native artifact bundles **Windows x86_64** libraries. Other
 platforms need their native build added to the JAR before they can use this
@@ -75,7 +75,7 @@ If CMake cannot locate the DLL beside `lua.exe`, add
 command.
 
 The resulting `aither-java-0.1.0-SNAPSHOT.jar` includes the native DLLs and
-Lua Runtime assets. It does not contain `ChatExample` or the JNI smoke test.
+Lua Runtime assets. Examples and test fixtures are kept outside the JAR.
 
 ## Run the examples
 
@@ -85,14 +85,16 @@ Examples live outside the SDK JAR and are compiled separately:
 New-Item -ItemType Directory -Force .\sdks\java\target\examples | Out-Null
 javac -cp .\sdks\java\target\classes `
   -d .\sdks\java\target\examples `
-  .\sdks\java\examples\io\aither\sdk\ChatExample.java `
-  .\sdks\java\examples\io\aither\sdk\JniBoundarySmokeTest.java
+  .\sdks\java\examples\io\aither\sdk\ChatExample.java
 java -cp ".\sdks\java\target\classes;.\sdks\java\target\examples" `
   io.aither.sdk.ChatExample "Say hello briefly."
-java -cp ".\sdks\java\target\classes;.\sdks\java\target\examples" `
+
+java -cp ".\sdks\java\target\classes;.\sdks\java\target\test-classes" `
   io.aither.sdk.JniBoundarySmokeTest
 ```
 
-The smoke test uses deterministic Lua providers and does not require Ollama.
-It verifies generic value conversion, automatic lifecycle management, and
-typed chat/embedding results across Java → JNI → C Shim → Lua.
+The smoke test is under `src/test/java` and uses the shared deterministic
+fixture in `sdks/test-fixtures/lua`; run it from the repository root after
+`mvn test-compile`. It does not require Ollama and verifies generic value
+conversion, automatic lifecycle management, and typed chat/embedding results
+across Java → JNI → C Shim → Lua.
