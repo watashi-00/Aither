@@ -9,4 +9,41 @@
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
+    <build>
+        <resources>
+            <resource>
+                <directory>${project.basedir}/../../src</directory>
+                <targetPath>META-INF/aither/runtime/src</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>aither/**/*.lua</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../../build/native</directory>
+                <targetPath>META-INF/aither/native/windows-x86_64</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>aither_java.dll</include>
+                    <include>aither_shim.dll</include>
+                    <include>lua55.dll</include>
+                    <include>lua/aither/transport/_native.dll</include>
+                </includes>
+            </resource>
+        </resources>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.5.1</version>
+                <configuration>
+                    <excludes>
+                        <exclude>examples/**</exclude>
+                        <exclude>**/ChatExample.class</exclude>
+                        <exclude>**/JniBoundarySmokeTest.class</exclude>
+                    </excludes>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 </project>

@@ -1,6 +1,5 @@
 package io.aither.sdk;
 
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -8,16 +7,8 @@ import java.util.Map;
 import java.util.Objects;
 
 public final class AitherRuntime implements AutoCloseable {
-    private static final String DEFAULT_BOOTSTRAP_PATH =
-        runtimePath("examples/native_shim_bootstrap.lua");
-    private static final String DEFAULT_LUA_PATH =
-        runtimePath("src") + "/?.lua;" + runtimePath("src") + "/?/init.lua";
-    private static final String DEFAULT_LUA_CPATH =
-        runtimePath("build/native/lua") + "/?" + nativeLibraryExtension();
-
-    static {
-        System.loadLibrary("aither_java");
-    }
+    private static final NativeRuntimeLoader.RuntimeFiles RUNTIME_FILES =
+        NativeRuntimeLoader.load();
 
     public record ChatMessage(String role, Object content) {
         public ChatMessage {
@@ -67,9 +58,9 @@ public final class AitherRuntime implements AutoCloseable {
 
     public static final class Builder {
         private final Map<String, Object> hostConfiguration = new LinkedHashMap<>();
-        private String bootstrapPath = DEFAULT_BOOTSTRAP_PATH;
-        private String luaPath = DEFAULT_LUA_PATH;
-        private String luaCPath = DEFAULT_LUA_CPATH;
+        private String bootstrapPath = RUNTIME_FILES.bootstrapPath();
+        private String luaPath = RUNTIME_FILES.luaPath();
+        private String luaCPath = RUNTIME_FILES.luaCPath();
 
         private Builder() {
             hostConfiguration.put("max_agents", 1);
@@ -137,10 +128,8 @@ public final class AitherRuntime implements AutoCloseable {
             return this;
         }
 
-        Builder runtimePaths(String bootstrapPath, String luaPath, String luaCPath) {
+        Builder runtimeBootstrap(String bootstrapPath) {
             this.bootstrapPath = bootstrapPath;
-            this.luaPath = luaPath;
-            this.luaCPath = luaCPath;
             return this;
         }
 
@@ -311,23 +300,6 @@ public final class AitherRuntime implements AutoCloseable {
             }
         }
         throw new IllegalStateException("Expected a non-negative integer for " + description);
-    }
-
-    private static String runtimePath(String path) {
-        return Path.of(System.getProperty("aither.home", "."), path)
-            .toString()
-            .replace('\\', '/');
-    }
-
-    private static String nativeLibraryExtension() {
-        String operatingSystem = System.getProperty("os.name").toLowerCase();
-        if (operatingSystem.contains("win")) {
-            return ".dll";
-        }
-        if (operatingSystem.contains("mac")) {
-            return ".dylib";
-        }
-        return ".so";
     }
 
     private static native long nativeCreate(

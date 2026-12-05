@@ -1,9 +1,9 @@
 # Java SDK
 
 The Java SDK manages the embedded Runtime lifecycle and provides typed chat
-and embedding APIs. Applications configure the providers they use and work
-with Java messages and response types; Lua bootstrap paths and native Shim
-calls are internal SDK details.
+and embedding APIs. Applications configure providers and work with Java
+messages and response types; native loading and Lua bootstrap paths are
+internal SDK details.
 
 ```java
 import io.aither.sdk.AitherRuntime;
@@ -23,10 +23,9 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 }
 ```
 
-`build()` starts the Runtime, and closing it stops and releases the native
-resources. Provider selection and model behavior still belong to Lua. Provider
-options that are not covered by the short model overload can be passed as a
-map:
+`build()` starts the Runtime, and closing it stops and releases native
+resources. Provider selection and model behavior remain in Lua. To pass
+provider-specific options, use the map overload:
 
 ```java
 import java.util.Map;
@@ -41,20 +40,24 @@ AitherRuntime.builder()
 
 Chat generation options can be passed as a map to `chat(messages, options)`.
 The generic `invoke(method, arguments...)` method remains available for custom
-Lua Runtime extensions; use `chat` and `embed` for the standard capabilities.
+Lua Runtime extensions.
 
-## Runtime files
+## Native packaging
 
-The SDK resolves the repository Runtime files from the current working
-directory by default. If the application starts elsewhere, set
-`-Daither.home=<runtime-root>` once; individual bootstrap and Lua search paths
-are not part of the application API. The JNI library and Lua shared library
-must still be discoverable by the operating system.
+The Maven JAR contains the Java SDK, Lua Runtime sources, bootstrap, and the
+native libraries required by the SDK. At startup, the SDK extracts these
+resources to a temporary directory, loads the native dependencies, and points
+the embedded Lua VM at the extracted Runtime. Application code does not need
+to set `java.library.path` or `aither.home`.
 
-## Build
+The current native artifact bundles **Windows x86_64** libraries. Other
+platforms need their native build added to the JAR before they can use this
+SDK. Examples are not packaged.
 
-Build the native Shim and JNI library from the repository root. Set `JAVA_HOME`
-to a JDK installation before configuring:
+## Build and package
+
+Build the native binaries first. CMake locates `lua55.dll` beside the `lua.exe`
+on `PATH`; if that is unavailable, pass its path explicitly:
 
 ```powershell
 $env:JAVA_HOME = "C:\Path\To\JDK"
@@ -67,28 +70,29 @@ cmake --build .\build\native
 mvn -f .\sdks\java\pom.xml package
 ```
 
+If CMake cannot locate the DLL beside `lua.exe`, add
+`-DAITHER_LUA_RUNTIME_LIBRARY="C:\Path\To\Lua\lua55.dll"` to the configure
+command.
+
+The resulting `aither-java-0.1.0-SNAPSHOT.jar` includes the native DLLs and
+Lua Runtime assets. It does not contain `ChatExample` or the JNI smoke test.
+
 ## Run the examples
 
-From the repository root, make the Lua runtime DLL discoverable and add the
-native build directory to Java's library path:
+Examples live outside the SDK JAR and are compiled separately:
 
 ```powershell
-$luaDirectory = Split-Path (Get-Command lua.exe).Source
-$env:PATH = "$luaDirectory;$PWD\build\native;$env:PATH"
-$nativePath = (Resolve-Path .\build\native).Path.Replace('\', '/')
 New-Item -ItemType Directory -Force .\sdks\java\target\examples | Out-Null
 javac -cp .\sdks\java\target\classes `
   -d .\sdks\java\target\examples `
   .\sdks\java\examples\io\aither\sdk\ChatExample.java `
   .\sdks\java\examples\io\aither\sdk\JniBoundarySmokeTest.java
-java "-Djava.library.path=$nativePath" `
-  -cp ".\sdks\java\target\classes;.\sdks\java\target\examples" `
+java -cp ".\sdks\java\target\classes;.\sdks\java\target\examples" `
   io.aither.sdk.ChatExample "Say hello briefly."
-java "-Djava.library.path=$nativePath" `
-  -cp ".\sdks\java\target\classes;.\sdks\java\target\examples" `
+java -cp ".\sdks\java\target\classes;.\sdks\java\target\examples" `
   io.aither.sdk.JniBoundarySmokeTest
 ```
 
-The smoke test uses deterministic Lua providers, so it does not require Ollama.
-It verifies generic value conversion and typed chat/embedding results across
-Java → JNI → C Shim → Lua.
+The smoke test uses deterministic Lua providers and does not require Ollama.
+It verifies generic value conversion, automatic lifecycle management, and
+typed chat/embedding results across Java → JNI → C Shim → Lua.

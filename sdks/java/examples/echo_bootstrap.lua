@@ -1,3 +1,5 @@
+require("aither.transport.native")
+
 local Aither = require("aither")
 
 return function(config)

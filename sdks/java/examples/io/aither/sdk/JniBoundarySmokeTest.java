@@ -7,12 +7,13 @@ import java.util.Map;
 public final class JniBoundarySmokeTest {
     public static void main(String[] args) {
         String input = "Olá, mundo 🌍";
+        try (AitherRuntime ignored = AitherRuntime.builder()
+            .chatProvider("ollama", "llama3.2:latest")
+            .build()) {
+        }
+
         try (AitherRuntime runtime = AitherRuntime.builder()
-            .runtimePaths(
-                "sdks/java/examples/echo_bootstrap.lua",
-                "src/?.lua;src/?/init.lua",
-                "build/native/lua/?.dll"
-            )
+            .runtimeBootstrap("sdks/java/examples/echo_bootstrap.lua")
             .hostConfiguration(Map.of("model", "host-selected-echo-model"))
             .build()) {
             Map<String, Object> inputValue = Map.of(

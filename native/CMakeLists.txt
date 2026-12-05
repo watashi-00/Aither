@@ -71,6 +71,10 @@ option(AITHER_BUILD_JAVA_SDK "Build the Java JNI SDK library" OFF)
 if(AITHER_BUILD_JAVA_SDK)
     find_package(JNI REQUIRED)
 
+    if(WIN32 AND NOT CMAKE_SIZEOF_VOID_P STREQUAL "8")
+        message(FATAL_ERROR "The Java SDK native bundle currently supports Windows x86_64 only.")
+    endif()
+
     add_library(aither_java SHARED
         ../sdks/java/src/main/c/aither_jni.c
         ../sdks/java/src/main/c/aither_jni_utils.c
@@ -83,6 +87,36 @@ if(AITHER_BUILD_JAVA_SDK)
     target_link_libraries(aither_java
         PRIVATE aither_shim
     )
+
+    if(WIN32)
+        set(AITHER_LUA_RUNTIME_LIBRARY "" CACHE FILEPATH "Path to the Lua runtime DLL")
+        if(NOT AITHER_LUA_RUNTIME_LIBRARY)
+            find_program(AITHER_LUA_EXECUTABLE NAMES lua.exe lua55.exe lua)
+            if(AITHER_LUA_EXECUTABLE)
+                get_filename_component(AITHER_LUA_RUNTIME_DIRECTORY
+                    "${AITHER_LUA_EXECUTABLE}" DIRECTORY
+                )
+                unset(AITHER_LUA_RUNTIME_LIBRARY CACHE)
+                find_file(AITHER_LUA_RUNTIME_LIBRARY
+                    NAMES lua55.dll lua5.5.dll
+                    HINTS "${AITHER_LUA_RUNTIME_DIRECTORY}"
+                    NO_DEFAULT_PATH
+                )
+            endif()
+        endif()
+        if(NOT AITHER_LUA_RUNTIME_LIBRARY)
+            message(FATAL_ERROR
+                "Could not locate the Lua runtime DLL. Set AITHER_LUA_RUNTIME_LIBRARY."
+            )
+        endif()
+
+        add_custom_command(TARGET aither_java POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${AITHER_LUA_RUNTIME_LIBRARY}"
+                "$<TARGET_FILE_DIR:aither_java>/lua55.dll"
+            VERBATIM
+        )
+    endif()
 
     set_target_properties(aither_java PROPERTIES
         OUTPUT_NAME "aither_java"

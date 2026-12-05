@@ -189,7 +189,7 @@ or models. It exposes one generic `aither_shim_invoke` function: the host
 supplies a Runtime method name and an array of arguments, and the Shim converts
 between typed C values and Lua values. Supported values are null, booleans,
 finite numbers, UTF-8 strings, arrays, and string-keyed objects.
-`examples/native_shim_bootstrap.lua` is an example factory that maps the
+`src/aither/shim_bootstrap.lua` is the default factory that maps the
 provider name `ollama` to the Lua provider implementations. The C host example
 passes model names through host configuration and invokes Runtime methods
 without any model-specific C API. This boundary is an in-process C ABI, not a

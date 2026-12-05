@@ -126,7 +126,7 @@ int main(int argc, char **argv)
         : "Reply with a short greeting.";
     aither_shim_options options = {
         sizeof(aither_shim_options),
-        "examples\\native_shim_bootstrap.lua",
+        "src\\aither\\shim_bootstrap.lua",
         "src\\?.lua;src\\?\\init.lua",
         "build\\native\\lua\\?.dll",
         &host_config
