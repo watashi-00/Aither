@@ -173,6 +173,41 @@ The setup script downloads the official Lua source archive and verifies its
 SHA-256 before copying public headers. It uses the installed `lua55.dll` to
 generate a local import library; generated dependencies are ignored by Git.
 
+## Native C Shim
+
+The host-facing Shim embeds Lua and forwards typed C API calls to a Runtime
+created by a trusted Lua bootstrap file:
+
+```text
+Host → C Shim → Runtime Lua → provider/protocol Lua → native transport → model
+```
+
+The Shim does not select models or implement provider behavior. The bootstrap
+owns Runtime and provider configuration; for example,
+`examples/native_shim_bootstrap.lua` selects Ollama models using
+`AITHER_CHAT_MODEL` and `AITHER_EMBEDDING_MODEL`. This boundary is an in-process
+C ABI, not a host/runtime network protocol. Calls on one Shim handle must be
+serialized by the host. Call `stop` before destroying a started Runtime.
+
+The public API is in `native/include/aither/shim.h`. It exposes lifecycle and
+status calls, text embedding, and stateless text chat using C structs. Returned
+strings and vectors are owned by the caller and released with the matching
+`*_clear` function. Initialize output structs to `{0}` before use.
+
+After building the native targets, the C host example can be run from the
+repository root:
+
+```powershell
+$luaDirectory = Split-Path (Get-Command lua.exe).Source
+$env:PATH = "$luaDirectory;$env:PATH"
+.\build\native\aither_shim_host_example.exe "Say hello briefly."
+.\build\native\aither_shim_host_example.exe embed "Text to embed"
+```
+
+The first invocation exercises chat; the second exercises embeddings. The
+bootstrap Lua file and both Lua module search paths are configured in the
+example host.
+
 ## Development environment
 
 Configure the Lua module search path before running Aither.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(AitherTransport C)
+project(AitherNative C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -37,4 +37,30 @@ set_target_properties(aither_transport_native PROPERTIES
     OUTPUT_NAME "_native"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/transport"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/transport"
+)
+
+add_library(aither_shim SHARED
+    src/shim.c
+)
+
+target_include_directories(aither_shim
+    PUBLIC include
+    PRIVATE ${LUA_INCLUDE_DIR}
+)
+
+target_link_libraries(aither_shim
+    PRIVATE ${LUA_LIBRARIES}
+)
+
+set_target_properties(aither_shim PROPERTIES
+    OUTPUT_NAME "aither_shim"
+    WINDOWS_EXPORT_ALL_SYMBOLS ON
+)
+
+add_executable(aither_shim_host_example
+    ../examples/native_shim_host.c
+)
+
+target_link_libraries(aither_shim_host_example
+    PRIVATE aither_shim
 )
