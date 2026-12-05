@@ -1,5 +1,12 @@
 local HTTP = {}
 
+---@class AitherHttpResponse
+---@field status integer
+---@field reason string
+---@field headers table<string, string>
+---@field body_offset integer
+---@field body string
+
 local DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 local DEFAULT_RECEIVE_CAPACITY = 8192
 

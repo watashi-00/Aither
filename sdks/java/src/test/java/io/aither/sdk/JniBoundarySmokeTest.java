@@ -1,0 +1,133 @@
+package io.aither.sdk;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+public final class JniBoundarySmokeTest {
+    public static void main(String[] args) {
+        String input = "Olá, mundo 🌍";
+        try (AitherRuntime ignored = AitherRuntime.builder().build()) {
+        }
+
+        try (AitherRuntime ignored = AitherRuntime.builder()
+            .chatProvider("ollama", "llama3.2:latest")
+            .build()
+            .start()) {
+        }
+
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .maxAgents(1)
+            .runtimeBootstrap("sdks/test-fixtures/lua/echo_bootstrap.lua")
+            .hostConfiguration(Map.of(
+                "model", "host-selected-echo-model",
+                "expected_instructions", "You are a test assistant."
+            ))
+            .build()) {
+            assertIllegalState(
+                () -> runtime.createAgent(AitherRuntime.AgentConfig.builder()
+                    .name("assistant")
+                    .build()),
+                "Runtime has not been started"
+            );
+            runtime.start();
+            assertIllegalState(runtime::start, "already been started");
+
+            Map<String, Object> inputValue = Map.of(
+                "text", input,
+                "enabled", true,
+                "score", 12.5,
+                "items", List.of("value", List.of())
+            );
+            Object echoed = runtime.invoke("echo", inputValue);
+            if (!(echoed instanceof Map<?, ?> values)
+                || !input.equals(values.get("text"))
+                || !Boolean.TRUE.equals(values.get("enabled"))
+                || !Double.valueOf(12.5).equals(values.get("score"))
+                || !(values.get("items") instanceof List<?> items)
+                || !items.equals(List.of("value", List.of()))) {
+                throw new AssertionError("Generic values did not round-trip through Lua");
+            }
+            if (runtime.invoke("echo", (Object)null) != null) {
+                throw new AssertionError("Null did not round-trip through Lua");
+            }
+
+            AitherRuntime.AgentConfig agentConfig = AitherRuntime.AgentConfig.builder()
+                .name("assistant")
+                .instructions("You are a test assistant.")
+                .build();
+            AitherRuntime.Agent agent = runtime.createAgent(
+                agentConfig
+            );
+            assertIllegalState(
+                () -> runtime.createAgent(AitherRuntime.AgentConfig.builder()
+                    .name("overflow")
+                    .build()),
+                "Maximum number of active agents"
+            );
+
+            AitherRuntime.ChatResponse response = agent.chat(
+                AitherRuntime.ChatMessage.user(input)
+            );
+            if (!("1:" + input).equals(response.message().content())) {
+                throw new AssertionError("JNI changed UTF-8 message content");
+            }
+            if (!"host-selected-echo-model".equals(response.model())) {
+                throw new AssertionError("Host configuration did not reach Lua bootstrap");
+            }
+            if (response.usage() == null
+                || response.usage().promptTokens() != 1L
+                || response.usage().completionTokens() != 2L
+                || response.usage().totalTokens() != 3L) {
+                throw new AssertionError("Chat usage was not converted to its Java type");
+            }
+
+            AitherRuntime.ChatResponse continued = agent.chat(
+                AitherRuntime.ChatMessage.user("second turn")
+            );
+            if (!"2:second turn".equals(continued.message().content())) {
+                throw new AssertionError("Agent did not preserve its in-memory chat history");
+            }
+            agent.clearHistory();
+            AitherRuntime.ChatResponse reset = agent.chat(
+                AitherRuntime.ChatMessage.user("after reset")
+            );
+            if (!"1:after reset".equals(reset.message().content())) {
+                throw new AssertionError("Agent history was not cleared");
+            }
+            agent.close();
+            agent.close();
+            assertIllegalState(
+                () -> agent.chat(AitherRuntime.ChatMessage.user("closed")),
+                "Agent has been closed"
+            );
+            try (AitherRuntime.Agent replacement = runtime.createAgent(agentConfig)) {
+                if (!"assistant".equals(replacement.name())) {
+                    throw new AssertionError("Replacement agent configuration was not retained");
+                }
+            }
+
+            AitherRuntime.Embedding embedding = runtime.embed(input);
+            if (!"host-selected-echo-model".equals(embedding.model())
+                || embedding.dimensions() != 2
+                || embedding.vector().get(0) != input.getBytes(StandardCharsets.UTF_8).length
+                || embedding.vector().get(1) != 0.5) {
+                throw new AssertionError("Embedding response was not converted to its Java type");
+            }
+        }
+
+        System.out.println("Java/JNI agent lifecycle, history, and UTF-8 smoke test passed.");
+    }
+
+    private static void assertIllegalState(Runnable operation, String expectedMessage) {
+        try {
+            operation.run();
+        } catch (IllegalStateException error) {
+            if (error.getMessage().contains(expectedMessage)) {
+                return;
+            }
+            throw new AssertionError("Unexpected error message: " + error.getMessage(), error);
+        }
+        throw new AssertionError("Expected IllegalStateException containing: " + expectedMessage);
+    }
+}

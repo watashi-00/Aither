@@ -1,0 +1,237 @@
+name: Publish Java SDK
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-java-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-native:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: step-security/msvc-dev-cmd@v1
+
+      - uses: leafo/gh-actions-lua@v13
+        with:
+          luaVersion: "5.5.1"
+
+      - name: Build Windows native libraries
+        shell: pwsh
+        run: |
+          cmake -S native -B build/native -G Ninja `
+            -DCMAKE_C_COMPILER=cl `
+            -DAITHER_BUILD_JAVA_SDK=ON `
+            -DLUA_INCLUDE_DIR="$env:GITHUB_WORKSPACE\.lua\include" `
+            -DLUA_LIBRARIES="$env:GITHUB_WORKSPACE\.lua\lib\lua55.lib" `
+            -DAITHER_LUA_RUNTIME_LIBRARY="$env:GITHUB_WORKSPACE\.lua\bin\lua55.dll"
+          cmake --build build/native
+          $requiredFiles = @(
+            "build/native/aither_java.dll",
+            "build/native/aither_shim.dll",
+            "build/native/lua55.dll",
+            "build/native/lua/aither/transport/_native.dll"
+          )
+          foreach ($file in $requiredFiles) {
+            if (-not (Test-Path -LiteralPath $file)) {
+              throw "Missing required Windows native library: $file"
+            }
+          }
+
+      - name: Package and smoke-test Windows SDK
+        shell: pwsh
+        run: |
+          mvn -B -f sdks/java/pom.xml clean package
+          java -cp "sdks\java\target\classes;sdks\java\target\test-classes" `
+            io.aither.sdk.JniBoundarySmokeTest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-x86_64
+          path: |
+            build/native/aither_java.dll
+            build/native/aither_shim.dll
+            build/native/lua55.dll
+            build/native/lua/aither/transport/_native.dll
+          if-no-files-found: error
+          retention-days: 1
+
+  linux-native:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build Linux native libraries against glibc 2.17
+        shell: bash
+        run: |
+          docker run --rm \
+            --volume "${GITHUB_WORKSPACE}:/workspace" \
+            --volume "${JAVA_HOME}:/opt/aither-jdk:ro" \
+            --workdir /workspace \
+            --env JAVA_HOME=/opt/aither-jdk \
+            quay.io/pypa/manylinux2014_x86_64 \
+            bash -lc '
+              set -euo pipefail
+              export PATH="/opt/python/cp311-cp311/bin:$PATH"
+              python -m pip install --disable-pip-version-check cmake ninja
+              bash native/scripts/setup_lua_linux.sh
+              cmake -S native -B build/native -G Ninja \
+                -DCMAKE_C_COMPILER=gcc \
+                -DAITHER_BUILD_JAVA_SDK=ON \
+                -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
+                -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
+                -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+              cmake --build build/native
+              for file in \
+                build/native/libaither_java.so \
+                build/native/libaither_shim.so \
+                build/native/liblua5.5.so.0 \
+                build/native/lua/aither/transport/_native.so; do
+                test -f "$file" || {
+                  echo "Missing required Linux native library: $file"
+                  exit 1
+                }
+              done
+            '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-x86_64
+          path: |
+            build/native/libaither_java.so
+            build/native/libaither_shim.so
+            build/native/liblua5.5.so.0
+            build/native/lua/aither/transport/_native.so
+          if-no-files-found: error
+          retention-days: 1
+
+  validate-package:
+    needs: [windows-native, linux-native]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-x86_64
+          path: build/native
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-linux-x86_64
+          path: build/native
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set release version from tag
+        id: release
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Release tag must use vMAJOR.MINOR.PATCH."
+              exit 1
+            fi
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("sdks/java/pom.xml").getroot().find("{http://maven.apache.org/POM/4.0.0}version").text)')"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set Maven version
+        if: github.event_name == 'release'
+        run: >
+          mvn -B -f sdks/java/pom.xml
+          org.codehaus.mojo:versions-maven-plugin:2.19.1:set
+          -DnewVersion=${{ steps.release.outputs.version }}
+          -DgenerateBackupPoms=false
+
+      - name: Package and run JNI smoke test
+        run: |
+          mvn -B -f sdks/java/pom.xml clean package
+          java -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
+            io.aither.sdk.JniBoundarySmokeTest
+          jar_path="sdks/java/target/aither-sdk-${{ steps.release.outputs.version }}.jar"
+          jar tf "$jar_path" > sdks/java/target/jar-entries.txt
+          for resource in \
+            META-INF/aither/native/windows-x86_64/aither_java.dll \
+            META-INF/aither/native/windows-x86_64/aither_shim.dll \
+            META-INF/aither/native/windows-x86_64/lua55.dll \
+            META-INF/aither/native/windows-x86_64/lua/aither/transport/_native.dll \
+            META-INF/aither/native/linux-x86_64/libaither_java.so \
+            META-INF/aither/native/linux-x86_64/libaither_shim.so \
+            META-INF/aither/native/linux-x86_64/liblua5.5.so.0 \
+            META-INF/aither/native/linux-x86_64/lua/aither/transport/_native.so; do
+            grep -Fxq "$resource" sdks/java/target/jar-entries.txt || {
+              echo "JAR is missing native resource: $resource"
+              exit 1
+            }
+          done
+
+  publish:
+    if: github.event_name == 'release'
+    needs: validate-package
+    runs-on: ubuntu-22.04
+    environment: maven-central
+    env:
+      CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+      CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+      MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-x86_64
+          path: build/native
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-linux-x86_64
+          path: build/native
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          server-id: central
+          server-username-env-var: CENTRAL_USERNAME
+          server-password-env-var: CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+
+      - name: Set Maven release version
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release tag must use vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          mvn -B -f sdks/java/pom.xml \
+            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+            "-DnewVersion=$version" \
+            -DgenerateBackupPoms=false
+
+      - name: Publish to Maven Central
+        run: mvn -B -f sdks/java/pom.xml -Prelease deploy

@@ -1,2 +1,32 @@
 /build/
 /native/.deps/
+
+# Native build output
+**/build/
+**/CMakeFiles/
+**/CMakeCache.txt
+**/cmake_install.cmake
+**/compile_commands.json
+**/.ninja_deps
+**/.ninja_log
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+*.so
+*.dylib
+*.a
+
+# Java build output
+**/target/
+*.class
+*.jar
+
+# IDE metadata
+.idea/
+.classpath
+.project

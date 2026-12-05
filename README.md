@@ -51,11 +51,11 @@ into vectors for semantic search and retrieval; chat models generate assistant
 messages. The host calls the Runtime API directly, while the configured provider
 communicates with its model service over the provider's wire protocol.
 
-The initial chat API is stateless and non-streaming. The host owns conversation
-history and supplies it on each call; Aither does not create sessions or persist
-messages. The chat contract and provider are separate from the Runtime facade,
-so providers can evolve independently and future capabilities can be added
-without moving provider logic into the Runtime.
+The low-level `runtime:chat(messages, options)` API is stateless and
+non-streaming: the host supplies conversation history on each call. The
+Runtime's logical Agent API can keep an in-memory history per agent, without
+persisting messages across Runtime lifecycles. The chat contract and provider
+are separate from the Runtime facade, so providers can evolve independently.
 
 ```lua
 local Aither = require("aither")
@@ -93,6 +93,35 @@ model name, and optional finish reason and token usage. The Ollama adapter
 supports request options such as `options` (generation settings), `format`,
 `tools`, `keep_alive`, and `think`. Streaming is deliberately not enabled yet.
 The host can inject a transport just as it can for the embeddings provider.
+
+## Logical agents
+
+The Runtime can manage multiple logical Agents with independent instructions
+and in-memory chat histories. `max_agents` limits the number of active Agents;
+it does not create a thread or load a model per Agent. In the Lua API, agent
+creation returns an opaque identifier used for chat and cleanup:
+
+```lua
+local agent_id = runtime:create_agent({
+    name = "assistant",
+    instructions = "You are a helpful assistant."
+})
+
+local response = runtime:agent_chat(agent_id, {
+    role = "user",
+    content = "What is Aither?"
+})
+print(response.message.content)
+
+runtime:clear_agent_history(agent_id)
+runtime:destroy_agent(agent_id)
+```
+
+Language SDKs wrap this identifier in an Agent object. For example, Java
+exposes `runtime.createAgent(...)` and `agent.chat(...)`. Agent history is
+cleared explicitly with `clearHistory()`, when the Agent is destroyed, or when
+the Runtime stops. Task scheduling, cancellation, and persistent memory remain
+future capabilities.
 
 ## Ollama provider
 
@@ -172,6 +201,54 @@ lua .\examples\native_transport_ollama.lua nomic-embed-text:latest
 The setup script downloads the official Lua source archive and verifies its
 SHA-256 before copying public headers. It uses the installed `lua55.dll` to
 generate a local import library; generated dependencies are ignored by Git.
+
+## Native C Shim
+
+The host-facing Shim embeds Lua and forwards generic method calls to a Runtime
+created by a trusted Lua bootstrap factory. The host passes provider names,
+models, and provider options through a typed value tree; the factory receives
+that tree as a Lua table and constructs the Runtime:
+
+```text
+Host → C Shim → Runtime Lua → provider/protocol Lua → native transport → model
+```
+
+The Shim does not know about lifecycle operations, chat, embeddings, providers,
+or models. It exposes one generic `aither_shim_invoke` function: the host
+supplies a Runtime method name and an array of arguments, and the Shim converts
+between typed C values and Lua values. Supported values are null, booleans,
+finite numbers, UTF-8 strings, arrays, and string-keyed objects.
+`src/aither/host/bootstrap.lua` is the shared factory used by the C host and
+language SDKs. It delegates provider lookup and construction to
+`src/aither/providers/registry.lua`; SDKs do not carry their own production
+bootstrap. The C host example passes model names through host configuration
+and invokes Runtime methods without any model-specific C API. This boundary is
+an in-process C ABI, not a host/runtime network protocol. Calls on one Shim
+handle must be serialized by the host; invoke `stop` before destroying a
+started Runtime.
+
+The public API is in `native/include/aither/shim.h`. Input values are borrowed;
+returned values and errors are owned by the caller and released with
+`aither_shim_value_clear` and `aither_shim_error_clear`. Initialize result and
+error structs to `{0}` before first use.
+
+After building the native targets, the C host example can be run from the
+repository root:
+
+```powershell
+$luaDirectory = Split-Path (Get-Command lua.exe).Source
+$env:PATH = "$luaDirectory;$env:PATH"
+.\build\native\aither_shim_host_example.exe "Say hello briefly."
+.\build\native\aither_shim_host_example.exe embed "Text to embed"
+```
+
+The first invocation exercises chat; the second exercises embeddings. The
+bootstrap Lua file, provider names, models, and both Lua module search paths
+are configured in the example host.
+
+Language bindings that adapt host values to this same generic C ABI live under
+[`sdks/`](sdks/). The Java/JNI binding exposes generic `invoke` calls rather
+than reproducing Runtime operations; see [sdks/java/README.md](sdks/java/README.md).
 
 ## Development environment
 

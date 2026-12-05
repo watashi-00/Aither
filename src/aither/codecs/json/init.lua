@@ -1,5 +1,7 @@
 local JSON = {}
-local ARRAY_METATABLE = {}
+local ARRAY_METATABLE = {
+    __aither_array = true
+}
 local NULL = setmetatable({}, {
     __tostring = function()
         return "null"
@@ -330,7 +332,9 @@ function JSON.encode(value)
         end
         active_tables[current] = true
 
-        local is_array = getmetatable(current) == ARRAY_METATABLE
+        local metatable = getmetatable(current)
+        local is_array = metatable == ARRAY_METATABLE
+            or (type(metatable) == "table" and rawget(metatable, "__aither_array") == true)
         local count = 0
         local maximum = 0
         if is_array then

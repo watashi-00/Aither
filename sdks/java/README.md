@@ -1,0 +1,153 @@
+# Java SDK
+
+The Java SDK manages the embedded Runtime lifecycle and provides typed chat
+and embedding APIs. The Runtime owns logical agents, while applications
+configure providers and work with Java messages and response types; native
+loading and Lua bootstrap paths are internal SDK details.
+
+## Maven dependency
+
+After the first release has been published to Maven Central, add this dependency
+to a Maven project:
+
+```xml
+<dependency>
+    <groupId>io.github.watashi-00</groupId>
+    <artifactId>aither-sdk</artifactId>
+    <version>0.1.0</version>
+</dependency>
+```
+
+Maven Central is enabled by default; no additional repository declaration is
+needed.
+
+```java
+import io.aither.sdk.AitherRuntime;
+
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", "llama3.2:latest")
+    .embeddingProvider("ollama", "nomic-embed-text:latest")
+    .maxAgents(10_000)
+    .timeoutSeconds(90)
+    .build()
+    .start()) {
+    AitherRuntime.Agent agent = runtime.createAgent(
+        AitherRuntime.AgentConfig.builder()
+            .name("assistant")
+            .instructions("You are a helpful assistant.")
+            .build()
+    );
+    AitherRuntime.ChatResponse response = agent.chat(
+        AitherRuntime.ChatMessage.user("What is Aither?")
+    );
+    System.out.println(response.message().content());
+
+    AitherRuntime.Embedding embedding = runtime.embed("Text to embed");
+    System.out.println(embedding.model() + ": " + embedding.dimensions());
+}
+```
+
+`build()` creates the Runtime and `start()` starts it. Closing it stops the
+Runtime and releases native resources. Each Agent keeps its chat history in
+memory and applies its instructions to each request; `clearHistory()` resets
+that history, and `close()` removes the Agent and frees one `maxAgents` slot.
+The limit counts active logical Agents, not threads. Embeddings remain
+Runtime-level. Provider selection and model behavior remain in Lua. To pass
+provider-specific options, use the map overload:
+
+```java
+import java.util.Map;
+
+AitherRuntime.builder()
+    .chatProvider("ollama", Map.of(
+        "model", "llama3.2:latest",
+        "mode", "cloud",
+        "api_key", System.getenv("OLLAMA_API_KEY")
+    ));
+```
+
+Chat generation options can be passed as a map to `agent.chat(message, options)`.
+The former `runtime.chat(messages)` API remains temporarily available but is
+deprecated; new code should create an Agent. The generic
+`invoke(method, arguments...)` method remains available for custom Lua Runtime
+extensions.
+
+## Native packaging
+
+The Maven JAR contains the Java SDK, shared Lua Runtime, shared host bootstrap,
+and the native libraries required by the SDK. At startup, the SDK extracts
+these resources to a temporary directory, loads the native dependencies, and
+points the embedded Lua VM at the extracted Runtime. Application code does not
+need to set `java.library.path` or `aither.home`.
+
+The SDK bundles **Windows x86_64** and **Linux x86_64 (glibc 2.17+)** native
+libraries. Linux builds use a Lua 5.5 shared library built against the same
+glibc baseline. Examples are not packaged.
+
+## Build and package on Windows
+
+Build the native binaries first. CMake locates `lua55.dll` beside the `lua.exe`
+on `PATH`; if that is unavailable, pass its path explicitly:
+
+```powershell
+$env:JAVA_HOME = "C:\Path\To\JDK"
+cmake -S .\native -B .\build\native -G Ninja `
+  -DCMAKE_C_COMPILER=clang-cl `
+  -DAITHER_BUILD_JAVA_SDK=ON `
+  -DLUA_INCLUDE_DIR="$PWD\native\.deps\lua-5.5.1\include" `
+  -DLUA_LIBRARIES="$PWD\native\.deps\lua-5.5.1\lua55.lib"
+cmake --build .\build\native
+mvn -f .\sdks\java\pom.xml package
+```
+
+If CMake cannot locate the DLL beside `lua.exe`, add
+`-DAITHER_LUA_RUNTIME_LIBRARY="C:\Path\To\Lua\lua55.dll"` to the configure
+command.
+
+The local Windows build produces `aither-sdk-0.1.0.jar` with its Windows DLLs
+and Lua Runtime assets. The release workflow combines the Windows and Linux
+native bundles in the published JAR. Examples and test fixtures stay outside
+the JAR.
+
+## Build and package on Linux
+
+The Linux bundle targets x86_64 with glibc 2.17 or newer. Build the matching
+Lua shared library and native targets, then package the SDK:
+
+```bash
+bash native/scripts/setup_lua_linux.sh
+cmake -S native -B build/native -G Ninja \
+  -DAITHER_BUILD_JAVA_SDK=ON \
+  -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
+  -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
+  -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+cmake --build build/native
+mvn -f sdks/java/pom.xml clean package
+```
+
+The resulting JAR includes the Linux `.so` files under
+`META-INF/aither/native/linux-x86_64`. The Linux native build should use a
+glibc 2.17-compatible environment; `.github/workflows/linux-native.yml` uses
+manylinux2014 to check that baseline.
+
+## Run the examples
+
+Examples live outside the SDK JAR and are compiled separately:
+
+```powershell
+New-Item -ItemType Directory -Force .\sdks\java\target\examples | Out-Null
+javac -cp .\sdks\java\target\classes `
+  -d .\sdks\java\target\examples `
+  .\sdks\java\examples\io\aither\sdk\ChatExample.java
+java -cp ".\sdks\java\target\classes;.\sdks\java\target\examples" `
+  io.aither.sdk.ChatExample "Say hello briefly."
+
+java -cp ".\sdks\java\target\classes;.\sdks\java\target\test-classes" `
+  io.aither.sdk.JniBoundarySmokeTest
+```
+
+The smoke test is under `src/test/java` and uses the shared deterministic
+fixture in `sdks/test-fixtures/lua`; run it from the repository root after
+`mvn test-compile`. It does not require Ollama and verifies generic value
+conversion, automatic lifecycle management, and typed chat/embedding results
+across Java → JNI → C Shim → Lua.

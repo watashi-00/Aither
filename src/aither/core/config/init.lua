@@ -64,11 +64,13 @@ function Config.validate(config)
 end
 
 ---@class AitherConfig
----@field max_agents number
+---@field max_agents integer
 ---@field debug boolean
 ---@field timeout number
 ---@field embedding_provider AitherEmbeddingProvider?
 ---@field chat_provider AitherChatProvider?
+
+---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
 
 ---@class AitherEmbeddingProvider
 ---@field embed fun(self: AitherEmbeddingProvider, input: string, options: table): AitherEmbeddingProviderResponse
@@ -81,7 +83,7 @@ end
 ---@field chat fun(self: AitherChatProvider, messages: AitherChatMessage[], options: table): AitherChatProviderResponse
 
 ---@class AitherChatMessage
----@field role "system"|"user"|"assistant"|"tool"
+---@field role AitherChatMessageRole
 ---@field content string|table
 
 ---@class AitherChatProviderResponse
