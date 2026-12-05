@@ -69,7 +69,8 @@ jobs:
             "build/native/aither_java.dll",
             "build/native/aither_shim.dll",
             "build/native/lua55.dll",
-            "build/native/lua/aither/transport/_native.dll"
+            "build/native/lua/aither/transport/_native.dll",
+            "build/native/lua/aither/fs/_native.dll"
           )
           foreach ($file in $requiredFiles) {
             if (-not (Test-Path -LiteralPath $file)) {
@@ -92,6 +93,7 @@ jobs:
             build/native/aither_shim.dll
             build/native/lua55.dll
             build/native/lua/aither/transport/_native.dll
+            build/native/lua/aither/fs/_native.dll
           if-no-files-found: error
           retention-days: 1
 
@@ -130,7 +132,8 @@ jobs:
                 build/native/libaither_java.so \
                 build/native/libaither_shim.so \
                 build/native/liblua5.5.so.0 \
-                build/native/lua/aither/transport/_native.so; do
+                build/native/lua/aither/transport/_native.so \
+                build/native/lua/aither/fs/_native.so; do
                 test -f "$file" || {
                   echo "Missing required Linux native library: $file"
                   exit 1
@@ -146,6 +149,7 @@ jobs:
             build/native/libaither_shim.so
             build/native/liblua5.5.so.0
             build/native/lua/aither/transport/_native.so
+            build/native/lua/aither/fs/_native.so
           if-no-files-found: error
           retention-days: 1
 
@@ -205,10 +209,12 @@ jobs:
             META-INF/aither/native/windows-x86_64/aither_shim.dll \
             META-INF/aither/native/windows-x86_64/lua55.dll \
             META-INF/aither/native/windows-x86_64/lua/aither/transport/_native.dll \
+            META-INF/aither/native/windows-x86_64/lua/aither/fs/_native.dll \
             META-INF/aither/native/linux-x86_64/libaither_java.so \
             META-INF/aither/native/linux-x86_64/libaither_shim.so \
             META-INF/aither/native/linux-x86_64/liblua5.5.so.0 \
-            META-INF/aither/native/linux-x86_64/lua/aither/transport/_native.so; do
+            META-INF/aither/native/linux-x86_64/lua/aither/transport/_native.so \
+            META-INF/aither/native/linux-x86_64/lua/aither/fs/_native.so; do
             grep -Fxq "$resource" sdks/java/target/jar-entries.txt || {
               echo "JAR is missing native resource: $resource"
               exit 1
