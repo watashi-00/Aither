@@ -16,7 +16,7 @@ jobs:
   windows-native:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-java@v6
         with:
@@ -32,13 +32,32 @@ jobs:
       - name: Build Windows native libraries
         shell: pwsh
         run: |
+          $luaRoot = Join-Path $env:GITHUB_WORKSPACE ".lua"
+          $luaIncludeDir = Join-Path $luaRoot "include"
+          $luaLibrary = Join-Path (Join-Path $luaRoot "lib") "lua55.lib"
+          $luaRuntime = Join-Path (Join-Path $luaRoot "bin") "lua55.dll"
+          foreach ($file in @(
+            (Join-Path $luaIncludeDir "lua.h"),
+            $luaLibrary,
+            $luaRuntime
+          )) {
+            if (-not (Test-Path -LiteralPath $file)) {
+              throw "Lua setup did not produce required file: $file"
+            }
+          }
           cmake -S native -B build/native -G Ninja `
             -DCMAKE_C_COMPILER=cl `
             -DAITHER_BUILD_JAVA_SDK=ON `
-            -DLUA_INCLUDE_DIR="$env:GITHUB_WORKSPACE\.lua\include" `
-            -DLUA_LIBRARIES="$env:GITHUB_WORKSPACE\.lua\lib\lua55.lib" `
-            -DAITHER_LUA_RUNTIME_LIBRARY="$env:GITHUB_WORKSPACE\.lua\bin\lua55.dll"
+            "-DLUA_INCLUDE_DIR=$luaIncludeDir" `
+            "-DLUA_LIBRARIES=$luaLibrary" `
+            "-DAITHER_LUA_RUNTIME_LIBRARY=$luaRuntime"
+          if ($LASTEXITCODE -ne 0) {
+            throw "CMake configuration failed for the Windows native build."
+          }
           cmake --build build/native
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows native build failed."
+          }
           $requiredFiles = @(
             "build/native/aither_java.dll",
             "build/native/aither_shim.dll",
@@ -58,7 +77,7 @@ jobs:
           java -cp "sdks\java\target\classes;sdks\java\target\test-classes" `
             io.aither.sdk.JniBoundarySmokeTest
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: native-windows-x86_64
           path: |
@@ -72,7 +91,7 @@ jobs:
   linux-native:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-java@v6
         with:
@@ -112,7 +131,7 @@ jobs:
               done
             '
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: native-linux-x86_64
           path: |
@@ -127,14 +146,14 @@ jobs:
     needs: [windows-native, linux-native]
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: native-windows-x86_64
           path: build/native
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: native-linux-x86_64
           path: build/native
@@ -199,14 +218,14 @@ jobs:
       CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
       MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: native-windows-x86_64
           path: build/native
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: native-linux-x86_64
           path: build/native
