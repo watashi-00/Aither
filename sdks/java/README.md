@@ -1,48 +1,55 @@
-# Java/JNI binding
+# Java SDK
 
-This Java binding is a thin adapter over the generic C Shim. It provides
-configuration, handle lifetime, and `invoke(method, arguments...)`; it does not
-define Java-specific chat, embedding, or lifecycle operations. Runtime behavior
-and provider/model selection remain in Lua.
-
-The value bridge supports `null`, `Boolean`, finite `Number`, `String`,
-`List`, and string-keyed `Map` values. Lua arrays and objects return as Java
-`List` and `Map` values. Calls return generic values; use
-`invokeWithoutResult` when a Lua method's return value is not needed. Calls on
-one Runtime handle are serialized by the Java wrapper.
-
-Example:
+The Java SDK manages the embedded Runtime lifecycle and provides typed chat
+and embedding APIs. Applications configure the providers they use and work
+with Java messages and response types; Lua bootstrap paths and native Shim
+calls are internal SDK details.
 
 ```java
 import io.aither.sdk.AitherRuntime;
 import java.util.List;
-import java.util.Map;
 
-Map<String, Object> config = Map.of(
-    "chat", Map.of(
-        "provider", "ollama",
-        "mode", "local",
-        "model", "llama3.2:latest"
-    )
-);
-
-try (AitherRuntime runtime = AitherRuntime.create(new AitherRuntime.Config(
-    "examples/native_shim_bootstrap.lua",
-    "src/?.lua;src/?/init.lua",
-    "build/native/lua/?.dll",
-    config
-))) {
-    runtime.invokeWithoutResult("start");
-    Object response = runtime.invoke(
-        "chat",
-        List.of(Map.of("role", "user", "content", "Say hello briefly."))
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", "llama3.2:latest")
+    .embeddingProvider("ollama", "nomic-embed-text:latest")
+    .build()) {
+    AitherRuntime.ChatResponse response = runtime.chat(
+        List.of(AitherRuntime.ChatMessage.user("What is Aither?"))
     );
-    runtime.invokeWithoutResult("stop");
+    System.out.println(response.message().content());
+
+    AitherRuntime.Embedding embedding = runtime.embed("Text to embed");
+    System.out.println(embedding.model() + ": " + embedding.dimensions());
 }
 ```
 
-The Java wrapper does not inspect or transform the response; applications can
-interpret the returned map using their own types.
+`build()` starts the Runtime, and closing it stops and releases the native
+resources. Provider selection and model behavior still belong to Lua. Provider
+options that are not covered by the short model overload can be passed as a
+map:
+
+```java
+import java.util.Map;
+
+AitherRuntime.builder()
+    .chatProvider("ollama", Map.of(
+        "model", "llama3.2:latest",
+        "mode", "cloud",
+        "api_key", System.getenv("OLLAMA_API_KEY")
+    ));
+```
+
+Chat generation options can be passed as a map to `chat(messages, options)`.
+The generic `invoke(method, arguments...)` method remains available for custom
+Lua Runtime extensions; use `chat` and `embed` for the standard capabilities.
+
+## Runtime files
+
+The SDK resolves the repository Runtime files from the current working
+directory by default. If the application starts elsewhere, set
+`-Daither.home=<runtime-root>` once; individual bootstrap and Lua search paths
+are not part of the application API. The JNI library and Lua shared library
+must still be discoverable by the operating system.
 
 ## Build
 
@@ -82,6 +89,6 @@ java "-Djava.library.path=$nativePath" `
   io.aither.sdk.JniBoundarySmokeTest
 ```
 
-The smoke test uses a deterministic Lua echo provider, so it does not require
-Ollama. It verifies generic argument/result conversion, host configuration,
-and UTF-8 round-tripping across Java → JNI → C Shim → Lua.
+The smoke test uses deterministic Lua providers, so it does not require Ollama.
+It verifies generic value conversion and typed chat/embedding results across
+Java → JNI → C Shim → Lua.

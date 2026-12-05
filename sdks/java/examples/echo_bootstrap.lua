@@ -17,7 +17,20 @@ return function(config)
                         content = messages[#messages].content
                     },
                     model = config.model,
-                    finish_reason = "stop"
+                    finish_reason = "stop",
+                    usage = {
+                        prompt_tokens = 1,
+                        completion_tokens = 2,
+                        total_tokens = 3
+                    }
+                }
+            end
+        },
+        embedding_provider = {
+            embed = function(_, text)
+                return {
+                    vector = { #text, 0.5 },
+                    model = config.model
                 }
             end
         }

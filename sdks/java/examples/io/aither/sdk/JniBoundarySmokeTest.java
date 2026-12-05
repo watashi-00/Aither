@@ -1,20 +1,20 @@
 package io.aither.sdk;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
 public final class JniBoundarySmokeTest {
     public static void main(String[] args) {
         String input = "Olá, mundo 🌍";
-        AitherRuntime.Config config = new AitherRuntime.Config(
-            "sdks/java/examples/echo_bootstrap.lua",
-            "src/?.lua;src/?/init.lua",
-            "build/native/lua/?.dll",
-            Map.of("model", "host-selected-echo-model")
-        );
-
-        try (AitherRuntime runtime = AitherRuntime.create(config)) {
-            runtime.invokeWithoutResult("start");
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .runtimePaths(
+                "sdks/java/examples/echo_bootstrap.lua",
+                "src/?.lua;src/?/init.lua",
+                "build/native/lua/?.dll"
+            )
+            .hostConfiguration(Map.of("model", "host-selected-echo-model"))
+            .build()) {
             Map<String, Object> inputValue = Map.of(
                 "text", input,
                 "enabled", true,
@@ -34,19 +34,29 @@ public final class JniBoundarySmokeTest {
                 throw new AssertionError("Null did not round-trip through Lua");
             }
 
-            Object result = runtime.invoke(
-                "chat",
-                List.of(Map.of("role", "user", "content", input))
+            AitherRuntime.ChatResponse response = runtime.chat(
+                List.of(AitherRuntime.ChatMessage.user(input))
             );
-            if (!(result instanceof Map<?, ?> response)
-                || !(response.get("message") instanceof Map<?, ?> message)
-                || !input.equals(message.get("content"))) {
+            if (!input.equals(response.message().content())) {
                 throw new AssertionError("JNI changed UTF-8 message content");
             }
-            if (!"host-selected-echo-model".equals(response.get("model"))) {
+            if (!"host-selected-echo-model".equals(response.model())) {
                 throw new AssertionError("Host configuration did not reach Lua bootstrap");
             }
-            runtime.invokeWithoutResult("stop");
+            if (response.usage() == null
+                || response.usage().promptTokens() != 1L
+                || response.usage().completionTokens() != 2L
+                || response.usage().totalTokens() != 3L) {
+                throw new AssertionError("Chat usage was not converted to its Java type");
+            }
+
+            AitherRuntime.Embedding embedding = runtime.embed(input);
+            if (!"host-selected-echo-model".equals(embedding.model())
+                || embedding.dimensions() != 2
+                || embedding.vector().get(0) != input.getBytes(StandardCharsets.UTF_8).length
+                || embedding.vector().get(1) != 0.5) {
+                throw new AssertionError("Embedding response was not converted to its Java type");
+            }
         }
 
         System.out.println("Java/JNI configuration and UTF-8 smoke test passed.");
