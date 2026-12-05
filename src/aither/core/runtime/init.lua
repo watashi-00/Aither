@@ -4,6 +4,7 @@ local Chat = require("aither.core.chat")
 local ChatStreams = require("aither.core.chat.streams")
 local Agents = require("aither.core.agents")
 local Extensions = require("aither.core.extensions")
+local Scheduler = require("aither.core.scheduler")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -24,6 +25,11 @@ local Extensions = require("aither.core.extensions")
 ---@field agent_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field clear_agent_history fun(self: AitherRuntime, id: integer)
 ---@field destroy_agent fun(self: AitherRuntime, id: integer)
+---@field submit_execution fun(self: AitherRuntime, request: table, provider: string, deadline_ms: integer, agent_id: integer?): integer?, string?
+---@field poll_executions fun(self: AitherRuntime): table
+---@field complete_execution fun(self: AitherRuntime, id: integer, result: any, failure: any?)
+---@field cancel_execution fun(self: AitherRuntime, id: integer): boolean, string?
+---@field acknowledge_execution_cancel fun(self: AitherRuntime, id: integer)
 
 ---@class Runtime : AitherRuntime
 local Runtime = {}
@@ -36,6 +42,30 @@ local RuntimeState = {
     STOPPED = "STOPPED",
     FAILED = "FAILED"
 }
+
+local function ensure_scheduler(self, level)
+    if not self.scheduler then
+        error("Runtime concurrency is not configured", level or 3)
+    end
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to manage executions", level or 3)
+    end
+end
+
+local function ensure_agent_has_no_execution(self, id, level)
+    if self.scheduler and self.scheduler:has_agent_task(id) then
+        error("Agent has an active scheduled execution", level or 3)
+    end
+end
+
+local function is_positive_integer(value)
+    return type(value) == "number"
+        and value == value
+        and value ~= math.huge
+        and value ~= -math.huge
+        and value % 1 == 0
+        and value > 0
+end
 
 ---@param config AitherConfig
 ---@return AitherRuntime
@@ -53,6 +83,16 @@ function Runtime.new(config)
     )
     self.chat_streams = ChatStreams.new()
     self.extensions = Extensions.new(self)
+    if self.config.concurrency then
+        local transport = require("aither.transport.native")
+        self.scheduler = Scheduler.new({
+            max_in_flight = self.config.concurrency.max_in_flight,
+            max_queued = self.config.concurrency.max_queued,
+            max_pending_events = self.config.concurrency.max_pending_events,
+            provider_limits = self.config.concurrency.provider_limits,
+            clock = transport.monotonic_ms
+        })
+    end
     return setmetatable(self, Runtime)
 end
 
@@ -71,10 +111,60 @@ function Runtime:start()
     return self
 end
 
+---@param request table
+---@param provider string
+---@param deadline_ms integer Absolute monotonic deadline in milliseconds.
+---@param agent_id integer?
+---@return integer? execution_id
+---@return string? error_code
+function Runtime:submit_execution(request, provider, deadline_ms, agent_id)
+    ensure_scheduler(self)
+    if agent_id ~= nil then
+        if not is_positive_integer(agent_id) then
+            return self.scheduler:submit(request, provider, deadline_ms, agent_id)
+        end
+        if not self.agents.agents[agent_id] then
+            error("Agent is not active", 2)
+        end
+    end
+    return self.scheduler:submit(request, provider, deadline_ms, agent_id)
+end
+
+---@return table events
+function Runtime:poll_executions()
+    ensure_scheduler(self)
+    return self.scheduler:poll()
+end
+
+---@param id integer
+---@param result any
+---@param failure any?
+function Runtime:complete_execution(id, result, failure)
+    ensure_scheduler(self)
+    self.scheduler:complete(id, result, failure)
+end
+
+---@param id integer
+---@return boolean cancelled
+---@return string? error_code
+function Runtime:cancel_execution(id)
+    ensure_scheduler(self)
+    return self.scheduler:cancel(id)
+end
+
+---@param id integer
+function Runtime:acknowledge_execution_cancel(id)
+    ensure_scheduler(self)
+    self.scheduler:acknowledge_cancel(id)
+end
+
 ---@return nil
 function Runtime:stop()
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime can only be stopped from RUNNING state", 2)
+    end
+    if self.scheduler and not self.scheduler:is_idle() then
+        error("Cannot stop Runtime while scheduled executions or events remain", 2)
     end
 
     local stream_error = self.chat_streams:close_all()
@@ -141,6 +231,7 @@ function Runtime:open_agent_chat_stream(id, message, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to open an Agent chat stream", 2)
     end
+    ensure_agent_has_no_execution(self, id)
     return self.chat_streams:add(
         self.agents:chat_stream(id, message, options),
         id
@@ -224,6 +315,7 @@ function Runtime:agent_chat(id, message, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to chat with an agent", 2)
     end
+    ensure_agent_has_no_execution(self, id)
     return self.agents:chat(id, message, options)
 end
 
@@ -232,6 +324,7 @@ function Runtime:clear_agent_history(id)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to clear agent history", 2)
     end
+    ensure_agent_has_no_execution(self, id)
     self.agents:clear_history(id)
 end
 
@@ -240,6 +333,7 @@ function Runtime:destroy_agent(id)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to destroy an agent", 2)
     end
+    ensure_agent_has_no_execution(self, id)
     local stream_error = self.chat_streams:close_owner(id)
     local destroy_ok, destroy_error = pcall(function()
         self.agents:destroy(id)

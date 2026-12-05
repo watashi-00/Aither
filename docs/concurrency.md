@@ -137,8 +137,33 @@ to drive many executions concurrently. Define thread-safety explicitly:
 - Lua callbacks and state changes run only on the owner thread.
 - No callback executes while holding a global lock across network I/O.
 
-The exact public API and whether work submission is thread-safe must be settled
-before implementation.
+The first passive control-plane API is implemented experimentally in the Lua
+Runtime. It is owner-thread-only and is not yet a stable Java SDK API:
+
+```lua
+local execution_id, error_code = runtime:submit_execution(
+    request,
+    provider_key,
+    deadline_ms,
+    agent_id
+)
+local events = runtime:poll_executions()
+runtime:complete_execution(execution_id, response, error)
+runtime:cancel_execution(execution_id)
+runtime:acknowledge_execution_cancel(execution_id)
+```
+
+Enable it with a `concurrency` Runtime option containing `max_in_flight` and
+`max_queued`, plus optional `max_pending_events` and `provider_limits`.
+Deadlines are absolute values from the native monotonic clock, in milliseconds.
+This API only owns scheduling; it does not yet turn the existing synchronous
+HTTP provider into concurrent I/O. `Runtime:stop()` rejects shutdown while
+executions or undrained events remain. Agents with scheduled work cannot be
+chatted with, cleared, or destroyed until that work reaches a terminal state.
+
+The Lua API must only be called on the Runtime's owner thread. Cross-thread
+submission and cancellation queues, Java wrappers, and an asynchronous provider
+driver are not implemented yet.
 
 The first prototype should exercise a single owner thread and an asynchronous
 command/completion queue. Calls from other host threads may enqueue commands
@@ -271,10 +296,13 @@ than guessing them.
 2. Define execution lifecycle, queueing, overload, cancellation, and fairness
    semantics.
 3. Prototype the scheduler with a deterministic asynchronous fake transport.
-4. Implement and compare active and passive transport drivers for the same
+4. Integrate the passive scheduler control plane with the Lua Runtime and
+   explicit runtime/provider/queue limits.
+5. Implement and compare active and passive transport drivers for the same
    state machine; include TLS and DNS behavior in the evaluation.
-5. Add Java and Lua non-blocking APIs while retaining blocking facades.
-6. Add resource limits and validate them under load before raising defaults.
+6. Add Java wrappers and cross-thread command/completion queues while retaining
+   blocking facades.
+7. Add resource limits and validate them under load before raising defaults.
 
 ## Acceptance criteria
 
