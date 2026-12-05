@@ -3,33 +3,118 @@
 #include <stdio.h>
 #include <string.h>
 
+static const aither_shim_value chat_provider = {
+    AITHER_SHIM_VALUE_STRING,
+    { .string = { "ollama", sizeof("ollama") - 1 } }
+};
+static const aither_shim_value local_mode = {
+    AITHER_SHIM_VALUE_STRING,
+    { .string = { "local", sizeof("local") - 1 } }
+};
+static const aither_shim_value chat_model = {
+    AITHER_SHIM_VALUE_STRING,
+    { .string = { "llama3.2:latest", sizeof("llama3.2:latest") - 1 } }
+};
+static const aither_shim_value embedding_model = {
+    AITHER_SHIM_VALUE_STRING,
+    { .string = { "nomic-embed-text:latest", sizeof("nomic-embed-text:latest") - 1 } }
+};
+static const aither_shim_value chat_config = {
+    AITHER_SHIM_VALUE_OBJECT,
+    { .object = {
+        (const aither_shim_entry[]) {
+            { "provider", &chat_provider },
+            { "mode", &local_mode },
+            { "model", &chat_model }
+        },
+        3
+    } }
+};
+static const aither_shim_value embedding_config = {
+    AITHER_SHIM_VALUE_OBJECT,
+    { .object = {
+        (const aither_shim_entry[]) {
+            { "provider", &chat_provider },
+            { "mode", &local_mode },
+            { "model", &embedding_model }
+        },
+        3
+    } }
+};
+static const aither_shim_value max_agents = {
+    AITHER_SHIM_VALUE_NUMBER,
+    { .number = 1 }
+};
+static const aither_shim_value debug_mode = {
+    AITHER_SHIM_VALUE_BOOLEAN,
+    { .boolean = 0 }
+};
+static const aither_shim_value timeout = {
+    AITHER_SHIM_VALUE_NUMBER,
+    { .number = 90 }
+};
+static const aither_shim_value host_config = {
+    AITHER_SHIM_VALUE_OBJECT,
+    { .object = {
+        (const aither_shim_entry[]) {
+            { "chat", &chat_config },
+            { "embedding", &embedding_config },
+            { "max_agents", &max_agents },
+            { "debug", &debug_mode },
+            { "timeout", &timeout }
+        },
+        5
+    } }
+};
+
+static const aither_shim_value *object_get(
+    const aither_shim_value *object,
+    const char *key
+)
+{
+    if (object == NULL || object->type != AITHER_SHIM_VALUE_OBJECT) {
+        return NULL;
+    }
+
+    for (size_t index = 0; index < object->as.object.count; index++) {
+        const aither_shim_entry *entry = &object->as.object.entries[index];
+        if (strcmp(entry->key, key) == 0) {
+            return entry->value;
+        }
+    }
+    return NULL;
+}
+
 static int report_error(const char *operation, const aither_shim_error *error)
 {
     fprintf(stderr, "%s failed (%s)", operation, aither_shim_status_name(error->code));
-    if (error->message.data != NULL) {
-        fprintf(stderr, ": %s", error->message.data);
+    if (error->message != NULL) {
+        fprintf(stderr, ": %s", error->message);
     }
     fputc('\n', stderr);
     return 1;
 }
 
-static int check_state(
+static int invoke(
     aither_shim *shim,
-    aither_runtime_state expected,
-    const char *operation,
+    const char *method,
+    const aither_shim_value *arguments,
+    aither_shim_value *result,
     aither_shim_error *error
 )
 {
-    aither_runtime_state actual;
-    aither_shim_status status = aither_shim_get_state(shim, &actual, error);
+    aither_shim_status status = aither_shim_invoke(
+        shim,
+        method,
+        arguments,
+        result,
+        error
+    );
     if (status != AITHER_SHIM_OK) {
-        return report_error(operation, error);
+        report_error(method, error);
+        return 0;
     }
-    if (actual != expected) {
-        fprintf(stderr, "%s returned an unexpected Runtime state\n", operation);
-        return 1;
-    }
-    return 0;
+    return 1;
 }
 
 int main(int argc, char **argv)
@@ -43,94 +128,117 @@ int main(int argc, char **argv)
         sizeof(aither_shim_options),
         "examples\\native_shim_bootstrap.lua",
         "src\\?.lua;src\\?\\init.lua",
-        "build\\native\\lua\\?.dll"
+        "build\\native\\lua\\?.dll",
+        &host_config
     };
     aither_shim_error error = { 0 };
     aither_shim *shim = NULL;
 
-    aither_shim_status status = aither_shim_create(&options, &shim, &error);
-    if (status != AITHER_SHIM_OK) {
+    if (aither_shim_create(&options, &shim, &error) != AITHER_SHIM_OK) {
         int result = report_error("create", &error);
         aither_shim_error_clear(&error);
         return result;
     }
 
-    if (check_state(shim, AITHER_RUNTIME_CREATED, "initial status", &error)) {
+    aither_shim_value state = { 0 };
+    if (!invoke(shim, "status", NULL, &state, &error)) {
         aither_shim_destroy(shim);
         aither_shim_error_clear(&error);
         return 1;
     }
-    status = aither_shim_start(shim, &error);
-    if (status != AITHER_SHIM_OK) {
-        int result = report_error("start", &error);
-        aither_shim_destroy(shim);
-        aither_shim_error_clear(&error);
-        return result;
-    }
-    if (check_state(shim, AITHER_RUNTIME_RUNNING, "started status", &error)) {
-        aither_shim_stop(shim, NULL);
+    printf("Initial Runtime state: %s\n", state.as.string.data);
+    aither_shim_value_clear(&state);
+
+    if (!invoke(shim, "start", NULL, NULL, &error)) {
         aither_shim_destroy(shim);
         aither_shim_error_clear(&error);
         return 1;
     }
 
+    aither_shim_value response = { 0 };
     if (embedding_mode) {
-        aither_shim_embedding embedding = { 0 };
-        status = aither_shim_embed(
-            shim,
-            input,
-            strlen(input),
-            &embedding,
-            &error
-        );
-        if (status != AITHER_SHIM_OK) {
-            int result = report_error("embed", &error);
-            aither_shim_embedding_clear(&embedding);
-            aither_shim_stop(shim, NULL);
-            aither_shim_destroy(shim);
-            aither_shim_error_clear(&error);
-            return result;
-        }
-
-        printf("Model: %s\nDimensions: %zu\n", embedding.model.data, embedding.dimensions);
-        aither_shim_embedding_clear(&embedding);
-    } else {
-        aither_shim_message message = {
-            "user",
-            input,
-            strlen(input)
+        aither_shim_value argument = {
+            AITHER_SHIM_VALUE_STRING,
+            { .string = { input, strlen(input) } }
         };
-        aither_shim_chat_response response = { 0 };
-        status = aither_shim_chat(shim, &message, 1, &response, &error);
-        if (status != AITHER_SHIM_OK) {
-            int result = report_error("chat", &error);
-            aither_shim_chat_response_clear(&response);
-            aither_shim_stop(shim, NULL);
+        aither_shim_value args = {
+            AITHER_SHIM_VALUE_ARRAY,
+            { .array = { &argument, 1 } }
+        };
+        if (!invoke(shim, "embed", &args, &response, &error)) {
+            aither_shim_invoke(shim, "stop", NULL, NULL, NULL);
             aither_shim_destroy(shim);
             aither_shim_error_clear(&error);
-            return result;
+            return 1;
         }
 
-        fwrite(response.content.data, 1, response.content.length, stdout);
-        fputs("\nModel: ", stdout);
-        fwrite(response.model.data, 1, response.model.length, stdout);
-        fputc('\n', stdout);
-        aither_shim_chat_response_clear(&response);
+        const aither_shim_value *model = object_get(&response, "model");
+        const aither_shim_value *vector = object_get(&response, "vector");
+        if (model == NULL || vector == NULL
+            || model->type != AITHER_SHIM_VALUE_STRING
+            || vector->type != AITHER_SHIM_VALUE_ARRAY) {
+            fprintf(stderr, "embed returned an unexpected result shape\n");
+            aither_shim_value_clear(&response);
+            aither_shim_invoke(shim, "stop", NULL, NULL, NULL);
+            aither_shim_destroy(shim);
+            aither_shim_error_clear(&error);
+            return 1;
+        }
+        printf("Model: %s\nDimensions: %zu\n", model->as.string.data, vector->as.array.count);
+    } else {
+        aither_shim_value role = {
+            AITHER_SHIM_VALUE_STRING,
+            { .string = { "user", sizeof("user") - 1 } }
+        };
+        aither_shim_value content = {
+            AITHER_SHIM_VALUE_STRING,
+            { .string = { input, strlen(input) } }
+        };
+        aither_shim_entry message_entries[] = {
+            { "role", &role },
+            { "content", &content }
+        };
+        aither_shim_value message = {
+            AITHER_SHIM_VALUE_OBJECT,
+            { .object = { message_entries, 2 } }
+        };
+        aither_shim_value messages = {
+            AITHER_SHIM_VALUE_ARRAY,
+            { .array = { &message, 1 } }
+        };
+        aither_shim_value args = {
+            AITHER_SHIM_VALUE_ARRAY,
+            { .array = { &messages, 1 } }
+        };
+        if (!invoke(shim, "chat", &args, &response, &error)) {
+            aither_shim_invoke(shim, "stop", NULL, NULL, NULL);
+            aither_shim_destroy(shim);
+            aither_shim_error_clear(&error);
+            return 1;
+        }
+
+        const aither_shim_value *message_result = object_get(&response, "message");
+        const aither_shim_value *model = object_get(&response, "model");
+        const aither_shim_value *reply = object_get(message_result, "content");
+        if (reply == NULL || model == NULL
+            || reply->type != AITHER_SHIM_VALUE_STRING
+            || model->type != AITHER_SHIM_VALUE_STRING) {
+            fprintf(stderr, "chat returned an unexpected result shape\n");
+            aither_shim_value_clear(&response);
+            aither_shim_invoke(shim, "stop", NULL, NULL, NULL);
+            aither_shim_destroy(shim);
+            aither_shim_error_clear(&error);
+            return 1;
+        }
+        printf("%s\nModel: %s\n", reply->as.string.data, model->as.string.data);
     }
-    aither_shim_error_clear(&error);
-    status = aither_shim_stop(shim, &error);
-    if (status != AITHER_SHIM_OK) {
-        int result = report_error("stop", &error);
-        aither_shim_destroy(shim);
-        aither_shim_error_clear(&error);
-        return result;
-    }
-    if (check_state(shim, AITHER_RUNTIME_STOPPED, "stopped status", &error)) {
+
+    aither_shim_value_clear(&response);
+    if (!invoke(shim, "stop", NULL, NULL, &error)) {
         aither_shim_destroy(shim);
         aither_shim_error_clear(&error);
         return 1;
     }
-
     aither_shim_destroy(shim);
     aither_shim_error_clear(&error);
     return 0;

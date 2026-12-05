@@ -175,24 +175,31 @@ generate a local import library; generated dependencies are ignored by Git.
 
 ## Native C Shim
 
-The host-facing Shim embeds Lua and forwards typed C API calls to a Runtime
-created by a trusted Lua bootstrap file:
+The host-facing Shim embeds Lua and forwards generic method calls to a Runtime
+created by a trusted Lua bootstrap factory. The host passes provider names,
+models, and provider options through a typed value tree; the factory receives
+that tree as a Lua table and constructs the Runtime:
 
 ```text
 Host → C Shim → Runtime Lua → provider/protocol Lua → native transport → model
 ```
 
-The Shim does not select models or implement provider behavior. The bootstrap
-owns Runtime and provider configuration; for example,
-`examples/native_shim_bootstrap.lua` selects Ollama models using
-`AITHER_CHAT_MODEL` and `AITHER_EMBEDDING_MODEL`. This boundary is an in-process
-C ABI, not a host/runtime network protocol. Calls on one Shim handle must be
-serialized by the host. Call `stop` before destroying a started Runtime.
+The Shim does not know about lifecycle operations, chat, embeddings, providers,
+or models. It exposes one generic `aither_shim_invoke` function: the host
+supplies a Runtime method name and an array of arguments, and the Shim converts
+between typed C values and Lua values. Supported values are null, booleans,
+finite numbers, UTF-8 strings, arrays, and string-keyed objects.
+`examples/native_shim_bootstrap.lua` is an example factory that maps the
+provider name `ollama` to the Lua provider implementations. The C host example
+passes model names through host configuration and invokes Runtime methods
+without any model-specific C API. This boundary is an in-process C ABI, not a
+host/runtime network protocol. Calls on one Shim handle must be serialized by
+the host; invoke `stop` before destroying a started Runtime.
 
-The public API is in `native/include/aither/shim.h`. It exposes lifecycle and
-status calls, text embedding, and stateless text chat using C structs. Returned
-strings and vectors are owned by the caller and released with the matching
-`*_clear` function. Initialize output structs to `{0}` before use.
+The public API is in `native/include/aither/shim.h`. Input values are borrowed;
+returned values and errors are owned by the caller and released with
+`aither_shim_value_clear` and `aither_shim_error_clear`. Initialize result and
+error structs to `{0}` before first use.
 
 After building the native targets, the C host example can be run from the
 repository root:
@@ -205,8 +212,12 @@ $env:PATH = "$luaDirectory;$env:PATH"
 ```
 
 The first invocation exercises chat; the second exercises embeddings. The
-bootstrap Lua file and both Lua module search paths are configured in the
-example host.
+bootstrap Lua file, provider names, models, and both Lua module search paths
+are configured in the example host.
+
+Language bindings that adapt host values to this same generic C ABI live under
+[`sdks/`](sdks/). The Java/JNI binding exposes generic `invoke` calls rather
+than reproducing Runtime operations; see [sdks/java/README.md](sdks/java/README.md).
 
 ## Development environment
 

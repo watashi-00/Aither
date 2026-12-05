@@ -52,6 +52,8 @@ target_link_libraries(aither_shim
     PRIVATE ${LUA_LIBRARIES}
 )
 
+target_compile_features(aither_shim PUBLIC c_std_99)
+
 set_target_properties(aither_shim PROPERTIES
     OUTPUT_NAME "aither_shim"
     WINDOWS_EXPORT_ALL_SYMBOLS ON
@@ -64,3 +66,25 @@ add_executable(aither_shim_host_example
 target_link_libraries(aither_shim_host_example
     PRIVATE aither_shim
 )
+
+option(AITHER_BUILD_JAVA_SDK "Build the Java JNI SDK library" OFF)
+if(AITHER_BUILD_JAVA_SDK)
+    find_package(JNI REQUIRED)
+
+    add_library(aither_java SHARED
+        ../sdks/java/src/main/c/aither_jni.c
+    )
+
+    target_include_directories(aither_java
+        PRIVATE ${JNI_INCLUDE_DIRS}
+    )
+
+    target_link_libraries(aither_java
+        PRIVATE aither_shim
+    )
+
+    set_target_properties(aither_java PROPERTIES
+        OUTPUT_NAME "aither_java"
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+    )
+endif()

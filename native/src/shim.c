@@ -4,10 +4,13 @@
 #include <lua.h>
 #include <lualib.h>
 
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define AITHER_SHIM_MAX_VALUE_DEPTH 64
 
 struct aither_shim {
     lua_State *state;
@@ -25,9 +28,8 @@ void aither_shim_error_clear(aither_shim_error *error)
         return;
     }
 
-    free(error->message.data);
-    error->message.data = NULL;
-    error->message.length = 0;
+    free(error->message);
+    error->message = NULL;
     error->code = AITHER_SHIM_OK;
 }
 
@@ -52,16 +54,15 @@ static aither_shim_status set_error(
         return AITHER_SHIM_OUT_OF_MEMORY;
     }
 
-    error->message.data = (char *)malloc(length + 1);
-    if (error->message.data == NULL) {
+    error->message = (char *)malloc(length + 1);
+    if (error->message == NULL) {
         error->code = AITHER_SHIM_OUT_OF_MEMORY;
         return AITHER_SHIM_OUT_OF_MEMORY;
     }
     if (length > 0) {
-        memcpy(error->message.data, message, length);
+        memcpy(error->message, message, length);
     }
-    error->message.data[length] = '\0';
-    error->message.length = length;
+    error->message[length] = '\0';
     return code;
 }
 
@@ -92,24 +93,19 @@ static aither_shim_status set_lua_error(
         || operation_length > SIZE_MAX - message_length - 3) {
         return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
     }
-    size_t full_length = operation_length + message_length + 2;
-    char *full_message = (char *)malloc(full_length + 1);
+
+    size_t length = operation_length + message_length + 2;
+    char *full_message = (char *)malloc(length + 1);
     if (full_message == NULL) {
         return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
     }
-
     memcpy(full_message, operation, operation_length);
     full_message[operation_length] = ':';
     full_message[operation_length + 1] = ' ';
     memcpy(full_message + operation_length + 2, message, message_length);
-    full_message[full_length] = '\0';
+    full_message[length] = '\0';
 
-    aither_shim_status status = set_error(
-        error,
-        AITHER_SHIM_LUA_ERROR,
-        full_message,
-        full_length
-    );
+    aither_shim_status status = set_error(error, AITHER_SHIM_LUA_ERROR, full_message, length);
     free(full_message);
     return status;
 }
@@ -131,135 +127,427 @@ static void prepend_package_path(lua_State *state, const char *field, const char
     lua_pop(state, 2);
 }
 
-static int has_runtime_method(lua_State *state, int runtime_index, const char *name)
-{
-    lua_getfield(state, runtime_index, name);
-    int valid = lua_isfunction(state, -1);
-    lua_pop(state, 1);
-    return valid;
-}
-
-static aither_shim_status begin_runtime_call(
-    aither_shim *shim,
-    const char *method,
-    aither_shim_error *error
-)
-{
-    lua_State *state = shim->state;
-    reset_stack(state);
-    lua_rawgeti(state, LUA_REGISTRYINDEX, shim->runtime_reference);
-    if (!lua_istable(state, -1)) {
-        reset_stack(state);
-        return set_error_text(
-            error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Lua bootstrap runtime reference is invalid"
-        );
-    }
-
-    lua_getfield(state, -1, method);
-    if (!lua_isfunction(state, -1)) {
-        reset_stack(state);
-        return set_error_text(
-            error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Lua runtime method is missing or is not callable"
-        );
-    }
-
-    lua_pushvalue(state, -2);
-    lua_remove(state, -3);
-    return AITHER_SHIM_OK;
-}
-
-static aither_shim_status call_runtime_method(
-    aither_shim *shim,
-    const char *method,
-    int argument_count,
-    int result_count,
-    aither_shim_error *error
-)
-{
-    if (lua_pcall(
-            shim->state,
-            argument_count + 1,
-            result_count,
-            0
-        ) != LUA_OK) {
-        return set_lua_error(shim->state, error, method);
-    }
-    return AITHER_SHIM_OK;
-}
-
-static int copy_lua_string(
+static aither_shim_status push_value(
     lua_State *state,
-    int index,
-    aither_shim_string *out_string
+    const aither_shim_value *value,
+    size_t depth,
+    aither_shim_error *error
 )
 {
-    size_t length = 0;
-    if (lua_type(state, index) != LUA_TSTRING) {
-        return 0;
-    }
-    const char *value = lua_tolstring(state, index, &length);
-    if (value == NULL || length == SIZE_MAX) {
-        return 0;
+    if (value == NULL || depth > AITHER_SHIM_MAX_VALUE_DEPTH) {
+        return set_error_text(
+            error,
+            AITHER_SHIM_INVALID_ARGUMENT,
+            "value is null or nested too deeply"
+        );
     }
 
+    switch (value->type) {
+    case AITHER_SHIM_VALUE_NULL:
+        lua_pushnil(state);
+        return AITHER_SHIM_OK;
+    case AITHER_SHIM_VALUE_BOOLEAN:
+        if (value->as.boolean != 0 && value->as.boolean != 1) {
+            return set_error_text(
+                error,
+                AITHER_SHIM_INVALID_ARGUMENT,
+                "boolean values must be zero or one"
+            );
+        }
+        lua_pushboolean(state, value->as.boolean);
+        return AITHER_SHIM_OK;
+    case AITHER_SHIM_VALUE_NUMBER:
+        if (!isfinite(value->as.number)) {
+            return set_error_text(
+                error,
+                AITHER_SHIM_INVALID_ARGUMENT,
+                "numbers must be finite"
+            );
+        }
+        lua_pushnumber(state, (lua_Number)value->as.number);
+        return AITHER_SHIM_OK;
+    case AITHER_SHIM_VALUE_STRING:
+        if ((value->as.string.data == NULL && value->as.string.length != 0)
+            || value->as.string.length > (size_t)LUA_MAXINTEGER) {
+            return set_error_text(
+                error,
+                AITHER_SHIM_INVALID_ARGUMENT,
+                "string value is invalid"
+            );
+        }
+        lua_pushlstring(
+            state,
+            value->as.string.data == NULL ? "" : value->as.string.data,
+            value->as.string.length
+        );
+        return AITHER_SHIM_OK;
+    case AITHER_SHIM_VALUE_ARRAY:
+        if (value->as.array.count > INT_MAX
+            || (value->as.array.count > 0 && value->as.array.values == NULL)) {
+            return set_error_text(
+                error,
+                AITHER_SHIM_INVALID_ARGUMENT,
+                "array value is invalid"
+            );
+        }
+        lua_createtable(state, (int)value->as.array.count, 0);
+        lua_createtable(state, 0, 1);
+        lua_pushboolean(state, 1);
+        lua_setfield(state, -2, "__aither_array");
+        lua_setmetatable(state, -2);
+        for (size_t index = 0; index < value->as.array.count; index++) {
+            aither_shim_status status = push_value(
+                state,
+                &value->as.array.values[index],
+                depth + 1,
+                error
+            );
+            if (status != AITHER_SHIM_OK) {
+                return status;
+            }
+            lua_rawseti(state, -2, (lua_Integer)(index + 1));
+        }
+        return AITHER_SHIM_OK;
+    case AITHER_SHIM_VALUE_OBJECT:
+        if (value->as.object.count > INT_MAX
+            || (value->as.object.count > 0 && value->as.object.entries == NULL)) {
+            return set_error_text(
+                error,
+                AITHER_SHIM_INVALID_ARGUMENT,
+                "object value is invalid"
+            );
+        }
+        for (size_t index = 0; index < value->as.object.count; index++) {
+            const aither_shim_entry *entry = &value->as.object.entries[index];
+            if (entry->key == NULL || entry->value == NULL) {
+                return set_error_text(
+                    error,
+                    AITHER_SHIM_INVALID_ARGUMENT,
+                    "object entries require keys and values"
+                );
+            }
+            for (size_t other = 0; other < index; other++) {
+                if (strcmp(entry->key, value->as.object.entries[other].key) == 0) {
+                    return set_error_text(
+                        error,
+                        AITHER_SHIM_INVALID_ARGUMENT,
+                        "object contains duplicate keys"
+                    );
+                }
+            }
+        }
+
+        lua_createtable(state, 0, (int)value->as.object.count);
+        for (size_t index = 0; index < value->as.object.count; index++) {
+            const aither_shim_entry *entry = &value->as.object.entries[index];
+            lua_pushstring(state, entry->key);
+            aither_shim_status status = push_value(
+                state,
+                entry->value,
+                depth + 1,
+                error
+            );
+            if (status != AITHER_SHIM_OK) {
+                return status;
+            }
+            lua_settable(state, -3);
+        }
+        return AITHER_SHIM_OK;
+    default:
+        return set_error_text(
+            error,
+            AITHER_SHIM_INVALID_ARGUMENT,
+            "value has an unsupported type"
+        );
+    }
+}
+
+static aither_shim_status push_host_config(
+    lua_State *state,
+    const aither_shim_value *config,
+    aither_shim_error *error
+)
+{
+    if (config == NULL) {
+        lua_createtable(state, 0, 0);
+        return AITHER_SHIM_OK;
+    }
+    if (config->type != AITHER_SHIM_VALUE_OBJECT) {
+        return set_error_text(
+            error,
+            AITHER_SHIM_INVALID_ARGUMENT,
+            "host configuration root must be an object"
+        );
+    }
+    return push_value(state, config, 0, error);
+}
+
+static char *copy_string(const char *data, size_t length)
+{
+    if (length == SIZE_MAX) {
+        return NULL;
+    }
     char *copy = (char *)malloc(length + 1);
     if (copy == NULL) {
-        return -1;
+        return NULL;
     }
     if (length > 0) {
-        memcpy(copy, value, length);
+        memcpy(copy, data, length);
     }
     copy[length] = '\0';
-
-    out_string->data = copy;
-    out_string->length = length;
-    return 1;
+    return copy;
 }
 
-static int read_optional_lua_string(
+void aither_shim_value_clear(aither_shim_value *value)
+{
+    if (value == NULL) {
+        return;
+    }
+
+    switch (value->type) {
+    case AITHER_SHIM_VALUE_STRING:
+        free((void *)value->as.string.data);
+        break;
+    case AITHER_SHIM_VALUE_ARRAY:
+        for (size_t index = 0; index < value->as.array.count; index++) {
+            aither_shim_value_clear((aither_shim_value *)&value->as.array.values[index]);
+        }
+        free((void *)value->as.array.values);
+        break;
+    case AITHER_SHIM_VALUE_OBJECT:
+        for (size_t index = 0; index < value->as.object.count; index++) {
+            const aither_shim_entry *entry = &value->as.object.entries[index];
+            free((void *)entry->key);
+            aither_shim_value_clear((aither_shim_value *)entry->value);
+            free((void *)entry->value);
+        }
+        free((void *)value->as.object.entries);
+        break;
+    default:
+        break;
+    }
+    memset(value, 0, sizeof(*value));
+    value->type = AITHER_SHIM_VALUE_NULL;
+}
+
+static aither_shim_status table_shape(
     lua_State *state,
-    int table_index,
-    const char *field,
-    aither_shim_string *out_string
+    int index,
+    size_t *out_count,
+    int *out_is_array,
+    aither_shim_error *error
 )
 {
-    lua_getfield(state, table_index, field);
-    if (lua_isnil(state, -1)) {
+    index = lua_absindex(state, index);
+    int marked_array = 0;
+    if (lua_getmetatable(state, index)) {
+        lua_getfield(state, -1, "__aither_array");
+        marked_array = lua_toboolean(state, -1);
+        lua_pop(state, 2);
+    }
+
+    size_t count = 0;
+    size_t max_index = 0;
+    int only_positive_integer_keys = 1;
+    int only_string_keys = 1;
+
+    lua_pushnil(state);
+    while (lua_next(state, index) != 0) {
+        if (count == SIZE_MAX) {
+            lua_pop(state, 2);
+            return set_error_text(
+                error,
+                AITHER_SHIM_INVALID_RESPONSE,
+                "Lua table has too many entries"
+            );
+        }
+        count++;
+
+        if (lua_isinteger(state, -2)) {
+            lua_Integer key = lua_tointeger(state, -2);
+            only_string_keys = 0;
+            if (key < 1 || (uintmax_t)key > (uintmax_t)SIZE_MAX) {
+                only_positive_integer_keys = 0;
+            } else if ((size_t)key > max_index) {
+                max_index = (size_t)key;
+            }
+        } else {
+            only_positive_integer_keys = 0;
+            if (lua_type(state, -2) != LUA_TSTRING) {
+                only_string_keys = 0;
+            }
+        }
         lua_pop(state, 1);
-        return 0;
     }
 
-    int copied = copy_lua_string(state, -1, out_string);
-    lua_pop(state, 1);
-    return copied;
+    int dense_array = only_positive_integer_keys && count == max_index;
+    if (marked_array && !dense_array) {
+        return set_error_text(
+            error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua array is not dense"
+        );
+    }
+    if (marked_array || (count > 0 && dense_array)) {
+        *out_is_array = 1;
+        *out_count = count;
+        return AITHER_SHIM_OK;
+    }
+    if (only_string_keys) {
+        *out_is_array = 0;
+        *out_count = count;
+        return AITHER_SHIM_OK;
+    }
+
+    return set_error_text(
+        error,
+        AITHER_SHIM_INVALID_RESPONSE,
+        "Lua table must be a dense array or a string-keyed object"
+    );
 }
 
-void aither_shim_embedding_clear(aither_shim_embedding *embedding)
+static aither_shim_status read_lua_value(
+    lua_State *state,
+    int index,
+    aither_shim_value *out_value,
+    size_t depth,
+    aither_shim_error *error
+)
 {
-    if (embedding == NULL) {
-        return;
+    if (depth > AITHER_SHIM_MAX_VALUE_DEPTH) {
+        return set_error_text(
+            error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua result is nested too deeply"
+        );
     }
 
-    free(embedding->vector);
-    free(embedding->model.data);
-    memset(embedding, 0, sizeof(*embedding));
-}
-
-void aither_shim_chat_response_clear(aither_shim_chat_response *response)
-{
-    if (response == NULL) {
-        return;
+    index = lua_absindex(state, index);
+    memset(out_value, 0, sizeof(*out_value));
+    switch (lua_type(state, index)) {
+    case LUA_TNIL:
+        out_value->type = AITHER_SHIM_VALUE_NULL;
+        return AITHER_SHIM_OK;
+    case LUA_TBOOLEAN:
+        out_value->type = AITHER_SHIM_VALUE_BOOLEAN;
+        out_value->as.boolean = lua_toboolean(state, index) ? 1 : 0;
+        return AITHER_SHIM_OK;
+    case LUA_TNUMBER: {
+        int is_number = 0;
+        lua_Number number = lua_tonumberx(state, index, &is_number);
+        if (!is_number || !isfinite((double)number)) {
+            return set_error_text(
+                error,
+                AITHER_SHIM_INVALID_RESPONSE,
+                "Lua returned a non-finite number"
+            );
+        }
+        out_value->type = AITHER_SHIM_VALUE_NUMBER;
+        out_value->as.number = (double)number;
+        return AITHER_SHIM_OK;
     }
+    case LUA_TSTRING: {
+        size_t length = 0;
+        const char *string = lua_tolstring(state, index, &length);
+        char *copy = copy_string(string, length);
+        if (copy == NULL) {
+            return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+        }
+        out_value->type = AITHER_SHIM_VALUE_STRING;
+        out_value->as.string.data = copy;
+        out_value->as.string.length = length;
+        return AITHER_SHIM_OK;
+    }
+    case LUA_TTABLE: {
+        size_t count = 0;
+        int is_array = 0;
+        aither_shim_status status = table_shape(
+            state,
+            index,
+            &count,
+            &is_array,
+            error
+        );
+        if (status != AITHER_SHIM_OK) {
+            return status;
+        }
+        if (is_array) {
+            if (count > SIZE_MAX / sizeof(aither_shim_value)) {
+                return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+            }
+            aither_shim_value *values = count == 0
+                ? NULL
+                : (aither_shim_value *)calloc(count, sizeof(*values));
+            if (count > 0 && values == NULL) {
+                return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+            }
+            out_value->type = AITHER_SHIM_VALUE_ARRAY;
+            out_value->as.array.values = values;
+            out_value->as.array.count = count;
+            for (size_t item = 0; item < count; item++) {
+                lua_rawgeti(state, index, (lua_Integer)(item + 1));
+                status = read_lua_value(state, -1, &values[item], depth + 1, error);
+                lua_pop(state, 1);
+                if (status != AITHER_SHIM_OK) {
+                    return status;
+                }
+            }
+            return AITHER_SHIM_OK;
+        }
 
-    free(response->role.data);
-    free(response->content.data);
-    free(response->model.data);
-    free(response->finish_reason.data);
-    memset(response, 0, sizeof(*response));
+        if (count > SIZE_MAX / sizeof(aither_shim_entry)) {
+            return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+        }
+        aither_shim_entry *entries = count == 0
+            ? NULL
+            : (aither_shim_entry *)calloc(count, sizeof(*entries));
+        if (count > 0 && entries == NULL) {
+            return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+        }
+        out_value->type = AITHER_SHIM_VALUE_OBJECT;
+        out_value->as.object.entries = entries;
+        out_value->as.object.count = count;
+
+        size_t entry_index = 0;
+        lua_pushnil(state);
+        while (lua_next(state, index) != 0) {
+            size_t key_length = 0;
+            const char *key = lua_tolstring(state, -2, &key_length);
+            if (key == NULL || entry_index >= count) {
+                lua_pop(state, 2);
+                return set_error_text(
+                    error,
+                    AITHER_SHIM_INVALID_RESPONSE,
+                    "Lua object contains a non-string key"
+                );
+            }
+            char *key_copy = copy_string(key, key_length);
+            aither_shim_value *value = (aither_shim_value *)calloc(1, sizeof(*value));
+            if (key_copy == NULL || value == NULL) {
+                free(key_copy);
+                free(value);
+                lua_pop(state, 2);
+                return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+            }
+            entries[entry_index].key = key_copy;
+            entries[entry_index].value = value;
+            status = read_lua_value(state, -1, value, depth + 1, error);
+            lua_pop(state, 1);
+            if (status != AITHER_SHIM_OK) {
+                lua_pop(state, 1);
+                return status;
+            }
+            entry_index++;
+        }
+        return AITHER_SHIM_OK;
+    }
+    default:
+        return set_error_text(
+            error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua result contains an unsupported type"
+        );
+    }
 }
 
 const char *aither_shim_status_name(aither_shim_status status)
@@ -272,11 +560,11 @@ const char *aither_shim_status_name(aither_shim_status status)
     case AITHER_SHIM_LUA_ERROR:
         return "Lua error";
     case AITHER_SHIM_INVALID_RESPONSE:
-        return "invalid Lua runtime response";
+        return "invalid Lua value";
     case AITHER_SHIM_OUT_OF_MEMORY:
         return "out of memory";
     default:
-        return "unknown shim status";
+        return "unknown Shim status";
     }
 }
 
@@ -307,7 +595,6 @@ aither_shim_status aither_shim_create(
     if (shim == NULL) {
         return set_error_text(out_error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
     }
-
     shim->state = luaL_newstate();
     if (shim->state == NULL) {
         free(shim);
@@ -338,36 +625,40 @@ aither_shim_status aither_shim_create(
         free(shim);
         return status;
     }
+    if (!lua_isfunction(shim->state, -1)) {
+        lua_close(shim->state);
+        free(shim);
+        return set_error_text(
+            out_error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua bootstrap must return a factory function"
+        );
+    }
 
+    aither_shim_status status = push_host_config(
+        shim->state,
+        options->host_config,
+        out_error
+    );
+    if (status != AITHER_SHIM_OK) {
+        lua_close(shim->state);
+        free(shim);
+        return status;
+    }
+    if (lua_pcall(shim->state, 1, 1, 0) != LUA_OK) {
+        status = set_lua_error(shim->state, out_error, "Lua bootstrap factory failed");
+        lua_close(shim->state);
+        free(shim);
+        return status;
+    }
     if (!lua_istable(shim->state, -1)) {
         lua_close(shim->state);
         free(shim);
         return set_error_text(
             out_error,
             AITHER_SHIM_INVALID_RESPONSE,
-            "Lua bootstrap must return a Runtime table"
+            "Lua bootstrap factory must return a Runtime table"
         );
-    }
-
-    const char *required_methods[] = {
-        "status",
-        "start",
-        "stop",
-        "embed",
-        "chat"
-    };
-    for (size_t index = 0;
-        index < sizeof(required_methods) / sizeof(required_methods[0]);
-        index++) {
-        if (!has_runtime_method(shim->state, -1, required_methods[index])) {
-            lua_close(shim->state);
-            free(shim);
-            return set_error_text(
-                out_error,
-                AITHER_SHIM_INVALID_RESPONSE,
-                "Lua bootstrap returned a table missing a required Runtime method"
-            );
-        }
     }
 
     shim->runtime_reference = luaL_ref(shim->state, LUA_REGISTRYINDEX);
@@ -380,419 +671,101 @@ void aither_shim_destroy(aither_shim *shim)
     if (shim == NULL) {
         return;
     }
-
     if (shim->state != NULL) {
         lua_close(shim->state);
     }
     free(shim);
 }
 
-aither_shim_status aither_shim_start(
+aither_shim_status aither_shim_invoke(
     aither_shim *shim,
+    const char *method,
+    const aither_shim_value *arguments,
+    aither_shim_value *out_result,
     aither_shim_error *out_error
 )
 {
     aither_shim_error_clear(out_error);
-    if (shim == NULL || shim->state == NULL) {
+    if (out_result != NULL) {
+        memset(out_result, 0, sizeof(*out_result));
+        out_result->type = AITHER_SHIM_VALUE_NULL;
+    }
+    if (shim == NULL || shim->state == NULL
+        || method == NULL || method[0] == '\0'
+        || (arguments != NULL && arguments->type != AITHER_SHIM_VALUE_ARRAY)
+        || (arguments != NULL
+            && arguments->as.array.count > (size_t)(INT_MAX - 1))) {
         return set_error_text(
             out_error,
             AITHER_SHIM_INVALID_ARGUMENT,
-            "start requires a valid Shim handle"
+            "invoke requires a valid Shim, method name, and argument array"
         );
     }
 
-    aither_shim_status status = begin_runtime_call(shim, "start", out_error);
-    if (status != AITHER_SHIM_OK) {
-        return status;
+    lua_State *state = shim->state;
+    reset_stack(state);
+    lua_rawgeti(state, LUA_REGISTRYINDEX, shim->runtime_reference);
+    if (!lua_istable(state, -1)) {
+        reset_stack(state);
+        return set_error_text(
+            out_error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua Runtime reference is invalid"
+        );
     }
-    status = call_runtime_method(shim, "start", 0, 0, out_error);
-    reset_stack(shim->state);
-    return status;
-}
 
-aither_shim_status aither_shim_stop(
-    aither_shim *shim,
-    aither_shim_error *out_error
-)
-{
-    aither_shim_error_clear(out_error);
-    if (shim == NULL || shim->state == NULL) {
+    lua_getfield(state, -1, method);
+    if (!lua_isfunction(state, -1)) {
+        reset_stack(state);
         return set_error_text(
             out_error,
             AITHER_SHIM_INVALID_ARGUMENT,
-            "stop requires a valid Shim handle"
+            "Lua Runtime method is missing or is not callable"
         );
     }
+    lua_pushvalue(state, -2);
+    lua_remove(state, -3);
 
-    aither_shim_status status = begin_runtime_call(shim, "stop", out_error);
-    if (status != AITHER_SHIM_OK) {
-        return status;
-    }
-    status = call_runtime_method(shim, "stop", 0, 0, out_error);
-    reset_stack(shim->state);
-    return status;
-}
-
-aither_shim_status aither_shim_get_state(
-    aither_shim *shim,
-    aither_runtime_state *out_state,
-    aither_shim_error *out_error
-)
-{
-    aither_shim_error_clear(out_error);
-    if (shim == NULL || shim->state == NULL || out_state == NULL) {
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_ARGUMENT,
-            "get_state requires a valid Shim handle and output state"
+    size_t argument_count = arguments == NULL ? 0 : arguments->as.array.count;
+    for (size_t index = 0; index < argument_count; index++) {
+        aither_shim_status status = push_value(
+            state,
+            &arguments->as.array.values[index],
+            0,
+            out_error
         );
-    }
-
-    aither_shim_status status = begin_runtime_call(shim, "status", out_error);
-    if (status != AITHER_SHIM_OK) {
-        return status;
-    }
-    status = call_runtime_method(shim, "status", 0, 1, out_error);
-    if (status != AITHER_SHIM_OK) {
-        reset_stack(shim->state);
-        return status;
-    }
-
-    if (lua_type(shim->state, -1) != LUA_TSTRING) {
-        reset_stack(shim->state);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Runtime status must be a string"
-        );
-    }
-
-    const char *state = lua_tostring(shim->state, -1);
-    if (strcmp(state, "CREATED") == 0) {
-        *out_state = AITHER_RUNTIME_CREATED;
-    } else if (strcmp(state, "RUNNING") == 0) {
-        *out_state = AITHER_RUNTIME_RUNNING;
-    } else if (strcmp(state, "STOPPED") == 0) {
-        *out_state = AITHER_RUNTIME_STOPPED;
-    } else if (strcmp(state, "FAILED") == 0) {
-        *out_state = AITHER_RUNTIME_FAILED;
-    } else {
-        reset_stack(shim->state);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Runtime returned an unknown state"
-        );
-    }
-
-    reset_stack(shim->state);
-    return AITHER_SHIM_OK;
-}
-
-aither_shim_status aither_shim_embed(
-    aither_shim *shim,
-    const char *input,
-    size_t input_length,
-    aither_shim_embedding *out_embedding,
-    aither_shim_error *out_error
-)
-{
-    aither_shim_error_clear(out_error);
-    if (out_embedding != NULL) {
-        memset(out_embedding, 0, sizeof(*out_embedding));
-    }
-    if (shim == NULL || shim->state == NULL || input == NULL
-        || out_embedding == NULL) {
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_ARGUMENT,
-            "embed requires a valid Shim handle, input, and output"
-        );
-    }
-
-    aither_shim_status status = begin_runtime_call(shim, "embed", out_error);
-    if (status != AITHER_SHIM_OK) {
-        return status;
-    }
-    lua_pushlstring(shim->state, input, input_length);
-    status = call_runtime_method(shim, "embed", 1, 1, out_error);
-    if (status != AITHER_SHIM_OK) {
-        reset_stack(shim->state);
-        return status;
-    }
-
-    if (!lua_istable(shim->state, -1)) {
-        reset_stack(shim->state);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Runtime embed must return a table"
-        );
-    }
-
-    int response_index = lua_gettop(shim->state);
-    lua_getfield(shim->state, response_index, "vector");
-    if (!lua_istable(shim->state, -1)) {
-        reset_stack(shim->state);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Embedding response vector must be an array"
-        );
-    }
-
-    size_t dimensions = lua_rawlen(shim->state, -1);
-    if (dimensions == 0
-        || dimensions > SIZE_MAX / sizeof(double)
-        || dimensions > (size_t)LUA_MAXINTEGER) {
-        reset_stack(shim->state);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Embedding response vector has an invalid size"
-        );
-    }
-
-    out_embedding->vector = (double *)malloc(dimensions * sizeof(double));
-    if (out_embedding->vector == NULL) {
-        reset_stack(shim->state);
-        return set_error_text(out_error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
-    }
-    out_embedding->dimensions = dimensions;
-
-    for (size_t index = 0; index < dimensions; index++) {
-        lua_rawgeti(shim->state, -1, (lua_Integer)(index + 1));
-        int is_number = 0;
-        lua_Number value = lua_tonumberx(shim->state, -1, &is_number);
-        lua_pop(shim->state, 1);
-        if (!is_number || !isfinite((double)value)) {
-            aither_shim_embedding_clear(out_embedding);
-            reset_stack(shim->state);
-            return set_error_text(
-                out_error,
-                AITHER_SHIM_INVALID_RESPONSE,
-                "Embedding response contains a non-numeric vector value"
-            );
-        }
-        out_embedding->vector[index] = (double)value;
-    }
-
-    lua_pop(shim->state, 1);
-    int copied = read_optional_lua_string(
-        shim->state,
-        response_index,
-        "model",
-        &out_embedding->model
-    );
-    if (copied <= 0) {
-        aither_shim_embedding_clear(out_embedding);
-        reset_stack(shim->state);
-        return set_error_text(
-            out_error,
-            copied == 0 ? AITHER_SHIM_INVALID_RESPONSE : AITHER_SHIM_OUT_OF_MEMORY,
-            copied == 0 ? "Embedding response model must be a string" : NULL
-        );
-    }
-
-    reset_stack(shim->state);
-    return AITHER_SHIM_OK;
-}
-
-static int read_nonnegative_integer(
-    lua_State *state,
-    int table_index,
-    const char *field,
-    size_t *out_value
-)
-{
-    lua_getfield(state, table_index, field);
-    if (lua_isnil(state, -1)) {
-        lua_pop(state, 1);
-        *out_value = 0;
-        return 1;
-    }
-
-    int is_integer = 0;
-    lua_Integer value = lua_tointegerx(state, -1, &is_integer);
-    lua_pop(state, 1);
-    if (!is_integer || value < 0 || (uintmax_t)value > (uintmax_t)SIZE_MAX) {
-        return 0;
-    }
-    *out_value = (size_t)value;
-    return 1;
-}
-
-aither_shim_status aither_shim_chat(
-    aither_shim *shim,
-    const aither_shim_message *messages,
-    size_t message_count,
-    aither_shim_chat_response *out_response,
-    aither_shim_error *out_error
-)
-{
-    aither_shim_error_clear(out_error);
-    if (out_response != NULL) {
-        memset(out_response, 0, sizeof(*out_response));
-    }
-    if (shim == NULL || shim->state == NULL || messages == NULL
-        || message_count == 0 || message_count > INT32_MAX
-        || out_response == NULL) {
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_ARGUMENT,
-            "chat requires a valid Shim handle, messages, and output"
-        );
-    }
-    for (size_t index = 0; index < message_count; index++) {
-        if (messages[index].role == NULL || messages[index].content == NULL) {
-            return set_error_text(
-                out_error,
-                AITHER_SHIM_INVALID_ARGUMENT,
-                "chat messages require role and content strings"
-            );
+        if (status != AITHER_SHIM_OK) {
+            reset_stack(state);
+            return status;
         }
     }
 
-    aither_shim_status status = begin_runtime_call(shim, "chat", out_error);
-    if (status != AITHER_SHIM_OK) {
+    if (lua_pcall(
+            state,
+            (int)argument_count + 1,
+            out_result == NULL ? 0 : 1,
+            0
+        ) != LUA_OK) {
+        aither_shim_status status = set_lua_error(state, out_error, method);
+        reset_stack(state);
         return status;
     }
 
-    lua_createtable(shim->state, (int)message_count, 0);
-    for (size_t index = 0; index < message_count; index++) {
-        lua_createtable(shim->state, 0, 2);
-        lua_pushstring(shim->state, messages[index].role);
-        lua_setfield(shim->state, -2, "role");
-        lua_pushlstring(
-            shim->state,
-            messages[index].content,
-            messages[index].content_length
+    if (out_result != NULL) {
+        aither_shim_status status = read_lua_value(
+            state,
+            -1,
+            out_result,
+            0,
+            out_error
         );
-        lua_setfield(shim->state, -2, "content");
-        lua_rawseti(shim->state, -2, (lua_Integer)(index + 1));
-    }
-
-    status = call_runtime_method(shim, "chat", 1, 1, out_error);
-    if (status != AITHER_SHIM_OK) {
-        reset_stack(shim->state);
-        return status;
-    }
-    if (!lua_istable(shim->state, -1)) {
-        reset_stack(shim->state);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Runtime chat must return a table"
-        );
-    }
-
-    int response_index = lua_gettop(shim->state);
-    lua_getfield(shim->state, response_index, "message");
-    if (!lua_istable(shim->state, -1)) {
-        reset_stack(shim->state);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Chat response message must be a table"
-        );
-    }
-
-    int message_index = lua_gettop(shim->state);
-    int copied = read_optional_lua_string(
-        shim->state,
-        message_index,
-        "role",
-        &out_response->role
-    );
-    if (copied > 0) {
-        copied = read_optional_lua_string(
-            shim->state,
-            message_index,
-            "content",
-            &out_response->content
-        );
-    }
-    lua_pop(shim->state, 1);
-    if (copied <= 0) {
-        aither_shim_chat_response_clear(out_response);
-        reset_stack(shim->state);
-        return set_error_text(
-            out_error,
-            copied == 0 ? AITHER_SHIM_INVALID_RESPONSE : AITHER_SHIM_OUT_OF_MEMORY,
-            copied == 0 ? "Assistant message role and content must be strings" : NULL
-        );
-    }
-
-    copied = read_optional_lua_string(
-        shim->state,
-        response_index,
-        "model",
-        &out_response->model
-    );
-    if (copied <= 0) {
-        aither_shim_chat_response_clear(out_response);
-        reset_stack(shim->state);
-        return set_error_text(
-            out_error,
-            copied == 0 ? AITHER_SHIM_INVALID_RESPONSE : AITHER_SHIM_OUT_OF_MEMORY,
-            copied == 0 ? "Chat response model must be a string" : NULL
-        );
-    }
-
-    copied = read_optional_lua_string(
-        shim->state,
-        response_index,
-        "finish_reason",
-        &out_response->finish_reason
-    );
-    if (copied < 0) {
-        aither_shim_chat_response_clear(out_response);
-        reset_stack(shim->state);
-        return set_error_text(out_error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
-    }
-
-    lua_getfield(shim->state, response_index, "usage");
-    if (!lua_isnil(shim->state, -1)) {
-        if (!lua_istable(shim->state, -1)) {
-            aither_shim_chat_response_clear(out_response);
-            reset_stack(shim->state);
-            return set_error_text(
-                out_error,
-                AITHER_SHIM_INVALID_RESPONSE,
-                "Chat response usage must be a table"
-            );
+        if (status != AITHER_SHIM_OK) {
+            aither_shim_value_clear(out_result);
+            reset_stack(state);
+            return status;
         }
-
-        int usage_index = lua_gettop(shim->state);
-        if (!read_nonnegative_integer(
-                shim->state,
-                usage_index,
-                "prompt_tokens",
-                &out_response->prompt_tokens
-            )
-            || !read_nonnegative_integer(
-                shim->state,
-                usage_index,
-                "completion_tokens",
-                &out_response->completion_tokens
-            )
-            || !read_nonnegative_integer(
-                shim->state,
-                usage_index,
-                "total_tokens",
-                &out_response->total_tokens
-            )) {
-            aither_shim_chat_response_clear(out_response);
-            reset_stack(shim->state);
-            return set_error_text(
-                out_error,
-                AITHER_SHIM_INVALID_RESPONSE,
-                "Chat response usage counts must be non-negative integers"
-            );
-        }
-        out_response->has_usage = 1;
     }
 
-    reset_stack(shim->state);
+    reset_stack(state);
     return AITHER_SHIM_OK;
 }
