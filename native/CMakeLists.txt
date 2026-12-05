@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(AitherNative C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+include(CTest)
 
 find_package(Lua 5.5 REQUIRED)
 
@@ -103,6 +104,30 @@ add_executable(aither_shim_host_example
 target_link_libraries(aither_shim_host_example
     PRIVATE aither_shim ${LUA_LIBRARIES}
 )
+
+if(BUILD_TESTING)
+    add_executable(aither_shim_stack_safety_test
+        tests/shim_stack_safety_test.c
+        src/shim.c
+    )
+
+    target_include_directories(aither_shim_stack_safety_test
+        PRIVATE include tests ${LUA_INCLUDE_DIR}
+    )
+
+    target_compile_definitions(aither_shim_stack_safety_test
+        PRIVATE AITHER_SHIM_TESTING
+    )
+
+    target_compile_features(aither_shim_stack_safety_test PRIVATE c_std_99)
+    target_link_libraries(aither_shim_stack_safety_test PRIVATE ${LUA_LIBRARIES})
+
+    add_test(
+        NAME shim_stack_safety
+        COMMAND aither_shim_stack_safety_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/shim_test_bootstrap.lua"
+    )
+endif()
 
 option(AITHER_BUILD_JAVA_SDK "Build the Java JNI SDK library" OFF)
 if(AITHER_BUILD_JAVA_SDK)

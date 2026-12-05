@@ -9,6 +9,8 @@ archive_path="${build_root}/lua-5.5.1.tar.gz"
 source_directory="${build_root}/lua-5.5.1"
 shared_object_directory="${build_root}/shared-objects"
 archive_sha256="1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce"
+lua_my_cflags="${LUA_MY_CFLAGS:--fPIC}"
+read -r -a lua_my_ldflags <<< "${LUA_MY_LDFLAGS:-}"
 
 mkdir -p "${build_root}" "${dependency_root}/include"
 curl --location --fail --silent --show-error \
@@ -18,13 +20,13 @@ echo "${archive_sha256}  ${archive_path}" | sha256sum --check
 
 tar --extract --gzip --file "${archive_path}" --directory "${build_root}"
 
-make --directory "${source_directory}" linux MYCFLAGS="-fPIC"
+make --directory "${source_directory}" linux "MYCFLAGS=${lua_my_cflags}"
 
 mkdir -p "${shared_object_directory}"
 (
     cd "${shared_object_directory}"
     ar -x "${source_directory}/src/liblua.a"
-    "${CC:-cc}" -shared -Wl,-soname,liblua5.5.so.0 \
+    "${CC:-cc}" "${lua_my_ldflags[@]}" -shared -Wl,-soname,liblua5.5.so.0 \
         -o "${dependency_root}/liblua5.5.so.0" ./*.o -lm -ldl
 )
 

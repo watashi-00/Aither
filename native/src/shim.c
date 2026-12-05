@@ -10,12 +10,40 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef AITHER_SHIM_TESTING
+#include "shim_test_api.h"
+#endif
+
 #define AITHER_SHIM_MAX_VALUE_DEPTH 64
 
 struct aither_shim {
     lua_State *state;
     int runtime_reference;
+    int invoke_callback_reference;
 };
+
+typedef struct {
+    const aither_shim_options *options;
+    struct aither_shim *shim;
+    aither_shim_error *error;
+    aither_shim_status status;
+    void (*protected_entry)(void *userdata);
+    void *test_userdata;
+} create_context;
+
+typedef struct {
+    struct aither_shim *shim;
+    const char *method;
+    const aither_shim_value *arguments;
+    size_t argument_count;
+    aither_shim_value *result;
+    aither_shim_error *error;
+    aither_shim_status status;
+} invoke_context;
+
+typedef void (*protected_entry_callback)(void *userdata);
+
+static int invoke_protected(lua_State *state);
 
 static void reset_stack(lua_State *state)
 {
@@ -78,11 +106,18 @@ static aither_shim_status set_error_text(
 static aither_shim_status set_lua_error(
     lua_State *state,
     aither_shim_error *error,
-    const char *operation
+    const char *operation,
+    int lua_status
 )
 {
+    if (lua_status == LUA_ERRMEM) {
+        return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, "Lua ran out of memory");
+    }
+
     size_t message_length = 0;
-    const char *message = lua_tolstring(state, -1, &message_length);
+    const char *message = lua_type(state, -1) == LUA_TSTRING
+        ? lua_tolstring(state, -1, &message_length)
+        : NULL;
     if (message == NULL) {
         message = "Lua operation failed with a non-string error";
         message_length = strlen(message);
@@ -110,10 +145,13 @@ static aither_shim_status set_lua_error(
     return status;
 }
 
-static void prepend_package_path(lua_State *state, const char *field, const char *prefix)
+static int prepend_package_path(lua_State *state, const char *field, const char *prefix)
 {
     if (prefix == NULL || prefix[0] == '\0') {
-        return;
+        return 1;
+    }
+    if (!lua_checkstack(state, 4)) {
+        return 0;
     }
 
     lua_getglobal(state, "package");
@@ -125,6 +163,7 @@ static void prepend_package_path(lua_State *state, const char *field, const char
     lua_pushfstring(state, "%s;%s", prefix, current);
     lua_setfield(state, -3, field);
     lua_pop(state, 2);
+    return 1;
 }
 
 static aither_shim_status push_value(
@@ -139,6 +178,13 @@ static aither_shim_status push_value(
             error,
             AITHER_SHIM_INVALID_ARGUMENT,
             "value is null or nested too deeply"
+        );
+    }
+    if (!lua_checkstack(state, 4)) {
+        return set_error_text(
+            error,
+            AITHER_SHIM_OUT_OF_MEMORY,
+            "Lua stack could not grow while converting a host value"
         );
     }
 
@@ -269,6 +315,13 @@ static aither_shim_status push_host_config(
 )
 {
     if (config == NULL) {
+        if (!lua_checkstack(state, 1)) {
+            return set_error_text(
+                error,
+                AITHER_SHIM_OUT_OF_MEMORY,
+                "Lua stack could not grow while converting host configuration"
+            );
+        }
         lua_createtable(state, 0, 0);
         return AITHER_SHIM_OK;
     }
@@ -338,6 +391,14 @@ static aither_shim_status table_shape(
     aither_shim_error *error
 )
 {
+    if (!lua_checkstack(state, 4)) {
+        return set_error_text(
+            error,
+            AITHER_SHIM_OUT_OF_MEMORY,
+            "Lua stack could not grow while inspecting a Lua table"
+        );
+    }
+
     index = lua_absindex(state, index);
     int marked_array = 0;
     if (lua_getmetatable(state, index)) {
@@ -419,6 +480,13 @@ static aither_shim_status read_lua_value(
             error,
             AITHER_SHIM_INVALID_RESPONSE,
             "Lua result is nested too deeply"
+        );
+    }
+    if (!lua_checkstack(state, 4)) {
+        return set_error_text(
+            error,
+            AITHER_SHIM_OUT_OF_MEMORY,
+            "Lua stack could not grow while converting a Lua result"
         );
     }
 
@@ -568,10 +636,116 @@ const char *aither_shim_status_name(aither_shim_status status)
     }
 }
 
-aither_shim_status aither_shim_create(
+static int initialize_runtime_protected(lua_State *state)
+{
+    create_context *context = (create_context *)lua_touserdata(state, 1);
+    lua_settop(state, 0);
+
+    if (!lua_checkstack(state, 8)) {
+        context->status = set_error_text(
+            context->error,
+            AITHER_SHIM_OUT_OF_MEMORY,
+            "Lua stack could not grow during Runtime initialization"
+        );
+        return 0;
+    }
+
+    if (context->protected_entry != NULL) {
+        context->protected_entry(context->test_userdata);
+    }
+
+    luaL_openlibs(state);
+    if (!prepend_package_path(state, "path", context->options->lua_path)
+        || !prepend_package_path(state, "cpath", context->options->lua_cpath)) {
+        context->status = set_error_text(
+            context->error,
+            AITHER_SHIM_OUT_OF_MEMORY,
+            "Lua stack could not grow while configuring package paths"
+        );
+        return 0;
+    }
+
+    int load_status = luaL_loadfilex(
+        state,
+        context->options->bootstrap_path,
+        NULL
+    );
+    if (load_status != LUA_OK) {
+        if (load_status == LUA_ERRMEM) {
+            context->status = set_error_text(
+                context->error,
+                AITHER_SHIM_OUT_OF_MEMORY,
+                "Lua ran out of memory while loading the bootstrap"
+            );
+            return 0;
+        }
+        return lua_error(state);
+    }
+    int call_status = lua_pcall(state, 0, 1, 0);
+    if (call_status != LUA_OK) {
+        if (call_status == LUA_ERRMEM) {
+            context->status = set_error_text(
+                context->error,
+                AITHER_SHIM_OUT_OF_MEMORY,
+                "Lua ran out of memory while running the bootstrap"
+            );
+            return 0;
+        }
+        return lua_error(state);
+    }
+    if (!lua_isfunction(state, -1)) {
+        context->status = set_error_text(
+            context->error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua bootstrap must return a factory function"
+        );
+        return 0;
+    }
+
+    context->status = push_host_config(
+        state,
+        context->options->host_config,
+        context->error
+    );
+    if (context->status != AITHER_SHIM_OK) {
+        return 0;
+    }
+
+    call_status = lua_pcall(state, 1, 1, 0);
+    if (call_status != LUA_OK) {
+        if (call_status == LUA_ERRMEM) {
+            context->status = set_error_text(
+                context->error,
+                AITHER_SHIM_OUT_OF_MEMORY,
+                "Lua ran out of memory while creating the Runtime"
+            );
+            return 0;
+        }
+        return lua_error(state);
+    }
+    if (!lua_istable(state, -1)) {
+        context->status = set_error_text(
+            context->error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua bootstrap factory must return a Runtime table"
+        );
+        return 0;
+    }
+
+    context->shim->runtime_reference = luaL_ref(state, LUA_REGISTRYINDEX);
+    lua_pushcfunction(state, invoke_protected);
+    context->shim->invoke_callback_reference = luaL_ref(state, LUA_REGISTRYINDEX);
+    return 0;
+}
+
+static aither_shim_status create_shim(
     const aither_shim_options *options,
     aither_shim **out_shim,
-    aither_shim_error *out_error
+    aither_shim_error *out_error,
+    lua_Alloc allocator,
+    void *allocator_userdata,
+    protected_entry_callback protected_entry,
+    void *test_userdata
 )
 {
     if (out_shim != NULL) {
@@ -595,75 +769,100 @@ aither_shim_status aither_shim_create(
     if (shim == NULL) {
         return set_error_text(out_error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
     }
-    shim->state = luaL_newstate();
+    shim->state = allocator == NULL
+        ? luaL_newstate()
+        : lua_newstate(allocator, allocator_userdata, 0u);
     if (shim->state == NULL) {
         free(shim);
         return set_error_text(out_error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
     }
 
-    luaL_openlibs(shim->state);
-    prepend_package_path(shim->state, "path", options->lua_path);
-    prepend_package_path(shim->state, "cpath", options->lua_cpath);
-
-    if (luaL_loadfilex(shim->state, options->bootstrap_path, NULL) != LUA_OK) {
-        aither_shim_status status = set_lua_error(
+    create_context context = {
+        .options = options,
+        .shim = shim,
+        .error = out_error,
+        .status = AITHER_SHIM_OK,
+        .protected_entry = protected_entry,
+        .test_userdata = test_userdata
+    };
+    aither_shim_status status;
+    lua_pushcfunction(shim->state, initialize_runtime_protected);
+    lua_pushlightuserdata(shim->state, &context);
+    int call_status = lua_pcall(shim->state, 1, 0, 0);
+    if (call_status != LUA_OK) {
+        status = set_lua_error(
             shim->state,
             out_error,
-            "could not load Lua bootstrap"
+            "Lua Runtime initialization failed",
+            call_status
         );
-        lua_close(shim->state);
-        free(shim);
-        return status;
+    } else {
+        status = context.status;
+        if (status != AITHER_SHIM_OK
+            && out_error != NULL
+            && out_error->code == AITHER_SHIM_OK) {
+            status = set_error_text(
+                out_error,
+                status,
+                "Lua Runtime initialization failed"
+            );
+        }
     }
-    if (lua_pcall(shim->state, 0, 1, 0) != LUA_OK) {
-        aither_shim_status status = set_lua_error(
-            shim->state,
-            out_error,
-            "Lua bootstrap failed"
-        );
-        lua_close(shim->state);
-        free(shim);
-        return status;
-    }
-    if (!lua_isfunction(shim->state, -1)) {
-        lua_close(shim->state);
-        free(shim);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Lua bootstrap must return a factory function"
-        );
-    }
-
-    aither_shim_status status = push_host_config(
-        shim->state,
-        options->host_config,
-        out_error
-    );
     if (status != AITHER_SHIM_OK) {
         lua_close(shim->state);
         free(shim);
         return status;
     }
-    if (lua_pcall(shim->state, 1, 1, 0) != LUA_OK) {
-        status = set_lua_error(shim->state, out_error, "Lua bootstrap factory failed");
-        lua_close(shim->state);
-        free(shim);
-        return status;
-    }
-    if (!lua_istable(shim->state, -1)) {
-        lua_close(shim->state);
-        free(shim);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Lua bootstrap factory must return a Runtime table"
-        );
-    }
 
-    shim->runtime_reference = luaL_ref(shim->state, LUA_REGISTRYINDEX);
     *out_shim = shim;
     return AITHER_SHIM_OK;
+}
+
+#ifdef AITHER_SHIM_TESTING
+aither_shim_status aither_shim_test_create(
+    const aither_shim_options *options,
+    aither_shim **out_shim,
+    aither_shim_error *out_error,
+    lua_Alloc allocator,
+    void *allocator_userdata,
+    protected_entry_callback protected_entry,
+    void *test_userdata
+)
+{
+    if (allocator == NULL) {
+        return set_error_text(
+            out_error,
+            AITHER_SHIM_INVALID_ARGUMENT,
+            "test creation requires a custom Lua allocator"
+        );
+    }
+    return create_shim(
+        options,
+        out_shim,
+        out_error,
+        allocator,
+        allocator_userdata,
+        protected_entry,
+        test_userdata
+    );
+}
+#endif
+
+aither_shim_status aither_shim_create(
+    const aither_shim_options *options,
+    aither_shim **out_shim,
+    aither_shim_error *out_error
+)
+{
+    return create_shim(
+        options,
+        out_shim,
+        out_error,
+        NULL,
+        NULL,
+        NULL,
+        NULL
+    );
 }
 
 void aither_shim_destroy(aither_shim *shim)
@@ -675,6 +874,87 @@ void aither_shim_destroy(aither_shim *shim)
         lua_close(shim->state);
     }
     free(shim);
+}
+
+static int invoke_protected(lua_State *state)
+{
+    invoke_context *context = (invoke_context *)lua_touserdata(state, 1);
+    lua_settop(state, 0);
+
+    if (!lua_checkstack(state, 4)) {
+        context->status = set_error_text(
+            context->error,
+            AITHER_SHIM_OUT_OF_MEMORY,
+            "Lua stack could not grow before invoking a Runtime method"
+        );
+        return 0;
+    }
+
+    lua_rawgeti(
+        state,
+        LUA_REGISTRYINDEX,
+        context->shim->runtime_reference
+    );
+    if (!lua_istable(state, -1)) {
+        context->status = set_error_text(
+            context->error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua Runtime reference is invalid"
+        );
+        return 0;
+    }
+
+    lua_getfield(state, -1, context->method);
+    if (!lua_isfunction(state, -1)) {
+        context->status = set_error_text(
+            context->error,
+            AITHER_SHIM_INVALID_ARGUMENT,
+            "Lua Runtime method is missing or is not callable"
+        );
+        return 0;
+    }
+    lua_pushvalue(state, -2);
+    lua_remove(state, -3);
+
+    if (context->argument_count > (size_t)(INT_MAX - 2)
+        || !lua_checkstack(state, (int)context->argument_count + 2)) {
+        context->status = set_error_text(
+            context->error,
+            AITHER_SHIM_OUT_OF_MEMORY,
+            "Lua stack could not grow for Runtime method arguments"
+        );
+        return 0;
+    }
+    for (size_t index = 0; index < context->argument_count; index++) {
+        context->status = push_value(
+            state,
+            &context->arguments->as.array.values[index],
+            0,
+            context->error
+        );
+        if (context->status != AITHER_SHIM_OK) {
+            return 0;
+        }
+    }
+
+    lua_call(
+        state,
+        (int)context->argument_count + 1,
+        context->result == NULL ? 0 : 1
+    );
+    if (context->result != NULL) {
+        context->status = read_lua_value(
+            state,
+            -1,
+            context->result,
+            0,
+            context->error
+        );
+        if (context->status != AITHER_SHIM_OK) {
+            aither_shim_value_clear(context->result);
+        }
+    }
+    return 0;
 }
 
 aither_shim_status aither_shim_invoke(
@@ -694,7 +974,9 @@ aither_shim_status aither_shim_invoke(
         || method == NULL || method[0] == '\0'
         || (arguments != NULL && arguments->type != AITHER_SHIM_VALUE_ARRAY)
         || (arguments != NULL
-            && arguments->as.array.count > (size_t)(INT_MAX - 1))) {
+            && (arguments->as.array.count > (size_t)(INT_MAX - 2)
+                || (arguments->as.array.count > 0
+                    && arguments->as.array.values == NULL)))) {
         return set_error_text(
             out_error,
             AITHER_SHIM_INVALID_ARGUMENT,
@@ -704,68 +986,42 @@ aither_shim_status aither_shim_invoke(
 
     lua_State *state = shim->state;
     reset_stack(state);
-    lua_rawgeti(state, LUA_REGISTRYINDEX, shim->runtime_reference);
-    if (!lua_istable(state, -1)) {
-        reset_stack(state);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_RESPONSE,
-            "Lua Runtime reference is invalid"
-        );
-    }
-
-    lua_getfield(state, -1, method);
-    if (!lua_isfunction(state, -1)) {
-        reset_stack(state);
-        return set_error_text(
-            out_error,
-            AITHER_SHIM_INVALID_ARGUMENT,
-            "Lua Runtime method is missing or is not callable"
-        );
-    }
-    lua_pushvalue(state, -2);
-    lua_remove(state, -3);
 
     size_t argument_count = arguments == NULL ? 0 : arguments->as.array.count;
-    for (size_t index = 0; index < argument_count; index++) {
-        aither_shim_status status = push_value(
+    invoke_context context = {
+        .shim = shim,
+        .method = method,
+        .arguments = arguments,
+        .argument_count = argument_count,
+        .result = out_result,
+        .error = out_error,
+        .status = AITHER_SHIM_OK
+    };
+    lua_rawgeti(state, LUA_REGISTRYINDEX, shim->invoke_callback_reference);
+    lua_pushlightuserdata(state, &context);
+    int call_status = lua_pcall(state, 1, 0, 0);
+    if (call_status != LUA_OK) {
+        aither_shim_value_clear(out_result);
+        aither_shim_status status = set_lua_error(
             state,
-            &arguments->as.array.values[index],
-            0,
-            out_error
+            out_error,
+            method,
+            call_status
         );
-        if (status != AITHER_SHIM_OK) {
-            reset_stack(state);
-            return status;
-        }
-    }
-
-    if (lua_pcall(
-            state,
-            (int)argument_count + 1,
-            out_result == NULL ? 0 : 1,
-            0
-        ) != LUA_OK) {
-        aither_shim_status status = set_lua_error(state, out_error, method);
         reset_stack(state);
         return status;
     }
-
-    if (out_result != NULL) {
-        aither_shim_status status = read_lua_value(
-            state,
-            -1,
-            out_result,
-            0,
-            out_error
-        );
-        if (status != AITHER_SHIM_OK) {
-            aither_shim_value_clear(out_result);
-            reset_stack(state);
-            return status;
+    if (context.status != AITHER_SHIM_OK) {
+        if (out_error != NULL && out_error->code == AITHER_SHIM_OK) {
+            context.status = set_error_text(
+                out_error,
+                context.status,
+                "Lua Runtime invocation failed"
+            );
         }
+        reset_stack(state);
+        return context.status;
     }
-
     reset_stack(state);
     return AITHER_SHIM_OK;
 }
