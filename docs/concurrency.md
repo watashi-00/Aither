@@ -1,0 +1,293 @@
+# Runtime Concurrency and Scale
+
+## Goal
+
+Aither should manage many logical Agents in one Runtime and allow independent
+Agent executions to make progress concurrently without creating one operating
+system thread, Lua state, model instance, or idle socket per Agent.
+
+The scale target is **10,000-20,000 resident logical Agents**. The number of
+simultaneous provider requests is a separate capacity, measured and controlled
+at runtime. Aither must not claim that a provider can generate responses for
+20,000 requests at once: model throughput, connection limits, quotas, and
+provider rate limits determine that ceiling.
+
+## Terms
+
+- **Agent**: long-lived logical configuration and optional conversation state.
+- **Execution**: one unit of work performed for an Agent. An Agent may have at
+  most one active chat turn initially, preserving turn ordering.
+- **In-flight execution**: an execution waiting on provider or host I/O.
+- **Runnable execution**: an execution that can make progress without waiting
+  for external I/O.
+- **Queued execution**: accepted work waiting for an active-execution slot.
+- **Resident Agent capacity** and **in-flight execution capacity** are separate
+  limits and must have separate configuration and metrics.
+
+## Current implementation
+
+The current Runtime is synchronous:
+
+- Java serializes calls on an `AitherRuntime` instance with synchronized
+  methods.
+- Opening an HTTP stream connects and reads response headers before returning.
+- Reading a stream blocks in the native socket transport.
+- Lua Agent chat calls the provider synchronously and stores conversation
+  history in memory.
+- Each Agent can have one active chat stream, but this does not provide
+  concurrent provider I/O within one Runtime.
+
+Cancellation can interrupt a native stream read, but it does not make the
+Runtime concurrent. The current implementation is therefore a useful
+single-operation baseline, not the target architecture for high concurrency.
+
+## Recommended execution model
+
+Use one owner thread per Lua state and cooperative scheduling for many
+independent executions:
+
+1. The host submits work to a Runtime.
+2. The Runtime validates it, creates an execution record, and queues it if no
+   active-execution slot is available.
+3. Lua runs the execution until it needs provider or host I/O.
+4. The transport reports readiness or completion without blocking the Lua
+   owner thread.
+5. The scheduler resumes the execution on the Lua owner thread.
+6. Completion, failure, cancellation, or deadline expiry releases its
+   execution slot and advances queued work.
+
+Only the owner thread may access a Lua state. Native I/O workers, if needed by
+a selected transport backend, must report completions to the owner thread and
+must never call Lua directly. Agent state, history, and extension callbacks
+remain serialized on that owner thread.
+
+Do not create a thread per Agent. Coroutines represent suspended logical work;
+they are not operating system threads. The number of active network operations
+is bounded independently of the number of coroutines and Agents.
+
+### Transport modes
+
+Both transport modes should drive the same execution state machine:
+
+- **Active mode**: Aither owns a non-blocking transport driver and advances it
+  through Runtime polling.
+- **Passive mode**: Aither exposes transport requests to the host and accepts
+  their completion events back into the Runtime.
+
+The provider adapter and HTTP protocol should not need separate concurrency
+semantics for these modes. A blocking transport may remain as a compatibility
+adapter, but it must not be used by the high-concurrency path because it stalls
+the owner thread.
+
+The active transport backend is an implementation choice to validate. Compare
+a portable native reactor with an established multi-connection HTTP backend,
+including TLS support, packaging cost, cancellation, and behavior on Windows
+and Linux. Keep transport-specific details out of the Lua scheduler.
+
+### Execution lifecycle and overload
+
+The scheduler prototype should use explicit states:
+
+```text
+QUEUED -> RUNNABLE -> WAITING_IO -> RUNNABLE -> SUCCEEDED
+                                  \-> FAILED
+       \-> CANCELLED
+       \-> TIMED_OUT
+```
+
+An accepted execution receives an opaque identifier and an end-to-end
+monotonic deadline. The deadline includes time spent waiting in the Runtime
+queue; work whose deadline expires before admission must not start a provider
+request. Provider operations retain their individual operation timeout.
+
+Initial scheduling rules:
+
+- Permit at most one accepted or running chat execution per Agent so turns do
+  not race or reorder. A second submission for that Agent returns an explicit
+  `AGENT_BUSY` result.
+- Enforce independent in-flight and queued limits per Runtime and per
+  provider/model.
+- Reject submissions explicitly when the queue is full; do not silently drop
+  or hold unbounded work.
+- Use fair scheduling across provider/model queues so one saturated provider
+  does not indefinitely block other providers.
+- Cancellation, failure, and timeout are terminal outcomes. Agent history is
+  committed only after successful completion, matching current stream
+  behavior.
+- Bound pending stream events per execution. If a consumer is not reading,
+  pause transport reads or fail explicitly when the buffer limit is reached;
+  never silently discard response deltas.
+- Runtime shutdown cancels queued and in-flight work, closes transport
+  resources, and delivers a terminal result for each accepted execution.
+
+These are prototype semantics and should be covered by deterministic scheduler
+tests before they become public API guarantees.
+
+### API compatibility
+
+Keep the existing pull-based blocking Java and Lua APIs as convenience
+facades. They may wait for an execution event on the caller's thread, but must
+not hold a Runtime-wide monitor while waiting for provider I/O.
+
+Add a non-blocking submission/poll or completion-based API for hosts that need
+to drive many executions concurrently. Define thread-safety explicitly:
+
+- A Runtime has one Lua owner thread.
+- Host threads may submit or cancel work through a thread-safe boundary.
+- Lua callbacks and state changes run only on the owner thread.
+- No callback executes while holding a global lock across network I/O.
+
+The exact public API and whether work submission is thread-safe must be settled
+before implementation.
+
+The first prototype should exercise a single owner thread and an asynchronous
+command/completion queue. Calls from other host threads may enqueue commands
+and signal cancellation, but all Lua state transitions remain on the owner
+thread. Do not hold a Runtime-wide lock while waiting for I/O or for a
+completion.
+
+The Lua scheduler prototype uses this shape:
+
+```lua
+local execution_id, error_code = scheduler:submit(
+    request,
+    provider_key,
+    deadline_ms,
+    agent_id
+)
+local events = scheduler:poll()
+-- events.requests are ready for an active driver or passive host
+-- events.cancellations must be acknowledged after transport interruption
+scheduler:complete(execution_id, response, error)
+```
+
+`submit` rejects work with `AGENT_BUSY`, `QUEUE_FULL`, `EVENT_BUFFER_FULL`, or
+`TIMED_OUT`; successful submissions return an execution identifier.
+`poll()` returns ready requests, cancellation requests, and terminal completion
+events. This is an internal prototype, not yet a stable Runtime or SDK API.
+
+## Capacity controls
+
+Use explicit, independently enforced limits:
+
+- Maximum resident Agents per Runtime.
+- Maximum in-flight executions per Runtime.
+- Maximum in-flight requests per provider/model.
+- Maximum queued executions and a documented overload policy.
+- Maximum active streams and response bytes per stream.
+- Maximum history messages or bytes per Agent, with an explicit truncation or
+  rejection policy.
+- Total Runtime memory budget where the host allocator can enforce it.
+- Per-execution deadlines and cancellation.
+
+When capacity is exhausted, reject or queue work according to the configured
+policy; never create unbounded threads, sockets, queues, histories, or response
+buffers. Provider-specific concurrency and rate limits must be honored.
+
+## Measurement plan
+
+Start with the deterministic benchmark at `benchmarks/agent_scale.lua`, then
+add a fake asynchronous transport before repeating with the native transport
+and a local model. Run the initial resident-Agent matrix with:
+
+```powershell
+$env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
+lua .\benchmarks\agent_scale.lua
+```
+
+Pass explicit positive counts to run a smaller or targeted matrix, for example
+`lua .\benchmarks\agent_scale.lua 1000 5000`. The script reports Lua GC heap
+only; use process-level measurement separately to capture native allocations
+and RSS. Record:
+
+- Resident memory and Lua heap after creating 1,000, 10,000, and 20,000 idle
+  Agents.
+- Memory per Agent with empty history and with representative instructions and
+  history.
+- Maximum sustainable in-flight executions at increasing concurrency levels.
+- Throughput, queue wait, p50/p95/p99 latency, CPU, open sockets, and event-loop
+  lag.
+- Cancellation and deadline latency under load.
+- Memory and latency after repeated create/destroy and completion cycles.
+
+The scheduler prototype also has a deterministic in-flight benchmark:
+
+```powershell
+$env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
+lua .\benchmarks\scheduler_scale.lua
+```
+
+It drives the scheduler with a fake transport up to 20,000 pending executions.
+This measures scheduler bookkeeping and Lua heap, not real socket, TLS, kernel,
+provider, or process-RSS costs.
+
+### Initial resident-Agent baseline
+
+One Windows run with Lua 5.5.1 produced the following Lua-heap measurements:
+
+| Scenario | Agents | Retained Lua heap | Approx. bytes per Agent |
+|---|---:|---:|---:|
+| Empty history and no instructions | 1,000 | 247 KiB | 253 B |
+| Empty history and no instructions | 10,000 | 2,616 KiB | 268 B |
+| Empty history and no instructions | 20,000 | 5,258 KiB | 269 B |
+| Unique instructions with 256 repeated characters | 20,000 | 11,247 KiB | 576 B |
+| One short chat turn per Agent | 20,000 | 10,429 KiB | 534 B |
+
+This is a baseline for Lua-managed state only, not a Runtime capacity guarantee:
+it excludes native allocations and process RSS, and does not include active
+network requests. The instruction scenario includes a unique Agent identifier
+in addition to the repeated characters. The history scenario is one short turn,
+not a representative long conversation. Re-run on both CI platforms and add
+process-level memory measurement before setting capacity defaults.
+
+### Initial in-flight scheduler baseline
+
+The scheduler prototype was also measured on Windows with Lua 5.5.1 and a
+deterministic fake transport. At 20,000 in-flight executions it retained
+5,708 KiB of Lua heap, approximately 292 bytes per execution, and completed
+the submit and completion loops in 0.039 and 0.020 CPU seconds respectively.
+After completions were polled and references collected, the measured heap
+delta was 0.06 KiB.
+
+The benchmark shares one small request table and models no socket buffers,
+TLS state, kernel resources, unique request bodies, or process RSS. This
+validates scheduler bookkeeping only; it is not evidence that a provider or
+native transport can sustain 20,000 concurrent requests.
+
+Use a fake provider to isolate Aither's scheduling overhead from model
+throughput. Use a real local model/provider to establish the actual end-to-end
+limit; do not use that result as a universal Runtime concurrency guarantee.
+
+Initial benchmark loads should step through 1, 16, 64, 256, and 1,024
+in-flight executions, then increase toward 10,000-20,000 only if memory,
+latency, file descriptors, and provider limits remain within the chosen
+budgets. Establish numeric pass/fail thresholds from measured baselines rather
+than guessing them.
+
+## Implementation sequence
+
+1. Measure current Agent and history costs at 1,000, 10,000, and 20,000
+   resident Agents.
+2. Define execution lifecycle, queueing, overload, cancellation, and fairness
+   semantics.
+3. Prototype the scheduler with a deterministic asynchronous fake transport.
+4. Implement and compare active and passive transport drivers for the same
+   state machine; include TLS and DNS behavior in the evaluation.
+5. Add Java and Lua non-blocking APIs while retaining blocking facades.
+6. Add resource limits and validate them under load before raising defaults.
+
+## Acceptance criteria
+
+- 10,000-20,000 resident Agents do not require a proportional number of OS
+  threads, Lua states, model instances, or idle sockets.
+- Independent executions can make progress concurrently up to explicit
+  runtime and provider limits.
+- No Lua state is accessed concurrently from multiple threads.
+- Slow provider I/O does not hold a Runtime-wide lock or block unrelated
+  executions.
+- Queues, histories, response buffers, and in-flight work have explicit,
+  testable bounds.
+- Active and passive transports produce the same execution, cancellation, and
+  completion semantics.
+- Performance claims are backed by reproducible benchmarks on both supported
+  native platforms.

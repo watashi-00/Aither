@@ -133,6 +133,7 @@ jobs:
         run: |
           lua src/tests/runtime_test.lua
           lua src/tests/chat_stream_test.lua
+          lua src/tests/scheduler_test.lua
 
   java-compatibility:
     needs: [changes, linux-native]

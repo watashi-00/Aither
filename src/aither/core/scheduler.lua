@@ -1,0 +1,349 @@
+local Scheduler = {}
+local ProviderQueues = require("aither.core.scheduler.provider_queue")
+local RuntimeScheduler = {}
+RuntimeScheduler.__index = RuntimeScheduler
+
+local function is_integer(value)
+    return type(value) == "number"
+        and value == value
+        and value ~= math.huge
+        and value ~= -math.huge
+        and value % 1 == 0
+end
+
+local function validate_positive_integer(value, name)
+    if not is_integer(value) or value <= 0 then
+        error(name .. " must be a positive integer", 3)
+    end
+end
+
+local function validate_provider_limits(limits)
+    if type(limits) ~= "table" then
+        error("provider_limits must be a table", 3)
+    end
+    for provider, limit in pairs(limits) do
+        if type(provider) ~= "string" or provider == "" then
+            error("provider_limits keys must be non-empty strings", 3)
+        end
+        validate_positive_integer(limit, "provider limit")
+    end
+end
+
+local function now_ms(self)
+    local value = self.clock()
+    if not is_integer(value) or value < 0 then
+        error("scheduler clock must return a non-negative integer", 3)
+    end
+    return value
+end
+
+local function release_idle_tables(self)
+    if self.queued_count == 0 and self.in_flight_count == 0 then
+        self.tasks = {}
+        self.agent_tasks = {}
+        self.provider_queues:clear()
+        self.requests = {}
+        self.cancellations = {}
+    end
+end
+
+local function finish_task(self, task, state, result, failure)
+    if task.state == "QUEUED" then
+        self.queued_count = self.queued_count - 1
+        self.provider_queues:remove_queued(task, self.tasks)
+    elseif task.state == "WAITING_IO" or task.state == "CANCELLING" then
+        self.in_flight_count = self.in_flight_count - 1
+        self.provider_queues:finish(task.provider, self.tasks)
+    else
+        error("Cannot finish an execution in state " .. tostring(task.state), 2)
+    end
+
+    task.state = state
+    self.tasks[task.id] = nil
+    if task.agent_id ~= nil and self.agent_tasks[task.agent_id] == task.id then
+        self.agent_tasks[task.agent_id] = nil
+    end
+
+    local event = {
+        id = task.id,
+        agent_id = task.agent_id,
+        provider = task.provider,
+        state = state
+    }
+    if result ~= nil then
+        event.result = result
+    end
+    if failure ~= nil then
+        event.error = failure
+    end
+    self.completions[#self.completions + 1] = event
+    release_idle_tables(self)
+end
+
+local function cancel_task(self, task, reason)
+    if task.state == "QUEUED" or not task.request_delivered then
+        finish_task(self, task, reason)
+        return
+    end
+    if task.state == "CANCELLING" then
+        return
+    end
+
+    task.state = "CANCELLING"
+    task.cancel_reason = reason
+    self.cancellations[#self.cancellations + 1] = {
+        id = task.id,
+        agent_id = task.agent_id,
+        provider = task.provider,
+        reason = reason
+    }
+end
+
+local function dispatch(self, now_ms)
+    while self.in_flight_count < self.max_in_flight do
+        local task = self.provider_queues:next(self.tasks)
+        if not task then
+            return
+        end
+        if task.deadline_ms <= now_ms then
+            finish_task(self, task, "TIMED_OUT")
+        else
+            self.provider_queues:admit(task, self.tasks)
+            task.state = "WAITING_IO"
+            self.queued_count = self.queued_count - 1
+            self.in_flight_count = self.in_flight_count + 1
+            self.requests[#self.requests + 1] = task.id
+        end
+    end
+end
+
+local function drain_requests(self)
+    local events = {}
+    for _, id in ipairs(self.requests) do
+        local task = self.tasks[id]
+        if task and task.state == "WAITING_IO" then
+            task.request_delivered = true
+            events[#events + 1] = {
+                id = task.id,
+                agent_id = task.agent_id,
+                provider = task.provider,
+                request = task.request,
+                deadline_ms = task.deadline_ms
+            }
+        end
+    end
+    self.requests = {}
+    return events
+end
+
+local function drain_completions(self)
+    local events = self.completions
+    self.completions = {}
+    return events
+end
+
+local function drain_cancellations(self)
+    local events = {}
+    for _, event in ipairs(self.cancellations) do
+        local task = self.tasks[event.id]
+        if task and task.state == "CANCELLING" then
+            events[#events + 1] = event
+        end
+    end
+    self.cancellations = {}
+    return events
+end
+
+---@class AitherSchedulerOptions
+---@field max_in_flight integer
+---@field max_queued integer
+---@field max_pending_events integer?
+---@field provider_limits table<string, integer>?
+---@field clock fun(): integer
+
+---@class AitherScheduler
+---@field submit fun(self: AitherScheduler, request: table, provider: string, deadline_ms: integer, agent_id: integer?): integer?, string?
+---@field poll fun(self: AitherScheduler): table
+---@field complete fun(self: AitherScheduler, id: integer, result: any, failure: any?)
+---@field cancel fun(self: AitherScheduler, id: integer): boolean, string?
+---@field acknowledge_cancel fun(self: AitherScheduler, id: integer)
+---@field queued_count integer
+---@field in_flight_count integer
+
+---@param options AitherSchedulerOptions
+---@return AitherScheduler
+function Scheduler.new(options)
+    if type(options) ~= "table" then
+        error("scheduler options must be a table", 2)
+    end
+    validate_positive_integer(options.max_in_flight, "max_in_flight")
+    if not is_integer(options.max_queued) or options.max_queued < 0 then
+        error("max_queued must be a non-negative integer", 2)
+    end
+    local provider_limits = options.provider_limits or {}
+    validate_provider_limits(provider_limits)
+    if type(options.clock) ~= "function" then
+        error("scheduler clock must be a monotonic function", 2)
+    end
+
+    local max_pending_events = options.max_pending_events
+        or options.max_in_flight + options.max_queued
+    validate_positive_integer(max_pending_events, "max_pending_events")
+
+    return setmetatable({
+        max_in_flight = options.max_in_flight,
+        max_queued = options.max_queued,
+        max_pending_events = max_pending_events,
+        provider_limits = provider_limits,
+        clock = options.clock,
+        next_id = 0,
+        tasks = {},
+        agent_tasks = {},
+        provider_queues = ProviderQueues.new(provider_limits, options.max_in_flight),
+        queued_count = 0,
+        in_flight_count = 0,
+        requests = {},
+        cancellations = {},
+        completions = {}
+    }, RuntimeScheduler)
+end
+
+---@param request table
+---@param provider string
+---@param deadline_ms integer
+---@param agent_id integer?
+---@return integer? id
+---@return string? error_code
+function RuntimeScheduler:submit(request, provider, deadline_ms, agent_id)
+    if type(request) ~= "table" then
+        error("execution request must be a table", 2)
+    end
+    if type(provider) ~= "string" or provider == "" then
+        error("execution provider must be a non-empty string", 2)
+    end
+    validate_positive_integer(deadline_ms, "deadline_ms")
+    if agent_id ~= nil then
+        validate_positive_integer(agent_id, "agent_id")
+        if self.agent_tasks[agent_id] then
+            return nil, "AGENT_BUSY"
+        end
+    end
+    local current_time = now_ms(self)
+    if deadline_ms <= current_time then
+        return nil, "TIMED_OUT"
+    end
+    local has_capacity = self.in_flight_count < self.max_in_flight
+        and self.provider_queues:can_start(provider)
+    if not has_capacity and self.queued_count >= self.max_queued then
+        return nil, "QUEUE_FULL"
+    end
+    if #self.completions + self.queued_count + self.in_flight_count
+        >= self.max_pending_events then
+        return nil, "EVENT_BUFFER_FULL"
+    end
+
+    self.next_id = self.next_id + 1
+    local task = {
+        id = self.next_id,
+        agent_id = agent_id,
+        provider = provider,
+        request = request,
+        deadline_ms = deadline_ms,
+        state = "QUEUED",
+        request_delivered = false
+    }
+    self.tasks[task.id] = task
+    if agent_id ~= nil then
+        self.agent_tasks[agent_id] = task.id
+    end
+
+    self.queued_count = self.queued_count + 1
+    self.provider_queues:enqueue(task)
+
+    dispatch(self, current_time)
+    if task.state == "QUEUED" and self.queued_count > self.max_queued then
+        self.tasks[task.id] = nil
+        self.queued_count = self.queued_count - 1
+        self.provider_queues:remove_queued(task, self.tasks)
+        if agent_id ~= nil then
+            self.agent_tasks[agent_id] = nil
+        end
+        release_idle_tables(self)
+        return nil, "QUEUE_FULL"
+    end
+
+    return task.id
+end
+
+---@return table events
+function RuntimeScheduler:poll()
+    local current_time = now_ms(self)
+    local expired_ids = {}
+    for id, task in pairs(self.tasks) do
+        if task.deadline_ms <= current_time then
+            expired_ids[#expired_ids + 1] = id
+        end
+    end
+    for _, id in ipairs(expired_ids) do
+        local task = self.tasks[id]
+        if task then
+            cancel_task(self, task, "TIMED_OUT")
+        end
+    end
+
+    dispatch(self, current_time)
+    return {
+        requests = drain_requests(self),
+        cancellations = drain_cancellations(self),
+        completions = drain_completions(self)
+    }
+end
+
+---@param id integer
+---@param result any
+---@param failure any?
+function RuntimeScheduler:complete(id, result, failure)
+    local task = self.tasks[id]
+    if not task
+        or (task.state ~= "WAITING_IO" and task.state ~= "CANCELLING")
+        or not task.request_delivered then
+        error("execution is not awaiting an I/O completion", 2)
+    end
+
+    local current_time = now_ms(self)
+    if task.state == "CANCELLING" then
+        finish_task(self, task, task.cancel_reason)
+    elseif task.deadline_ms <= current_time then
+        finish_task(self, task, "TIMED_OUT")
+    elseif failure ~= nil then
+        finish_task(self, task, "FAILED", nil, failure)
+    else
+        finish_task(self, task, "SUCCEEDED", result)
+    end
+    dispatch(self, current_time)
+end
+
+---@param id integer
+---@return boolean cancelled
+---@return string? error_code
+function RuntimeScheduler:cancel(id)
+    local task = self.tasks[id]
+    if not task then
+        return false, "NOT_FOUND"
+    end
+    cancel_task(self, task, "CANCELLED")
+    dispatch(self, now_ms(self))
+    return true
+end
+
+---@param id integer
+function RuntimeScheduler:acknowledge_cancel(id)
+    local task = self.tasks[id]
+    if not task or task.state ~= "CANCELLING" then
+        error("execution is not awaiting cancellation", 2)
+    end
+    finish_task(self, task, task.cancel_reason)
+    dispatch(self, now_ms(self))
+end
+
+return Scheduler

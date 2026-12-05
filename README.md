@@ -358,6 +358,8 @@ cmake --build .\build\native
 $env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
 $env:LUA_CPATH = ".\build\native\lua\?.dll;;"
 lua .\src\tests\runtime_test.lua
+lua .\src\tests\chat_stream_test.lua
+lua .\src\tests\scheduler_test.lua
 ```
 
 Build the native targets first so the filesystem helper for extension
