@@ -30,3 +30,8 @@
 .idea/
 .classpath
 .project
+
+# Benchmark outputs and Python bytecode
+/benchmarks/results/
+/benchmarks/__pycache__/
+/benchmarks/*.py[cod]
