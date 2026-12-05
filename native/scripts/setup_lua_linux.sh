@@ -10,9 +10,10 @@ source_directory="${build_root}/lua-5.5.1"
 shared_object_directory="${build_root}/shared-objects"
 archive_sha256="1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce"
 lua_my_cflags="${LUA_MY_CFLAGS:--fPIC}"
+lua_my_ldflags_value="${LUA_MY_LDFLAGS:-}"
 compiler_command=("${CC:-cc}")
-if [[ -n "${LUA_MY_LDFLAGS//[[:space:]]/}" ]]; then
-    read -r -a lua_my_ldflags <<< "${LUA_MY_LDFLAGS}"
+if [[ -n "${lua_my_ldflags_value//[[:space:]]/}" ]]; then
+    read -r -a lua_my_ldflags <<< "${lua_my_ldflags_value}"
     compiler_command+=("${lua_my_ldflags[@]}")
 fi
 
@@ -26,7 +27,7 @@ tar --extract --gzip --file "${archive_path}" --directory "${build_root}"
 
 make --directory "${source_directory}" linux \
     "MYCFLAGS=${lua_my_cflags}" \
-    "MYLDFLAGS=${LUA_MY_LDFLAGS:-}"
+    "MYLDFLAGS=${lua_my_ldflags_value}"
 
 mkdir -p "${shared_object_directory}"
 (

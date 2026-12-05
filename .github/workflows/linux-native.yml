@@ -54,6 +54,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Install CMake and Ninja
+        run: python -m pip install --disable-pip-version-check "cmake>=4.3,<5" ninja
+
       - name: Build Lua with API checks and sanitizers
         shell: bash
         run: |
