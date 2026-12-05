@@ -11,6 +11,7 @@ return function(config)
         debug = config.debug == true,
         timeout = config.timeout or 90,
         total_timeout = config.total_timeout or config.timeout or 90,
+        concurrency = config.concurrency,
         chat_provider = create_provider(config.chat, "chat"),
         embedding_provider = create_provider(config.embedding, "embedding")
     })
