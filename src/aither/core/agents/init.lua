@@ -44,6 +44,7 @@ end
 ---@field max_agents integer
 ---@field chat_provider AitherChatProvider?
 ---@field timeout number
+---@field total_timeout number
 ---@field next_id integer
 ---@field active_count integer
 ---@field agents table<integer, AitherManagedAgent>
@@ -63,12 +64,14 @@ end
 ---@param max_agents integer
 ---@param chat_provider AitherChatProvider?
 ---@param timeout number
+---@param total_timeout number
 ---@return AitherAgentManager
-function Agents.new(max_agents, chat_provider, timeout)
+function Agents.new(max_agents, chat_provider, timeout, total_timeout)
     return setmetatable({
         max_agents = max_agents,
         chat_provider = chat_provider,
         timeout = timeout,
+        total_timeout = total_timeout,
         next_id = 0,
         active_count = 0,
         agents = {},
@@ -143,7 +146,8 @@ function AgentManager:chat(id, message, options)
 
     local response = Chat.complete({
         chat_provider = self.chat_provider,
-        timeout = self.timeout
+        timeout = self.timeout,
+        total_timeout = self.total_timeout
     }, messages, options)
     agent.history[#agent.history + 1] = user_message
     agent.history[#agent.history + 1] = copy_message(response.message)
@@ -166,7 +170,8 @@ function AgentManager:chat_stream(id, message, options)
     local messages, user_message = prepare_messages(agent, message)
     local source = Chat.open_stream({
         chat_provider = self.chat_provider,
-        timeout = self.timeout
+        timeout = self.timeout,
+        total_timeout = self.total_timeout
     }, messages, options)
     local stream = AgentChatStream.new(
         self,

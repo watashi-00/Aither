@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <inttypes.h>
 
 #define CHANNEL_METATABLE "aither.transport.channel"
 #define DEFAULT_TIMEOUT_MS 5000
@@ -34,11 +36,21 @@ static int transport_channel_send(lua_State *state)
     lua_transport_channel *channel = check_channel(state, 1);
     size_t size = 0;
     const char *data = luaL_checklstring(state, 2, &size);
+    lua_Integer timeout_ms = luaL_optinteger(
+        state,
+        3,
+        (lua_Integer)channel->timeout_ms
+    );
 
-    aither_transport_status status = aither_transport_channel_send(
+    if (timeout_ms <= 0 || (uintmax_t)timeout_ms > UINT32_MAX) {
+        return luaL_argerror(state, 3, "timeout must be a positive number of milliseconds");
+    }
+
+    aither_transport_status status = aither_transport_channel_send_with_timeout(
         channel->channel,
         (const uint8_t *)data,
-        size
+        size,
+        (uint32_t)timeout_ms
     );
     if (status != AITHER_TRANSPORT_OK) {
         return luaL_error(state, "transport send failed: %s",
@@ -134,6 +146,7 @@ static int transport_open_tcp(lua_State *state)
         3,
         DEFAULT_TIMEOUT_MS
     );
+    lua_Integer total_timeout_ms = luaL_optinteger(state, 4, 0);
 
     if (memchr(host, '\0', host_size) != NULL) {
         return luaL_argerror(state, 1, "host must not contain a null byte");
@@ -143,6 +156,36 @@ static int transport_open_tcp(lua_State *state)
     }
     if (timeout_ms <= 0 || (uintmax_t)timeout_ms > UINT32_MAX) {
         return luaL_argerror(state, 3, "timeout must be a positive number of milliseconds");
+    }
+    if (total_timeout_ms < 0 || (uintmax_t)total_timeout_ms > UINT32_MAX) {
+        return luaL_argerror(state, 4, "total timeout must be a non-negative number of milliseconds");
+    }
+
+    aither_transport_cancel_token *cancel_token = NULL;
+    if (!lua_isnoneornil(state, 5)) {
+        size_t token_size = 0;
+        const char *encoded_token = luaL_checklstring(state, 5, &token_size);
+        if (token_size == 0 || token_size > sizeof(uintptr_t) * 2) {
+            return luaL_argerror(state, 5, "invalid cancellation token");
+        }
+        for (size_t index = 0; index < token_size; index++) {
+            char character = encoded_token[index];
+            if (!((character >= '0' && character <= '9')
+                || (character >= 'a' && character <= 'f')
+                || (character >= 'A' && character <= 'F'))) {
+                return luaL_argerror(state, 5, "invalid cancellation token");
+            }
+        }
+        errno = 0;
+        char *end = NULL;
+        uintmax_t token_value = strtoumax(encoded_token, &end, 16);
+        if (errno != 0
+            || end != encoded_token + token_size
+            || token_value == 0
+            || token_value > UINTPTR_MAX) {
+            return luaL_argerror(state, 5, "invalid cancellation token");
+        }
+        cancel_token = (aither_transport_cancel_token *)(uintptr_t)token_value;
     }
 
     lua_transport_channel *channel = (lua_transport_channel *)lua_newuserdatauv(
@@ -156,10 +199,12 @@ static int transport_open_tcp(lua_State *state)
     luaL_getmetatable(state, CHANNEL_METATABLE);
     lua_setmetatable(state, -2);
 
-    aither_transport_status status = aither_transport_tcp_open(
+    aither_transport_status status = aither_transport_tcp_open_with_options(
         host,
         (uint16_t)port,
         (uint32_t)timeout_ms,
+        (uint32_t)total_timeout_ms,
+        cancel_token,
         &channel->channel
     );
     if (status != AITHER_TRANSPORT_OK) {
@@ -168,6 +213,16 @@ static int transport_open_tcp(lua_State *state)
             aither_transport_status_name(status));
     }
 
+    return 1;
+}
+
+static int transport_monotonic_ms(lua_State *state)
+{
+    uint64_t timestamp = aither_transport_monotonic_ms();
+    if (timestamp > (uint64_t)LUA_MAXINTEGER) {
+        return luaL_error(state, "monotonic timestamp exceeds Lua integer range");
+    }
+    lua_pushinteger(state, (lua_Integer)timestamp);
     return 1;
 }
 
@@ -180,6 +235,7 @@ static const luaL_Reg channel_methods[] = {
 
 static const luaL_Reg native_functions[] = {
     { "open_tcp", transport_open_tcp },
+    { "monotonic_ms", transport_monotonic_ms },
     { NULL, NULL }
 };
 
@@ -199,5 +255,7 @@ int luaopen_aither_transport__native(lua_State *state)
     lua_pop(state, 1);
 
     luaL_newlib(state, native_functions);
+    lua_pushboolean(state, 1);
+    lua_setfield(state, -2, "supports_cancellation");
     return 1;
 }

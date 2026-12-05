@@ -5,10 +5,18 @@ local DEFAULT_RECEIVE_CAPACITY = 8192
 ---@param channel AitherTransportChannel
 ---@param response AitherHttpResponse
 ---@param initial_body string
----@param timeout_ms integer
+---@param receive_with_deadline fun(channel: AitherTransportChannel, capacity: integer): string|nil
+---@param check_deadline fun()
 ---@param max_response_bytes integer
 ---@return table
-function HTTPStream.new(channel, response, initial_body, timeout_ms, max_response_bytes)
+function HTTPStream.new(
+    channel,
+    response,
+    initial_body,
+    receive_with_deadline,
+    check_deadline,
+    max_response_bytes
+)
     local buffer = initial_body
     local transfer_encoding = response.headers["transfer-encoding"]
     local content_length = response.headers["content-length"]
@@ -44,7 +52,7 @@ function HTTPStream.new(channel, response, initial_body, timeout_ms, max_respons
         if eof then
             return false
         end
-        local chunk = channel:receive(DEFAULT_RECEIVE_CAPACITY, timeout_ms)
+        local chunk = receive_with_deadline(channel, DEFAULT_RECEIVE_CAPACITY)
         if chunk == nil then
             eof = true
             return false
@@ -98,6 +106,7 @@ function HTTPStream.new(channel, response, initial_body, timeout_ms, max_respons
         if closed or body_finished then
             return nil
         end
+        check_deadline()
 
         if mode == "content-length" then
             if remaining == 0 then

@@ -1,9 +1,18 @@
 #include "aither/shim.h"
 #include "aither_jni_utils.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#else
+#include <sys/socket.h>
+#endif
+
 #include <jni.h>
 
 #include <stdint.h>
+
+#include "aither/transport_cancel.h"
 
 static aither_shim *get_shim(JNIEnv *env, jlong handle)
 {
@@ -77,6 +86,64 @@ JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeDestroy(
     (void)env;
     (void)type;
     aither_shim_destroy((aither_shim *)(intptr_t)handle);
+}
+
+JNIEXPORT jlong JNICALL Java_io_aither_sdk_AitherRuntime_nativeCreateStreamCancelToken(
+    JNIEnv *env,
+    jclass type
+)
+{
+    (void)type;
+    aither_transport_cancel_token *token =
+        aither_transport_cancel_token_create();
+    if (token == NULL) {
+        aither_jni_throw_exception(
+            env,
+            "java/lang/OutOfMemoryError",
+            "Could not allocate a stream cancellation token"
+        );
+        return 0;
+    }
+    return (jlong)(intptr_t)token;
+}
+
+JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeCancelStream(
+    JNIEnv *env,
+    jclass type,
+    jlong handle
+)
+{
+    (void)env;
+    (void)type;
+    aither_transport_cancel_token *token =
+        (aither_transport_cancel_token *)(intptr_t)handle;
+    if (token == NULL) {
+        return;
+    }
+
+    aither_transport_cancel_token_lock(token);
+    token->cancelled = 1;
+    if (token->socket_handle != -1) {
+#ifdef _WIN32
+        shutdown((SOCKET)token->socket_handle, SD_BOTH);
+#else
+        shutdown((int)token->socket_handle, SHUT_RDWR);
+#endif
+    }
+    aither_transport_cancel_token_unlock(token);
+}
+
+JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeDestroyStreamCancelToken(
+    JNIEnv *env,
+    jclass type,
+    jlong handle
+)
+{
+    (void)env;
+    (void)type;
+    aither_transport_cancel_token_destroy(
+        (aither_transport_cancel_token *)(intptr_t)handle
+    );
 }
 
 JNIEXPORT jobject JNICALL Java_io_aither_sdk_AitherRuntime_nativeInvoke(

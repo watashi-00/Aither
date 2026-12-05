@@ -60,6 +60,14 @@ assert_error(function() no_provider:embed("hello") end, "No embedding provider")
 assert_error(function()
     Aither.new({ max_agents = 0, debug = false, timeout = 1 })
 end, "max_agents")
+assert_error(function()
+    Aither.new({
+        max_agents = 1,
+        debug = false,
+        timeout = 1,
+        total_timeout = 0
+    })
+end, "total_timeout")
 
 local invalid_provider = {
     embed = function()

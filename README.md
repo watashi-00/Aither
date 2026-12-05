@@ -152,8 +152,10 @@ end
 followed by a `completed` event containing the normalized response. Agents use
 `runtime:agent_chat_stream(agent_id, message, options)`; their history is updated
 only when the stream completes. Call `close()` when stopping early. It releases
-the transport and discards an incomplete Agent turn; a read already in progress
-returns according to the configured transport timeout.
+the transport, interrupts an in-progress native TCP read, and discards an
+incomplete Agent turn. `timeout` remains the limit for an individual transport
+operation; `total_timeout` limits the entire streaming request and defaults to
+the configured `timeout`.
 The current Ollama streaming contract is text-only; returned tool calls,
 thinking content, or image content produce an explicit unsupported-feature
 error rather than being silently dropped.
@@ -221,8 +223,15 @@ runtime:stop()
 
 The host can inject a transport implementing `open_tcp(host, port, timeout_ms)`
 and returning a channel with `send(bytes)`, `receive(capacity, timeout_ms)`,
-and `close()`. If omitted, the adapter uses the native TCP transport. The
-adapter supports two modes:
+and `close()`. Stream calls may also pass `total_timeout_ms` and an opaque
+`cancel_token` to `open_tcp`/`open_tls`, and pass a remaining operation timeout
+to `send`. Stream transports must provide a monotonic `monotonic_ms()` clock.
+To support prompt cancellation, a transport receiving a cancellation token
+must advertise `supports_cancellation = true` and use that token to interrupt
+its active I/O. If omitted, the adapter uses the native TCP transport. The
+native total deadline includes connect, request, response headers, and body;
+system DNS resolution itself cannot be interrupted and is checked immediately
+after the resolver returns. The adapter supports two modes:
 
 - `mode = "local"` (default) uses `http://127.0.0.1:11434`.
 - `mode = "cloud"` uses `https://ollama.com` and requires an API key.

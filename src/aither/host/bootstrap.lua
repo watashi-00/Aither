@@ -10,6 +10,7 @@ return function(config)
         max_agents = config.max_agents or 1,
         debug = config.debug == true,
         timeout = config.timeout or 90,
+        total_timeout = config.total_timeout or config.timeout or 90,
         chat_provider = create_provider(config.chat, "chat"),
         embedding_provider = create_provider(config.embedding, "embedding")
     })

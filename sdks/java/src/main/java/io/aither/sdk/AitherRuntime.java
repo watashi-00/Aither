@@ -1,10 +1,13 @@
 package io.aither.sdk;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 public final class AitherRuntime implements AutoCloseable {
     private static final NativeRuntimeLoader.RuntimeFiles RUNTIME_FILES =
@@ -104,7 +107,7 @@ public final class AitherRuntime implements AutoCloseable {
         private final AitherRuntime runtime;
         private final long id;
         private final AgentConfig configuration;
-        private boolean closed;
+        private volatile boolean closed;
 
         private Agent(AitherRuntime runtime, long id, AgentConfig configuration) {
             this.runtime = runtime;
@@ -138,7 +141,7 @@ public final class AitherRuntime implements AutoCloseable {
          * @param message user message for the next turn
          * @return the stream of response events
          */
-        public synchronized ChatStream chatStream(ChatMessage message) {
+        public ChatStream chatStream(ChatMessage message) {
             return chatStream(message, Map.of());
         }
 
@@ -149,7 +152,7 @@ public final class AitherRuntime implements AutoCloseable {
          * @param options provider-specific generation options
          * @return the stream of response events
          */
-        public synchronized ChatStream chatStream(
+        public ChatStream chatStream(
             ChatMessage message,
             Map<String, ?> options
         ) {
@@ -163,12 +166,19 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         @Override
-        public synchronized void close() {
+        public void close() {
             if (closed) {
                 return;
             }
-            runtime.destroyAgent(id);
-            closed = true;
+            runtime.cancelAgentStreams(id);
+            synchronized (this) {
+                if (closed) {
+                    return;
+                }
+                runtime.destroyAgent(id);
+                closed = true;
+                runtime.releaseAgentStreamTokens(id);
+            }
         }
 
         private void ensureOpen() {
@@ -213,6 +223,22 @@ public final class AitherRuntime implements AutoCloseable {
                 throw new IllegalArgumentException("timeoutSeconds must be finite and positive");
             }
             hostConfiguration.put("timeout", timeout);
+            return this;
+        }
+
+        /**
+         * Sets the overall streaming deadline; defaults to {@code timeoutSeconds}.
+         *
+         * @param timeout finite positive deadline in seconds
+         * @return this builder
+         */
+        public Builder totalTimeoutSeconds(double timeout) {
+            if (!Double.isFinite(timeout) || timeout <= 0) {
+                throw new IllegalArgumentException(
+                    "totalTimeoutSeconds must be finite and positive"
+                );
+            }
+            hostConfiguration.put("total_timeout", timeout);
             return this;
         }
 
@@ -273,6 +299,10 @@ public final class AitherRuntime implements AutoCloseable {
 
     private long handle;
     private boolean started;
+    private volatile boolean closeRequested;
+    private final Object streamTokenLock = new Object();
+    private final Map<Long, Long> streamCancellationTokens = new LinkedHashMap<>();
+    private final Set<Long> closingAgents = new HashSet<>();
 
     private AitherRuntime(long handle) {
         this.handle = handle;
@@ -359,12 +389,19 @@ public final class AitherRuntime implements AutoCloseable {
         for (ChatMessage message : messages) {
             request.add(Objects.requireNonNull(message, "message").toMap());
         }
-        Object result = invokeInternal(
-            "open_chat_stream",
-            new Object[] { request, options },
-            true
-        );
-        return new ChatStream(this, requirePositiveLong(result, "chat stream identifier"));
+        long cancelToken = createStreamCancellationToken(0);
+        try {
+            Object result = invokeInternal(
+                "open_chat_stream",
+                new Object[] { request, withCancellationToken(options, cancelToken) },
+                true
+            );
+            long streamId = requirePositiveLong(result, "chat stream identifier");
+            return new ChatStream(this, streamId, cancelToken);
+        } catch (RuntimeException | Error error) {
+            releaseStreamCancellationToken(cancelToken);
+            throw error;
+        }
     }
 
     public synchronized Embedding embed(String input) {
@@ -403,20 +440,28 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     @Override
-    public synchronized void close() {
-        if (handle == 0) {
-            return;
-        }
-        long currentHandle = handle;
-        handle = 0;
-        boolean stopRuntime = started;
-        started = false;
-        try {
-            if (stopRuntime) {
-                nativeInvoke(currentHandle, "stop", new Object[0], false);
+    public void close() {
+        cancelAllStreamTokens();
+        synchronized (this) {
+            if (handle == 0) {
+                releaseAllStreamCancellationTokens();
+                return;
             }
-        } finally {
-            nativeDestroy(currentHandle);
+            long currentHandle = handle;
+            handle = 0;
+            boolean stopRuntime = started;
+            started = false;
+            try {
+                if (stopRuntime) {
+                    nativeInvoke(currentHandle, "stop", new Object[0], false);
+                }
+            } finally {
+                try {
+                    nativeDestroy(currentHandle);
+                } finally {
+                    releaseAllStreamCancellationTokens();
+                }
+            }
         }
     }
 
@@ -445,15 +490,23 @@ public final class AitherRuntime implements AutoCloseable {
         ensureStarted();
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
-        Object result = invokeInternal(
-            "open_agent_chat_stream",
-            new Object[] { id, message.toMap(), options },
-            true
-        );
-        return new ChatStream(
-            this,
-            requirePositiveLong(result, "Agent chat stream identifier")
-        );
+        long cancelToken = createStreamCancellationToken(id);
+        try {
+            Object result = invokeInternal(
+                "open_agent_chat_stream",
+                new Object[] {
+                    id,
+                    message.toMap(),
+                    withCancellationToken(options, cancelToken)
+                },
+                true
+            );
+            long streamId = requirePositiveLong(result, "Agent chat stream identifier");
+            return new ChatStream(this, streamId, cancelToken);
+        } catch (RuntimeException | Error error) {
+            releaseStreamCancellationToken(cancelToken);
+            throw error;
+        }
     }
 
     synchronized Object nextChatStream(long id) {
@@ -461,12 +514,16 @@ public final class AitherRuntime implements AutoCloseable {
         return invokeInternal("next_chat_stream", new Object[] { id }, true);
     }
 
-    synchronized void closeChatStream(long id) {
-        if (handle == 0) {
+    synchronized void closeChatStream(long id, long cancelToken) {
+        if (handle == 0 || closeRequested || !hasStreamCancellationToken(cancelToken)) {
             return;
         }
         ensureStarted();
-        invokeInternal("close_chat_stream", new Object[] { id }, false);
+        try {
+            invokeInternal("close_chat_stream", new Object[] { id }, false);
+        } finally {
+            releaseStreamCancellationToken(cancelToken);
+        }
     }
 
     static ChatStreamEvent readChatStreamEvent(Object value) {
@@ -495,11 +552,111 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     private synchronized void destroyAgent(long id) {
-        if (handle == 0) {
+        if (handle == 0 || closeRequested) {
             return;
         }
         ensureStarted();
         invokeInternal("destroy_agent", new Object[] { id }, false);
+    }
+
+    private long createStreamCancellationToken(long agentId) {
+        long token = nativeCreateStreamCancelToken();
+        synchronized (streamTokenLock) {
+            if (closeRequested || (agentId != 0 && closingAgents.contains(agentId))) {
+                nativeDestroyStreamCancelToken(token);
+                throw new IllegalStateException(
+                    closeRequested ? "Runtime is closing" : "Agent is closing"
+                );
+            }
+            streamCancellationTokens.put(token, agentId);
+        }
+        return token;
+    }
+
+    private static Map<String, Object> withCancellationToken(
+        Map<String, ?> options,
+        long token
+    ) {
+        Map<String, Object> streamOptions = new LinkedHashMap<>();
+        streamOptions.putAll(options);
+        streamOptions.put("_aither_cancel_token", Long.toUnsignedString(token, 16));
+        return streamOptions;
+    }
+
+    void cancelStream(long token) {
+        synchronized (streamTokenLock) {
+            if (streamCancellationTokens.containsKey(token)) {
+                nativeCancelStream(token);
+            }
+        }
+    }
+
+    void finishStream(long token) {
+        releaseStreamCancellationToken(token);
+    }
+
+    private boolean hasStreamCancellationToken(long token) {
+        synchronized (streamTokenLock) {
+            return streamCancellationTokens.containsKey(token);
+        }
+    }
+
+    private void releaseStreamCancellationToken(long token) {
+        synchronized (streamTokenLock) {
+            if (closeRequested) {
+                return;
+            }
+            if (streamCancellationTokens.remove(token) != null) {
+                nativeDestroyStreamCancelToken(token);
+            }
+        }
+    }
+
+    private void cancelAllStreamTokens() {
+        synchronized (streamTokenLock) {
+            closeRequested = true;
+            for (long token : streamCancellationTokens.keySet()) {
+                nativeCancelStream(token);
+            }
+        }
+    }
+
+    private void releaseAllStreamCancellationTokens() {
+        synchronized (streamTokenLock) {
+            for (long token : streamCancellationTokens.keySet()) {
+                nativeDestroyStreamCancelToken(token);
+            }
+            streamCancellationTokens.clear();
+            closingAgents.clear();
+        }
+    }
+
+    private void cancelAgentStreams(long agentId) {
+        synchronized (streamTokenLock) {
+            closingAgents.add(agentId);
+            for (Map.Entry<Long, Long> entry : streamCancellationTokens.entrySet()) {
+                if (entry.getValue() == agentId) {
+                    nativeCancelStream(entry.getKey());
+                }
+            }
+        }
+    }
+
+    private void releaseAgentStreamTokens(long agentId) {
+        synchronized (streamTokenLock) {
+            if (!closeRequested) {
+                Iterator<Map.Entry<Long, Long>> tokens =
+                    streamCancellationTokens.entrySet().iterator();
+                while (tokens.hasNext()) {
+                    Map.Entry<Long, Long> entry = tokens.next();
+                    if (entry.getValue() == agentId) {
+                        nativeDestroyStreamCancelToken(entry.getKey());
+                        tokens.remove();
+                    }
+                }
+            }
+            closingAgents.remove(agentId);
+        }
     }
 
     private static ChatResponse readChatResponse(Object result) {
@@ -527,7 +684,7 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     private void ensureOpen() {
-        if (handle == 0) {
+        if (handle == 0 || closeRequested) {
             throw new IllegalStateException("Runtime has been closed");
         }
     }
@@ -609,6 +766,12 @@ public final class AitherRuntime implements AutoCloseable {
     );
 
     private static native void nativeDestroy(long handle);
+
+    private static native long nativeCreateStreamCancelToken();
+
+    private static native void nativeCancelStream(long handle);
+
+    private static native void nativeDestroyStreamCancelToken(long handle);
 
     private static native Object nativeInvoke(
         long handle,

@@ -1,11 +1,21 @@
 package io.aither.sdk;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public final class JniBoundarySmokeTest {
     public static void main(String[] args) throws IOException {
@@ -227,9 +237,202 @@ public final class JniBoundarySmokeTest {
             }
         }
 
+        verifyBlockedChatStreamCancellation();
+        verifyChatStreamTotalDeadline();
+
         System.out.println(
             "Java/JNI extension loading, agent lifecycle, history, and UTF-8 smoke test passed."
         );
+    }
+
+    private static void verifyBlockedChatStreamCancellation() throws IOException {
+        try (ServerSocket server = new ServerSocket(0)) {
+            CountDownLatch responseHeadersSent = new CountDownLatch(1);
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            Future<?> serverTask = executor.submit(() -> {
+                try (Socket client = server.accept()) {
+                    InputStream request = client.getInputStream();
+                    readHttpRequestHeaders(request);
+
+                    client.getOutputStream().write(
+                        ("HTTP/1.1 200 OK\r\n"
+                            + "Transfer-Encoding: chunked\r\n"
+                            + "Connection: keep-alive\r\n\r\n")
+                            .getBytes(StandardCharsets.US_ASCII)
+                    );
+                    client.getOutputStream().flush();
+                    responseHeadersSent.countDown();
+                    try {
+                        while (request.read() >= 0) {
+                        }
+                    } catch (IOException ignored) {
+                    }
+                } catch (IOException error) {
+                    throw new RuntimeException(error);
+                }
+            });
+
+            try (AitherRuntime runtime = AitherRuntime.builder()
+                .chatProvider("ollama", Map.of(
+                    "model", "cancellation-test",
+                    "base_url", "http://127.0.0.1:" + server.getLocalPort()
+                ))
+                .timeoutSeconds(10)
+                .totalTimeoutSeconds(20)
+                .build()
+                .start()) {
+                AitherRuntime.Agent agent = runtime.createAgent(
+                    AitherRuntime.AgentConfig.builder()
+                        .name("cancellation-test")
+                        .build()
+                );
+                try (ChatStream stream = agent.chatStream(
+                    AitherRuntime.ChatMessage.user("Wait for a response.")
+                )) {
+                    if (!responseHeadersSent.await(2, TimeUnit.SECONDS)) {
+                        throw new AssertionError("Fake server did not send stream headers");
+                    }
+                    Future<Boolean> pendingRead = executor.submit(stream::hasNext);
+                    Thread.sleep(100);
+                    if (pendingRead.isDone()) {
+                        throw new AssertionError("The fake server did not block the stream read");
+                    }
+                    long closeStarted = System.nanoTime();
+                    stream.close();
+                    long closeMillis = TimeUnit.NANOSECONDS.toMillis(
+                        System.nanoTime() - closeStarted
+                    );
+                    if (closeMillis > 2000) {
+                        throw new AssertionError(
+                            "ChatStream.close waited for the transport timeout: "
+                                + closeMillis + " ms"
+                        );
+                    }
+                    try {
+                        if (pendingRead.get(2, TimeUnit.SECONDS)) {
+                            throw new AssertionError(
+                                "Cancelled stream unexpectedly produced an event"
+                            );
+                        }
+                    } catch (ExecutionException expected) {
+                        // A cancelled native read may surface as a transport error.
+                    } catch (TimeoutException error) {
+                        throw new AssertionError("Cancelled stream read did not return", error);
+                    }
+                }
+                agent.close();
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while testing stream cancellation", error);
+            } finally {
+                server.close();
+                executor.shutdownNow();
+            }
+            try {
+                serverTask.get(2, TimeUnit.SECONDS);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while stopping fake server", error);
+            } catch (ExecutionException | TimeoutException error) {
+                throw new IOException("Fake server did not stop after stream cancellation", error);
+            }
+        }
+    }
+
+    private static void verifyChatStreamTotalDeadline() throws IOException {
+        try (ServerSocket server = new ServerSocket(0)) {
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            Future<?> serverTask = executor.submit(() -> {
+                try (Socket client = server.accept()) {
+                    readHttpRequestHeaders(client.getInputStream());
+                    var output = client.getOutputStream();
+                    output.write(
+                        ("HTTP/1.1 200 OK\r\n"
+                            + "Transfer-Encoding: chunked\r\n"
+                            + "Connection: keep-alive\r\n\r\n"
+                            + "10\r\n")
+                            .getBytes(StandardCharsets.US_ASCII)
+                    );
+                    output.flush();
+                    while (true) {
+                        output.write('x');
+                        output.flush();
+                        Thread.sleep(100);
+                    }
+                } catch (IOException expectedAfterClientClose) {
+                    // Closing the timed-out stream ends the local server connection.
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+
+            try (AitherRuntime runtime = AitherRuntime.builder()
+                .chatProvider("ollama", Map.of(
+                    "model", "deadline-test",
+                    "base_url", "http://127.0.0.1:" + server.getLocalPort()
+                ))
+                .timeoutSeconds(5)
+                .totalTimeoutSeconds(1.5)
+                .build()
+                .start()) {
+                AitherRuntime.Agent agent = runtime.createAgent(
+                    AitherRuntime.AgentConfig.builder()
+                        .name("deadline-test")
+                        .build()
+                );
+                long readStarted = System.nanoTime();
+                try (ChatStream stream = agent.chatStream(
+                    AitherRuntime.ChatMessage.user("Keep sending partial data.")
+                )) {
+                    stream.next();
+                    throw new AssertionError(
+                        "Trickling response unexpectedly completed a stream event"
+                    );
+                } catch (RuntimeException expected) {
+                    long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(
+                        System.nanoTime() - readStarted
+                    );
+                    if (!expected.toString().contains("timed out")
+                        && !expected.toString().contains("total_timeout_ms")) {
+                        throw new AssertionError(
+                            "Stream failed for a reason other than its deadline",
+                            expected
+                        );
+                    }
+                    if (elapsedMillis < 500 || elapsedMillis > 4000) {
+                        throw new AssertionError(
+                            "Total stream deadline was not enforced: "
+                                + elapsedMillis + " ms"
+                        );
+                    }
+                }
+                agent.close();
+            } finally {
+                server.close();
+                executor.shutdownNow();
+            }
+            try {
+                serverTask.get(2, TimeUnit.SECONDS);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while stopping deadline server", error);
+            } catch (ExecutionException | TimeoutException error) {
+                throw new IOException("Deadline server did not stop", error);
+            }
+        }
+    }
+
+    private static void readHttpRequestHeaders(InputStream request) throws IOException {
+        int matched = 0;
+        byte[] headerEnd = { '\r', '\n', '\r', '\n' };
+        while (matched < headerEnd.length) {
+            int value = request.read();
+            if (value < 0) {
+                throw new IOException("Client closed before sending HTTP headers");
+            }
+            matched = value == headerEnd[matched] ? matched + 1
+                : value == headerEnd[0] ? 1 : 0;
+        }
     }
 
     private static void createTemporaryExtension(Path extensionPath, String name)
