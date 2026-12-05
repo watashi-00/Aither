@@ -328,7 +328,7 @@ function HTTP.request(transport, url, method, headers, body, options)
 
     local channel = open_channel(target.host, target.port, timeout_ms)
     local ok, response = pcall(function()
-        channel:send(build_request(method, target.path, target.authority, headers, body))
+        channel:send(build_request(method, target.path, target.authority, headers, body), nil)
         return read_response(channel, timeout_ms, max_response_bytes)
     end)
 

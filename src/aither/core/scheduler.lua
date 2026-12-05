@@ -1,5 +1,41 @@
 local Scheduler = {}
 local ProviderQueues = require("aither.core.scheduler.provider_queue")
+
+---@alias AitherSchedulerTaskState "QUEUED"|"WAITING_IO"|"CANCELLING"|"SUCCEEDED"|"FAILED"|"CANCELLED"|"TIMED_OUT"
+
+---@class AitherSchedulerTask
+---@field id integer
+---@field agent_id integer?
+---@field provider string
+---@field request table
+---@field deadline_ms integer
+---@field state AitherSchedulerTaskState
+---@field request_delivered boolean
+---@field queue_index integer?
+---@field cancel_reason "CANCELLED"|"TIMED_OUT"?
+
+---@class AitherScheduler
+---@field max_in_flight integer
+---@field max_queued integer
+---@field max_pending_events integer
+---@field provider_limits table<string, integer>
+---@field clock fun(): integer
+---@field next_id integer
+---@field tasks table<integer, AitherSchedulerTask>
+---@field agent_tasks table<integer, integer>
+---@field provider_queues AitherProviderQueues
+---@field requests integer[]
+---@field cancellations table[]
+---@field completions table[]
+---@field queued_count integer
+---@field in_flight_count integer
+---@field submit fun(self: AitherScheduler, request: table, provider: string, deadline_ms: integer, agent_id: integer?): integer?, string?
+---@field poll fun(self: AitherScheduler): table
+---@field complete fun(self: AitherScheduler, id: integer, result: any, failure: any?)
+---@field cancel fun(self: AitherScheduler, id: integer): boolean, string?
+---@field acknowledge_cancel fun(self: AitherScheduler, id: integer)
+---@field has_agent_task fun(self: AitherScheduler, agent_id: integer): boolean
+---@field is_idle fun(self: AitherScheduler): boolean
 local RuntimeScheduler = {}
 RuntimeScheduler.__index = RuntimeScheduler
 
@@ -29,6 +65,8 @@ local function validate_provider_limits(limits)
     end
 end
 
+---@param self AitherScheduler
+---@return integer
 local function now_ms(self)
     local value = self.clock()
     if not is_integer(value) or value < 0 then
@@ -37,6 +75,7 @@ local function now_ms(self)
     return value
 end
 
+---@param self AitherScheduler
 local function release_idle_tables(self)
     if self.queued_count == 0 and self.in_flight_count == 0 then
         self.tasks = {}
@@ -47,6 +86,11 @@ local function release_idle_tables(self)
     end
 end
 
+---@param self AitherScheduler
+---@param task AitherSchedulerTask
+---@param state AitherSchedulerTaskState
+---@param result any?
+---@param failure any?
 local function finish_task(self, task, state, result, failure)
     if task.state == "QUEUED" then
         self.queued_count = self.queued_count - 1
@@ -80,6 +124,9 @@ local function finish_task(self, task, state, result, failure)
     release_idle_tables(self)
 end
 
+---@param self AitherScheduler
+---@param task AitherSchedulerTask
+---@param reason "CANCELLED"|"TIMED_OUT"
 local function cancel_task(self, task, reason)
     if task.state == "QUEUED" or not task.request_delivered then
         finish_task(self, task, reason)
@@ -99,6 +146,8 @@ local function cancel_task(self, task, reason)
     }
 end
 
+---@param self AitherScheduler
+---@param now_ms integer
 local function dispatch(self, now_ms)
     while self.in_flight_count < self.max_in_flight do
         local task = self.provider_queues:next(self.tasks)
@@ -160,15 +209,6 @@ end
 ---@field max_pending_events integer?
 ---@field provider_limits table<string, integer>?
 ---@field clock fun(): integer
-
----@class AitherScheduler
----@field submit fun(self: AitherScheduler, request: table, provider: string, deadline_ms: integer, agent_id: integer?): integer?, string?
----@field poll fun(self: AitherScheduler): table
----@field complete fun(self: AitherScheduler, id: integer, result: any, failure: any?)
----@field cancel fun(self: AitherScheduler, id: integer): boolean, string?
----@field acknowledge_cancel fun(self: AitherScheduler, id: integer)
----@field queued_count integer
----@field in_flight_count integer
 
 ---@param options AitherSchedulerOptions
 ---@return AitherScheduler

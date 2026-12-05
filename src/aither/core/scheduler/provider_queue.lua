@@ -1,6 +1,28 @@
+---@class AitherProviderQueue
+---@field ids (integer|false)[]
+---@field head integer
+
+---@class AitherProviderQueues
+---@field limits table<string, integer>
+---@field default_limit integer
+---@field queues table<string, AitherProviderQueue>
+---@field order string[]
+---@field cursor integer
+---@field active table<string, integer>
+---@field queued table<string, integer>
+---@field new fun(provider_limits: table<string, integer>, default_limit: integer): AitherProviderQueues
+---@field can_start fun(self: AitherProviderQueues, provider: string): boolean
+---@field enqueue fun(self: AitherProviderQueues, task: AitherSchedulerTask)
+---@field remove_queued fun(self: AitherProviderQueues, task: AitherSchedulerTask, tasks: table<integer, AitherSchedulerTask>)
+---@field admit fun(self: AitherProviderQueues, task: AitherSchedulerTask, tasks: table<integer, AitherSchedulerTask>)
+---@field finish fun(self: AitherProviderQueues, provider: string, tasks: table<integer, AitherSchedulerTask>)
+---@field next fun(self: AitherProviderQueues, tasks: table<integer, AitherSchedulerTask>): AitherSchedulerTask?
+---@field clear fun(self: AitherProviderQueues)
 local ProviderQueues = {}
 ProviderQueues.__index = ProviderQueues
 
+---@param self AitherProviderQueues
+---@param provider string
 local function remove_provider(self, provider)
     for index, value in ipairs(self.order) do
         if value == provider then
@@ -19,6 +41,9 @@ local function remove_provider(self, provider)
     self.queued[provider] = nil
 end
 
+---@param self AitherProviderQueues
+---@param provider string
+---@param tasks table<integer, AitherSchedulerTask>
 local function prune(self, provider, tasks)
     local queue = self.queues[provider]
     if not queue then
@@ -36,7 +61,10 @@ local function prune(self, provider, tasks)
             local remaining = {}
             for index = queue.head, #queue.ids do
                 local id = queue.ids[index]
-                local task = tasks[id]
+                local task
+                if id then
+                    task = tasks[id]
+                end
                 if task and task.state == "QUEUED" then
                     remaining[#remaining + 1] = id
                     task.queue_index = #remaining
@@ -52,6 +80,9 @@ local function prune(self, provider, tasks)
     end
 end
 
+---@param provider_limits table<string, integer>
+---@param default_limit integer
+---@return AitherProviderQueues
 function ProviderQueues.new(provider_limits, default_limit)
     return setmetatable({
         limits = provider_limits,
@@ -64,11 +95,14 @@ function ProviderQueues.new(provider_limits, default_limit)
     }, ProviderQueues)
 end
 
+---@param provider string
+---@return boolean
 function ProviderQueues:can_start(provider)
     local limit = self.limits[provider] or self.default_limit
     return (self.active[provider] or 0) < limit
 end
 
+---@param task AitherSchedulerTask
 function ProviderQueues:enqueue(task)
     local queue = self.queues[task.provider]
     if not queue then
@@ -81,6 +115,8 @@ function ProviderQueues:enqueue(task)
     self.queued[task.provider] = (self.queued[task.provider] or 0) + 1
 end
 
+---@param task AitherSchedulerTask
+---@param tasks table<integer, AitherSchedulerTask>
 function ProviderQueues:remove_queued(task, tasks)
     if task.queue_index == nil then
         return
@@ -94,6 +130,8 @@ function ProviderQueues:remove_queued(task, tasks)
     prune(self, task.provider, tasks)
 end
 
+---@param task AitherSchedulerTask
+---@param tasks table<integer, AitherSchedulerTask>
 function ProviderQueues:admit(task, tasks)
     if task.queue_index == nil then
         error("execution is not in a provider queue", 2)
@@ -106,11 +144,15 @@ function ProviderQueues:admit(task, tasks)
     prune(self, task.provider, tasks)
 end
 
+---@param provider string
+---@param tasks table<integer, AitherSchedulerTask>
 function ProviderQueues:finish(provider, tasks)
     self.active[provider] = self.active[provider] - 1
     prune(self, provider, tasks)
 end
 
+---@param tasks table<integer, AitherSchedulerTask>
+---@return AitherSchedulerTask?
 function ProviderQueues:next(tasks)
     local attempts = #self.order
     while attempts > 0 and #self.order > 0 do
@@ -128,7 +170,10 @@ function ProviderQueues:next(tasks)
                 local id = queue.ids[queue.head]
                 queue.ids[queue.head] = false
                 queue.head = queue.head + 1
-                local task = tasks[id]
+                local task
+                if id then
+                    task = tasks[id]
+                end
                 if task and task.state == "QUEUED" then
                     return task
                 end

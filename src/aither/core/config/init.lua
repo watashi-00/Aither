@@ -126,14 +126,16 @@ function Config.validate(config)
     return true
 end
 
----@class AitherConfig
----@field max_agents integer
----@field debug boolean
+---@class AitherChatConfig
+---@field chat_provider AitherChatProvider?
 ---@field timeout number
 ---@field total_timeout number?
+
+---@class AitherConfig : AitherChatConfig
+---@field max_agents integer
+---@field debug boolean
 ---@field concurrency AitherConcurrencyOptions?
 ---@field embedding_provider AitherEmbeddingProvider?
----@field chat_provider AitherChatProvider?
 
 ---@class AitherConcurrencyOptions
 ---@field max_in_flight integer
@@ -144,7 +146,7 @@ end
 ---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
 
 ---@class AitherEmbeddingProvider
----@field embed fun(self: AitherEmbeddingProvider, input: string, options: table?): AitherEmbeddingProviderResponse
+---@field embed fun(self: AitherEmbeddingProvider, input: string, options?: table): AitherEmbeddingProviderResponse
 
 ---@class AitherEmbeddingProviderResponse
 ---@field vector number[]
