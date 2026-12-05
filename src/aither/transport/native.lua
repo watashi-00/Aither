@@ -1,5 +1,5 @@
 ---@class AitherTransportChannel
----@field send fun(self: AitherTransportChannel, bytes: string)
+---@field send fun(self: AitherTransportChannel, bytes: string, timeout_ms?: integer)
 ---@field receive fun(self: AitherTransportChannel, capacity: integer|nil, timeout_ms: integer|nil): string|nil
 ---@field close fun(self: AitherTransportChannel)
 

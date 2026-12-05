@@ -3,7 +3,12 @@ local ChatStream = require("aither.core.chat.stream")
 
 local Chat = {}
 
----@param config AitherConfig
+---@class AitherChatConfig
+---@field chat_provider AitherChatProvider?
+---@field timeout number
+---@field total_timeout number?
+
+---@param config AitherChatConfig
 ---@param messages AitherChatMessage[]
 ---@param options table?
 ---@return AitherChatResponse
@@ -22,7 +27,7 @@ function Chat.complete(config, messages, options)
     return Contract.validate_response(response)
 end
 
----@param config AitherConfig
+---@param config AitherChatConfig
 ---@param messages AitherChatMessage[]
 ---@param options table?
 ---@return AitherChatStream

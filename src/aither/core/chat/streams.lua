@@ -1,7 +1,18 @@
 local ChatStreams = {}
+
+---@class AitherChatStreamRecord
+---@field stream AitherChatStream
+---@field agent_id integer?
+---@field completed boolean
+---@field closed boolean
+
+---@class AitherChatStreams
+---@field next_id integer
+---@field active table<integer, AitherChatStreamRecord>
 local Streams = {}
 Streams.__index = Streams
 
+---@param record AitherChatStreamRecord
 local function close_record(record)
     if record.closed then
         return
@@ -17,6 +28,9 @@ local function aggregate_errors(errors)
     return table.concat(errors, "; ")
 end
 
+---@param stream AitherChatStream
+---@param agent_id integer?
+---@return integer stream_id
 function Streams:add(stream, agent_id)
     self.next_id = self.next_id + 1
     self.active[self.next_id] = {
@@ -28,6 +42,8 @@ function Streams:add(stream, agent_id)
     return self.next_id
 end
 
+---@param id integer
+---@return AitherChatStreamEvent?
 function Streams:next(id)
     if type(id) ~= "number" or id % 1 ~= 0 or id < 1 then
         error("Chat stream identifier must be a positive integer", 2)
@@ -66,6 +82,7 @@ function Streams:next(id)
     return event
 end
 
+---@param id integer
 function Streams:close(id)
     local record = self.active[id]
     if not record then
@@ -75,6 +92,8 @@ function Streams:close(id)
     close_record(record)
 end
 
+---@param id integer
+---@return AitherChatStream
 function Streams:reader(id)
     local streams = self
     local closed = false
@@ -99,6 +118,8 @@ function Streams:reader(id)
     }
 end
 
+---@param agent_id integer
+---@return string?
 function Streams:close_owner(agent_id)
     local ids = {}
     for id, record in pairs(self.active) do
@@ -119,6 +140,7 @@ function Streams:close_owner(agent_id)
     return aggregate_errors(errors)
 end
 
+---@return string?
 function Streams:close_all()
     local ids = {}
     for id in pairs(self.active) do

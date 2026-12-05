@@ -144,7 +144,7 @@ end
 ---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
 
 ---@class AitherEmbeddingProvider
----@field embed fun(self: AitherEmbeddingProvider, input: string, options: table): AitherEmbeddingProviderResponse
+---@field embed fun(self: AitherEmbeddingProvider, input: string, options: table?): AitherEmbeddingProviderResponse
 
 ---@class AitherEmbeddingProviderResponse
 ---@field vector number[]

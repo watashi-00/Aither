@@ -25,6 +25,8 @@ local Scheduler = require("aither.core.scheduler")
 ---@field agent_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field clear_agent_history fun(self: AitherRuntime, id: integer)
 ---@field destroy_agent fun(self: AitherRuntime, id: integer)
+---@field chat_streams AitherChatStreams
+---@field scheduler AitherScheduler?
 ---@field submit_execution fun(self: AitherRuntime, request: table, provider: string, deadline_ms: integer, agent_id: integer?): integer?, string?
 ---@field poll_executions fun(self: AitherRuntime): table
 ---@field complete_execution fun(self: AitherRuntime, id: integer, result: any, failure: any?)
@@ -32,6 +34,8 @@ local Scheduler = require("aither.core.scheduler")
 ---@field acknowledge_execution_cancel fun(self: AitherRuntime, id: integer)
 
 ---@class Runtime : AitherRuntime
+---@field chat_streams AitherChatStreams
+---@field scheduler AitherScheduler?
 local Runtime = {}
 Runtime.__index = Runtime
 
@@ -70,11 +74,9 @@ end
 ---@param config AitherConfig
 ---@return AitherRuntime
 function Runtime.new(config)
-    ---@type AitherRuntime
-    local self = {
-        config = Config.new(config),
-        state  = RuntimeState.CREATED
-    }
+    local self = setmetatable({}, Runtime)
+    self.config = Config.new(config)
+    self.state = RuntimeState.CREATED
     self.agents = Agents.new(
         self.config.max_agents,
         self.config.chat_provider,
@@ -82,6 +84,7 @@ function Runtime.new(config)
         self.config.total_timeout
     )
     self.chat_streams = ChatStreams.new()
+    self.scheduler = nil
     self.extensions = Extensions.new(self)
     if self.config.concurrency then
         local transport = require("aither.transport.native")
@@ -93,7 +96,7 @@ function Runtime.new(config)
             clock = transport.monotonic_ms
         })
     end
-    return setmetatable(self, Runtime)
+    return self
 end
 
 ---@return AitherRuntimeState state Current runtime state.
