@@ -15,6 +15,7 @@ typedef struct jni_allocation {
 
 typedef struct {
     jni_allocation *allocations;
+    int out_of_memory;
 } jni_arena;
 
 typedef struct {
@@ -30,11 +31,13 @@ static void *arena_allocate(jni_arena *arena, size_t size)
 
     void *memory = calloc(1, size);
     if (memory == NULL) {
+        arena->out_of_memory = 1;
         return NULL;
     }
     jni_allocation *allocation = (jni_allocation *)malloc(sizeof(*allocation));
     if (allocation == NULL) {
         free(memory);
+        arena->out_of_memory = 1;
         return NULL;
     }
 
@@ -202,6 +205,21 @@ static void throw_java_exception(JNIEnv *env, const char *class_name, const char
     }
     (*env)->DeleteLocalRef(env, detail);
     (*env)->DeleteLocalRef(env, exception_class);
+}
+
+static void throw_conversion_error(
+    JNIEnv *env,
+    const jni_arena *arena,
+    const char *message
+)
+{
+    throw_java_exception(
+        env,
+        arena->out_of_memory
+            ? "java/lang/OutOfMemoryError"
+            : "java/lang/IllegalArgumentException",
+        message
+    );
 }
 
 static void throw_shim_error(
@@ -730,9 +748,9 @@ JNIEXPORT jlong JNICALL Java_io_aither_sdk_AitherRuntime_nativeCreate(
         || config.type != AITHER_SHIM_VALUE_OBJECT) {
         arena_clear(&arena);
         if (!(*env)->ExceptionCheck(env)) {
-            throw_java_exception(
+            throw_conversion_error(
                 env,
-                "java/lang/IllegalArgumentException",
+                &arena,
                 "Bootstrap paths must be strings and host configuration must be a string-keyed map"
             );
         }
@@ -793,9 +811,9 @@ JNIEXPORT jobject JNICALL Java_io_aither_sdk_AitherRuntime_nativeInvoke(
         || bytes_contain_nul(&method_bytes)) {
         arena_clear(&arena);
         if (!(*env)->ExceptionCheck(env)) {
-            throw_java_exception(
+            throw_conversion_error(
                 env,
-                "java/lang/IllegalArgumentException",
+                &arena,
                 "Method must be a non-empty string without NUL characters"
             );
         }
@@ -833,9 +851,9 @@ JNIEXPORT jobject JNICALL Java_io_aither_sdk_AitherRuntime_nativeInvoke(
     if (!valid) {
         arena_clear(&arena);
         if (!(*env)->ExceptionCheck(env)) {
-            throw_java_exception(
+            throw_conversion_error(
                 env,
-                "java/lang/IllegalArgumentException",
+                &arena,
                 "Values must be null, strings, numbers, booleans, maps, or lists"
             );
         }
