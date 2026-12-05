@@ -5,6 +5,22 @@ and embedding APIs. The Runtime owns logical agents, while applications
 configure providers and work with Java messages and response types; native
 loading and Lua bootstrap paths are internal SDK details.
 
+## Maven dependency
+
+After the first release has been published to Maven Central, add this dependency
+to a Maven project:
+
+```xml
+<dependency>
+    <groupId>io.github.watashi-00</groupId>
+    <artifactId>aither-sdk</artifactId>
+    <version>0.1.0</version>
+</dependency>
+```
+
+Maven Central is enabled by default; no additional repository declaration is
+needed.
+
 ```java
 import io.aither.sdk.AitherRuntime;
 
@@ -88,8 +104,10 @@ If CMake cannot locate the DLL beside `lua.exe`, add
 `-DAITHER_LUA_RUNTIME_LIBRARY="C:\Path\To\Lua\lua55.dll"` to the configure
 command.
 
-The resulting `aither-java-0.1.0-SNAPSHOT.jar` includes the native DLLs and
-Lua Runtime assets. Examples and test fixtures are kept outside the JAR.
+The local Windows build produces `aither-sdk-0.1.0.jar` with its Windows DLLs
+and Lua Runtime assets. The release workflow combines the Windows and Linux
+native bundles in the published JAR. Examples and test fixtures stay outside
+the JAR.
 
 ## Build and package on Linux
 
