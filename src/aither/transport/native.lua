@@ -3,10 +3,11 @@
 ---@field receive fun(self: AitherTransportChannel, capacity: integer|nil, timeout_ms: integer|nil): string|nil
 ---@field close fun(self: AitherTransportChannel)
 
----@class AitherNativeTransport
+---@class AitherTransport
 ---@field open_tcp fun(host: string, port: integer, timeout_ms: integer|nil): AitherTransportChannel
+---@field open_tls? fun(host: string, port: integer, timeout_ms: integer|nil): AitherTransportChannel
 
----@type AitherNativeTransport
+---@type AitherTransport
 local NativeTransport = require("aither.transport._native")
 
 return NativeTransport

@@ -1,4 +1,5 @@
-local Transport = require("aither.transport.native")
+local Aither = require("aither")
+local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
 
 local model = arg[1]
 if type(model) ~= "string" or model == "" then
@@ -6,63 +7,25 @@ if type(model) ~= "string" or model == "" then
 end
 
 local input = arg[2] or "Aither native transport smoke test"
+local runtime = Aither.new({
+    max_agents = 1,
+    debug = false,
+    timeout = 90,
+    embedding_provider = OllamaEmbeddings.new({
+        mode = "local",
+        model = model
+    })
+})
 
-local function json_string(value)
-    local escaped = value:gsub('[%z\1-\31\\"]', function(character)
-        local replacements = {
-            ['"'] = '\\"',
-            ["\\"] = "\\\\",
-            ["\b"] = "\\b",
-            ["\f"] = "\\f",
-            ["\n"] = "\\n",
-            ["\r"] = "\\r",
-            ["\t"] = "\\t"
-        }
-        return replacements[character] or string.format("\\u%04x", string.byte(character))
-    end)
-
-    return '"' .. escaped .. '"'
+runtime:start()
+local ok, result = pcall(runtime.embed, runtime, input)
+runtime:stop()
+if not ok then
+    error(result, 0)
 end
-
-local body = '{"model":'
-    .. json_string(model)
-    .. ',"input":'
-    .. json_string(input)
-    .. '}'
-
-local request = string.format(
-    "POST /api/embed HTTP/1.1\r\n"
-        .. "Host: 127.0.0.1:11434\r\n"
-        .. "Content-Type: application/json\r\n"
-        .. "Content-Length: %d\r\n"
-        .. "Connection: close\r\n"
-        .. "\r\n"
-        .. "%s",
-    #body,
-    body
-)
-
-local channel = Transport.open_tcp("127.0.0.1", 11434, 90000)
-channel:send(request)
-
-local chunks = {}
-while true do
-    local chunk = channel:receive(8192, 90000)
-    if chunk == nil then
-        break
-    end
-    chunks[#chunks + 1] = chunk
-end
-
-channel:close()
-
-local response = table.concat(chunks)
-assert(response:find(" 200 ", 1, true), "Ollama did not return HTTP 200")
-assert(response:find(model, 1, true), "Ollama response did not include the requested model")
-assert(response:find('"embeddings"', 1, true), "Ollama response did not contain embeddings")
 
 print(string.format(
-    "Lua/native transport smoke test passed for model %s (%d response bytes)",
-    model,
-    #response
+    "Lua/native transport smoke test passed for model %s (%d dimensions)",
+    result.model,
+    result.dimensions
 ))

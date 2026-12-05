@@ -48,22 +48,13 @@ storage are outside this first MVP.
 
 Aither includes an adapter for Ollama's `POST /api/embed` endpoint. It maps
 Ollama's response to the same `{ vector, model }` provider contract, so other
-providers can be added without changing the runtime.
-
-The adapter does not bundle an HTTP or JSON library. The host injects an HTTP
-client that implements `post_json(url, payload, options)` and returns
-`{ status = number, body = decoded_json_table }`. It must apply any headers in
-`options.headers`. On transport failure it may return `nil, error_message`;
-HTTP and provider errors are surfaced to the host.
-
-This injected HTTP client is a temporary seam in the Lua adapter. The native
-transport is being developed as a byte-channel API and will replace this seam
-when the Lua-to-native binding is in place.
+providers can be added without changing the runtime. HTTP/1.1 framing and JSON
+encoding/decoding are separate Lua modules; the native layer only supplies a
+byte channel.
 
 ```lua
 local Aither = require("aither")
 local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
-local http_client = require("your_host.http_client")
 
 local runtime = Aither.new({
     max_agents = 10,
@@ -71,8 +62,7 @@ local runtime = Aither.new({
     timeout = 30,
     embedding_provider = OllamaEmbeddings.new({
         mode = "local",
-        model = "nomic-embed-text:latest",
-        http_client = http_client
+        model = "nomic-embed-text:latest"
     })
 })
 
@@ -82,8 +72,10 @@ print(result.model, result.dimensions)
 runtime:stop()
 ```
 
-The host's HTTP client receives the timeout in `options.timeout`. The adapter
-supports two modes:
+The host can inject a transport implementing `open_tcp(host, port, timeout_ms)`
+and returning a channel with `send(bytes)`, `receive(capacity, timeout_ms)`,
+and `close()`. If omitted, the adapter uses the native TCP transport. The
+adapter supports two modes:
 
 - `mode = "local"` (default) uses `http://127.0.0.1:11434`.
 - `mode = "cloud"` uses `https://ollama.com` and requires an API key.
@@ -95,32 +87,43 @@ loopback URL; remote endpoints must use HTTPS. Keep keys out of source control.
 For Cloud, load the key from the environment, for example with
 `os.getenv("OLLAMA_API_KEY")`.
 
+The native transport currently supports plain TCP only. Cloud mode requires a
+transport that implements TLS through `open_tls`; using the native transport
+with an HTTPS endpoint fails explicitly until a TLS transport is added.
+
 ## Native byte transport
 
-The native transport API is protocol-agnostic: once the Lua binding is in
-place, Lua will supply connection parameters and byte buffers; the native
-layer will only open a TCP channel and provide `send`, `receive`, and `close`
-operations. It does not interpret models, providers, HTTP, or gRPC. Protocol
-adapters in Lua will encode and decode their own wire formats. The initial
-driver supports plain TCP; TLS is not implemented yet.
+The native transport API is protocol-agnostic: Lua supplies connection
+parameters and byte buffers; the native layer only opens a TCP channel and
+provides `send`, `receive`, and `close` operations. It does not interpret
+models, providers, HTTP, or gRPC. The HTTP protocol and JSON codec are Lua
+modules, so their behavior can change without recompiling the native module.
+The initial driver supports plain TCP; TLS is not implemented yet.
 
 The C module is exposed to Lua as `aither.transport.native`. `receive` returns
 one byte chunk or `nil` at EOF. The model remains host configuration: the
 Ollama provider requires a model name and Lua puts it in the protocol payload;
 the native transport never selects or embeds a model.
 
-Building requires CMake, Ninja, a C compiler, and Lua 5.5 development headers
-and library:
+Building requires CMake, Ninja, a C compiler, Lua 5.5.1, and LLVM's
+`llvm-readobj` and `llvm-dlltool` utilities. On Windows, prepare the Lua
+development headers and import library, then configure and build:
 
 ```powershell
-cmake -S .\native -B .\build\native -G Ninja -DCMAKE_C_COMPILER=clang-cl
+.\native\scripts\setup_lua_dev.ps1
+cmake -S .\native -B .\build\native -G Ninja `
+  -DCMAKE_C_COMPILER=clang-cl `
+  -DLUA_INCLUDE_DIR="$PWD\native\.deps\lua-5.5.1\include" `
+  -DLUA_LIBRARIES="$PWD\native\.deps\lua-5.5.1\lua55.lib"
 cmake --build .\build\native
 $env:LUA_CPATH = ".\build\native\lua\?.dll;;"
+$env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
 lua .\examples\native_transport_ollama.lua nomic-embed-text:latest
 ```
 
-The Lua-to-native channel binding is in place. The Lua protocol adapter that
-replaces the temporary injected HTTP client remains a separate step.
+The setup script downloads the official Lua source archive and verifies its
+SHA-256 before copying public headers. It uses the installed `lua55.dll` to
+generate a local import library; generated dependencies are ignored by Git.
 
 ## Development environment
 

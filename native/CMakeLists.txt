@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(AitherTransport C)
 
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 find_package(Lua 5.5 REQUIRED)
 
 add_library(aither_transport STATIC

@@ -1,4 +1,6 @@
 local Aither = require("aither")
+local HTTP = require("aither.protocols.http")
+local JSON = require("aither.codecs.json")
 local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
 
 local function assert_error(callback, expected_message)
@@ -71,27 +73,70 @@ local invalid_runtime = Aither.new({
 invalid_runtime:start()
 assert_error(function() invalid_runtime:embed("hello") end, "invalid vector shape")
 
-local captured_request
-local http_client = {
-    post_json = function(_, url, body, options)
-        captured_request = {
-            url = url,
-            body = body,
-            options = options
-        }
+local function make_http_response(status, body, headers)
+    headers = headers or {}
+    headers["Content-Length"] = tostring(#body)
+    headers.Connection = "close"
+
+    local lines = { "HTTP/1.1 " .. status .. " Test" }
+    for name, value in pairs(headers) do
+        lines[#lines + 1] = name .. ": " .. value
+    end
+    return table.concat(lines, "\r\n") .. "\r\n\r\n" .. body
+end
+
+local function make_fake_transport(response_bytes)
+    local state = {}
+    local function open_channel(host, port, timeout_ms)
+        state.host = host
+        state.port = port
+        state.timeout_ms = timeout_ms
+        state.position = 1
+        state.closed = false
+
         return {
-            status = 200,
-            body = {
-                model = body.model,
-                embeddings = { { 0.4, -0.2, 0.8 } }
-            }
+            send = function(_, bytes)
+                state.request = bytes
+            end,
+            receive = function(_, capacity, receive_timeout_ms)
+                assert(receive_timeout_ms == timeout_ms)
+                if state.position > #response_bytes then
+                    return nil
+                end
+
+                local chunk_size = math.min(capacity, 7)
+                local chunk = response_bytes:sub(
+                    state.position,
+                    state.position + chunk_size - 1
+                )
+                state.position = state.position + #chunk
+                return chunk
+            end,
+            close = function()
+                state.closed = true
+            end
         }
     end
+
+    return {
+        open_tcp = open_channel,
+        open_tls = open_channel
+    }, state
+end
+
+local ollama_payload = {
+    model = "nomic-embed-text:latest",
+    embeddings = { { 0.4, -0.2, 0.8 } }
 }
+local ollama_wire_response = make_http_response(
+    "200",
+    JSON.encode(ollama_payload)
+)
+local ollama_transport, captured_request = make_fake_transport(ollama_wire_response)
 local ollama_provider = OllamaEmbeddings.new({
     model = "nomic-embed-text:latest",
     base_url = "http://127.0.0.1:11434/",
-    http_client = http_client
+    transport = ollama_transport
 })
 local ollama_runtime = Aither.new({
     max_agents = 1,
@@ -104,17 +149,21 @@ ollama_runtime:start()
 local ollama_result = ollama_runtime:embed("Aither provider test")
 assert(ollama_result.model == "nomic-embed-text:latest")
 assert(ollama_result.dimensions == 3)
-assert(captured_request.url == "http://127.0.0.1:11434/api/embed")
-assert(captured_request.body.model == "nomic-embed-text:latest")
-assert(captured_request.body.input == "Aither provider test")
-assert(captured_request.options.timeout == 8)
-assert(captured_request.options.headers == nil)
+assert(captured_request.host == "127.0.0.1")
+assert(captured_request.port == 11434)
+assert(captured_request.timeout_ms == 8000)
+assert(captured_request.closed)
+assert(captured_request.request:find("POST /api/embed HTTP/1.1", 1, true))
+assert(captured_request.request:find("Content-Type: application/json", 1, true))
+local request_body = captured_request.request:match("\r\n\r\n(.*)$")
+local decoded_request = JSON.decode(request_body)
+assert(decoded_request.model == "nomic-embed-text:latest")
+assert(decoded_request.input == "Aither provider test")
 
 assert_error(function()
     OllamaEmbeddings.new({
         mode = "cloud",
         model = "cloud-embedding-model",
-        http_client = http_client
     })
 end, "requires an api_key")
 
@@ -123,8 +172,7 @@ assert_error(function()
         mode = "cloud",
         model = "cloud-embedding-model",
         api_key = "test-cloud-key",
-        base_url = "http://ollama.example.com",
-        http_client = http_client
+        base_url = "http://ollama.example.com"
     })
 end, "must use HTTPS")
 
@@ -133,71 +181,53 @@ assert_error(function()
         mode = "local",
         model = "local-embedding-model",
         api_key = "test-local-key",
-        base_url = "http://ollama.example.com",
-        http_client = http_client
+        base_url = "http://ollama.example.com"
     })
 end, "requires HTTPS")
 
-local cloud_request
+local cloud_transport, cloud_request = make_fake_transport(make_http_response(
+    "200",
+    JSON.encode({
+        model = "cloud-embedding-model",
+        embeddings = { { 0.6, 0.7 } }
+    })
+))
 local cloud_provider = OllamaEmbeddings.new({
     mode = "cloud",
     model = "cloud-embedding-model",
     api_key = "test-cloud-key",
-    http_client = {
-        post_json = function(_, url, body, options)
-            cloud_request = {
-                url = url,
-                body = body,
-                options = options
-            }
-            return {
-                status = 200,
-                body = {
-                    model = body.model,
-                    embeddings = { { 0.6, 0.7 } }
-                }
-            }
-        end
-    }
+    transport = cloud_transport
 })
 local cloud_result = cloud_provider:embed("Cloud embedding test", { timeout = 12 })
 assert(cloud_result.model == "cloud-embedding-model")
-assert(cloud_request.url == "https://ollama.com/api/embed")
-assert(cloud_request.options.timeout == 12)
-assert(cloud_request.options.headers.Authorization == "Bearer test-cloud-key")
+assert(cloud_request.host == "ollama.com")
+assert(cloud_request.port == 443)
+assert(cloud_request.timeout_ms == 12000)
+assert(cloud_request.request:find("Authorization: Bearer test-cloud-key", 1, true))
 
-local local_auth_request
+local local_auth_transport, local_auth_request = make_fake_transport(make_http_response(
+    "200",
+    JSON.encode({
+        model = "nomic-embed-text:latest",
+        embeddings = { { 0.1 } }
+    })
+))
 local local_auth_provider = OllamaEmbeddings.new({
     mode = "local",
     model = "nomic-embed-text:latest",
     api_key = "test-local-key",
-    http_client = {
-        post_json = function(_, url, body, options)
-            local_auth_request = { url = url, options = options }
-            return {
-                status = 200,
-                body = {
-                    model = body.model,
-                    embeddings = { { 0.1 } }
-                }
-            }
-        end
-    }
+    transport = local_auth_transport
 })
 local_auth_provider:embed("Local auth test", {})
-assert(local_auth_request.url == "http://127.0.0.1:11434/api/embed")
-assert(local_auth_request.options.headers.Authorization == "Bearer test-local-key")
+assert(local_auth_request.request:find("Authorization: Bearer test-local-key", 1, true))
 
+local unavailable_transport = make_fake_transport(make_http_response(
+    "404",
+    JSON.encode({ error = "model not found" })
+))
 local unavailable_ollama = OllamaEmbeddings.new({
     model = "missing-model",
-    http_client = {
-        post_json = function()
-            return {
-                status = 404,
-                body = { error = "model not found" }
-            }
-        end
-    }
+    transport = unavailable_transport
 })
 local unavailable_runtime = Aither.new({
     max_agents = 1,
@@ -209,6 +239,75 @@ unavailable_runtime:start()
 assert_error(function()
     unavailable_runtime:embed("hello")
 end, "model not found")
+
+local chunked_body = JSON.encode({ result = "chunked" })
+local split_position = math.floor(#chunked_body / 2)
+local chunked_response = "HTTP/1.1 200 OK\r\n"
+    .. "Transfer-Encoding: chunked\r\n\r\n"
+    .. string.format("%X\r\n", split_position)
+    .. chunked_body:sub(1, split_position)
+    .. "\r\n"
+    .. string.format("%X\r\n", #chunked_body - split_position)
+    .. chunked_body:sub(split_position + 1)
+    .. "\r\n0\r\n\r\n"
+local chunked_transport = make_fake_transport(chunked_response)
+local chunked_http_response = HTTP.request(
+    chunked_transport,
+    "http://localhost:9000/test",
+    "GET",
+    {},
+    "",
+    { timeout_ms = 1000 }
+)
+assert(chunked_http_response.status == 200)
+assert(JSON.decode(chunked_http_response.body).result == "chunked")
+
+local truncated_transport, truncated_state = make_fake_transport(
+    "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc"
+)
+assert_error(function()
+    HTTP.request(
+        truncated_transport,
+        "http://localhost:9000/test",
+        "GET",
+        {},
+        "",
+        { timeout_ms = 1000 }
+    )
+end, "ended before Content-Length")
+assert(truncated_state.closed)
+
+local no_tls_transport = {
+    open_tcp = function()
+        error("TCP should not be used for HTTPS")
+    end
+}
+local cloud_without_tls = OllamaEmbeddings.new({
+    mode = "cloud",
+    model = "cloud-embedding-model",
+    api_key = "test-cloud-key",
+    transport = no_tls_transport
+})
+assert_error(function()
+    cloud_without_tls:embed("Cloud request")
+end, "does not support TLS")
+
+local decoded_unicode = JSON.decode('"\\uD83D\\uDE03"')
+assert(decoded_unicode == "\240\159\152\131")
+local escaped_value = {
+    text = "quote: \" slash: \\ line:\n",
+    values = JSON.array({ true, JSON.null, "text" }),
+    empty_array = JSON.array()
+}
+local escaped_round_trip = JSON.decode(JSON.encode(escaped_value))
+assert(escaped_round_trip.text == escaped_value.text)
+assert(escaped_round_trip.values[1] == true)
+assert(escaped_round_trip.values[2] == JSON.null)
+assert(escaped_round_trip.values[3] == "text")
+assert(#escaped_round_trip.empty_array == 0)
+assert_error(function()
+    JSON.decode("01")
+end, "leading zero")
 
 print("runtime tests passed")
 
