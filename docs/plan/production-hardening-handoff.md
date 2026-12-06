@@ -114,9 +114,25 @@ do not merge anything into `main` or push without explicit approval.
   Docker test: `/healthz`, `/readyz`, and a 768-dimensional embedding request
   succeeded through `host.docker.internal`. The container ran as UID/GID
   `10001:10001` with a read-only root filesystem and was stopped after testing.
-- This was a functional smoke test with a small controlled corpus, not a broad
-  retrieval-quality benchmark, saturation/soak test, or validation against
-  Ollama Cloud. No existing containers were changed.
+- A second retrieval evaluation indexed 10 factual chunks from
+  `docs/service.md` and used 10 paraphrased questions. `nomic-embed-text`
+  ranked the expected chunk first for all 10 (Recall@3 10/10, MRR 1.0);
+  indexing took 1.85 s and warm retrieval took 14-76 ms. These are curated
+  questions against project documentation, not an independent user corpus.
+- RAG generation with the retrieved concurrency passage was correct in both
+  `qwen3.5:4b` (`think: false`) and `llama3.2:latest`: each reported the
+  16-active-request limit and `503 service_busy` behavior in about 4 s.
+- Load validation: 8 simultaneous one-item clients all returned 200 and
+  `/healthz` returned 200 in 1 ms. At higher load, 20 simultaneous clients
+  each submitted 32 inputs: 16 requests returned valid 768-dimensional batches
+  (512 embeddings total), and 4 were rejected with `503 service_busy`.
+  Successful request latency was 468/1,788/3,095 ms (min/median/max);
+  `/healthz` remained 200 in 46 ms.
+- Only the installed `nomic-embed-text` embedding model was evaluated; no
+  alternative embedding models or Ollama Cloud were tested. The combined
+  evaluation is still a functional/curated validation, not a broad independent
+  retrieval benchmark or long-running soak test. No existing containers were
+  changed.
 
 ### Files included in the service foundation commit
 
