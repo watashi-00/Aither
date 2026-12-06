@@ -1,18 +1,11 @@
 #include "aither/shim.h"
+#include "aither/transport.h"
+#include "aither/transport_cancel.h"
 #include "aither_jni_utils.h"
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#else
-#include <sys/socket.h>
-#endif
 
 #include <jni.h>
 
 #include <stdint.h>
-
-#include "aither/transport_cancel.h"
 
 static aither_shim *get_shim(JNIEnv *env, jlong handle)
 {
@@ -117,20 +110,7 @@ JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeCancelStream(
     (void)type;
     aither_transport_cancel_token *token =
         (aither_transport_cancel_token *)(intptr_t)handle;
-    if (token == NULL) {
-        return;
-    }
-
-    aither_transport_cancel_token_lock(token);
-    token->cancelled = 1;
-    if (token->socket_handle != -1) {
-#ifdef _WIN32
-        shutdown((SOCKET)token->socket_handle, SD_BOTH);
-#else
-        shutdown((int)token->socket_handle, SHUT_RDWR);
-#endif
-    }
-    aither_transport_cancel_token_unlock(token);
+    aither_transport_cancel_token_request(token);
 }
 
 JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeDestroyStreamCancelToken(

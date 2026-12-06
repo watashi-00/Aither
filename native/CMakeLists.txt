@@ -190,7 +190,7 @@ if(AITHER_BUILD_JAVA_SDK)
     )
 
     target_link_libraries(aither_java
-        PRIVATE aither_shim Threads::Threads
+        PRIVATE aither_shim aither_transport Threads::Threads
     )
     if(WIN32)
         target_link_libraries(aither_java PRIVATE ws2_32)
