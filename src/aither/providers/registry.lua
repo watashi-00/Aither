@@ -38,6 +38,22 @@ return function(config, capability)
         error(capability .. " provider configuration requires a provider name", 2)
     end
 
+    local write_policy = config.write_policy
+    if write_policy == nil then
+        write_policy = "fail_fast"
+    end
+    if capability ~= "session_store" and capability ~= "vector_store" then
+        if config.write_policy ~= nil or config.outbox ~= nil then
+            error("write_policy and outbox are only supported by persistence providers", 2)
+        end
+    elseif write_policy ~= "fail_fast" and write_policy ~= "outbox" then
+        error(capability .. " write_policy must be 'fail_fast' or 'outbox'", 2)
+    elseif write_policy == "outbox" and type(config.outbox) ~= "table" then
+        error(capability .. " outbox configuration must be a table when write_policy is 'outbox'", 2)
+    elseif write_policy == "fail_fast" and config.outbox ~= nil then
+        error(capability .. " outbox configuration requires write_policy = 'outbox'", 2)
+    end
+
     local providers = PROVIDERS[capability]
     local provider_loader = providers and providers[config.provider]
     local provider_module
@@ -76,9 +92,31 @@ return function(config, capability)
 
     local provider_options = {}
     for key, value in pairs(config) do
-        if key ~= "provider" and key ~= "module_path" then
+        if key ~= "provider"
+            and key ~= "module_path"
+            and key ~= "write_policy"
+            and key ~= "outbox" then
             provider_options[key] = value
         end
     end
-    return provider_module.new(provider_options)
+    local store = provider_module.new(provider_options)
+    if write_policy ~= "outbox" then
+        return store
+    end
+
+    local kind = capability == "session_store" and "session" or "vector"
+    local ok, wrapped = pcall(function()
+        return require("aither.providers.outbox_store").new(
+            kind,
+            store,
+            config.outbox
+        )
+    end)
+    if not ok then
+        if type(store) == "table" and type(store.close) == "function" then
+            pcall(store.close, store)
+        end
+        error(tostring(wrapped), 2)
+    end
+    return wrapped
 end

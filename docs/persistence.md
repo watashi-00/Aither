@@ -71,9 +71,66 @@ both and must not silently retry. This contract has no asynchronous store
 methods and no cancellation token. Cancelling a stream before completion
 prevents the append; once the synchronous append begins, Runtime cancellation
 cannot interrupt it. Adapter failures are surfaced, with no local fallback.
-Durable outbox and retry behavior is tracked separately. The outbox may supply
-an idempotency key when replaying a pending append; direct Runtime calls do not
-currently generate one.
+
+## Write policy and durable outbox
+
+SessionStore and VectorStore write policies are configured independently.
+`fail_fast` is the default and preserves direct adapter behavior. To acknowledge
+writes locally and retry delivery to a remote provider, configure
+`write_policy = "outbox"` on that store:
+
+```lua
+session_store = {
+    provider = "custom",
+    module_path = "/path/to/remote_session_store.lua",
+    write_policy = "outbox",
+    outbox = {
+        path = "/var/lib/my-app/session-outbox.json",
+        max_bytes = 16 * 1024 * 1024,
+        retry_base_delay = 1,
+        retry_max_delay = 60,
+        max_batch = 16
+    }
+}
+
+vector_store = {
+    provider = "custom",
+    module_path = "/path/to/remote_vector_store.lua",
+    write_policy = "outbox",
+    outbox = {
+        path = "/var/lib/my-app/vector-outbox.json"
+    }
+}
+```
+
+Each configured path is a state file in an existing writable directory; the
+outbox does not create parent directories. The Runtime takes an exclusive OS
+lock for each file, so a second process cannot open the same outbox. The
+serialized state is atomically replaced and bounded by `max_bytes` (16 MiB by
+default; maximum 1 GiB). A full or unwritable outbox returns an error before
+acknowledging a new write. On POSIX, the state file is created with owner-only
+permissions; on Windows it inherits the directory ACL. The state contains
+session messages or vector entries, so hosts must choose a protected location
+and apply their data-retention policy.
+
+In outbox mode, each mutation is persisted locally before it is acknowledged;
+the remote write is then attempted immediately. Failed deliveries remain
+pending and use exponential backoff capped by `retry_max_delay`. Session
+appends carry a stable persisted idempotency key; vector upserts and deletes
+are replayed in order. `Runtime:start()` attempts to recover due work after a
+restart. Hosts should call `Runtime:retry_persistence()` periodically to keep
+retrying while idle; the core does not create a background thread. Retry
+results and pending/failure state are available through
+`Runtime:retry_persistence()` and `Runtime:persistence_status()`.
+
+The outbox is not a local read fallback. Session loads still go to the
+configured remote store and fail while that session has undelivered writes.
+Vector searches always go to the remote VectorStore; pending vectors are never
+searched locally. A queued vector deletion returns zero until a remote
+deletion count is confirmed. `index_documents` counts documents accepted by
+the configured store, which in outbox mode means durably accepted locally,
+not necessarily delivered remotely yet. `clear` and `delete` session mutations
+are also queued and delivered in order.
 
 Host configuration can load a trusted custom provider module using the same
 `module_path` mechanism as other providers:

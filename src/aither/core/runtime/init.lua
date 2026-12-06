@@ -14,6 +14,8 @@ local Executions = require("aither.core.runtime.executions")
 ---@field aitherons AitheronManager?
 ---@field extensions AitherExtensionManager
 ---@field status fun(self: AitherRuntime): AitherRuntimeState
+---@field retry_persistence fun(self: AitherRuntime, options?: table): table
+---@field persistence_status fun(self: AitherRuntime): table
 ---@field start fun(self: AitherRuntime): AitherRuntime
 ---@field stop fun(self: AitherRuntime)
 ---@field embed fun(self: AitherRuntime, input: string): AitherEmbeddingResponse
@@ -176,6 +178,42 @@ function Runtime:status()
     return self.state
 end
 
+function Runtime:retry_persistence(options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to retry persistence", 2)
+    end
+    if options ~= nil and type(options) ~= "table" then
+        error("Persistence retry options must be a table", 2)
+    end
+    if options and options.force ~= nil and type(options.force) ~= "boolean" then
+        error("Persistence retry force must be a boolean", 2)
+    end
+
+    local result = {}
+    for _, capability in ipairs({ "vector_store", "session_store" }) do
+        local store = self.config[capability]
+        if store and type(store.retry_pending) == "function" then
+            result[capability] = store:retry_pending(options)
+        end
+    end
+    return result
+end
+
+function Runtime:persistence_status()
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to inspect persistence status", 2)
+    end
+
+    local result = {}
+    for _, capability in ipairs({ "vector_store", "session_store" }) do
+        local store = self.config[capability]
+        if store and type(store.status) == "function" then
+            result[capability] = store:status()
+        end
+    end
+    return result
+end
+
 ---@return AitherRuntime
 function Runtime:start()
     if self.state ~= RuntimeState.CREATED then
@@ -183,6 +221,7 @@ function Runtime:start()
     end
 
     self.state = RuntimeState.RUNNING
+    self:retry_persistence()
     return self
 end
 

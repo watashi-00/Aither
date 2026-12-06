@@ -324,6 +324,34 @@ end
 
 ---@alias AitherSessionStore AitheronSessionStore
 
+---@class AitherPersistenceOutboxOptions
+---@field path string Writable outbox state file in an existing directory.
+---@field max_bytes integer? Maximum serialized local queue size; defaults to 16 MiB.
+---@field retry_base_delay integer? Initial retry delay in seconds; defaults to 1.
+---@field retry_max_delay integer? Maximum retry delay in seconds; defaults to 60.
+---@field max_batch integer? Maximum operations attempted by one retry call; defaults to 16.
+---@field idempotency_namespace string? Stable prefix used for session append keys.
+
+---@class AitherPersistenceProviderConfig
+---@field provider string
+---@field module_path string?
+---@field write_policy "fail_fast"|"outbox"? Defaults to fail_fast.
+---@field outbox AitherPersistenceOutboxOptions? Required for write_policy = outbox.
+
+---@class AitherPersistenceRetryResult
+---@field attempted integer
+---@field delivered integer
+---@field remaining integer
+---@field last_error string?
+
+---@class AitherPersistenceStatus
+---@field pending integer
+---@field failed integer
+---@field oldest_pending_sequence integer?
+---@field last_error string?
+---@field bytes integer
+---@field max_bytes integer
+
 ---@class AitherChatModel
 ---@field supports_worker_transport? boolean
 ---@field chat fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelResponse
