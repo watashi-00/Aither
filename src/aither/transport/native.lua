@@ -9,7 +9,7 @@
 ---@field close fun(self: AitherTransportListener)
 
 ---@class AitherNativeWorkerPool
----@field submit fun(self: AitherNativeWorkerPool, host: string, port: integer, request: string, timeout_ms: integer, total_timeout_ms: integer, max_response_bytes: integer): integer?, string?
+---@field submit fun(self: AitherNativeWorkerPool, host: string, port: integer, request: string, timeout_ms: integer, total_timeout_ms: integer, max_response_bytes: integer, use_tls: boolean|nil): integer?, string?
 ---@field cancel fun(self: AitherNativeWorkerPool, id: integer): boolean, string?
 ---@field poll fun(self: AitherNativeWorkerPool, event_limit: integer?): AitherNativeTransportEvent[]
 ---@field close fun(self: AitherNativeWorkerPool)
@@ -23,9 +23,11 @@
 ---@class AitherTransport
 ---@field supports_cancellation? boolean
 ---@field monotonic_ms fun(): integer
----@field open_tcp fun(host: string, port: integer, timeout_ms: integer|nil, total_timeout_ms: integer|nil, cancel_token: string|nil, max_response_bytes: integer|nil): AitherTransportChannel
+---@field open_tcp fun(host: string, port: integer, timeout_ms: integer|nil, total_timeout_ms: integer|nil, cancel_token_id: integer|nil, max_response_bytes: integer|nil): AitherTransportChannel
 ---@field listen_tcp fun(host: string, port: integer, backlog: integer|nil): AitherTransportListener
----@field open_tls? fun(host: string, port: integer, timeout_ms: integer|nil, total_timeout_ms: integer|nil, cancel_token: string|nil): AitherTransportChannel
+---@field open_tls? fun(host: string, port: integer, timeout_ms: integer|nil, total_timeout_ms: integer|nil, cancel_token_id: integer|nil): AitherTransportChannel
+---@field register_cancel_token fun(token_id: integer, token: userdata)
+---@field unregister_cancel_token fun(token_id: integer)
 ---@field new_worker_pool fun(worker_count: integer, max_tasks: integer, max_pending_events: integer): AitherNativeWorkerPool
 ---@field install_shutdown_handlers fun(): boolean
 ---@field shutdown_requested fun(): boolean

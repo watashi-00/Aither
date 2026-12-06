@@ -166,6 +166,16 @@ static aither_shim_status push_value(
         }
         lua_pushnumber(state, (lua_Number)value->as.number);
         return AITHER_SHIM_OK;
+    case AITHER_SHIM_VALUE_LIGHTUSERDATA:
+        if (value->as.lightuserdata == NULL) {
+            return set_error_text(
+                error,
+                AITHER_SHIM_INVALID_ARGUMENT,
+                "light userdata value must not be null"
+            );
+        }
+        lua_pushlightuserdata(state, value->as.lightuserdata);
+        return AITHER_SHIM_OK;
     case AITHER_SHIM_VALUE_STRING:
         if ((value->as.string.data == NULL && value->as.string.length != 0)
             || value->as.string.length > (size_t)LUA_MAXINTEGER) {

@@ -1,32 +1,76 @@
 # Java SDK
 
 `AitherRuntime` manages the embedded Runtime lifecycle and provides typed APIs
-for chat, embeddings, and opt-in resident Aitherons. `AitherClient` provides
-typed embedding and retrieval operations over either the embedded Runtime or
-the standalone HTTP service. Applications configure only the providers and
-capabilities they use; native loading and Lua bootstrap paths are internal SDK
-details.
+for chat, embeddings, and opt-in resident Aitherons. The optional
+`aither-service-client` artifact adds `AitherClient` for typed embedding and
+retrieval operations over either the embedded Runtime or standalone HTTP
+service. Applications that only use the embedded Runtime do not need Jackson.
+
+## Java API layout
+
+Public types are grouped by responsibility so imports distinguish runtime
+handles, capability values, configuration, and the optional service client:
+
+| Package | Types | Role |
+| --- | --- | --- |
+| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream` | Embedded runtime lifecycle and live handles |
+| `io.aither.sdk.chat` | `ChatMessage`, `ChatOptions`, `ChatProviderConfig`, `ChatResponse`, `ChatStreamEvent`, `ChatUsage` | Chat inputs, options, and immutable response values |
+| `io.aither.sdk.embedding` | `Embedding`, `EmbeddingProviderConfig` | Embedding values and provider configuration |
+| `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values and VectorStore configuration |
+| `io.aither.sdk.service` | `AitherServiceDeployment` | Declarative deployment settings; does not launch a service |
+| `io.aither.sdk.client` | `AitherClient` | Optional synchronous HTTP/embedded client from `aither-service-client` |
+
+Records such as `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, and
+`VectorSearchResult` are immutable data values. Types ending in `Config` or
+`Options` configure a provider or operation. `AitherRuntime`, `Aitheron`,
+`ChatStream`, and `AitherClient` are live handles. Types under
+`io.aither.sdk.internal` support the SDK implementation and are not stable
+application APIs.
+
+The responsibility-based package layout is intentionally source-breaking; old
+`io.aither.sdk` imports are not retained as compatibility facades.
+
+Runtime and client operations are synchronous unless the method name ends in
+`Async`. `Aitheron.chatAsync(...)` and `chatWithOptionsAsync(...)` return a
+`CompletableFuture`. `ChatStream` is not an asynchronous stream: it is a
+pull-based iterator, and reads such as `hasNext()` may block while waiting for
+provider output.
 
 ## Maven dependency
 
-After the first release has been published to Maven Central, add this dependency
-to a Maven project:
+After version `0.2.0` is available on Maven Central, add this dependency to a
+Maven project:
 
 ```xml
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
 Maven Central is enabled by default; no additional repository declaration is
-needed. Chat and embeddings are independent capabilities: configure only the
-provider the host intends to call. Neither provider loads or contacts a model
-until its corresponding operation is invoked.
+needed. This core artifact does not depend on Jackson. To use the optional
+standalone HTTP client, also add:
+
+```xml
+<dependency>
+    <groupId>io.github.watashi-00</groupId>
+    <artifactId>aither-service-client</artifactId>
+    <version>0.2.0</version>
+</dependency>
+```
+
+Chat and embeddings are independent capabilities: configure only the provider
+the host intends to call. Neither provider loads or contacts a model until its
+corresponding operation is invoked.
+The host explicitly supplies the provider and model; model names shown in
+examples are illustrative, not SDK defaults.
 
 ```java
-import io.aither.sdk.AitherRuntime;
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.runtime.AitherRuntime;
 import java.util.List;
 
 try (AitherRuntime runtime = AitherRuntime.builder()
@@ -34,8 +78,8 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     .timeoutSeconds(90)
     .build()
     .start()) {
-    AitherRuntime.ChatResponse response = runtime.chat(
-        List.of(AitherRuntime.ChatMessage.user("What is Aither?"))
+    ChatResponse response = runtime.chat(
+        List.of(ChatMessage.user("What is Aither?"))
     );
     System.out.println(response.message().content());
 }
@@ -47,13 +91,17 @@ contract with incremental response events. To use embeddings without chat,
 configure only the embedding provider:
 
 ```java
+import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.runtime.AitherRuntime;
+import java.util.List;
+
 try (AitherRuntime runtime = AitherRuntime.builder()
     .embeddingProvider("ollama", "nomic-embed-text:latest")
     .build()
     .start()) {
-    AitherRuntime.Embedding embedding = runtime.embed("Text to embed");
+    Embedding embedding = runtime.embed("Text to embed");
     System.out.println(embedding.model() + ": " + embedding.dimensions());
-    List<AitherRuntime.Embedding> batch = runtime.embedMany(
+    List<Embedding> batch = runtime.embedMany(
         List.of("First text", "Second text")
     );
     System.out.println(batch.size());
@@ -68,23 +116,27 @@ an empty input list returns an empty list.
 ## Standalone service client
 
 The standalone service exposes embeddings, indexing, and retrieval over local
-HTTP. It must already be running; `AitherClient` never starts or stops the
-service and does not invoke Docker.
+HTTP. It must already be running; `AitherClient` from the optional
+`aither-service-client` artifact never starts or stops the service and does not
+invoke Docker.
 
 ```java
-import io.aither.sdk.AitherClient;
-import io.aither.sdk.AitherRuntime;
+import io.aither.sdk.client.AitherClient;
+import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.VectorSearchResult;
+import java.util.List;
 
 try (AitherClient client = AitherClient.builder()
     .mode(AitherClient.Mode.SERVICE_ONLY)
     .serviceUri("http://127.0.0.1:8080")
     .build()) {
-    AitherRuntime.Embedding embedding = client.embed("Text to embed");
+    Embedding embedding = client.embed("Text to embed");
     System.out.println(embedding.model() + ": " + embedding.dimensions());
     client.indexDocuments(List.of(
-        new AitherRuntime.Document("doc-1", "Text to index")
+        new Document("doc-1", "Text to index")
     ));
-    List<AitherRuntime.VectorSearchResult> matches = client.retrieve("Text", 5);
+    List<VectorSearchResult> matches = client.retrieve("Text", 5);
 }
 ```
 
@@ -104,7 +156,7 @@ Hosts that own deployment decisions can use the data-only
 Docker:
 
 ```java
-import io.aither.sdk.AitherServiceDeployment;
+import io.aither.sdk.service.AitherServiceDeployment;
 import java.util.Map;
 
 AitherServiceDeployment deployment = AitherServiceDeployment.builder()
@@ -127,8 +179,8 @@ Pass the Runtime factory lazily so `AUTO` can fall back if native loading is
 unavailable:
 
 ```java
-import io.aither.sdk.AitherClient;
-import io.aither.sdk.AitherRuntime;
+import io.aither.sdk.client.AitherClient;
+import io.aither.sdk.runtime.AitherRuntime;
 import java.util.Map;
 
 try (AitherClient client = AitherClient.builder()
@@ -136,7 +188,7 @@ try (AitherClient client = AitherClient.builder()
     .serviceUri("http://127.0.0.1:8080")
     .embeddedRuntime(() -> AitherRuntime.builder()
         .embeddingProvider("ollama", "nomic-embed-text:latest")
-        .vectorStore("memory", Map.of())
+        .vectorStore("memory", Map.of("max_documents", 10_000))
         .build())
     .build()) {
     // The Shim is preferred; HTTP is selected only if it cannot be loaded.
@@ -145,10 +197,18 @@ try (AitherClient client = AitherClient.builder()
 
 `AUTO` does not retry through HTTP when an embedding provider, model, or
 VectorStore operation fails. `AitherClient.close()` closes an embedded Runtime
-that it started, but never stops a standalone service. The HTTP client supports
-the local-only M2 API; it does not provide chat, TLS, or authentication.
+that it started, but never stops a standalone service. The client is thread-safe:
+concurrent operations are supported, and `close()` waits for in-flight
+operations before closing the embedded Runtime. The HTTP client supports the
+local-only M2 API; it does not provide chat, TLS, or authentication.
 See [docs/service.md](../../docs/service.md) for routes, limits, and the
 declarative Docker/Compose deployment.
+
+The built-in in-memory VectorStore retains up to 10,000 unique documents by
+default. Configure `max_documents` in its provider options to change the limit;
+when full, it rejects new IDs atomically but still permits updates to existing
+IDs. Search scores are dot products, not cosine similarity, unless vectors are
+normalized by the provider.
 
 The built-in registry is not required for custom providers. Pass the path to a
 trusted Lua adapter module in the provider options; the module must return a
@@ -156,6 +216,7 @@ table with a `new(options)` factory. The factory result implements `chat` or
 `embed`, and `chat_stream` is optional:
 
 ```java
+import io.aither.sdk.runtime.AitherRuntime;
 import java.util.Map;
 
 try (AitherRuntime runtime = AitherRuntime.builder()
@@ -179,20 +240,27 @@ their own in-memory chat history, while stateless chat and embeddings do not
 depend on them:
 
 ```java
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.runtime.Aitheron;
+import io.aither.sdk.runtime.AitheronConfig;
+import io.aither.sdk.runtime.AitherRuntime;
+
 try (AitherRuntime runtime = AitherRuntime.builder()
     .chatProvider("ollama", "llama3.2:latest")
     .enableAitherons()
     .maxResidentAitherons(10)
+    .maxAitheronHistoryTurns(20)
     .build()
     .start();
-     AitherRuntime.Aitheron aitheron = runtime.createAitheron(
-        AitherRuntime.AitheronConfig.builder()
+     Aitheron aitheron = runtime.createAitheron(
+        AitheronConfig.builder()
             .name("assistant")
             .instructions("You are a helpful assistant.")
             .build()
     )) {
     System.out.println(aitheron.chat(
-        AitherRuntime.ChatMessage.user("What is Aither?")
+        ChatMessage.user("What is Aither?")
     ).message().content());
 }
 ```
@@ -201,6 +269,11 @@ Closing the Runtime stops it and releases native resources. Closing an Aitheron
 removes it and frees one `maxResidentAitherons` slot. The limit counts resident
 logical Aitherons, not threads or loaded models. Provider selection and model
 behavior remain in Lua.
+
+Each Aitheron retains the latest 100 complete chat turns by default. When the
+limit is reached, the oldest turn is removed only after a successful response;
+incomplete or failed streams do not enter history. Configure the per-Aitheron
+limit with `maxAitheronHistoryTurns(...)`.
 
 The provider capabilities are independent: chat requires `chat` and may
 implement `chat_stream`; embeddings require `embed` and may implement native
@@ -215,14 +288,20 @@ provider transport.
 Consume stateless chat incrementally with:
 
 ```java
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.ChatStream;
+import java.util.List;
+
 try (AitherRuntime runtime = AitherRuntime.builder()
     .chatProvider("ollama", "llama3.2:latest")
     .build()
     .start()) {
     try (var stream = runtime.chatStream(
-        List.of(AitherRuntime.ChatMessage.user("What is Aither?"))
+        List.of(ChatMessage.user("What is Aither?"))
     )) {
-        for (AitherRuntime.ChatStreamEvent event : stream) {
+        for (ChatStreamEvent event : stream) {
             if (event.type().equals("delta")) {
                 System.out.print(event.content());
             } else if (event.type().equals("completed")) {
@@ -243,6 +322,11 @@ provider. The future completes with the final response; use `chatStream(...)`
 when the caller needs incremental deltas.
 
 ```java
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.runtime.Aitheron;
+import io.aither.sdk.runtime.AitheronConfig;
+import io.aither.sdk.runtime.AitherRuntime;
+
 try (AitherRuntime runtime = AitherRuntime.builder()
     .chatProvider("ollama", "llama3.2:latest")
     .enableAitherons()
@@ -250,10 +334,10 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     .concurrency(4, 8, 4)
     .build()
     .start()) {
-    AitherRuntime.Aitheron aitheron = runtime.createAitheron(
-        AitherRuntime.AitheronConfig.builder().name("assistant").build()
+    Aitheron aitheron = runtime.createAitheron(
+        AitheronConfig.builder().name("assistant").build()
     );
-    var response = aitheron.chatAsync(AitherRuntime.ChatMessage.user("What is Aither?"));
+    var response = aitheron.chatAsync(ChatMessage.user("What is Aither?"));
     response.thenAccept(result -> System.out.println(result.message().content()));
 }
 ```
@@ -269,6 +353,7 @@ the Lua `chat_stream(messages, options)` contract. To pass provider-specific
 options, use the map overload:
 
 ```java
+import io.aither.sdk.runtime.AitherRuntime;
 import java.util.Map;
 
 AitherRuntime.builder()
@@ -283,13 +368,11 @@ Chat generation options can be passed as a map to either the stateless
 `runtime.chat(messages, options)` API or `aitheron.chat(message, options)`. Use
 the Aitheron API only when the host needs retained conversation history. The
 generic `invoke(method, arguments...)` method remains available for custom Lua
-Runtime extensions. The old `Agent` / `AgentConfig` types,
-`createAgent(...)`, `enableAgents()`, `maxResidentAgents()`, and `maxAgents()`
-remain as deprecated compatibility aliases for their Aitheron equivalents.
+Runtime extensions.
 
-The separate [`ChatExample`](examples/io/aither/sdk/ChatExample.java),
-[`EmbeddingExample`](examples/io/aither/sdk/EmbeddingExample.java), and
-[`AitheronExample`](examples/io/aither/sdk/AitheronExample.java) demonstrate the
+The separate [`ChatExample`](examples/io/aither/sdk/examples/ChatExample.java),
+[`EmbeddingExample`](examples/io/aither/sdk/examples/EmbeddingExample.java), and
+[`AitheronExample`](examples/io/aither/sdk/examples/AitheronExample.java) demonstrate the
 independent capabilities. `scripts/test-all.ps1` and `scripts/test-all.sh`
 compile all three examples as part of validation. The examples require a local
 Ollama instance and their corresponding models to run.
@@ -323,11 +406,17 @@ format and trust considerations.
 
 ## Native packaging
 
+Applications consuming a prebuilt Maven artifact do not need to build this
+repository.
+
 The Maven JAR contains the Java SDK, shared Lua Runtime, shared host bootstrap,
 and the native libraries required by the SDK. At startup, the SDK extracts
 these resources to a temporary directory, loads the native dependencies, and
 points the embedded Lua VM at the extracted Runtime. Application code does not
 need to set `java.library.path` or `aither.home`.
+Because the JVM keeps native libraries loaded for the process lifetime, the
+SDK removes extraction directories from exited processes on the next startup;
+it leaves active or unmarked directories untouched.
 
 The SDK bundles **Windows x86_64** and **Linux x86_64 (glibc 2.17+)** native
 libraries. Linux builds use a Lua 5.5 shared library built against the same
@@ -346,17 +435,18 @@ cmake -S .\native -B .\build\native -G Ninja `
   -DLUA_INCLUDE_DIR="$PWD\native\.deps\lua-5.5.1\include" `
   -DLUA_LIBRARIES="$PWD\native\.deps\lua-5.5.1\lua55.lib"
 cmake --build .\build\native
-mvn -f .\sdks\java\pom.xml package
+mvn -f .\sdks\java\reactor\pom.xml clean install
 ```
 
 If CMake cannot locate the DLL beside `lua.exe`, add
 `-DAITHER_LUA_RUNTIME_LIBRARY="C:\Path\To\Lua\lua55.dll"` to the configure
 command.
 
-The local Windows build produces `aither-sdk-0.1.0.jar` with its Windows DLLs
-and Lua Runtime assets. The release workflow combines the Windows and Linux
-native bundles in the published JAR. Examples and test fixtures stay outside
-the JAR.
+The local Windows build produces `aither-sdk-0.2.0.jar` with its Windows DLLs
+and Lua Runtime assets, plus `aither-service-client-0.2.0.jar`. The client
+artifact depends on the core SDK and Jackson but contains no native runtime
+assets. The release workflow combines the Windows and Linux native bundles in
+the core JAR. Examples and test fixtures stay outside both JARs.
 
 ## Build and package on Linux
 
@@ -371,7 +461,7 @@ cmake -S native -B build/native -G Ninja \
   -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
   -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
 cmake --build build/native
-mvn -f sdks/java/pom.xml clean package
+mvn -f sdks/java/reactor/pom.xml clean install
 ```
 
 The resulting JAR includes the Linux `.so` files under
@@ -387,26 +477,27 @@ Examples live outside the SDK JAR and are compiled separately:
 New-Item -ItemType Directory -Force .\sdks\java\target\examples | Out-Null
 javac -cp .\sdks\java\target\classes `
   -d .\sdks\java\target\examples `
-  .\sdks\java\examples\io\aither\sdk\ChatExample.java
+  .\sdks\java\examples\io\aither\sdk\examples\ChatExample.java
 java --enable-native-access=ALL-UNNAMED `
   -cp ".\sdks\java\target\classes;.\sdks\java\target\examples" `
-  io.aither.sdk.ChatExample "Say hello briefly."
+  io.aither.sdk.examples.ChatExample "Say hello briefly."
 
 java --enable-native-access=ALL-UNNAMED `
   -cp ".\sdks\java\target\classes;.\sdks\java\target\test-classes" `
-  io.aither.sdk.JniBoundarySmokeTest
+  io.aither.sdk.runtime.JniBoundarySmokeTest
 ```
 
-The HTTP client smoke test uses Jackson, which Maven supplies transitively:
+The optional HTTP client smoke test uses Jackson, which Maven supplies
+transitively from the `aither-service-client` module:
 
 ```powershell
-mvn -f .\sdks\java\pom.xml dependency:build-classpath `
+mvn -f .\sdks\java\http\pom.xml dependency:build-classpath `
   "-Dmdep.includeScope=test" `
   "-Dmdep.outputFile=target/test-classpath.txt"
-$dependencies = Get-Content .\sdks\java\target\test-classpath.txt -Raw
+$dependencies = Get-Content .\sdks\java\http\target\test-classpath.txt -Raw
 java --enable-native-access=ALL-UNNAMED `
-  -cp ".\sdks\java\target\classes;.\sdks\java\target\test-classes;$dependencies" `
-  io.aither.sdk.AitherClientSmokeTest
+  -cp ".\sdks\java\http\target\classes;.\sdks\java\http\target\test-classes;.\sdks\java\target\classes;$dependencies" `
+  io.aither.sdk.client.AitherClientSmokeTest
 ```
 
 On JDK 24 and newer, pass `--enable-native-access=ALL-UNNAMED` when launching

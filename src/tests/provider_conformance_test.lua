@@ -80,7 +80,7 @@ local function make_ollama_transport()
                 response_bytes = make_http_response("200", JSON.encode(response))
             end,
             receive = function(_, capacity, receive_timeout_ms)
-                assert(receive_timeout_ms == timeout_ms)
+                assert(receive_timeout_ms <= timeout_ms)
                 if position > #response_bytes then
                     return nil
                 end
@@ -100,7 +100,10 @@ local function make_ollama_transport()
 
     return {
         open_tcp = open_channel,
-        open_tls = open_channel
+        open_tls = open_channel,
+        monotonic_ms = function()
+            return math.floor(os.clock() * 1000)
+        end
     }, state
 end
 
@@ -277,6 +280,29 @@ run_chat_conformance("fake provider", make_fake_chat_provider, "fake-chat-model"
 run_chat_conformance("Ollama", make_ollama_chat_provider, "ollama-chat-model")
 run_embedding_conformance("fake provider", make_fake_embedding_provider, "fake-embedding-model")
 run_embedding_conformance("Ollama", make_ollama_embedding_provider, "ollama-embedding-model")
+
+local async_transport, async_transport_state = make_ollama_transport()
+local async_embedding_provider = OllamaEmbeddings.new({
+    model = "ollama-async-embedding-model",
+    transport = async_transport
+})
+local async_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    embedding_provider = async_embedding_provider
+})
+async_runtime:start()
+local async_embedding
+local async_coroutine = coroutine.create(function()
+    async_embedding = async_runtime:embed_async("async-input", async_transport)
+end)
+local async_ok, async_error = coroutine.resume(async_coroutine)
+assert(async_ok, tostring(async_error))
+assert(coroutine.status(async_coroutine) == "dead")
+assert(async_embedding.model == "ollama-async-embedding-model")
+assert(async_embedding.vector[1] == #"async-input")
+assert(#async_transport_state.requests == 1)
+async_runtime:stop()
 
 local non_streaming_provider = make_fake_chat_provider("no-stream-model")
 local non_streaming_runtime = Aither.new({

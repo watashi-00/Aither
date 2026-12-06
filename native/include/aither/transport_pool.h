@@ -53,6 +53,19 @@ aither_transport_pool_status aither_transport_pool_submit(
     uint64_t *out_id
 );
 
+aither_transport_pool_status aither_transport_pool_submit_with_options(
+    aither_transport_pool *pool,
+    const char *host,
+    uint16_t port,
+    const uint8_t *request,
+    size_t request_size,
+    uint32_t timeout_ms,
+    uint32_t total_timeout_ms,
+    size_t max_response_bytes,
+    int use_tls,
+    uint64_t *out_id
+);
+
 aither_transport_pool_status aither_transport_pool_cancel(
     aither_transport_pool *pool,
     uint64_t id

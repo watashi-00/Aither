@@ -40,8 +40,8 @@ reports how many model weights a provider currently has loaded.
 
 The synchronous APIs remain available:
 
-- Java serializes calls on an `AitherRuntime` instance with synchronized
-  methods.
+- Java routes native calls through one owner executor per `AitherRuntime`;
+  synchronous entry points wait for their operation to complete.
 - Opening an HTTP stream connects and reads response headers before returning.
 - Reading a stream blocks in the native socket transport.
 - Lua Aitheron chat calls the provider synchronously and stores conversation
@@ -52,8 +52,10 @@ The synchronous APIs remain available:
 The Lua Runtime also has an active worker-pool path for Ollama Aitheron chat
 streams. It uses a fixed native worker pool and resumes Lua coroutines only
 when the owner thread calls `poll_executions()`. Workers perform TCP I/O only;
-they never access Lua state or Aitheron history. The synchronous APIs and Java
-SDK do not use this path.
+they never access Lua state or Aitheron history. Synchronous Java APIs and
+pull-based streams remain blocking. The Java SDK exposes this worker path only
+through `Aitheron.chatAsync(...)` and `chatWithOptionsAsync(...)`, which return
+`CompletableFuture` values.
 
 ## Recommended execution model
 
@@ -97,8 +99,9 @@ The first active backend is a portable fixed-size native worker pool. It is
 bounded by `worker_count` and `max_in_flight`; it does not create one thread per
 Aitheron. Its event ring is bounded by `max_pending_events`. When the ring is full,
 a worker stops reading its socket and waits until the Runtime drains events.
-This initial backend supports plain TCP/HTTP only; TLS, Java wrappers, and
-cross-thread Runtime calls are not implemented.
+This worker-pool path currently supports plain HTTP. It does not allow workers
+to access Lua state directly; Java async submissions still enter through the
+Runtime owner-thread boundary.
 
 ### Execution lifecycle and overload
 
@@ -147,6 +150,10 @@ not hold a Runtime-wide monitor while waiting for provider I/O.
 
 Add a non-blocking submission/poll or completion-based API for hosts that need
 to drive many executions concurrently. Define thread-safety explicitly:
+
+The Java SDK currently exposes completion-based Aitheron chat through
+`chatAsync(...)` and `chatWithOptionsAsync(...)`; synchronous chat and
+pull-based `ChatStream` reads remain blocking.
 
 - A Runtime has one Lua owner thread.
 - Host threads may submit or cancel work through a thread-safe boundary.
@@ -201,8 +208,10 @@ at 65,536. The pool is created on the first active stream and released by
 `"chat"` for `provider_limits`. The active transport enforces a 16 MiB maximum
 request size and the provider's `max_response_bytes` limit (16 MiB by default).
 
-The Lua API must only be called on the Runtime's owner thread. Cross-thread
-submission and cancellation queues, Java wrappers, and TLS are not implemented.
+The Lua API must only be called on the Runtime's owner thread. The Java SDK
+provides a completion-based wrapper for Aitheron chat; it submits and polls
+work through the owner-thread boundary rather than exposing Lua state to
+arbitrary threads.
 
 The first prototype should exercise a single owner thread and an asynchronous
 command/completion queue. Calls from other host threads may enqueue commands

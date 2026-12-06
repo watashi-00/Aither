@@ -1,7 +1,9 @@
 local Response = {}
+local HTTPStream = require("aither.protocols.http.stream")
 
 Response.DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 Response.DEFAULT_RECEIVE_CAPACITY = 8192
+Response.DEFAULT_MAX_HEADER_BYTES = 64 * 1024
 
 function Response.parse_headers(raw, eof)
     local header_end = raw:find("\r\n\r\n", 1, true)
@@ -56,125 +58,75 @@ function Response.parse_headers(raw, eof)
     }
 end
 
-local function decode_chunked(body)
-    local position = 1
-    local chunks = {}
+function Response.read(
+    channel,
+    timeout_ms,
+    max_response_bytes,
+    receive_with_deadline,
+    check_deadline
+)
+    local header_chunks = {}
+    local received_bytes = 0
+    local header_tail = ""
     while true do
-        local line_end = body:find("\r\n", position, true)
-        if not line_end then
-            return nil
-        end
-
-        local size_text = body:sub(position, line_end - 1):match("^%s*([%x]+)")
-        local size = size_text and tonumber(size_text, 16)
-        if not size then
-            error("HTTP chunked response has an invalid chunk size", 3)
-        end
-        position = line_end + 2
-
-        if size == 0 then
-            if body:sub(position, position + 1) == "\r\n" then
-                return table.concat(chunks)
-            end
-            local trailer_end = body:find("\r\n\r\n", position, true)
-            if not trailer_end then
-                return nil
-            end
-            return table.concat(chunks)
-        end
-
-        local chunk_end = position + size - 1
-        if #body < chunk_end + 2 then
-            return nil
-        end
-        if body:sub(chunk_end + 1, chunk_end + 2) ~= "\r\n" then
-            error("HTTP chunked response is missing a chunk delimiter", 3)
-        end
-        chunks[#chunks + 1] = body:sub(position, chunk_end)
-        position = chunk_end + 3
-    end
-end
-
-local function inspect_response(raw, eof)
-    local response = Response.parse_headers(raw, eof)
-    if not response then
-        return nil
-    end
-
-    local body = raw:sub(response.body_offset)
-    if response.status == 204 or response.status == 304 then
-        response.body = ""
-        return response
-    end
-
-    local transfer_encoding = response.headers["transfer-encoding"]
-    local content_length = response.headers["content-length"]
-    if transfer_encoding and content_length then
-        error("HTTP response has conflicting body framing headers", 3)
-    end
-
-    if transfer_encoding and transfer_encoding:lower():find("chunked", 1, true) then
-        local decoded = decode_chunked(body)
-        if decoded then
-            response.body = decoded
-            return response
-        end
-        if eof then
-            error("HTTP chunked response ended before the final chunk", 3)
-        end
-        return nil
-    elseif content_length then
-        local expected = tonumber(content_length)
-        if not expected or expected % 1 ~= 0 or expected < 0 then
-            error("HTTP response has an invalid Content-Length", 3)
-        end
-        if #body >= expected then
-            response.body = body:sub(1, expected)
-            return response
-        end
-        if eof then
-            error("HTTP response ended before Content-Length bytes arrived", 3)
-        end
-        return nil
-    elseif eof then
-        response.body = body
-        return response
-    end
-
-    return nil
-end
-
-function Response.read(channel, timeout_ms, max_response_bytes)
-    local chunks = {}
-    local total = 0
-    while true do
-        local remaining = max_response_bytes - total
+        local remaining = max_response_bytes - received_bytes
         if remaining <= 0 then
             error("HTTP response exceeded max_response_bytes", 2)
         end
 
-        local chunk = channel:receive(
-            math.min(Response.DEFAULT_RECEIVE_CAPACITY, remaining),
-            timeout_ms
-        )
-        if chunk == nil then
-            local response = inspect_response(table.concat(chunks), true)
-            if not response then
-                error("HTTP response was incomplete", 2)
-            end
-            return response
+        local capacity = math.min(Response.DEFAULT_RECEIVE_CAPACITY, remaining)
+        local chunk
+        if receive_with_deadline then
+            chunk = receive_with_deadline(channel, capacity)
+        else
+            chunk = channel:receive(capacity, timeout_ms)
         end
-
-        total = total + #chunk
-        if total > max_response_bytes then
+        if chunk == nil then
+            return Response.parse_headers(table.concat(header_chunks), true)
+        end
+        if type(chunk) ~= "string" or #chunk == 0 then
+            error("HTTP transport returned an invalid response chunk", 2)
+        end
+        received_bytes = received_bytes + #chunk
+        if received_bytes > max_response_bytes then
             error("HTTP response exceeded max_response_bytes", 2)
         end
-        chunks[#chunks + 1] = chunk
 
-        local response = inspect_response(table.concat(chunks), false)
-        if response then
+        header_chunks[#header_chunks + 1] = chunk
+        local searchable = header_tail .. chunk
+        if searchable:find("\r\n\r\n", 1, true) then
+            local raw = table.concat(header_chunks)
+            local response = Response.parse_headers(raw, false)
+            local header_bytes = response.body_offset - 1
+            if header_bytes > Response.DEFAULT_MAX_HEADER_BYTES then
+                error("HTTP response headers exceeded max_header_bytes", 2)
+            end
+            if header_bytes > max_response_bytes then
+                error("HTTP response exceeded max_response_bytes", 2)
+            end
+            if response.status == 204 or response.status == 304 then
+                response.body = ""
+                return response
+            end
+
+            local stream = HTTPStream.new(
+                channel,
+                response,
+                raw:sub(response.body_offset),
+                receive_with_deadline or function(current_channel, receive_capacity)
+                    return current_channel:receive(receive_capacity, timeout_ms)
+                end,
+                check_deadline or function() end,
+                max_response_bytes - header_bytes
+            )
+            response.body = stream:read_all()
             return response
         end
+
+        if received_bytes > Response.DEFAULT_MAX_HEADER_BYTES then
+            error("HTTP response headers exceeded max_header_bytes", 2)
+        end
+        header_tail = searchable:sub(math.max(1, #searchable - 2))
     end
 end
 

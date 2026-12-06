@@ -3,6 +3,24 @@ project(AitherNative C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(WIN32
+    AND NOT LUA_INCLUDE_DIR
+    AND NOT LUA_LIBRARIES
+    AND NOT LUA_LIBRARY)
+    set(_aither_lua_include_dir "${CMAKE_CURRENT_SOURCE_DIR}/.deps/lua-5.5.1/include")
+    if(EXISTS "${_aither_lua_include_dir}/lua.h")
+        find_file(_aither_lua_library
+            NAMES lua55.lib
+            HINTS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/lua-5.5.1"
+            NO_DEFAULT_PATH
+        )
+        if(_aither_lua_library)
+            set(LUA_INCLUDE_DIR "${_aither_lua_include_dir}")
+            set(LUA_LIBRARY "${_aither_lua_library}")
+        endif()
+    endif()
+endif()
+
 if(LUA_INCLUDE_DIR AND (LUA_LIBRARIES OR LUA_LIBRARY))
     if(NOT EXISTS "${LUA_INCLUDE_DIR}/lua.h")
         message(FATAL_ERROR "LUA_INCLUDE_DIR does not contain lua.h: ${LUA_INCLUDE_DIR}")
@@ -44,6 +62,8 @@ else()
     find_package(Lua 5.5 REQUIRED)
 endif()
 find_package(Threads REQUIRED)
+find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS SSL)
+include(CTest)
 
 add_library(aither_transport STATIC
     src/tcp.c
@@ -55,11 +75,25 @@ target_include_directories(aither_transport
 )
 
 target_compile_features(aither_transport PUBLIC c_std_99)
-target_link_libraries(aither_transport PUBLIC Threads::Threads)
+target_link_libraries(aither_transport
+    PUBLIC Threads::Threads OpenSSL::SSL OpenSSL::Crypto
+)
 set_target_properties(aither_transport PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(WIN32)
     target_link_libraries(aither_transport PUBLIC ws2_32)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(aither_transport_test tests/transport_test.c)
+    target_link_libraries(aither_transport_test PRIVATE aither_transport)
+    add_test(NAME native_transport_test COMMAND aither_transport_test)
+    set_tests_properties(native_transport_test PROPERTIES TIMEOUT 10)
+
+    add_executable(aither_transport_pool_test tests/transport_pool_test.c)
+    target_link_libraries(aither_transport_pool_test PRIVATE aither_transport)
+    add_test(NAME native_transport_pool_test COMMAND aither_transport_pool_test)
+    set_tests_properties(native_transport_pool_test PROPERTIES TIMEOUT 10)
 endif()
 
 add_library(aither_transport_native MODULE
@@ -80,6 +114,21 @@ set_target_properties(aither_transport_native PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/transport"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/transport"
 )
+
+if(WIN32 AND VCPKG_INSTALLED_DIR AND VCPKG_TARGET_TRIPLET)
+    file(GLOB _openssl_runtime_dlls
+        "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/libcrypto*.dll"
+        "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/libssl*.dll"
+    )
+    foreach(_openssl_runtime_dll IN LISTS _openssl_runtime_dlls)
+        add_custom_command(TARGET aither_transport_native POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${_openssl_runtime_dll}"
+                "${CMAKE_BINARY_DIR}"
+            VERBATIM
+        )
+    endforeach()
+endif()
 
 add_library(aither_fs_native MODULE
     src/fs_module.c
@@ -172,7 +221,7 @@ if(AITHER_BUILD_JAVA_SDK)
     )
 
     target_link_libraries(aither_java
-        PRIVATE aither_shim Threads::Threads
+        PRIVATE aither_shim aither_transport Threads::Threads
     )
     if(WIN32)
         target_link_libraries(aither_java PRIVATE ws2_32)

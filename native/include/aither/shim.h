@@ -25,7 +25,8 @@ typedef enum {
     AITHER_SHIM_VALUE_NUMBER = 2,
     AITHER_SHIM_VALUE_STRING = 3,
     AITHER_SHIM_VALUE_ARRAY = 4,
-    AITHER_SHIM_VALUE_OBJECT = 5
+    AITHER_SHIM_VALUE_OBJECT = 5,
+    AITHER_SHIM_VALUE_LIGHTUSERDATA = 6
 } aither_shim_value_type;
 
 typedef struct aither_shim_value aither_shim_value;
@@ -36,6 +37,7 @@ struct aither_shim_value {
     union {
         int boolean;
         double number;
+        void *lightuserdata;
         struct {
             const char *data;
             size_t length;
@@ -70,9 +72,9 @@ typedef struct {
 } aither_shim_error;
 
 /*
- * Values support null, booleans, finite numbers, UTF-8 strings, arrays, and
- * string-keyed objects. Input values are borrowed. Results and errors are
- * owned and must be cleared with their matching clear function.
+ * Values support null, booleans, finite numbers, UTF-8 strings, arrays,
+ * string-keyed objects, and light userdata inputs. Input values are borrowed.
+ * Results and errors are owned and must be cleared with their matching clear function.
  * Initialize error and result structs to zero before first use.
  * The bootstrap must return a factory that accepts host configuration and
  * returns a Lua Runtime object. Calls on one handle must be serialized.

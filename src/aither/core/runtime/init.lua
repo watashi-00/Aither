@@ -18,10 +18,16 @@ local Executions = require("aither.core.runtime.executions")
 ---@field stop fun(self: AitherRuntime)
 ---@field embed fun(self: AitherRuntime, input: string): AitherEmbeddingResponse
 ---@field embed_many fun(self: AitherRuntime, inputs: string[]): AitherEmbeddingResponse[]
+---@field embed_async fun(self: AitherRuntime, input: string, transport: AitherTransport): AitherEmbeddingResponse
+---@field embed_many_async fun(self: AitherRuntime, inputs: string[], transport: AitherTransport): AitherEmbeddingResponse[]
 ---@field index_documents fun(self: AitherRuntime, documents: AitherDocument[]): integer
+---@field index_documents_async fun(self: AitherRuntime, documents: AitherDocument[], transport: AitherTransport): integer
 ---@field retrieve fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
+---@field retrieve_async fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions, transport: AitherTransport): AitherVectorSearchResult[]
 ---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
 ---@field chat_stream fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatStream
+---@field register_stream_cancel_token fun(self: AitherRuntime, token_id: integer, token: userdata)
+---@field unregister_stream_cancel_token fun(self: AitherRuntime, token_id: integer)
 ---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
 ---@field load_extensions fun(self: AitherRuntime, root_path: string?): table[]
 ---@field invoke_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
@@ -78,6 +84,23 @@ local function require_aitherons(self, level)
     return self.aitherons
 end
 
+---@param token_id integer
+---@param token userdata
+function Runtime:register_stream_cancel_token(token_id, token)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to register a stream cancellation token", 2)
+    end
+    require("aither.transport.native").register_cancel_token(token_id, token)
+end
+
+---@param token_id integer
+function Runtime:unregister_stream_cancel_token(token_id)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to unregister a stream cancellation token", 2)
+    end
+    require("aither.transport.native").unregister_cancel_token(token_id)
+end
+
 ---@class AitherExecutionEvents
 ---@field requests table[]
 ---@field cancellations table[]
@@ -104,7 +127,8 @@ function Runtime.new(config)
             self.config.max_resident_aitherons or 1,
             self.config.chat_provider,
             self.config.timeout,
-            self.config.total_timeout
+            self.config.total_timeout,
+            self.config.max_aitheron_history_turns
         )
     end
     self.chat_streams = ChatStreams.new()
@@ -241,6 +265,28 @@ function Runtime:embed_many(inputs)
     return Embeddings.generate_many(self.config, inputs)
 end
 
+---@param input string
+---@param transport AitherTransport
+---@return AitherEmbeddingResponse
+function Runtime:embed_async(input, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to create embeddings", 2)
+    end
+
+    return Embeddings.generate_async(self.config, input, transport)
+end
+
+---@param inputs string[]
+---@param transport AitherTransport
+---@return AitherEmbeddingResponse[]
+function Runtime:embed_many_async(inputs, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to create embeddings", 2)
+    end
+
+    return Embeddings.generate_many_async(self.config, inputs, transport)
+end
+
 ---@param documents AitherDocument[]
 ---@return integer
 function Runtime:index_documents(documents)
@@ -249,6 +295,17 @@ function Runtime:index_documents(documents)
     end
 
     return Retrieval.index_documents(self.config, documents)
+end
+
+---@param documents AitherDocument[]
+---@param transport AitherTransport
+---@return integer
+function Runtime:index_documents_async(documents, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to index documents", 2)
+    end
+
+    return Retrieval.index_documents_async(self.config, documents, transport)
 end
 
 ---@param query string
@@ -260,6 +317,18 @@ function Runtime:retrieve(query, options)
     end
 
     return Retrieval.retrieve(self.config, query, options)
+end
+
+---@param query string
+---@param options AitherVectorStoreSearchOptions
+---@param transport AitherTransport
+---@return AitherVectorSearchResult[]
+function Runtime:retrieve_async(query, options, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to retrieve documents", 2)
+    end
+
+    return Retrieval.retrieve_async(self.config, query, options, transport)
 end
 
 ---@param messages AitherChatMessage[]

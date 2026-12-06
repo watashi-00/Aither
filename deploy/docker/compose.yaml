@@ -1,5 +1,6 @@
 services:
   aither-service:
+    image: ${AITHER_SERVICE_IMAGE:-watashi00/aither:latest}
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
@@ -13,5 +14,12 @@ services:
       - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${AITHER_SERVICE_PORT:-8080}:${AITHER_SERVICE_PORT:-8080}"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
-    stop_grace_period: 10s
+    stop_grace_period: 35s

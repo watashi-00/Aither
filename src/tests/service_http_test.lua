@@ -4,10 +4,109 @@ local HTTPServer = require("aither.service.http_server")
 local Routes = require("aither.service.routes")
 local MemoryVectorStore = require("aither.providers.memory_vector_store")
 local NativeTransport = require("aither.transport.native")
+local HTTP = require("aither.protocols.http")
+local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
+
+local delayed_embedding_started
+local provider_ready = true
+local readiness_failure = false
+local delayed_provider_server = HTTPServer.new(function()
+    delayed_embedding_started = NativeTransport.monotonic_ms()
+    while NativeTransport.monotonic_ms() - delayed_embedding_started < 400 do
+        coroutine.yield("client_io")
+    end
+    return 200, {
+        model = "delayed-service-test-model",
+        embeddings = JSON.array({ JSON.array({ 1, 2 }) })
+    }
+end, {
+    host = "127.0.0.1",
+    port = 0,
+    accept_wait_ms = 5,
+    request_timeout_ms = 1000,
+    max_concurrent_requests = 2,
+    worker_count = 1
+})
+
+local async_only_runtime = Aither.new({
+    debug = false,
+    timeout = 1,
+    embedding_provider = {
+        supports_worker_transport = true,
+        embed_async = function()
+            return { vector = { 1 }, model = "async-only-test-model" }
+        end
+    }
+})
+async_only_runtime:start()
+local async_only_routes = Routes.new(async_only_runtime)
+assert(type(async_only_routes) == "function")
+local readiness_status, readiness_body = async_only_routes({
+    method = "GET",
+    path = "/readyz"
+}, {})
+assert(readiness_status == 503)
+assert(readiness_body.error.code == "readiness_unavailable")
+local synchronous_embedding_ok, synchronous_embedding_error = pcall(function()
+    async_only_runtime:embed("unsupported")
+end)
+assert(not synchronous_embedding_ok)
+assert(tostring(synchronous_embedding_error):find(
+    "does not support synchronous embeddings",
+    1,
+    true
+))
+async_only_runtime:stop()
+
+local sync_only_runtime = Aither.new({
+    debug = false,
+    timeout = 1,
+    embedding_provider = {
+        embed = function()
+            return { vector = { 1 }, model = "sync-only-test-model" }
+        end
+    }
+})
+sync_only_runtime:start()
+local sync_service_ok, sync_service_error = pcall(Routes.new, sync_only_runtime)
+assert(not sync_service_ok)
+assert(tostring(sync_service_error):find(
+    "asynchronous worker transport support",
+    1,
+    true
+))
+sync_only_runtime:stop()
+
+local https_embedding_runtime = Aither.new({
+    debug = false,
+    timeout = 1,
+    embedding_provider = OllamaEmbeddings.new({
+        model = "https-service-test-model",
+        mode = "cloud",
+        api_key = "test-api-key",
+        base_url = "https://ollama.com"
+    })
+})
+local https_service_ok, https_service_routes =
+    pcall(Routes.new, https_embedding_runtime)
+assert(https_service_ok, tostring(https_service_routes))
+assert(type(https_service_routes) == "function")
 
 local function embed(input)
     if input == "fail-operation" then
         error("simulated embedding failure")
+    end
+    if input == "provider-unavailable" then
+        error("Asynchronous transport failed: connection refused")
+    end
+    if input == "upstream-server-error" then
+        error("Ollama API returned HTTP 503")
+    end
+    if input == "different-dimension" then
+        return {
+            vector = { 1, 2, 3 },
+            model = "service-test-model"
+        }
     end
     return {
         vector = { #input, 1 },
@@ -15,15 +114,54 @@ local function embed(input)
     }
 end
 
-local vector_store = MemoryVectorStore.new()
+local vector_store = MemoryVectorStore.new({ max_documents = 2 })
 local runtime = Aither.new({
     debug = false,
     timeout = 1,
     embedding_provider = {
+        supports_worker_transport = true,
+        ready_async = function(_, options)
+            assert(options._aither_transport)
+            if readiness_failure then
+                error("simulated readiness provider failure")
+            end
+            return provider_ready
+        end,
         embed = function(_, input)
             return embed(input)
         end,
         embed_many = function(_, inputs)
+            local results = {}
+            for index, input in ipairs(inputs) do
+                results[index] = embed(input)
+            end
+            return results
+        end,
+        embed_async = function(_, input, options)
+            if input == "slow" then
+                local response = HTTP.open_stream(
+                    options._aither_transport,
+                    "http://127.0.0.1:" .. delayed_provider_server:port() .. "/api/embed",
+                    "POST",
+                    { ["Content-Type"] = "application/json" },
+                    JSON.encode({ input = input }),
+                    {
+                        timeout_ms = 1000,
+                        total_timeout_ms = 2000,
+                        max_response_bytes = 1024
+                    }
+                )
+                local body = response:read_all()
+                response:close()
+                local decoded = JSON.decode(body)
+                return {
+                    vector = decoded.embeddings[1],
+                    model = decoded.model
+                }
+            end
+            return embed(input)
+        end,
+        embed_many_async = function(_, inputs)
             local results = {}
             for index, input in ipairs(inputs) do
                 results[index] = embed(input)
@@ -45,11 +183,22 @@ local server = HTTPServer.new(
         port = 0,
         accept_wait_ms = 25,
         request_timeout_ms = 1000,
-        max_request_bytes = 1024
+        max_request_bytes = 1024,
+        max_concurrent_requests = 3,
+        worker_count = 2
     }
 )
 local port = server:port()
 local pool = NativeTransport.new_worker_pool(1, 1, 16)
+
+local original_listener = server.listener
+server.listener = {
+    accept = function()
+        error("simulated transient accept failure")
+    end
+}
+assert(not server:serve_once(), "transient accept failure should not stop the server")
+server.listener = original_listener
 
 local function exchange(request, description)
     local request_id, submit_error = pool:submit(
@@ -93,13 +242,13 @@ local function exchange(request, description)
     local status = tonumber(raw:match("^HTTP/1%.1 (%d+)"))
     local body_start = assert(raw:find("\r\n\r\n", 1, true))
     local response_body = JSON.decode(raw:sub(body_start + 4))
-    return status, response_body
+    return status, response_body, raw:sub(1, body_start - 1)
 end
 
 local function send_request(method, path, body, content_type, extra_headers)
     body = body or ""
     local request = method .. " " .. path .. " HTTP/1.1\r\n"
-        .. "Host: 127.0.0.1\r\n"
+        .. "Host: 127.0.0.1:" .. port .. "\r\n"
         .. (extra_headers or "")
         .. "Content-Length: " .. #body .. "\r\n"
     if content_type then
@@ -120,6 +269,69 @@ end
 
 local status, response = send_request("GET", "/healthz")
 assert(status == 200 and response.status == "ok")
+
+local response_headers
+status, response, response_headers = send_request("GET", "/readyz")
+assert(status == 200 and response.status == "ready")
+assert(response_headers:find("X-Request-ID: ", 1, true))
+
+provider_ready = false
+status, response = send_request("GET", "/readyz")
+assert(status == 503 and response.error.code == "provider_unavailable")
+status, response = send_request("GET", "/healthz")
+assert(status == 200 and response.status == "ok")
+provider_ready = true
+
+readiness_failure = true
+status, response, response_headers = send_request("GET", "/readyz")
+assert(status == 503 and response.error.code == "provider_unavailable")
+assert(response.error.message == "Embedding provider is unavailable")
+assert(type(response.error.request_id) == "string")
+assert(response_headers:find(
+    "X-Request-ID: " .. response.error.request_id,
+    1,
+    true
+))
+readiness_failure = false
+
+status, response = exchange(
+    "GET /healthz HTTP/1.1\r\n"
+        .. "Host: evil.example:" .. port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "rejected Host header"
+)
+assert(status == 400 and response.error.code == "invalid_host")
+
+status, response = exchange(
+    "GET /healthz HTTP/1.1\r\n"
+        .. "Host: localhost:" .. port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "localhost Host header"
+)
+assert(status == 200 and response.status == "ok")
+
+status, response = exchange(
+    "GET /healthz HTTP/1.1\r\n"
+        .. "Host: [::1]:" .. port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "IPv6 loopback Host header"
+)
+assert(status == 200 and response.status == "ok")
+
+status, response = exchange(
+    "GET /healthz HTTP/1.1\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "missing Host header"
+)
+assert(status == 400 and response.error.code == "invalid_host")
+
+status, response = exchange(
+    "GET /healthz HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. (port + 1) .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "mismatched Host port"
+)
+assert(status == 400 and response.error.code == "invalid_host")
 
 status, response = post("/v1/embeddings", { input = "hello" })
 assert(status == 200)
@@ -152,6 +364,20 @@ status, response = post("/v1/documents/index", {
     })
 })
 assert(status == 200 and response.indexed == 2)
+
+status, response = post("/v1/documents/index", {
+    documents = JSON.array({
+        { id = "third", text = "third document" }
+    })
+})
+assert(status == 409 and response.error.code == "vector_store_capacity_exceeded")
+
+status, response = post("/v1/documents/index", {
+    documents = JSON.array({
+        { id = "wrong-dimensions", text = "different-dimension" }
+    })
+})
+assert(status == 409 and response.error.code == "vector_dimension_mismatch")
 
 status, response = post("/v1/retrieve", {
     query = "second",
@@ -187,8 +413,21 @@ status, response = post("/v1/retrieve", {
 })
 assert(status == 400 and response.error.message:find("limit", 1, true))
 
-status, response = post("/v1/embeddings", { input = "fail-operation" })
-assert(status == 500 and response.error.message:find("simulated embedding failure", 1, true))
+status, response, response_headers = post("/v1/embeddings", { input = "fail-operation" })
+assert(status == 502 and response.error.code == "upstream_error")
+assert(response.error.message == "Embedding provider returned an error")
+assert(not response.error.message:find("simulated embedding failure", 1, true))
+assert(type(response.error.request_id) == "string")
+assert(response_headers:find(
+    "X-Request-ID: " .. response.error.request_id,
+    1,
+    true
+))
+
+status, response = post("/v1/embeddings", { input = "provider-unavailable" })
+assert(status == 503 and response.error.code == "provider_unavailable")
+status, response = post("/v1/embeddings", { input = "upstream-server-error" })
+assert(status == 503 and response.error.code == "provider_unavailable")
 
 vector_store.upsert = function()
     error("simulated VectorStore upsert failure")
@@ -196,13 +435,17 @@ end
 status, response = post("/v1/documents/index", {
     documents = JSON.array({ { id = "store-failure", text = "store failure" } })
 })
-assert(status == 500 and response.error.message:find("simulated VectorStore upsert failure", 1, true))
+assert(status == 500 and response.error.code == "internal_error")
+assert(response.error.message == "The request could not be completed")
+assert(not response.error.message:find("simulated VectorStore upsert failure", 1, true))
 
 vector_store.search = function()
     error("simulated VectorStore search failure")
 end
 status, response = post("/v1/retrieve", { query = "store failure", limit = 1 })
-assert(status == 500 and response.error.message:find("simulated VectorStore search failure", 1, true))
+assert(status == 500 and response.error.code == "internal_error")
+assert(response.error.message == "The request could not be completed")
+assert(not response.error.message:find("simulated VectorStore search failure", 1, true))
 
 status, response = send_request("GET", "/v1/embeddings")
 assert(status == 405 and response.error.code == "method_not_allowed")
@@ -231,7 +474,161 @@ status, response = exchange(
 )
 assert(status == 408 and response.error.code == "request_timeout")
 
+local parallel_pool = NativeTransport.new_worker_pool(2, 2, 32)
+local function submit_parallel_request(request)
+    local request_id, submit_error = parallel_pool:submit(
+        "127.0.0.1",
+        port,
+        request,
+        3000,
+        5000,
+        65536
+    )
+    assert(request_id, submit_error)
+    return request_id
+end
+
+local slow_request_id = submit_parallel_request(
+    "POST /v1/embeddings HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. port .. "\r\n"
+        .. "Content-Type: application/json\r\n"
+        .. "Content-Length: 16\r\n\r\n"
+        .. "{\"input\":\"slow\"}"
+)
+local health_request_id
+local parallel_responses = {
+    [slow_request_id] = { chunks = {} }
+}
+local parallel_deadline = NativeTransport.monotonic_ms() + 5000
+while NativeTransport.monotonic_ms() < parallel_deadline do
+    server:serve_once()
+    delayed_provider_server:serve_once()
+
+    if delayed_embedding_started and not health_request_id then
+        health_request_id = submit_parallel_request(
+            "GET /healthz HTTP/1.1\r\n"
+                .. "Host: 127.0.0.1:" .. port .. "\r\n"
+                .. "Content-Length: 0\r\n\r\n"
+        )
+        parallel_responses[health_request_id] = { chunks = {} }
+    end
+
+    for _, event in ipairs(parallel_pool:poll()) do
+        local state = parallel_responses[event.id]
+        if state then
+            if event.type == "data" then
+                state.chunks[#state.chunks + 1] = event.data
+            elseif event.type == "completed" then
+                state.completed_at = NativeTransport.monotonic_ms()
+            elseif event.type == "failed" then
+                error("parallel HTTP request failed: " .. tostring(event.error))
+            end
+        end
+    end
+    if health_request_id
+        and parallel_responses[slow_request_id].completed_at
+        and parallel_responses[health_request_id].completed_at then
+        break
+    end
+end
+assert(health_request_id, "health request was not admitted during provider work")
+assert(parallel_responses[slow_request_id].completed_at, "slow embedding did not complete")
+assert(parallel_responses[health_request_id].completed_at, "health request did not complete")
+assert(
+    parallel_responses[health_request_id].completed_at
+        < parallel_responses[slow_request_id].completed_at,
+    "health request was blocked behind embedding work"
+)
+
+local function decode_parallel_response(state)
+    local raw = table.concat(state.chunks)
+    local response_status = tonumber(raw:match("^HTTP/1%.1 (%d+)"))
+    local body_start = assert(raw:find("\r\n\r\n", 1, true))
+    return response_status, JSON.decode(raw:sub(body_start + 4))
+end
+status, response = decode_parallel_response(parallel_responses[slow_request_id])
+assert(status == 200 and response.embedding.model == "delayed-service-test-model")
+status, response = decode_parallel_response(parallel_responses[health_request_id])
+assert(status == 200 and response.status == "ok")
+
+local idle_channels = {}
+for index = 1, 2 do
+    idle_channels[index] = NativeTransport.open_tcp("127.0.0.1", port, 1000)
+    idle_channels[index]:send(
+        "GET /healthz HTTP/1.1\r\n"
+            .. "Host: 127.0.0.1:" .. port .. "\r\n"
+    )
+    server:serve_once()
+end
+assert(server.active_count == 2, "slow clients were not retained as active requests")
+
+local extra_health_id = submit_parallel_request(
+    "GET /healthz HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n"
+)
+local extra_health = { chunks = {} }
+parallel_deadline = NativeTransport.monotonic_ms() + 3000
+while not extra_health.completed_at and NativeTransport.monotonic_ms() < parallel_deadline do
+    server:serve_once()
+    for _, event in ipairs(parallel_pool:poll()) do
+        if event.id == extra_health_id then
+            if event.type == "data" then
+                extra_health.chunks[#extra_health.chunks + 1] = event.data
+            elseif event.type == "completed" then
+                extra_health.completed_at = NativeTransport.monotonic_ms()
+            elseif event.type == "failed" then
+                error("health request failed with slow clients: " .. tostring(event.error))
+            end
+        end
+    end
+end
+assert(extra_health.completed_at, "health was blocked by idle clients")
+status, response = decode_parallel_response(extra_health)
+assert(status == 200 and response.status == "ok")
+
+local third_idle_channel = NativeTransport.open_tcp("127.0.0.1", port, 1000)
+third_idle_channel:send(
+    "GET /healthz HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. port .. "\r\n"
+)
+server:serve_once()
+assert(server.active_count == 3, "request admission limit was not reached")
+local overload_id = submit_parallel_request(
+    "GET /healthz HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n"
+)
+local overload = { chunks = {} }
+parallel_deadline = NativeTransport.monotonic_ms() + 3000
+while not overload.completed_at and NativeTransport.monotonic_ms() < parallel_deadline do
+    server:serve_once()
+    for _, event in ipairs(parallel_pool:poll()) do
+        if event.id == overload_id then
+            if event.type == "data" then
+                overload.chunks[#overload.chunks + 1] = event.data
+            elseif event.type == "completed" then
+                overload.completed_at = NativeTransport.monotonic_ms()
+            elseif event.type == "failed" then
+                error(
+                    "overload request failed: " .. tostring(event.error)
+                        .. "; partial response: " .. table.concat(overload.chunks)
+                )
+            end
+        end
+    end
+end
+assert(overload.completed_at, "overload response was not sent")
+status, response = decode_parallel_response(overload)
+assert(status == 503 and response.error.code == "service_busy")
+
+for _, channel in ipairs(idle_channels) do
+    channel:close()
+end
+third_idle_channel:close()
+parallel_pool:close()
 pool:close()
 server:close()
+delayed_provider_server:close()
 runtime:stop()
 print("standalone HTTP service tests passed")

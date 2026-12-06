@@ -84,6 +84,36 @@ local function require_vector_store(config)
     return config.vector_store
 end
 
+local function upsert_embeddings(config, normalized_documents, embeddings)
+    local count = #normalized_documents
+    local expected_dimensions = embeddings[1].dimensions
+    local entries = {}
+    for index = 1, count do
+        local embedding = embeddings[index]
+        if embedding.dimensions ~= expected_dimensions then
+            error("Embedding provider returned inconsistent dimensions in batch", 2)
+        end
+        entries[index] = {
+            document = normalized_documents[index],
+            vector = embedding.vector
+        }
+    end
+
+    local success, failure = require_vector_store(config):upsert(entries, {
+        timeout = config.timeout
+    })
+    if success == false then
+        if failure == "VECTOR_STORE_DIMENSION_MISMATCH"
+            or failure == "VECTOR_STORE_CAPACITY_EXCEEDED" then
+            error(failure, 2)
+        end
+        error("VectorStore upsert failed" .. (
+            type(failure) == "string" and ": " .. failure or ""
+        ), 2)
+    end
+    return count
+end
+
 local function validate_search_results(results, limit)
     local count = validate_dense_array(results, "VectorStore search results")
     if count > limit then
@@ -115,6 +145,14 @@ local function validate_search_results(results, limit)
     return normalized
 end
 
+local function retrieve_with_embedding(config, embedding, options)
+    local results = require_vector_store(config):search(embedding.vector, {
+        limit = options.limit,
+        timeout = config.timeout
+    })
+    return validate_search_results(results, options.limit)
+end
+
 ---@param config AitherConfig
 ---@param documents AitherDocument[]
 ---@return integer
@@ -125,36 +163,35 @@ function Retrieval.index_documents(config, documents)
         return 0
     end
 
-    local vector_store = require_vector_store(config)
+    require_vector_store(config)
     local inputs = {}
     for index, document in ipairs(normalized_documents) do
         inputs[index] = document.text
     end
 
     local embeddings = Embeddings.generate_many(config, inputs)
-    local expected_dimensions = embeddings[1].dimensions
-    local entries = {}
-    for index = 1, count do
-        local embedding = embeddings[index]
-        if embedding.dimensions ~= expected_dimensions then
-            error("Embedding provider returned inconsistent dimensions in batch", 2)
-        end
-        entries[index] = {
-            document = normalized_documents[index],
-            vector = embedding.vector
-        }
+    return upsert_embeddings(config, normalized_documents, embeddings)
+end
+
+---@param config AitherConfig
+---@param documents AitherDocument[]
+---@param transport AitherTransport
+---@return integer
+function Retrieval.index_documents_async(config, documents, transport)
+    local normalized_documents = validate_documents(documents)
+    local count = #normalized_documents
+    if count == 0 then
+        return 0
+    end
+    require_vector_store(config)
+
+    local inputs = {}
+    for index, document in ipairs(normalized_documents) do
+        inputs[index] = document.text
     end
 
-    local success, failure = vector_store:upsert(entries, {
-        timeout = config.timeout
-    })
-    if success == false then
-        error("VectorStore upsert failed" .. (
-            type(failure) == "string" and ": " .. failure or ""
-        ), 2)
-    end
-
-    return count
+    local embeddings = Embeddings.generate_many_async(config, inputs, transport)
+    return upsert_embeddings(config, normalized_documents, embeddings)
 end
 
 ---@param config AitherConfig
@@ -166,14 +203,24 @@ function Retrieval.retrieve(config, query, options)
         error("Retrieval options.limit must be a positive integer", 2)
     end
 
-    local vector_store = require_vector_store(config)
+    require_vector_store(config)
     local embedding = Embeddings.generate(config, query)
-    local results = vector_store:search(embedding.vector, {
-        limit = options.limit,
-        timeout = config.timeout
-    })
+    return retrieve_with_embedding(config, embedding, options)
+end
 
-    return validate_search_results(results, options.limit)
+---@param config AitherConfig
+---@param query string
+---@param options AitherVectorStoreSearchOptions
+---@param transport AitherTransport
+---@return AitherVectorSearchResult[]
+function Retrieval.retrieve_async(config, query, options, transport)
+    if type(options) ~= "table" or not is_positive_integer(options.limit) then
+        error("Retrieval options.limit must be a positive integer", 3)
+    end
+
+    require_vector_store(config)
+    local embedding = Embeddings.generate_async(config, query, transport)
+    return retrieve_with_embedding(config, embedding, options)
 end
 
 return Retrieval

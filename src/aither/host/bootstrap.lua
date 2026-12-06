@@ -10,6 +10,7 @@ return function(config)
         aitherons_enabled = config.aitherons_enabled,
         agentic = config.agentic,
         max_resident_aitherons = config.max_resident_aitherons,
+        max_aitheron_history_turns = config.max_aitheron_history_turns,
         max_resident_agents = config.max_resident_agents,
         max_agents = config.max_agents,
         debug = config.debug == true,

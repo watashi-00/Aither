@@ -1,0 +1,323 @@
+package io.aither.sdk.runtime;
+
+import io.aither.sdk.chat.ChatProviderConfig;
+import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.internal.configuration.ProviderConfiguration;
+import io.aither.sdk.internal.runtime.NativeRuntimeLoader;
+import io.aither.sdk.retrieval.VectorStoreConfig;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Fluent configuration builder for {@link AitherRuntime}. */
+public final class AitherRuntimeBuilder {
+    private static final NativeRuntimeLoader.RuntimeFiles RUNTIME_FILES =
+        NativeRuntimeLoader.load();
+
+    private final Map<String, Object> hostConfiguration = new LinkedHashMap<>();
+    private String bootstrapPath = RUNTIME_FILES.bootstrapPath();
+    private String luaPath = RUNTIME_FILES.luaPath();
+    private String luaCPath = RUNTIME_FILES.luaCPath();
+
+    AitherRuntimeBuilder() {
+        hostConfiguration.put("debug", false);
+        hostConfiguration.put("timeout", 90);
+    }
+
+    /** Configures the chat provider and model. */
+    public AitherRuntimeBuilder chatProvider(String provider, String model) {
+        return chatProvider(ChatProviderConfig.builder(provider).model(model).build());
+    }
+
+    /** Configures the chat provider with provider-specific options. */
+    public AitherRuntimeBuilder chatProvider(String provider, Map<String, ?> options) {
+        hostConfiguration.put("chat", providerConfiguration(provider, options));
+        return this;
+    }
+
+    /** Configures the chat provider with a typed value. */
+    public AitherRuntimeBuilder chatProvider(ChatProviderConfig configuration) {
+        Objects.requireNonNull(configuration, "configuration");
+        hostConfiguration.put(
+            "chat",
+            providerConfiguration(configuration.provider(), configuration.options())
+        );
+        return this;
+    }
+
+    /** Configures the embedding provider and model. */
+    public AitherRuntimeBuilder embeddingProvider(String provider, String model) {
+        return embeddingProvider(
+            EmbeddingProviderConfig.builder(provider).model(model).build()
+        );
+    }
+
+    /** Configures the embedding provider with provider-specific options. */
+    public AitherRuntimeBuilder embeddingProvider(
+        String provider,
+        Map<String, ?> options
+    ) {
+        hostConfiguration.put("embedding", providerConfiguration(provider, options));
+        return this;
+    }
+
+    /** Configures the embedding provider with a typed value. */
+    public AitherRuntimeBuilder embeddingProvider(EmbeddingProviderConfig configuration) {
+        Objects.requireNonNull(configuration, "configuration");
+        hostConfiguration.put(
+            "embedding",
+            providerConfiguration(configuration.provider(), configuration.options())
+        );
+        return this;
+    }
+
+    /**
+     * Configures a host-supplied VectorStore adapter.
+     *
+     * @param provider adapter identifier
+     * @param options adapter configuration, commonly including {@code module_path}
+     * @return this builder
+     */
+    public AitherRuntimeBuilder vectorStore(String provider, Map<String, ?> options) {
+        hostConfiguration.put(
+            "vector_store",
+            providerConfiguration(provider, options)
+        );
+        return this;
+    }
+
+    /** Configures the VectorStore with a typed value. */
+    public AitherRuntimeBuilder vectorStore(VectorStoreConfig configuration) {
+        Objects.requireNonNull(configuration, "configuration");
+        hostConfiguration.put(
+            "vector_store",
+            providerConfiguration(configuration.provider(), configuration.options())
+        );
+        return this;
+    }
+
+    /**
+     * Enables resident Aitheron management. No Aitheron is created until
+     * {@link AitherRuntime#createAitheron(AitheronConfig)} is called.
+     *
+     * @return this builder
+     */
+    public AitherRuntimeBuilder enableAitherons() {
+        hostConfiguration.put("aitherons_enabled", true);
+        return this;
+    }
+
+    /** Sets the operation timeout in seconds. */
+    public AitherRuntimeBuilder timeoutSeconds(double timeout) {
+        if (!Double.isFinite(timeout) || timeout <= 0) {
+            throw new IllegalArgumentException("timeoutSeconds must be finite and positive");
+        }
+        hostConfiguration.put("timeout", timeout);
+        return this;
+    }
+
+    /**
+     * Sets the overall streaming deadline; defaults to {@code timeoutSeconds}.
+     *
+     * @param timeout finite positive deadline in seconds
+     * @return this builder
+     */
+    public AitherRuntimeBuilder totalTimeoutSeconds(double timeout) {
+        if (!Double.isFinite(timeout) || timeout <= 0) {
+            throw new IllegalArgumentException(
+                "totalTimeoutSeconds must be finite and positive"
+            );
+        }
+        hostConfiguration.put("total_timeout", timeout);
+        return this;
+    }
+
+    /**
+     * Sets the maximum number of resident logical Aitherons. Call
+     * {@link #enableAitherons()} to enable Aitheron management.
+     *
+     * @param maxResidentAitherons positive resident Aitheron capacity
+     * @return this builder
+     */
+    public AitherRuntimeBuilder maxResidentAitherons(int maxResidentAitherons) {
+        if (maxResidentAitherons <= 0) {
+            throw new IllegalArgumentException("maxResidentAitherons must be positive");
+        }
+        hostConfiguration.put("max_resident_aitherons", maxResidentAitherons);
+        return this;
+    }
+
+    /**
+     * Sets the number of most recent complete chat turns retained per Aitheron.
+     *
+     * @param maxTurns positive history capacity in turns
+     * @return this builder
+     */
+    public AitherRuntimeBuilder maxAitheronHistoryTurns(int maxTurns) {
+        if (maxTurns <= 0) {
+            throw new IllegalArgumentException("maxAitheronHistoryTurns must be positive");
+        }
+        hostConfiguration.put("max_aitheron_history_turns", maxTurns);
+        return this;
+    }
+
+    /**
+     * Configures the Runtime's bounded execution queue and worker pool.
+     *
+     * @param maxInFlight maximum active executions and worker concurrency ceiling
+     * @param maxQueued maximum executions waiting for a worker
+     * @return this builder
+     */
+    public AitherRuntimeBuilder concurrency(int maxInFlight, int maxQueued) {
+        return configureConcurrency(maxInFlight, maxQueued, null, null);
+    }
+
+    /**
+     * Configures concurrency with an explicit native worker count.
+     *
+     * @param maxInFlight maximum active executions
+     * @param maxQueued maximum executions waiting for a worker
+     * @param workerCount native worker threads, no greater than {@code maxInFlight}
+     * @return this builder
+     */
+    public AitherRuntimeBuilder concurrency(
+        int maxInFlight,
+        int maxQueued,
+        int workerCount
+    ) {
+        return configureConcurrency(maxInFlight, maxQueued, workerCount, null);
+    }
+
+    /**
+     * Configures concurrency and the native pending-event limit.
+     *
+     * @param maxInFlight maximum active executions
+     * @param maxQueued maximum executions waiting for a worker
+     * @param workerCount native worker threads, no greater than {@code maxInFlight}
+     * @param maxPendingEvents maximum buffered execution events
+     * @return this builder
+     */
+    public AitherRuntimeBuilder concurrency(
+        int maxInFlight,
+        int maxQueued,
+        int workerCount,
+        int maxPendingEvents
+    ) {
+        return configureConcurrency(
+            maxInFlight,
+            maxQueued,
+            workerCount,
+            maxPendingEvents
+        );
+    }
+
+    private AitherRuntimeBuilder configureConcurrency(
+        int maxInFlight,
+        int maxQueued,
+        Integer workerCount,
+        Integer maxPendingEvents
+    ) {
+        if (maxInFlight <= 0 || maxInFlight > 65_536) {
+            throw new IllegalArgumentException(
+                "maxInFlight must be between 1 and 65536"
+            );
+        }
+        if (maxQueued < 0 || maxQueued > 65_536 - maxInFlight) {
+            throw new IllegalArgumentException(
+                "maxQueued must be non-negative and maxInFlight + maxQueued "
+                    + "must not exceed 65536"
+            );
+        }
+        if (workerCount != null
+            && (workerCount <= 0 || workerCount > 64 || workerCount > maxInFlight)) {
+            throw new IllegalArgumentException(
+                "workerCount must be between 1 and 64 and no greater than maxInFlight"
+            );
+        }
+        if (maxPendingEvents != null
+            && (maxPendingEvents <= 0 || maxPendingEvents > 65_536)) {
+            throw new IllegalArgumentException(
+                "maxPendingEvents must be between 1 and 65536"
+            );
+        }
+
+        Map<String, Object> configuration = new LinkedHashMap<>();
+        configuration.put("max_in_flight", maxInFlight);
+        configuration.put("max_queued", maxQueued);
+        if (workerCount != null) {
+            configuration.put("worker_count", workerCount);
+        }
+        if (maxPendingEvents != null) {
+            configuration.put("max_pending_events", maxPendingEvents);
+        }
+        hostConfiguration.put("concurrency", configuration);
+        return this;
+    }
+
+    /** Enables or disables Runtime debug logging. */
+    public AitherRuntimeBuilder debug(boolean debug) {
+        hostConfiguration.put("debug", debug);
+        return this;
+    }
+
+    /** Creates an embedded Runtime with the configured providers and limits. */
+    public AitherRuntime build() {
+        AtomicReference<Thread> ownerThread = new AtomicReference<>();
+        ThreadFactory threadFactory = task -> {
+            Thread thread = new Thread(task, "aither-lua-owner");
+            thread.setDaemon(true);
+            ownerThread.set(thread);
+            return thread;
+        };
+        ScheduledExecutorService ownerExecutor =
+            Executors.newSingleThreadScheduledExecutor(threadFactory);
+        try {
+            long handle = AitherRuntime.executeOnOwner(
+                ownerExecutor,
+                ownerThread,
+                () -> AitherRuntime.nativeCreate(
+                    bootstrapPath,
+                    luaPath,
+                    luaCPath,
+                    hostConfiguration
+                )
+            );
+            return new AitherRuntime(handle, ownerExecutor, ownerThread);
+        } catch (RuntimeException | Error error) {
+            ownerExecutor.shutdownNow();
+            throw error;
+        }
+    }
+
+    AitherRuntimeBuilder hostConfiguration(Map<String, ?> values) {
+        hostConfiguration.putAll(values);
+        return this;
+    }
+
+    AitherRuntimeBuilder runtimeBootstrap(String bootstrapPath) {
+        this.bootstrapPath = bootstrapPath;
+        return this;
+    }
+
+    private static Map<String, Object> providerConfiguration(
+        String provider,
+        Map<String, ?> options
+    ) {
+        ProviderConfiguration.validateName(provider);
+        Objects.requireNonNull(options, "options");
+        if (options.containsKey("provider")) {
+            throw new IllegalArgumentException(
+                "provider is selected by chatProvider/embeddingProvider/vectorStore"
+            );
+        }
+
+        Map<String, Object> configuration = new LinkedHashMap<>();
+        configuration.putAll(options);
+        configuration.put("provider", provider);
+        return configuration;
+    }
+}

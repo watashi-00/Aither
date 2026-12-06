@@ -1,16 +1,27 @@
-package io.aither.sdk;
+package io.aither.sdk.runtime;
 
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatOptions;
+import io.aither.sdk.chat.ChatProviderConfig;
+import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.internal.runtime.NativeRuntimeLoader;
+import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.VectorSearchResult;
+import io.aither.sdk.retrieval.VectorStoreConfig;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -20,16 +31,18 @@ import java.util.concurrent.TimeoutException;
 
 public final class JniBoundarySmokeTest {
     public static void main(String[] args) throws IOException {
+        verifyNativeRuntimeDirectoryCleanup();
+
         String input = "Olá, mundo 🌍";
         try (AitherRuntime ignored = AitherRuntime.builder().build()) {
         }
 
         try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
             try {
-                runtime.createAitheron(AitherRuntime.AitheronConfig.builder()
+                runtime.createAitheron(AitheronConfig.builder()
                     .name("not-enabled")
                     .build());
-                throw new AssertionError("Agent creation should require explicit opt-in");
+                throw new AssertionError("Aitheron creation should require explicit opt-in");
             } catch (RuntimeException error) {
                 if (error.getMessage() == null
                     || !error.getMessage().contains("Aitheron management is not enabled")) {
@@ -113,8 +126,9 @@ public final class JniBoundarySmokeTest {
         }
 
         try (AitherRuntime runtime = AitherRuntime.builder()
-            .enableAgents()
-            .maxAgents(1)
+            .enableAitherons()
+            .maxResidentAitherons(1)
+            .maxAitheronHistoryTurns(2)
             .runtimeBootstrap("sdks/test-fixtures/lua/echo_bootstrap.lua")
             .hostConfiguration(Map.of(
                 "model", "host-selected-echo-model",
@@ -122,7 +136,7 @@ public final class JniBoundarySmokeTest {
             ))
             .build()) {
             assertIllegalState(
-                () -> runtime.createAgent(AitherRuntime.AgentConfig.builder()
+                () -> runtime.createAitheron(AitheronConfig.builder()
                     .name("assistant")
                     .build()),
                 "Runtime has not been started"
@@ -149,22 +163,20 @@ public final class JniBoundarySmokeTest {
                 throw new AssertionError("Null did not round-trip through Lua");
             }
 
-            AitherRuntime.AgentConfig agentConfig = AitherRuntime.AgentConfig.builder()
+            AitheronConfig aitheronConfig = AitheronConfig.builder()
                 .name("assistant")
                 .instructions("You are a test assistant.")
                 .build();
-            AitherRuntime.Agent agent = runtime.createAgent(
-                agentConfig
-            );
+            Aitheron aitheron = runtime.createAitheron(aitheronConfig);
             assertIllegalState(
-                () -> runtime.createAgent(AitherRuntime.AgentConfig.builder()
+                () -> runtime.createAitheron(AitheronConfig.builder()
                     .name("overflow")
                     .build()),
                 "Maximum number of resident Aitherons"
             );
 
-            AitherRuntime.ChatResponse response = agent.chat(
-                AitherRuntime.ChatMessage.user(input)
+            ChatResponse response = aitheron.chat(
+                ChatMessage.user(input)
             );
             if (!("1:" + input).equals(response.message().content())) {
                 throw new AssertionError("JNI changed UTF-8 message content");
@@ -179,25 +191,25 @@ public final class JniBoundarySmokeTest {
                 throw new AssertionError("Chat usage was not converted to its Java type");
             }
 
-            AitherRuntime.ChatResponse continued = agent.chat(
-                AitherRuntime.ChatMessage.user("second turn")
+            ChatResponse continued = aitheron.chat(
+                ChatMessage.user("second turn")
             );
             if (!"2:second turn".equals(continued.message().content())) {
-                throw new AssertionError("Agent did not preserve its in-memory chat history");
+                throw new AssertionError("Aitheron did not preserve its in-memory chat history");
             }
-            agent.clearHistory();
-            AitherRuntime.ChatResponse reset = agent.chat(
-                AitherRuntime.ChatMessage.user("after reset")
+            aitheron.clearHistory();
+            ChatResponse reset = aitheron.chat(
+                ChatMessage.user("after reset")
             );
             if (!"1:after reset".equals(reset.message().content())) {
-                throw new AssertionError("Agent history was not cleared");
+                throw new AssertionError("Aitheron history was not cleared");
             }
             StringBuilder streamedContent = new StringBuilder();
-            AitherRuntime.ChatResponse streamedResponse = null;
-            try (ChatStream stream = agent.chatStream(
-                AitherRuntime.ChatMessage.user("streamed turn")
+            ChatResponse streamedResponse = null;
+            try (ChatStream stream = aitheron.chatStream(
+                ChatMessage.user("streamed turn")
             )) {
-                for (AitherRuntime.ChatStreamEvent event : stream) {
+                for (ChatStreamEvent event : stream) {
                     if (event.type().equals("delta")) {
                         streamedContent.append(event.content());
                     } else if (event.type().equals("completed")) {
@@ -212,20 +224,28 @@ public final class JniBoundarySmokeTest {
                 || !"2:streamed turn".equals(streamedResponse.message().content())
                 || !"stop".equals(streamedResponse.finishReason())
                 || streamedResponse.usage() == null) {
-                throw new AssertionError("Agent chat stream did not deliver chunks and completion");
+                throw new AssertionError("Aitheron chat stream did not deliver chunks and completion");
             }
-            AitherRuntime.ChatResponse afterStream = agent.chat(
-                AitherRuntime.ChatMessage.user("after stream")
+            ChatResponse afterStream = aitheron.chat(
+                ChatMessage.user("after stream")
             );
             if (!"3:after stream".equals(afterStream.message().content())) {
-                throw new AssertionError("Agent history did not include the streamed response");
+                throw new AssertionError("Aitheron history did not include the streamed response");
+            }
+            ChatResponse boundedHistory = aitheron.chat(
+                ChatMessage.user("after history limit")
+            );
+            if (!"3:after history limit".equals(boundedHistory.message().content())) {
+                throw new AssertionError(
+                    "Aitheron history limit returned " + boundedHistory.message().content()
+                );
             }
             StringBuilder directStreamContent = new StringBuilder();
             try (ChatStream stream = runtime.chatStream(List.of(
-                AitherRuntime.ChatMessage.system("You are a test assistant."),
-                AitherRuntime.ChatMessage.user("direct stream")
+                ChatMessage.system("You are a test assistant."),
+                ChatMessage.user("direct stream")
             ))) {
-                for (AitherRuntime.ChatStreamEvent event : stream) {
+                for (ChatStreamEvent event : stream) {
                     if (event.type().equals("delta")) {
                         directStreamContent.append(event.content());
                     }
@@ -234,31 +254,31 @@ public final class JniBoundarySmokeTest {
             if (!"1:direct stream".contentEquals(directStreamContent)) {
                 throw new AssertionError("Runtime chat stream did not deliver content deltas");
             }
-            agent.close();
-            agent.close();
+            aitheron.close();
+            aitheron.close();
             assertIllegalState(
-                () -> agent.chat(AitherRuntime.ChatMessage.user("closed")),
+                () -> aitheron.chat(ChatMessage.user("closed")),
                 "Aitheron has been closed"
             );
-            try (AitherRuntime.Aitheron replacement = runtime.createAitheron(
-                AitherRuntime.AitheronConfig.builder()
-                    .name(agentConfig.name())
-                    .instructions(agentConfig.instructions())
+            try (Aitheron replacement = runtime.createAitheron(
+                AitheronConfig.builder()
+                    .name(aitheronConfig.name())
+                    .instructions(aitheronConfig.instructions())
                     .build()
             )) {
                 if (!"assistant".equals(replacement.name())) {
-                    throw new AssertionError("Replacement agent configuration was not retained");
+                    throw new AssertionError("Replacement Aitheron configuration was not retained");
                 }
             }
 
-            AitherRuntime.Embedding embedding = runtime.embed(input);
+            Embedding embedding = runtime.embed(input);
             if (!"host-selected-echo-model".equals(embedding.model())
                 || embedding.dimensions() != 2
                 || embedding.vector().get(0) != input.getBytes(StandardCharsets.UTF_8).length
                 || embedding.vector().get(1) != 0.5) {
                 throw new AssertionError("Embedding response was not converted to its Java type");
             }
-            List<AitherRuntime.Embedding> embeddingBatch = runtime.embedMany(
+            List<Embedding> embeddingBatch = runtime.embedMany(
                 List.of("first", "second")
             );
             if (embeddingBatch.size() != 2
@@ -297,22 +317,22 @@ public final class JniBoundarySmokeTest {
         ).toAbsolutePath().toString();
 
         try (AitherRuntime runtime = AitherRuntime.builder()
-            .chatProvider(AitherRuntime.ChatProviderConfig.builder("custom")
+            .chatProvider(ChatProviderConfig.builder("custom")
                 .modulePath(modulePath)
                 .model("custom-java-chat")
                 .build())
-            .embeddingProvider(AitherRuntime.EmbeddingProviderConfig.builder("custom")
+            .embeddingProvider(EmbeddingProviderConfig.builder("custom")
                 .modulePath(modulePath)
                 .model("custom-java-embedding")
                 .build())
-            .vectorStore(AitherRuntime.VectorStoreConfig.builder("custom")
+            .vectorStore(VectorStoreConfig.builder("custom")
                 .modulePath(vectorStorePath)
                 .build())
             .build()
             .start()) {
-            AitherRuntime.ChatResponse response = runtime.chatWithOptions(
-                List.of(AitherRuntime.ChatMessage.user("hello from Java")),
-                AitherRuntime.ChatOptions.builder()
+            ChatResponse response = runtime.chatWithOptions(
+                List.of(ChatMessage.user("hello from Java")),
+                ChatOptions.builder()
                     .option("temperature", 0.2)
                     .build()
             );
@@ -321,20 +341,20 @@ public final class JniBoundarySmokeTest {
                 throw new AssertionError("Custom chat provider module was not loaded");
             }
 
-            AitherRuntime.Embedding embedding = runtime.embed("custom");
+            Embedding embedding = runtime.embed("custom");
             if (!"custom-java-embedding".equals(embedding.model())
                 || embedding.dimensions() != 1
                 || embedding.vector().get(0) != 6) {
                 throw new AssertionError("Custom embedding provider module was not loaded");
             }
 
-            List<AitherRuntime.Document> documents = List.of(
-                AitherRuntime.Document.builder()
+            List<Document> documents = List.of(
+                Document.builder()
                     .id("first")
                     .text("first")
                     .metadata("source", "one")
                     .build(),
-                AitherRuntime.Document.builder()
+                Document.builder()
                     .id("second")
                     .text("second")
                     .metadata("source", "two")
@@ -343,7 +363,7 @@ public final class JniBoundarySmokeTest {
             if (runtime.indexDocuments(documents) != 2) {
                 throw new AssertionError("Java retrieval did not report the indexed count");
             }
-            List<AitherRuntime.VectorSearchResult> results = runtime.retrieve("query", 1);
+            List<VectorSearchResult> results = runtime.retrieve("query", 1);
             if (results.size() != 1
                 || !"second".equals(results.get(0).document().id())
                 || !"two".equals(results.get(0).document().metadata().get("source"))
@@ -389,32 +409,33 @@ public final class JniBoundarySmokeTest {
                 .concurrency(2, 0, 2)
                 .build()
                 .start()) {
-                AitherRuntime.Aitheron firstAgent = runtime.createAitheron(
-                    AitherRuntime.AitheronConfig.builder().name("first").build()
+                Aitheron firstAitheron = runtime.createAitheron(
+                    AitheronConfig.builder().name("first").build()
                 );
-                AitherRuntime.Aitheron secondAgent = runtime.createAitheron(
-                    AitherRuntime.AitheronConfig.builder().name("second").build()
+                Aitheron secondAitheron = runtime.createAitheron(
+                    AitheronConfig.builder().name("second").build()
                 );
-                CompletableFuture<AitherRuntime.ChatResponse> first = firstAgent.chatAsync(
-                    AitherRuntime.ChatMessage.user("first request")
+                CompletableFuture<ChatResponse> first = firstAitheron.chatWithOptionsAsync(
+                    ChatMessage.user("first request"),
+                    ChatOptions.builder().option("temperature", 0.2).build()
                 );
-                CompletableFuture<AitherRuntime.ChatResponse> second = secondAgent.chatAsync(
-                    AitherRuntime.ChatMessage.user("second request")
+                CompletableFuture<ChatResponse> second = secondAitheron.chatAsync(
+                    ChatMessage.user("second request")
                 );
                 if (!requestsReceived.await(3, TimeUnit.SECONDS)) {
                     throw new AssertionError(
-                        "Async Agent requests did not overlap at the fake provider"
+                        "Async Aitheron requests did not overlap at the fake provider"
                     );
                 }
                 releaseResponses.countDown();
-                AitherRuntime.ChatResponse firstResponse = first.get(5, TimeUnit.SECONDS);
-                AitherRuntime.ChatResponse secondResponse = second.get(5, TimeUnit.SECONDS);
+                ChatResponse firstResponse = first.get(5, TimeUnit.SECONDS);
+                ChatResponse secondResponse = second.get(5, TimeUnit.SECONDS);
                 if (!"async response".equals(firstResponse.message().content())
                     || !"async response".equals(secondResponse.message().content())) {
-                    throw new AssertionError("Async Agent chat returned an unexpected response");
+                    throw new AssertionError("Async Aitheron chat returned an unexpected response");
                 }
-                firstAgent.close();
-                secondAgent.close();
+                firstAitheron.close();
+                secondAitheron.close();
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
                 throw new IOException("Interrupted while testing asynchronous chat", error);
@@ -457,11 +478,11 @@ public final class JniBoundarySmokeTest {
                 .concurrency(1, 0, 1)
                 .build()
                 .start()) {
-                AitherRuntime.Aitheron agent = runtime.createAitheron(
-                    AitherRuntime.AitheronConfig.builder().name("cancellation").build()
+                Aitheron agent = runtime.createAitheron(
+                    AitheronConfig.builder().name("cancellation").build()
                 );
-                CompletableFuture<AitherRuntime.ChatResponse> response = agent.chatAsync(
-                    AitherRuntime.ChatMessage.user("cancel this request")
+                CompletableFuture<ChatResponse> response = agent.chatAsync(
+                    ChatMessage.user("cancel this request")
                 );
                 if (!requestReceived.await(3, TimeUnit.SECONDS)) {
                     throw new AssertionError("Async request did not reach the fake provider");
@@ -565,13 +586,13 @@ public final class JniBoundarySmokeTest {
                 .totalTimeoutSeconds(20)
                 .build()
                 .start()) {
-                AitherRuntime.Aitheron agent = runtime.createAitheron(
-                    AitherRuntime.AitheronConfig.builder()
+                Aitheron agent = runtime.createAitheron(
+                    AitheronConfig.builder()
                         .name("cancellation-test")
                         .build()
                 );
                 try (ChatStream stream = agent.chatStream(
-                    AitherRuntime.ChatMessage.user("Wait for a response.")
+                    ChatMessage.user("Wait for a response.")
                 )) {
                     if (!responseHeadersSent.await(2, TimeUnit.SECONDS)) {
                         throw new AssertionError("Fake server did not send stream headers");
@@ -660,14 +681,14 @@ public final class JniBoundarySmokeTest {
                 .totalTimeoutSeconds(1.5)
                 .build()
                 .start()) {
-                AitherRuntime.Aitheron agent = runtime.createAitheron(
-                    AitherRuntime.AitheronConfig.builder()
+                Aitheron agent = runtime.createAitheron(
+                    AitheronConfig.builder()
                         .name("deadline-test")
                         .build()
                 );
                 long readStarted = System.nanoTime();
                 try (ChatStream stream = agent.chatStream(
-                    AitherRuntime.ChatMessage.user("Keep sending partial data.")
+                    ChatMessage.user("Keep sending partial data.")
                 )) {
                     stream.next();
                     throw new AssertionError(
@@ -750,6 +771,54 @@ public final class JniBoundarySmokeTest {
                 + "}\n",
             StandardCharsets.UTF_8
         );
+    }
+
+    private static void verifyNativeRuntimeDirectoryCleanup() throws IOException {
+        Path tempDirectory = Files.createTempDirectory("aither-loader-cleanup-test-");
+        Path staleDirectory = tempDirectory.resolve(
+            NativeRuntimeLoader.TEMP_DIRECTORY_PREFIX + "stale"
+        );
+        Path activeDirectory = tempDirectory.resolve(
+            NativeRuntimeLoader.TEMP_DIRECTORY_PREFIX + "active"
+        );
+        Path unownedDirectory = tempDirectory.resolve(
+            NativeRuntimeLoader.TEMP_DIRECTORY_PREFIX + "unowned"
+        );
+        Path nestedLibrary = staleDirectory.resolve("native/library.dll");
+        try {
+            Files.createDirectories(nestedLibrary.getParent());
+            Files.writeString(nestedLibrary, "stale");
+            Files.writeString(
+                staleDirectory.resolve(NativeRuntimeLoader.OWNER_MARKER),
+                Long.toString(Long.MAX_VALUE),
+                StandardCharsets.US_ASCII
+            );
+            Files.createDirectories(activeDirectory);
+            Files.writeString(
+                activeDirectory.resolve(NativeRuntimeLoader.OWNER_MARKER),
+                Long.toString(ProcessHandle.current().pid()),
+                StandardCharsets.US_ASCII
+            );
+            Files.createDirectories(unownedDirectory);
+
+            NativeRuntimeLoader.cleanupStaleDirectories(tempDirectory);
+
+            if (Files.exists(staleDirectory)) {
+                throw new AssertionError("Stale native runtime directory was not removed");
+            }
+            if (!Files.isDirectory(activeDirectory) || !Files.isDirectory(unownedDirectory)) {
+                throw new AssertionError("Active or unowned temp directory was removed");
+            }
+        } finally {
+            Files.deleteIfExists(nestedLibrary);
+            Files.deleteIfExists(staleDirectory.resolve(NativeRuntimeLoader.OWNER_MARKER));
+            Files.deleteIfExists(staleDirectory.resolve("native"));
+            Files.deleteIfExists(staleDirectory);
+            Files.deleteIfExists(activeDirectory.resolve(NativeRuntimeLoader.OWNER_MARKER));
+            Files.deleteIfExists(activeDirectory);
+            Files.deleteIfExists(unownedDirectory);
+            Files.deleteIfExists(tempDirectory);
+        }
     }
 
     private static void deleteTemporaryExtension(Path extensionPath) throws IOException {

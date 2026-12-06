@@ -124,6 +124,10 @@ try {
     Invoke-External $python.Source @(
         "-m", "unittest", "src.tests.service_process_test"
     )
+    Write-Host "Running native TLS integration test..."
+    Invoke-External $python.Source @(
+        "-m", "unittest", "src.tests.native_tls_integration_test"
+    )
 
     Write-Host "Building benchmark host executables..."
     Invoke-External $cmake.Source @(
@@ -139,34 +143,35 @@ try {
 
     Write-Host "Packaging Java SDK and running JNI smoke test..."
     Invoke-External $maven.Source @(
-        "-B", "-f", "sdks/java/pom.xml", "clean", "package"
+        "-B", "-f", "sdks/java/reactor/pom.xml", "clean", "install"
     )
     $exampleClasses = Join-Path $javaTarget "example-classes"
     New-Item -ItemType Directory -Force -Path $exampleClasses | Out-Null
     Invoke-External $javac.Source @(
         "-cp", (Join-Path $javaTarget "classes"),
         "-d", $exampleClasses,
-        "sdks\java\examples\io\aither\sdk\ChatExample.java",
-        "sdks\java\examples\io\aither\sdk\EmbeddingExample.java",
-        "sdks\java\examples\io\aither\sdk\AitheronExample.java",
-        "sdks\java\examples\io\aither\sdk\RetrievalExample.java"
+        "sdks\java\examples\io\aither\sdk\examples\ChatExample.java",
+        "sdks\java\examples\io\aither\sdk\examples\EmbeddingExample.java",
+        "sdks\java\examples\io\aither\sdk\examples\AitheronExample.java",
+        "sdks\java\examples\io\aither\sdk\examples\RetrievalExample.java"
     )
     $javaClasspath = "sdks\java\target\classes;sdks\java\target\test-classes"
     Invoke-External $java.Source @(
         "--enable-native-access=ALL-UNNAMED",
-        "-cp", $javaClasspath, "io.aither.sdk.JniBoundarySmokeTest"
+        "-cp", $javaClasspath, "io.aither.sdk.runtime.JniBoundarySmokeTest"
     )
-    $dependencyClasspathFile = Join-Path $javaTarget "test-classpath.txt"
+    $httpJavaTarget = "sdks\java\http\target"
+    $dependencyClasspathFile = Join-Path $httpJavaTarget "test-classpath.txt"
     Invoke-External $maven.Source @(
-        "-B", "-f", "sdks/java/pom.xml", "dependency:build-classpath",
+        "-B", "-f", "sdks/java/http/pom.xml", "dependency:build-classpath",
         "-Dmdep.includeScope=test",
         "-Dmdep.outputFile=target/test-classpath.txt"
     )
     $dependencyClasspath = Get-Content -LiteralPath $dependencyClasspathFile -Raw
-    $javaClasspathWithDependencies = "$javaClasspath;$dependencyClasspath"
+    $javaClasspathWithDependencies = "$httpJavaTarget\classes;$httpJavaTarget\test-classes;$javaClasspath;$dependencyClasspath"
     Invoke-External $java.Source @(
         "--enable-native-access=ALL-UNNAMED",
-        "-cp", $javaClasspathWithDependencies, "io.aither.sdk.AitherClientSmokeTest"
+        "-cp", $javaClasspathWithDependencies, "io.aither.sdk.client.AitherClientSmokeTest"
     )
 
     $pythonEnvironment = Join-Path $env:TEMP (

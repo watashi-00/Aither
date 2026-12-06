@@ -1,18 +1,19 @@
-package io.aither.sdk;
+package io.aither.sdk.runtime;
 
+import io.aither.sdk.chat.ChatStreamEvent;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 
 /** A pull-based chat stream whose reads can block while waiting for provider output. */
 public final class ChatStream implements
-    Iterator<AitherRuntime.ChatStreamEvent>,
-    Iterable<AitherRuntime.ChatStreamEvent>,
+    Iterator<ChatStreamEvent>,
+    Iterable<ChatStreamEvent>,
     AutoCloseable {
     private final AitherRuntime runtime;
     private final long streamId;
     private final long cancelToken;
     private final Object stateLock = new Object();
-    private AitherRuntime.ChatStreamEvent next;
+    private ChatStreamEvent next;
     private boolean fetched;
     private boolean completed;
     private boolean reading;
@@ -25,7 +26,7 @@ public final class ChatStream implements
     }
 
     @Override
-    public Iterator<AitherRuntime.ChatStreamEvent> iterator() {
+    public Iterator<ChatStreamEvent> iterator() {
         return this;
     }
 
@@ -59,7 +60,7 @@ public final class ChatStream implements
         }
 
         Object value;
-        AitherRuntime.ChatStreamEvent event;
+        ChatStreamEvent event;
         try {
             value = runtime.nextChatStream(streamId);
             event = value == null ? null : AitherRuntime.readChatStreamEvent(value);
@@ -105,7 +106,7 @@ public final class ChatStream implements
 
     /** Returns the next delta or completion event. */
     @Override
-    public AitherRuntime.ChatStreamEvent next() {
+    public ChatStreamEvent next() {
         if (!hasNext()) {
             throw new NoSuchElementException("Chat stream has completed");
         }
@@ -113,7 +114,7 @@ public final class ChatStream implements
             if (closed || !fetched) {
                 throw new NoSuchElementException("Chat stream has completed");
             }
-            AitherRuntime.ChatStreamEvent result = next;
+            ChatStreamEvent result = next;
             next = null;
             fetched = false;
             return result;

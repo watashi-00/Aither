@@ -1,18 +1,28 @@
-package io.aither.sdk;
+package io.aither.sdk.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
-
+import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.VectorSearchResult;
+import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.service.AitherServiceDeployment;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class AitherClientSmokeTest {
@@ -104,6 +114,7 @@ public final class AitherClientSmokeTest {
             testAutoFallsBackWhenShimIsUnavailable(serviceUri);
             testEmbeddedOnlyDoesNotFallback(serviceUri, requestCount);
             testAutoDoesNotFallbackOnRuntimeErrors(serviceUri, requestCount);
+            testCloseWaitsForInFlightOperation();
             System.out.println("Java AitherClient smoke tests passed");
         } finally {
             server.stop(0);
@@ -141,19 +152,19 @@ public final class AitherClientSmokeTest {
             .build()) {
             check(client.transport() == AitherClient.Transport.SERVICE, "service transport");
 
-            AitherRuntime.Embedding embedding = client.embed("hello");
+            Embedding embedding = client.embed("hello");
             check(embedding.model().equals("service-model"), "embedding model");
             check(embedding.dimensions() == 2, "embedding dimensions");
 
-            List<AitherRuntime.Embedding> batch =
+            List<Embedding> batch =
                 client.embedMany(List.of("first", "second"));
             check(batch.size() == 2, "batch size");
             check(batch.get(0).vector().get(0) == 5.0, "batch ordering");
             check(client.indexDocuments(List.of(
-                new AitherRuntime.Document("doc-1", "indexed text", Map.of("source", "test"))
+                new Document("doc-1", "indexed text", Map.of("source", "test"))
             )) == 1, "indexed document count");
 
-            List<AitherRuntime.VectorSearchResult> results = client.retrieve("query", 5);
+            List<VectorSearchResult> results = client.retrieve("query", 5);
             check(results.size() == 1, "retrieval result count");
             check(results.get(0).document().id().equals("doc-1"), "retrieved document id");
             check(results.get(0).document().metadata().get("source").equals("test"),
@@ -262,6 +273,75 @@ public final class AitherClientSmokeTest {
         }
         check(requestCount.get() == requestsBefore,
             "AUTO must not retry an embedded provider failure over HTTP");
+    }
+
+    private static void testCloseWaitsForInFlightOperation() throws Exception {
+        CountDownLatch requestsStarted = new CountDownLatch(2);
+        CountDownLatch releaseResponse = new CountDownLatch(1);
+        ExecutorService serverExecutor = Executors.newCachedThreadPool();
+        ExecutorService clientExecutor = Executors.newFixedThreadPool(2);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(serverExecutor);
+        server.createContext("/v1/embeddings", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            requestsStarted.countDown();
+            try {
+                if (!releaseResponse.await(5, TimeUnit.SECONDS)) {
+                    throw new IOException("Timed out waiting to release test response");
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while holding test response", error);
+            }
+            byte[] body = """
+                {"embedding":{"model":"service-model","dimensions":2,"vector":[0.25,0.75]}}
+                """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (var output = exchange.getResponseBody()) {
+                output.write(body);
+            }
+        });
+        server.start();
+
+        AitherClient client = AitherClient.builder()
+            .mode(AitherClient.Mode.SERVICE_ONLY)
+            .serviceUri(URI.create(
+                "http://127.0.0.1:" + server.getAddress().getPort()
+            ))
+            .build();
+        try {
+            Future<Embedding> operation =
+                clientExecutor.submit(() -> client.embed("in-flight"));
+            Future<Embedding> secondOperation =
+                clientExecutor.submit(() -> client.embed("second in-flight"));
+            check(requestsStarted.await(3, TimeUnit.SECONDS),
+                "concurrent requests reached the server");
+
+            Future<?> close = clientExecutor.submit(client::close);
+            Thread.sleep(100);
+            check(!close.isDone(), "close waits for in-flight operations");
+
+            releaseResponse.countDown();
+            check(operation.get(3, TimeUnit.SECONDS).dimensions() == 2,
+                "in-flight operation completes before close");
+            check(secondOperation.get(3, TimeUnit.SECONDS).dimensions() == 2,
+                "concurrent operation completes before close");
+            close.get(3, TimeUnit.SECONDS);
+            try {
+                client.embed("after-close");
+                throw new AssertionError("Closed client accepted a new operation");
+            } catch (IllegalStateException expected) {
+                check(expected.getMessage().equals("Aither client has been closed"),
+                    "closed client error");
+            }
+        } finally {
+            releaseResponse.countDown();
+            client.close();
+            server.stop(0);
+            clientExecutor.shutdownNow();
+            serverExecutor.shutdownNow();
+        }
     }
 
     private static void check(boolean condition, String description) {

@@ -1,4 +1,7 @@
-package io.aither.sdk;
+package io.aither.sdk.examples;
+
+import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.runtime.AitherRuntime;
 
 public final class EmbeddingExample {
     public static void main(String[] args) {
@@ -9,7 +12,7 @@ public final class EmbeddingExample {
             .timeoutSeconds(90)
             .build()
             .start()) {
-            AitherRuntime.Embedding embedding = runtime.embed(input);
+            Embedding embedding = runtime.embed(input);
             System.out.printf(
                 "Embedding model: %s (%d dimensions)%n",
                 embedding.model(),

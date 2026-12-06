@@ -39,14 +39,13 @@ jobs:
               - 'examples/**/*.c'
               - 'sdks/java/src/main/c/**'
             java:
-              - 'sdks/java/pom.xml'
-              - 'sdks/java/src/**'
-              - 'sdks/java/examples/**'
+              - 'sdks/java/**'
               - 'sdks/test-fixtures/**'
             workflow:
               - '.github/workflows/**'
               - '.github/actions/**'
               - 'scripts/**'
+              - 'deploy/docker/**'
 
   linux-native:
     needs: changes
@@ -71,16 +70,28 @@ jobs:
             quay.io/pypa/manylinux2014_x86_64 \
             bash -lc '
               set -euo pipefail
+              yum install -y zip kernel-headers perl-IPC-Cmd perl-Time-Piece
               export PATH="/opt/python/cp311-cp311/bin:$PATH"
               python -m pip install --disable-pip-version-check cmake ninja
+              export VCPKG_ROOT=/tmp/aither-vcpkg
+              git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+              git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
+              "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+              "$VCPKG_ROOT/vcpkg" install openssl:x64-linux
               bash native/scripts/setup_lua_linux.sh
               cmake -S native -B build/native -G Ninja \
                 -DCMAKE_C_COMPILER=gcc \
+                -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+                -DVCPKG_TARGET_TRIPLET=x64-linux \
                 -DAITHER_BUILD_JAVA_SDK=ON \
                 -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
                 -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
                 -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
               cmake --build build/native
+              LD_LIBRARY_PATH="$PWD/build/native" \
+                ctest --test-dir build/native --output-on-failure
+              cp "$VCPKG_ROOT/installed/x64-linux/share/openssl/copyright" \
+                build/native/OPENSSL-LICENSE.txt
             '
 
       - name: Verify native library outputs
@@ -105,6 +116,7 @@ jobs:
             build/native/libaither_java.so
             build/native/libaither_shim.so
             build/native/liblua5.5.so.0
+            build/native/OPENSSL-LICENSE.txt
             build/native/lua/aither/transport/_native.so
             build/native/lua/aither/fs/_native.so
           if-no-files-found: error
@@ -140,6 +152,168 @@ jobs:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
         run: python3 -m unittest src.tests.service_process_test
 
+      - name: Run native TLS integration test
+        env:
+          LUA_PATH: ./src/?.lua;./src/?/init.lua;;
+          LUA_CPATH: ./build/native/lua/?.so;;
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
+          OPENSSL_EXECUTABLE: openssl
+        run: python3 -m unittest src.tests.native_tls_integration_test
+
+  native-sanitizers:
+    needs: [changes]
+    if: needs.changes.outputs.native == 'true' || needs.changes.outputs.workflow == 'true'
+    runs-on: ubuntu-22.04
+    continue-on-error: ${{ matrix.allow_failure }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sanitizer: "address,undefined"
+            allow_failure: false
+          - sanitizer: "thread"
+            allow_failure: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install native test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang libssl-dev
+
+      - name: Build Lua 5.5 runtime
+        run: bash native/scripts/setup_lua_linux.sh
+
+      - name: Configure sanitized native tests
+        run: |
+          sanitizer_flags="-fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer"
+          linker_flags="-fsanitize=${{ matrix.sanitizer }}"
+          if [[ "${{ matrix.sanitizer }}" == "thread" ]]; then
+            sanitizer_flags="$sanitizer_flags -fno-pie"
+            linker_flags="$linker_flags -no-pie"
+          fi
+          cmake -S native -B build/native-sanitized -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=clang \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_C_FLAGS="$sanitizer_flags" \
+            -DCMAKE_EXE_LINKER_FLAGS="$linker_flags" \
+            -DCMAKE_SHARED_LINKER_FLAGS="$linker_flags" \
+            -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
+            -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+          cmake --build build/native-sanitized --target aither_transport_test aither_transport_pool_test
+
+      - name: Run sanitized native tests
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/native/.deps/lua-5.5.1
+        run: ctest --test-dir build/native-sanitized --output-on-failure
+
+  docker-service:
+    needs: [changes]
+    if: needs.changes.outputs.workflow == 'true' || needs.changes.outputs.runtime == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate Compose configuration
+        env:
+          AITHER_EMBEDDING_MODEL: ci-test
+        run: docker compose --file deploy/docker/compose.yaml config --quiet
+
+      - name: Build hardened service image
+        run: docker build --tag aither-service:ci --file deploy/docker/Dockerfile .
+
+      - name: Smoke-test read-only non-root container
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_config="$(mktemp -d)"
+          container_id=""
+          cleanup() {
+            if [[ -n "$container_id" ]]; then
+              docker rm --force "$container_id" >/dev/null
+            fi
+          }
+          trap cleanup EXIT
+
+          cat > "$test_config/provider.lua" <<'LUA'
+          return {
+              new = function()
+                  return {
+                      supports_worker_transport = true,
+                      ready_async = function() return true end,
+                      embed = function(_, text)
+                          return { vector = { #text, 1 }, model = "docker-test" }
+                      end,
+                      embed_async = function(_, text)
+                          return { vector = { #text, 1 }, model = "docker-test" }
+                      end,
+                      embed_many_async = function(_, inputs)
+                          local results = {}
+                          for index, text in ipairs(inputs) do
+                              results[index] = {
+                                  vector = { #text, 1 },
+                                  model = "docker-test"
+                              }
+                          end
+                          return results
+                      end
+                  }
+              end
+          }
+          LUA
+          cat > "$test_config/service.lua" <<'LUA'
+          return {
+              deployment = "DOCKER",
+              host = "0.0.0.0",
+              port = 8080,
+              runtime = {
+                  embedding = {
+                      provider = "docker-test",
+                      module_path = "/run/aither-config/provider.lua"
+                  }
+              }
+          }
+          LUA
+          chmod 755 "$test_config"
+          chmod 644 "$test_config/provider.lua" "$test_config/service.lua"
+
+          container_id="$(docker run --detach --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --mount "type=bind,src=$test_config,dst=/run/aither-config,readonly" \
+            --publish 127.0.0.1::8080 \
+            --env AITHER_SERVICE_CONFIG=/run/aither-config/service.lua \
+            aither-service:ci)"
+          test "$(docker inspect --format '{{.Config.User}}' "$container_id")" = "10001:10001"
+          test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$container_id")" = "true"
+          test "$(docker inspect --format '{{json .HostConfig.CapDrop}}' "$container_id")" = '["ALL"]'
+          test "$(docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$container_id")" = '["no-new-privileges:true"]'
+          host_port="$(docker port "$container_id" 8080/tcp | sed 's/.*://')"
+          endpoint="http://127.0.0.1:$host_port"
+
+          for attempt in $(seq 1 40); do
+            if curl --silent --fail -H 'Host: 127.0.0.1:8080' \
+                "$endpoint/readyz" > "$test_config/ready.json"; then
+              break
+            fi
+            if [[ "$attempt" == 40 ]]; then
+              docker logs "$container_id"
+              exit 1
+            fi
+            sleep 0.25
+          done
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["status"] == "ready"' \
+            "$test_config/ready.json"
+          curl --silent --show-error --fail \
+            -H 'Host: 127.0.0.1:8080' \
+            -H 'Content-Type: application/json' \
+            --data '{"input":"docker"}' \
+            "$endpoint/v1/embeddings" > "$test_config/embedding.json"
+          python3 -c 'import json,sys; result=json.load(open(sys.argv[1]))["embedding"]; assert result["model"] == "docker-test" and result["dimensions"] == 2' \
+            "$test_config/embedding.json"
+
   java-compatibility:
     needs: [changes, linux-native]
     if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
@@ -161,16 +335,16 @@ jobs:
           distribution: temurin
           java-version: ${{ matrix.java-version }}
 
-      - name: Package Java SDK
-        run: mvn -B -f sdks/java/pom.xml clean package
+      - name: Package Java SDK modules
+        run: mvn -B -f sdks/java/reactor/pom.xml clean install
 
-      - name: Run Java/JNI smoke test
+      - name: Run Java SDK smoke tests
         run: |
           java -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
-            io.aither.sdk.JniBoundarySmokeTest
-          mvn -B -f sdks/java/pom.xml dependency:build-classpath \
+            io.aither.sdk.runtime.JniBoundarySmokeTest
+          mvn -B -f sdks/java/http/pom.xml dependency:build-classpath \
             -Dmdep.includeScope=test \
             -Dmdep.outputFile=target/test-classpath.txt
           java --enable-native-access=ALL-UNNAMED \
-            -cp "sdks/java/target/classes:sdks/java/target/test-classes:$(<sdks/java/target/test-classpath.txt)" \
-            io.aither.sdk.AitherClientSmokeTest
+            -cp "sdks/java/http/target/classes:sdks/java/http/target/test-classes:sdks/java/target/classes:$(<sdks/java/http/target/test-classpath.txt)" \
+            io.aither.sdk.client.AitherClientSmokeTest

@@ -28,12 +28,32 @@ class ServiceProcessTest(unittest.TestCase):
             provider_path.write_text(
                 """
 return {
-    new = function()
+    new = function(options)
+        if options.model ~= "process-test-model" or options.mode ~= "local" then
+            error("Default embedding provider options were not merged")
+        end
         return {
+            supports_worker_transport = true,
+            ready_async = function(_, readiness_options)
+                return type(readiness_options._aither_transport) == "table"
+            end,
             embed = function(_, text)
                 return { vector = { #text, 1 }, model = "process-test-model" }
             end,
             embed_many = function(_, inputs)
+                local results = {}
+                for index, text in ipairs(inputs) do
+                    results[index] = {
+                        vector = { #text, 1 },
+                        model = "process-test-model"
+                    }
+                end
+                return results
+            end,
+            embed_async = function(_, text)
+                return { vector = { #text, 1 }, model = "process-test-model" }
+            end,
+            embed_many_async = function(_, inputs)
                 local results = {}
                 for index, text in ipairs(inputs) do
                     results[index] = {
@@ -61,13 +81,10 @@ return {
                 f"  port = {port},\n"
                 "  request_timeout_ms = 1000,\n"
                 "  runtime = {\n"
-                "    debug = false,\n"
-                "    timeout = 2,\n"
                 '    embedding = {\n'
                 '      provider = "test-provider",\n'
                 f"      module_path = {lua_quote(provider_path)}\n"
                 "    },\n"
-                '    vector_store = { provider = "memory" }\n'
                 "  }\n"
                 "}\n",
                 encoding="utf-8",
@@ -75,6 +92,7 @@ return {
 
             environment = os.environ.copy()
             environment["AITHER_SERVICE_CONFIG"] = str(config_path)
+            environment["AITHER_EMBEDDING_MODEL"] = "process-test-model"
             process = subprocess.Popen(
                 ["lua", "scripts/aither-service.lua"],
                 cwd=ROOT,
@@ -106,6 +124,11 @@ return {
                         time.sleep(0.05)
                 else:
                     self.fail("service did not become ready within 10 seconds")
+
+                with urllib.request.urlopen(endpoint + "/readyz", timeout=2) as response:
+                    readiness = json.loads(response.read())
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(readiness["status"], "ready")
 
                 request = urllib.request.Request(
                     endpoint + "/v1/embeddings",

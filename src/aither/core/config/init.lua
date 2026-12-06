@@ -79,6 +79,7 @@ function Config.new(config)
     self.max_resident_aitherons = config.max_resident_aitherons
         or config.max_resident_agents
         or config.max_agents
+    self.max_aitheron_history_turns = config.max_aitheron_history_turns or 100
     self.aitherons_enabled = config.aitherons_enabled == true or config.agentic == true
     self.debug      = config.debug
     self.timeout    = config.timeout
@@ -130,6 +131,10 @@ function Config.validate(config)
             or max_resident_aitherons <= 0) then
         return false, "max_resident_aitherons must be a positive integer"
     end
+    if config.max_aitheron_history_turns ~= nil
+        and not is_positive_integer(config.max_aitheron_history_turns) then
+        return false, "max_aitheron_history_turns must be a positive integer"
+    end
 
     if type(config.debug) ~= "boolean" then
         return false, "debug must be a boolean"
@@ -159,13 +164,34 @@ function Config.validate(config)
 
     if config.embedding_provider ~= nil
         and (type(config.embedding_provider) ~= "table"
-            or type(config.embedding_provider.embed) ~= "function") then
-        return false, "embedding_provider must expose an embed function"
+            or (type(config.embedding_provider.embed) ~= "function"
+                and type(config.embedding_provider.embed_async) ~= "function")) then
+        return false, "embedding_provider must expose embed or embed_async"
     end
     if config.embedding_provider ~= nil
         and config.embedding_provider.embed_many ~= nil
         and type(config.embedding_provider.embed_many) ~= "function" then
         return false, "embedding_provider.embed_many must be a function when provided"
+    end
+    if config.embedding_provider ~= nil
+        and config.embedding_provider.embed_async ~= nil
+        and type(config.embedding_provider.embed_async) ~= "function" then
+        return false, "embedding_provider.embed_async must be a function when provided"
+    end
+    if config.embedding_provider ~= nil
+        and config.embedding_provider.embed_many_async ~= nil
+        and type(config.embedding_provider.embed_many_async) ~= "function" then
+        return false, "embedding_provider.embed_many_async must be a function when provided"
+    end
+    if config.embedding_provider ~= nil
+        and config.embedding_provider.ready_async ~= nil
+        and type(config.embedding_provider.ready_async) ~= "function" then
+        return false, "embedding_provider.ready_async must be a function when provided"
+    end
+    if config.embedding_provider ~= nil
+        and config.embedding_provider.supports_worker_transport ~= nil
+        and type(config.embedding_provider.supports_worker_transport) ~= "boolean" then
+        return false, "embedding_provider.supports_worker_transport must be a boolean when provided"
     end
 
     if config.vector_store ~= nil
@@ -198,6 +224,7 @@ end
 ---@field max_resident_aitherons integer?
 ---@field max_resident_agents integer? Deprecated alias for max_resident_aitherons.
 ---@field max_agents integer? Deprecated alias for max_resident_aitherons.
+---@field max_aitheron_history_turns integer? Defaults to 100 retained turns per Aitheron.
 ---@field aitherons_enabled boolean? Enables logical Aitheron management; disabled by default.
 ---@field agentic boolean? Deprecated alias for aitherons_enabled.
 ---@field debug boolean
@@ -215,8 +242,12 @@ end
 ---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
 
 ---@class AitherEmbeddingModel
----@field embed fun(self: AitherEmbeddingModel, input: string, options?: table): AitherEmbeddingModelResponse
+---@field embed? fun(self: AitherEmbeddingModel, input: string, options?: table): AitherEmbeddingModelResponse
 ---@field embed_many? fun(self: AitherEmbeddingModel, inputs: string[], options?: table): AitherEmbeddingModelResponse[]
+---@field supports_worker_transport? boolean
+---@field embed_async? fun(self: AitherEmbeddingModel, input: string, options: table): AitherEmbeddingModelResponse
+---@field embed_many_async? fun(self: AitherEmbeddingModel, inputs: string[], options: table): AitherEmbeddingModelResponse[]
+---@field ready_async? fun(self: AitherEmbeddingModel, options: table): boolean
 
 ---@alias AitherEmbeddingProvider AitherEmbeddingModel
 

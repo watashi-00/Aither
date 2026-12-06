@@ -1,18 +1,11 @@
 #include "aither/shim.h"
+#include "aither/transport.h"
+#include "aither/transport_cancel.h"
 #include "aither_jni_utils.h"
-
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#else
-#include <sys/socket.h>
-#endif
 
 #include <jni.h>
 
 #include <stdint.h>
-
-#include "aither/transport_cancel.h"
 
 static aither_shim *get_shim(JNIEnv *env, jlong handle)
 {
@@ -23,7 +16,7 @@ static aither_shim *get_shim(JNIEnv *env, jlong handle)
     return (aither_shim *)(intptr_t)handle;
 }
 
-JNIEXPORT jlong JNICALL Java_io_aither_sdk_AitherRuntime_nativeCreate(
+JNIEXPORT jlong JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeCreate(
     JNIEnv *env,
     jclass type,
     jstring bootstrap_path,
@@ -77,7 +70,7 @@ JNIEXPORT jlong JNICALL Java_io_aither_sdk_AitherRuntime_nativeCreate(
     return (jlong)(intptr_t)shim;
 }
 
-JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeDestroy(
+JNIEXPORT void JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeDestroy(
     JNIEnv *env,
     jclass type,
     jlong handle
@@ -88,7 +81,7 @@ JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeDestroy(
     aither_shim_destroy((aither_shim *)(intptr_t)handle);
 }
 
-JNIEXPORT jlong JNICALL Java_io_aither_sdk_AitherRuntime_nativeCreateStreamCancelToken(
+JNIEXPORT jlong JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeCreateStreamCancelToken(
     JNIEnv *env,
     jclass type
 )
@@ -107,7 +100,7 @@ JNIEXPORT jlong JNICALL Java_io_aither_sdk_AitherRuntime_nativeCreateStreamCance
     return (jlong)(intptr_t)token;
 }
 
-JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeCancelStream(
+JNIEXPORT void JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeCancelStream(
     JNIEnv *env,
     jclass type,
     jlong handle
@@ -117,23 +110,10 @@ JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeCancelStream(
     (void)type;
     aither_transport_cancel_token *token =
         (aither_transport_cancel_token *)(intptr_t)handle;
-    if (token == NULL) {
-        return;
-    }
-
-    aither_transport_cancel_token_lock(token);
-    token->cancelled = 1;
-    if (token->socket_handle != -1) {
-#ifdef _WIN32
-        shutdown((SOCKET)token->socket_handle, SD_BOTH);
-#else
-        shutdown((int)token->socket_handle, SHUT_RDWR);
-#endif
-    }
-    aither_transport_cancel_token_unlock(token);
+    aither_transport_cancel_token_request(token);
 }
 
-JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeDestroyStreamCancelToken(
+JNIEXPORT void JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeDestroyStreamCancelToken(
     JNIEnv *env,
     jclass type,
     jlong handle
@@ -146,7 +126,94 @@ JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeDestroyStreamCance
     );
 }
 
-JNIEXPORT jobject JNICALL Java_io_aither_sdk_AitherRuntime_nativeInvoke(
+static void invoke_stream_cancel_token_method(
+    JNIEnv *env,
+    jlong runtime_handle,
+    jlong token_id,
+    jlong native_token_handle,
+    int register_token
+)
+{
+    aither_shim *shim = get_shim(env, runtime_handle);
+    if (shim == NULL) {
+        return;
+    }
+    if (token_id <= 0 || (register_token && native_token_handle == 0)) {
+        aither_jni_throw_exception(
+            env,
+            "java/lang/IllegalArgumentException",
+            "Stream cancellation token handles must be valid"
+        );
+        return;
+    }
+
+    aither_shim_value values[2] = { 0 };
+    values[0].type = AITHER_SHIM_VALUE_NUMBER;
+    values[0].as.number = (double)token_id;
+    size_t value_count = 1;
+    if (register_token) {
+        values[1].type = AITHER_SHIM_VALUE_LIGHTUSERDATA;
+        values[1].as.lightuserdata = (void *)(intptr_t)native_token_handle;
+        value_count = 2;
+    }
+    aither_shim_value arguments = { 0 };
+    arguments.type = AITHER_SHIM_VALUE_ARRAY;
+    arguments.as.array.values = values;
+    arguments.as.array.count = value_count;
+
+    const char *method = register_token
+        ? "register_stream_cancel_token"
+        : "unregister_stream_cancel_token";
+    aither_shim_error error = { 0 };
+    aither_shim_status status = aither_shim_invoke(
+        shim,
+        method,
+        &arguments,
+        NULL,
+        &error
+    );
+    if (status != AITHER_SHIM_OK) {
+        aither_jni_throw_shim_error(env, method, &error);
+    }
+    aither_shim_error_clear(&error);
+}
+
+JNIEXPORT void JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeRegisterStreamCancelToken(
+    JNIEnv *env,
+    jclass type,
+    jlong runtime_handle,
+    jlong token_id,
+    jlong native_token_handle
+)
+{
+    (void)type;
+    invoke_stream_cancel_token_method(
+        env,
+        runtime_handle,
+        token_id,
+        native_token_handle,
+        1
+    );
+}
+
+JNIEXPORT void JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeUnregisterStreamCancelToken(
+    JNIEnv *env,
+    jclass type,
+    jlong runtime_handle,
+    jlong token_id
+)
+{
+    (void)type;
+    invoke_stream_cancel_token_method(
+        env,
+        runtime_handle,
+        token_id,
+        0,
+        0
+    );
+}
+
+JNIEXPORT jobject JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeInvoke(
     JNIEnv *env,
     jclass type,
     jlong handle,

@@ -246,6 +246,7 @@ local fake_provider = {
 local agent_runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
+    max_aitheron_history_turns = 1,
     debug = false,
     timeout = 5,
     chat_provider = fake_provider
@@ -277,6 +278,20 @@ assert(captured_messages[2].content == "first question")
 assert(captured_messages[3].content == "streamed reply")
 assert(captured_messages[4].content == "second question")
 
+local bounded_stream = agent_runtime:aitheron_chat_stream(agent_id, {
+    role = "user",
+    content = "third question"
+})
+while bounded_stream:next() ~= nil do end
+agent_runtime:aitheron_chat(agent_id, {
+    role = "user",
+    content = "fourth question"
+})
+assert(#captured_messages == 4)
+assert(captured_messages[2].content == "third question")
+assert(captured_messages[3].content == "streamed reply")
+assert(captured_messages[4].content == "fourth question")
+
 local stream_id = agent_runtime:open_chat_stream({
     { role = "user", content = "finish and release" }
 })
@@ -298,7 +313,10 @@ agent_runtime:aitheron_chat(agent_id, {
     role = "user",
     content = "after cancellation"
 })
-assert(#captured_messages == 6)
+assert(#captured_messages == 4)
+assert(captured_messages[2].content == "fourth question")
+assert(captured_messages[3].content == "after stream")
+assert(captured_messages[4].content == "after cancellation")
 for _, message in ipairs(captured_messages) do
     assert(message.content ~= "cancel me")
 end

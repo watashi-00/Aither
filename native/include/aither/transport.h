@@ -22,7 +22,8 @@ typedef enum {
     AITHER_TRANSPORT_TIMEOUT = 6,
     AITHER_TRANSPORT_OUT_OF_MEMORY = 7,
     AITHER_TRANSPORT_CANCELLED = 8,
-    AITHER_TRANSPORT_RESPONSE_TOO_LARGE = 9
+    AITHER_TRANSPORT_RESPONSE_TOO_LARGE = 9,
+    AITHER_TRANSPORT_TLS_ERROR = 10
 } aither_transport_status;
 
 /* Opens a TCP byte channel; the timeout applies to connect and send operations. */
@@ -39,6 +40,19 @@ aither_transport_status aither_transport_tcp_open(
  * A zero total timeout disables the deadline when no token is supplied.
  */
 aither_transport_status aither_transport_tcp_open_with_options(
+    const char *host,
+    uint16_t port,
+    uint32_t timeout_ms,
+    uint32_t total_timeout_ms,
+    aither_transport_cancel_token *cancel_token,
+    aither_transport_channel **out_channel
+);
+
+/*
+ * Opens a TLS channel with peer/hostname verification, an overall deadline,
+ * and optional cancellation. The token must remain alive until close.
+ */
+aither_transport_status aither_transport_tls_open_with_options(
     const char *host,
     uint16_t port,
     uint32_t timeout_ms,

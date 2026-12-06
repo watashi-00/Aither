@@ -1,4 +1,10 @@
-package io.aither.sdk;
+package io.aither.sdk.examples;
+
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.Aitheron;
+import io.aither.sdk.runtime.AitheronConfig;
 
 public final class AitheronExample {
     public static void main(String[] args) {
@@ -9,14 +15,14 @@ public final class AitheronExample {
             .enableAitherons()
             .build()
             .start()) {
-            try (AitherRuntime.Aitheron aitheron = runtime.createAitheron(
-                AitherRuntime.AitheronConfig.builder()
+            try (Aitheron aitheron = runtime.createAitheron(
+                AitheronConfig.builder()
                     .name("assistant")
                     .instructions("You are a helpful assistant.")
                     .build()
             )) {
-                AitherRuntime.ChatResponse response = aitheron.chat(
-                    AitherRuntime.ChatMessage.user(input)
+                ChatResponse response = aitheron.chat(
+                    ChatMessage.user(input)
                 );
                 System.out.println(response.message().content());
             }

@@ -4,6 +4,7 @@
 
 #include "aither/transport.h"
 
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,12 +19,16 @@
 typedef SOCKET aither_socket;
 #define AITHER_INVALID_SOCKET INVALID_SOCKET
 #define aither_close_socket closesocket
+#define AITHER_POLL_READ POLLRDNORM
+#define AITHER_POLL_WRITE POLLWRNORM
 #else
-#include <errno.h>
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
-#include <sys/select.h>
+#include <pthread.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -31,7 +36,12 @@ typedef SOCKET aither_socket;
 typedef int aither_socket;
 #define AITHER_INVALID_SOCKET (-1)
 #define aither_close_socket close
+#define AITHER_POLL_READ POLLIN
+#define AITHER_POLL_WRITE POLLOUT
 #endif
+
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 struct aither_transport_channel {
     aither_socket socket;
@@ -41,6 +51,8 @@ struct aither_transport_channel {
     uint32_t timeout_ms;
     uint64_t deadline_ms;
     aither_transport_cancel_token *cancel_token;
+    SSL_CTX *tls_context;
+    SSL *tls_session;
 };
 
 struct aither_transport_listener {
@@ -49,6 +61,30 @@ struct aither_transport_listener {
     int winsock_started;
 #endif
 };
+
+static int aither_poll_socket(
+    aither_socket socket_handle,
+    short events,
+    uint32_t timeout_ms
+)
+{
+    int wait_ms = timeout_ms > (uint32_t)INT_MAX
+        ? INT_MAX
+        : (int)timeout_ms;
+#ifdef _WIN32
+    WSAPOLLFD descriptor;
+    descriptor.fd = socket_handle;
+    descriptor.events = events;
+    descriptor.revents = 0;
+    return WSAPoll(&descriptor, 1, wait_ms);
+#else
+    struct pollfd descriptor;
+    descriptor.fd = socket_handle;
+    descriptor.events = events;
+    descriptor.revents = 0;
+    return poll(&descriptor, 1, wait_ms);
+#endif
+}
 
 uint64_t aither_transport_monotonic_ms(void)
 {
@@ -136,6 +172,339 @@ static uint32_t aither_effective_timeout_ms(
     return timeout_ms;
 }
 
+static int aither_set_nonblocking(aither_socket socket_handle)
+{
+#ifdef _WIN32
+    u_long nonblocking = 1;
+    return ioctlsocket(socket_handle, FIONBIO, &nonblocking) == 0;
+#else
+    int flags = fcntl(socket_handle, F_GETFL, 0);
+    return flags >= 0
+        && fcntl(socket_handle, F_SETFL, flags | O_NONBLOCK) == 0;
+#endif
+}
+
+typedef enum {
+    AITHER_TLS_CONNECT,
+    AITHER_TLS_READ,
+    AITHER_TLS_WRITE,
+    AITHER_TLS_SHUTDOWN
+} aither_tls_operation_type;
+
+#ifndef _WIN32
+/* Keep OpenSSL socket writes from delivering process-terminating SIGPIPE. */
+typedef struct {
+    sigset_t signal_set;
+    sigset_t previous_mask;
+    int was_pending;
+} aither_tls_sigpipe_guard;
+
+static int aither_tls_sigpipe_begin(aither_tls_sigpipe_guard *guard)
+{
+    if (sigemptyset(&guard->signal_set) != 0
+        || sigaddset(&guard->signal_set, SIGPIPE) != 0) {
+        return 0;
+    }
+    if (pthread_sigmask(
+            SIG_BLOCK,
+            &guard->signal_set,
+            &guard->previous_mask
+        ) != 0) {
+        return 0;
+    }
+
+    sigset_t pending;
+    if (sigpending(&pending) != 0) {
+        (void)pthread_sigmask(SIG_SETMASK, &guard->previous_mask, NULL);
+        return 0;
+    }
+    guard->was_pending = sigismember(&pending, SIGPIPE);
+    if (guard->was_pending < 0) {
+        (void)pthread_sigmask(SIG_SETMASK, &guard->previous_mask, NULL);
+        return 0;
+    }
+    return 1;
+}
+
+static int aither_tls_sigpipe_end(
+    aither_tls_sigpipe_guard *guard,
+    int saved_errno
+)
+{
+    int success = 1;
+    if (!guard->was_pending) {
+        struct timespec no_wait = { 0, 0 };
+        int result;
+        do {
+            result = sigtimedwait(
+                &guard->signal_set,
+                NULL,
+                &no_wait
+            );
+        } while (result < 0 && errno == EINTR);
+        if (result < 0 && errno != EAGAIN) {
+            success = 0;
+        }
+    }
+
+    if (pthread_sigmask(
+            SIG_SETMASK,
+            &guard->previous_mask,
+            NULL
+        ) != 0) {
+        success = 0;
+    }
+    errno = saved_errno;
+    return success;
+}
+#endif
+
+static int aither_tls_call(
+    SSL *session,
+    aither_tls_operation_type operation,
+    const uint8_t *write_data,
+    uint8_t *read_data,
+    int size,
+    int *out_result,
+    int *out_error
+)
+{
+#ifndef _WIN32
+    aither_tls_sigpipe_guard guard;
+    if (!aither_tls_sigpipe_begin(&guard)) {
+        return 0;
+    }
+#endif
+
+    int result;
+    switch (operation) {
+    case AITHER_TLS_CONNECT:
+        result = SSL_connect(session);
+        break;
+    case AITHER_TLS_READ:
+        result = SSL_read(session, read_data, size);
+        break;
+    case AITHER_TLS_WRITE:
+        result = SSL_write(session, write_data, size);
+        break;
+    case AITHER_TLS_SHUTDOWN:
+        result = SSL_shutdown(session);
+        break;
+    default:
+#ifndef _WIN32
+        (void)aither_tls_sigpipe_end(&guard, errno);
+#endif
+        return 0;
+    }
+
+    int saved_errno = errno;
+    *out_result = result;
+    *out_error = operation != AITHER_TLS_SHUTDOWN && result <= 0
+        ? SSL_get_error(session, result)
+        : SSL_ERROR_NONE;
+#ifndef _WIN32
+    if (!aither_tls_sigpipe_end(&guard, saved_errno)) {
+        return 0;
+    }
+#else
+    errno = saved_errno;
+#endif
+    return 1;
+}
+
+static aither_transport_status aither_tls_wait(
+    aither_transport_channel *channel,
+    short events,
+    uint64_t operation_deadline_ms
+)
+{
+    for (;;) {
+        if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+            return AITHER_TRANSPORT_CANCELLED;
+        }
+        uint64_t now = aither_transport_monotonic_ms();
+        if (now == 0 || now >= operation_deadline_ms) {
+            return AITHER_TRANSPORT_TIMEOUT;
+        }
+        uint64_t operation_remaining = operation_deadline_ms - now;
+        uint32_t total_remaining =
+            aither_remaining_timeout_ms(channel->deadline_ms);
+        if (total_remaining == 0) {
+            return AITHER_TRANSPORT_TIMEOUT;
+        }
+        if (operation_remaining > total_remaining) {
+            operation_remaining = total_remaining;
+        }
+        uint32_t wait_ms = operation_remaining > UINT32_MAX
+            ? UINT32_MAX
+            : (uint32_t)operation_remaining;
+        int result = aither_poll_socket(channel->socket, events, wait_ms);
+        if (result > 0) {
+            return AITHER_TRANSPORT_OK;
+        }
+        if (result == 0) {
+            continue;
+        }
+#ifdef _WIN32
+        if (WSAGetLastError() != WSAEINTR) {
+            return AITHER_TRANSPORT_IO_ERROR;
+        }
+#else
+        if (errno != EINTR) {
+            return AITHER_TRANSPORT_IO_ERROR;
+        }
+#endif
+    }
+}
+
+static aither_transport_status aither_tls_operation(
+    aither_transport_channel *channel,
+    int writing,
+    const uint8_t *write_data,
+    uint8_t *read_data,
+    size_t size,
+    uint32_t timeout_ms,
+    size_t *transferred
+)
+{
+    uint64_t started_ms = aither_transport_monotonic_ms();
+    if (started_ms == 0 || started_ms > UINT64_MAX - timeout_ms) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    uint64_t operation_deadline_ms = started_ms + timeout_ms;
+    size_t request_size = size > INT_MAX ? INT_MAX : size;
+
+    for (;;) {
+        if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+            return AITHER_TRANSPORT_CANCELLED;
+        }
+        uint64_t now = aither_transport_monotonic_ms();
+        if (now == 0
+            || now >= operation_deadline_ms
+            || aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
+            return AITHER_TRANSPORT_TIMEOUT;
+        }
+
+        int result = 0;
+        int ssl_error = SSL_ERROR_NONE;
+        if (!aither_tls_call(
+                channel->tls_session,
+                writing ? AITHER_TLS_WRITE : AITHER_TLS_READ,
+                write_data,
+                read_data,
+                (int)request_size,
+                &result,
+                &ssl_error
+            )) {
+            return AITHER_TRANSPORT_IO_ERROR;
+        }
+        if (result > 0) {
+            if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+                return AITHER_TRANSPORT_CANCELLED;
+            }
+            if (aither_transport_monotonic_ms() >= operation_deadline_ms
+                || aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
+                return AITHER_TRANSPORT_TIMEOUT;
+            }
+            *transferred = (size_t)result;
+            return AITHER_TRANSPORT_OK;
+        }
+
+        if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+            return AITHER_TRANSPORT_CANCELLED;
+        }
+        if (aither_transport_monotonic_ms() >= operation_deadline_ms
+            || aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
+            return AITHER_TRANSPORT_TIMEOUT;
+        }
+        if (ssl_error == SSL_ERROR_ZERO_RETURN && !writing) {
+            return AITHER_TRANSPORT_EOF;
+        }
+        if (ssl_error == SSL_ERROR_WANT_READ || ssl_error == SSL_ERROR_WANT_WRITE) {
+            aither_transport_status status = aither_tls_wait(
+                channel,
+                ssl_error == SSL_ERROR_WANT_READ
+                    ? AITHER_POLL_READ
+                    : AITHER_POLL_WRITE,
+                operation_deadline_ms
+            );
+            if (status != AITHER_TRANSPORT_OK) {
+                return status;
+            }
+            continue;
+        }
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+}
+
+static aither_transport_status aither_tls_handshake(
+    aither_transport_channel *channel,
+    uint32_t timeout_ms
+)
+{
+    uint64_t started_ms = aither_transport_monotonic_ms();
+    if (started_ms == 0 || started_ms > UINT64_MAX - timeout_ms) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    uint64_t operation_deadline_ms = started_ms + timeout_ms;
+
+    for (;;) {
+        if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+            return AITHER_TRANSPORT_CANCELLED;
+        }
+        uint64_t now = aither_transport_monotonic_ms();
+        if (now == 0
+            || now >= operation_deadline_ms
+            || aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
+            return AITHER_TRANSPORT_TIMEOUT;
+        }
+        int result = 0;
+        int ssl_error = SSL_ERROR_NONE;
+        if (!aither_tls_call(
+                channel->tls_session,
+                AITHER_TLS_CONNECT,
+                NULL,
+                NULL,
+                0,
+                &result,
+                &ssl_error
+            )) {
+            return AITHER_TRANSPORT_IO_ERROR;
+        }
+        if (result == 1) {
+            if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+                return AITHER_TRANSPORT_CANCELLED;
+            }
+            if (aither_transport_monotonic_ms() >= operation_deadline_ms
+                || aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
+                return AITHER_TRANSPORT_TIMEOUT;
+            }
+            return AITHER_TRANSPORT_OK;
+        }
+        if (ssl_error == SSL_ERROR_WANT_READ || ssl_error == SSL_ERROR_WANT_WRITE) {
+            aither_transport_status status = aither_tls_wait(
+                channel,
+                ssl_error == SSL_ERROR_WANT_READ
+                    ? AITHER_POLL_READ
+                    : AITHER_POLL_WRITE,
+                operation_deadline_ms
+            );
+            if (status != AITHER_TRANSPORT_OK) {
+                return status;
+            }
+            continue;
+        }
+        if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+            return AITHER_TRANSPORT_CANCELLED;
+        }
+        if (aither_transport_monotonic_ms() >= operation_deadline_ms
+            || aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
+            return AITHER_TRANSPORT_TIMEOUT;
+        }
+        return AITHER_TRANSPORT_TLS_ERROR;
+    }
+}
+
 static int aither_is_timeout_error(int error_code)
 {
 #ifdef _WIN32
@@ -212,13 +581,11 @@ static aither_transport_status aither_connect_with_timeout(
                 return AITHER_TRANSPORT_TIMEOUT;
             }
             uint32_t wait_ms = remaining_ms > 100 ? 100 : remaining_ms;
-            fd_set writable;
-            FD_ZERO(&writable);
-            FD_SET(socket_handle, &writable);
-            struct timeval timeout;
-            timeout.tv_sec = (long)(wait_ms / 1000);
-            timeout.tv_usec = (long)((wait_ms % 1000) * 1000);
-            select_result = select(0, NULL, &writable, NULL, &timeout);
+            select_result = aither_poll_socket(
+                socket_handle,
+                AITHER_POLL_WRITE,
+                wait_ms
+            );
             if (select_result < 0) {
                 return aither_cancel_token_is_cancelled(cancel_token)
                     ? AITHER_TRANSPORT_CANCELLED
@@ -272,18 +639,10 @@ static aither_transport_status aither_connect_with_timeout(
                 return AITHER_TRANSPORT_TIMEOUT;
             }
             uint32_t wait_ms = remaining_ms > 100 ? 100 : remaining_ms;
-            fd_set writable;
-            FD_ZERO(&writable);
-            FD_SET(socket_handle, &writable);
-            struct timeval timeout;
-            timeout.tv_sec = (long)(wait_ms / 1000);
-            timeout.tv_usec = (long)((wait_ms % 1000) * 1000);
-            select_result = select(
-                socket_handle + 1,
-                NULL,
-                &writable,
-                NULL,
-                &timeout
+            select_result = aither_poll_socket(
+                socket_handle,
+                AITHER_POLL_WRITE,
+                wait_ms
             );
             if (select_result < 0) {
                 fcntl(socket_handle, F_SETFL, original_flags);
@@ -449,30 +808,27 @@ aither_transport_status aither_transport_listener_accept(
     }
     *out_channel = NULL;
 
-    fd_set readable;
-    FD_ZERO(&readable);
-    FD_SET(listener->socket, &readable);
-    struct timeval timeout;
-    timeout.tv_sec = (long)(wait_timeout_ms / 1000);
-    timeout.tv_usec = (long)((wait_timeout_ms % 1000) * 1000);
+    int poll_result = aither_poll_socket(
+        listener->socket,
+        AITHER_POLL_READ,
+        wait_timeout_ms
+    );
 #ifdef _WIN32
-    int select_result = select(0, &readable, NULL, NULL, &timeout);
-    if (select_result == SOCKET_ERROR) {
+    if (poll_result == SOCKET_ERROR) {
         if (WSAGetLastError() == WSAEINTR) {
             return AITHER_TRANSPORT_TIMEOUT;
         }
         return AITHER_TRANSPORT_IO_ERROR;
     }
 #else
-    int select_result = select(listener->socket + 1, &readable, NULL, NULL, &timeout);
-    if (select_result < 0) {
+    if (poll_result < 0) {
         if (errno == EINTR) {
             return AITHER_TRANSPORT_TIMEOUT;
         }
         return AITHER_TRANSPORT_IO_ERROR;
     }
 #endif
-    if (select_result == 0) {
+    if (poll_result == 0) {
         return AITHER_TRANSPORT_TIMEOUT;
     }
 
@@ -511,6 +867,8 @@ aither_transport_status aither_transport_listener_accept(
     channel->timeout_ms = channel_timeout_ms;
     channel->deadline_ms = 0;
     channel->cancel_token = NULL;
+    channel->tls_context = NULL;
+    channel->tls_session = NULL;
 #ifdef _WIN32
     channel->winsock_started = 1;
 #endif
@@ -712,9 +1070,96 @@ aither_transport_status aither_transport_tcp_open_with_options(
     channel->timeout_ms = timeout_ms;
     channel->deadline_ms = deadline_ms;
     channel->cancel_token = cancel_token;
+    channel->tls_context = NULL;
+    channel->tls_session = NULL;
 #ifdef _WIN32
     channel->winsock_started = 1;
 #endif
+    *out_channel = channel;
+    return AITHER_TRANSPORT_OK;
+}
+
+aither_transport_status aither_transport_tls_open_with_options(
+    const char *host,
+    uint16_t port,
+    uint32_t timeout_ms,
+    uint32_t total_timeout_ms,
+    aither_transport_cancel_token *cancel_token,
+    aither_transport_channel **out_channel
+)
+{
+    if (out_channel == NULL) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    *out_channel = NULL;
+
+    aither_transport_channel *channel = NULL;
+    aither_transport_status status = aither_transport_tcp_open_with_options(
+        host,
+        port,
+        timeout_ms,
+        total_timeout_ms,
+        cancel_token,
+        &channel
+    );
+    if (status != AITHER_TRANSPORT_OK) {
+        return status;
+    }
+
+    channel->tls_context = SSL_CTX_new(TLS_client_method());
+    if (channel->tls_context == NULL
+        || SSL_CTX_set_min_proto_version(
+            channel->tls_context,
+            TLS1_2_VERSION
+        ) != 1
+        || SSL_CTX_set_default_verify_paths(channel->tls_context) != 1) {
+        aither_transport_channel_close(channel);
+        return AITHER_TRANSPORT_TLS_ERROR;
+    }
+    SSL_CTX_set_verify(channel->tls_context, SSL_VERIFY_PEER, NULL);
+    SSL_CTX_set_options(channel->tls_context, SSL_OP_NO_COMPRESSION);
+
+    channel->tls_session = SSL_new(channel->tls_context);
+    if (channel->tls_session == NULL
+        || SSL_set_fd(channel->tls_session, (int)channel->socket) != 1) {
+        aither_transport_channel_close(channel);
+        return AITHER_TRANSPORT_TLS_ERROR;
+    }
+
+    struct in_addr ipv4_address;
+    struct in6_addr ipv6_address;
+    int is_ip_address = inet_pton(AF_INET, host, &ipv4_address) == 1
+        || inet_pton(AF_INET6, host, &ipv6_address) == 1;
+    if (is_ip_address) {
+        if (X509_VERIFY_PARAM_set1_ip_asc(
+                SSL_get0_param(channel->tls_session),
+                host
+            ) != 1) {
+            aither_transport_channel_close(channel);
+            return AITHER_TRANSPORT_TLS_ERROR;
+        }
+    } else {
+        SSL_set_hostflags(
+            channel->tls_session,
+            X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS
+        );
+        if (SSL_set1_host(channel->tls_session, host) != 1
+            || SSL_set_tlsext_host_name(channel->tls_session, host) != 1) {
+            aither_transport_channel_close(channel);
+            return AITHER_TRANSPORT_TLS_ERROR;
+        }
+    }
+
+    if (!aither_set_nonblocking(channel->socket)) {
+        aither_transport_channel_close(channel);
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+    status = aither_tls_handshake(channel, timeout_ms);
+    if (status != AITHER_TRANSPORT_OK) {
+        aither_transport_channel_close(channel);
+        return status;
+    }
+
     *out_channel = channel;
     return AITHER_TRANSPORT_OK;
 }
@@ -746,6 +1191,12 @@ aither_transport_status aither_transport_channel_send_with_timeout(
     if (timeout_ms == 0) {
         timeout_ms = channel->timeout_ms;
     }
+    uint64_t operation_started_ms = aither_transport_monotonic_ms();
+    if (operation_started_ms == 0
+        || operation_started_ms > UINT64_MAX - timeout_ms) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    uint64_t operation_deadline_ms = operation_started_ms + timeout_ms;
 
     size_t sent = 0;
     while (sent < size) {
@@ -753,9 +1204,35 @@ aither_transport_status aither_transport_channel_send_with_timeout(
             return AITHER_TRANSPORT_CANCELLED;
         }
         uint32_t operation_timeout_ms =
-            aither_effective_timeout_ms(timeout_ms, channel->deadline_ms);
-        if (operation_timeout_ms == 0) {
+            aither_remaining_timeout_ms(operation_deadline_ms);
+        uint32_t total_timeout_ms =
+            aither_remaining_timeout_ms(channel->deadline_ms);
+        if (operation_timeout_ms == 0 || total_timeout_ms == 0) {
             return AITHER_TRANSPORT_TIMEOUT;
+        }
+        if (operation_timeout_ms > total_timeout_ms) {
+            operation_timeout_ms = total_timeout_ms;
+        }
+        if (channel->tls_session != NULL) {
+            size_t written = 0;
+            aither_transport_status status = aither_tls_operation(
+                channel,
+                1,
+                data + sent,
+                NULL,
+                size - sent,
+                operation_timeout_ms,
+                &written
+            );
+            if (status != AITHER_TRANSPORT_OK) {
+                return status;
+            }
+            sent += written;
+            if (aither_remaining_timeout_ms(operation_deadline_ms) == 0
+                || aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
+                return AITHER_TRANSPORT_TIMEOUT;
+            }
+            continue;
         }
         aither_transport_status timeout_status =
             aither_set_socket_timeouts(channel->socket, operation_timeout_ms);
@@ -807,12 +1284,16 @@ aither_transport_status aither_transport_channel_send_with_timeout(
             return AITHER_TRANSPORT_IO_ERROR;
         }
         sent += (size_t)result;
-        if (aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
+        if (aither_remaining_timeout_ms(operation_deadline_ms) == 0
+            || aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
             return AITHER_TRANSPORT_TIMEOUT;
         }
     }
 
-    return AITHER_TRANSPORT_OK;
+    return aither_remaining_timeout_ms(operation_deadline_ms) == 0
+            || aither_remaining_timeout_ms(channel->deadline_ms) == 0
+        ? AITHER_TRANSPORT_TIMEOUT
+        : AITHER_TRANSPORT_OK;
 }
 
 aither_transport_status aither_transport_channel_receive(
@@ -861,6 +1342,25 @@ aither_transport_status aither_transport_channel_receive(
         uint32_t operation_timeout_ms = operation_remaining < total_remaining
             ? operation_remaining
             : total_remaining;
+        if (channel->tls_session != NULL) {
+            aither_transport_status status = aither_tls_operation(
+                channel,
+                0,
+                NULL,
+                buffer,
+                capacity,
+                operation_timeout_ms,
+                &received_size
+            );
+            if (status == AITHER_TRANSPORT_EOF) {
+                received_size = 0;
+                break;
+            }
+            if (status != AITHER_TRANSPORT_OK) {
+                return status;
+            }
+            break;
+        }
 #ifdef _WIN32
         DWORD timeout = (DWORD)operation_timeout_ms;
         if (setsockopt(channel->socket, SOL_SOCKET, SO_RCVTIMEO,
@@ -925,6 +1425,23 @@ void aither_transport_channel_close(aither_transport_channel *channel)
     }
 
     aither_cancel_token_detach(channel->cancel_token, channel->socket);
+    if (channel->tls_session != NULL) {
+        int ignored_result = 0;
+        int ignored_error = SSL_ERROR_NONE;
+        (void)aither_tls_call(
+            channel->tls_session,
+            AITHER_TLS_SHUTDOWN,
+            NULL,
+            NULL,
+            0,
+            &ignored_result,
+            &ignored_error
+        );
+        SSL_free(channel->tls_session);
+    }
+    if (channel->tls_context != NULL) {
+        SSL_CTX_free(channel->tls_context);
+    }
     aither_close_socket(channel->socket);
 #ifdef _WIN32
     if (channel->winsock_started) {
@@ -978,6 +1495,8 @@ const char *aither_transport_status_name(aither_transport_status status)
         return "cancelled";
     case AITHER_TRANSPORT_RESPONSE_TOO_LARGE:
         return "response exceeded max_response_bytes";
+    case AITHER_TRANSPORT_TLS_ERROR:
+        return "TLS negotiation or certificate validation failed";
     default:
         return "unknown transport error";
     }

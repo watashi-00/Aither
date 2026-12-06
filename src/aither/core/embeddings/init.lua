@@ -113,9 +113,13 @@ function Embeddings.generate(config, input)
     if not provider then
         error("No embedding provider is configured", 2)
     end
+    if type(provider.embed) ~= "function" then
+        error("Embedding provider does not support synchronous embeddings", 2)
+    end
 
     return normalize_response(provider:embed(input, {
-        timeout = config.timeout
+        timeout = config.timeout,
+        total_timeout = config.total_timeout
     }))
 end
 
@@ -139,7 +143,8 @@ function Embeddings.generate_many(config, inputs)
         end
 
         local responses = provider:embed_many(inputs, {
-            timeout = config.timeout
+            timeout = config.timeout,
+            total_timeout = config.total_timeout
         })
         validate_batch_responses(responses, count)
 
@@ -153,6 +158,79 @@ function Embeddings.generate_many(config, inputs)
     local embeddings = {}
     for index = 1, count do
         embeddings[index] = Embeddings.generate(config, inputs[index])
+    end
+    return embeddings
+end
+
+---@param config AitherConfig
+---@param input string
+---@param transport AitherTransport
+---@return AitherEmbeddingResponse
+function Embeddings.generate_async(config, input, transport)
+    validate_input(input)
+
+    local provider = config.embedding_provider
+    if not provider then
+        error("No embedding provider is configured", 2)
+    end
+    if provider.supports_worker_transport ~= true
+        or type(provider.embed_async) ~= "function" then
+        error("Embedding provider does not support asynchronous service operations", 2)
+    end
+    if type(transport) ~= "table" then
+        error("Asynchronous embedding requires a transport", 2)
+    end
+
+    return normalize_response(provider:embed_async(input, {
+        timeout = config.timeout,
+        total_timeout = config.total_timeout,
+        _aither_transport = transport
+    }))
+end
+
+---@param config AitherConfig
+---@param inputs string[]
+---@param transport AitherTransport
+---@return AitherEmbeddingResponse[]
+function Embeddings.generate_many_async(config, inputs, transport)
+    local count = validate_inputs(inputs)
+    if count == 0 then
+        return {}
+    end
+
+    local provider = config.embedding_provider
+    if not provider then
+        error("No embedding provider is configured", 2)
+    end
+    if provider.supports_worker_transport ~= true
+        or type(provider.embed_async) ~= "function" then
+        error("Embedding provider does not support asynchronous service operations", 2)
+    end
+    if type(transport) ~= "table" then
+        error("Asynchronous embedding requires a transport", 2)
+    end
+
+    if provider.embed_many_async ~= nil then
+        if type(provider.embed_many_async) ~= "function" then
+            error("embedding_provider.embed_many_async must be a function when provided", 2)
+        end
+        local responses = provider:embed_many_async(inputs, {
+            timeout = config.timeout,
+            total_timeout = config.total_timeout,
+            _aither_transport = transport
+        })
+        validate_batch_responses(responses, count)
+
+        local embeddings = {}
+        for index = 1, count do
+            embeddings[index] = normalize_response(responses[index])
+        end
+        return embeddings
+    end
+
+    local embeddings = {}
+    for index = 1, count do
+        embeddings[index] = Embeddings.generate_async(config, inputs[index], transport)
     end
     return embeddings
 end

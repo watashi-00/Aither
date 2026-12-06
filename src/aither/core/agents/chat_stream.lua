@@ -2,22 +2,45 @@ local AgentChatStream = {}
 
 ---@param manager AitheronManager
 ---@param id integer
----@param agent Aitheron
 ---@param user_message AitherChatMessage
 ---@param source AitherChatStream
----@param copy_message fun(message: AitherChatMessage): AitherChatMessage
+---@param defer_history_commit boolean?
 ---@return AitherChatStream
-function AgentChatStream.new(manager, id, agent, user_message, source, copy_message)
+function AgentChatStream.new(
+    manager,
+    id,
+    user_message,
+    source,
+    defer_history_commit
+)
     local stream = {
         manager = manager,
-        agent = agent,
         agent_id = id,
         source = source,
         user_message = user_message,
-        copy_message = copy_message,
         closed = false,
-        completed = false
+        completed = false,
+        defer_history_commit = defer_history_commit == true,
+        history_committed = false
     }
+
+    function stream:commit_history()
+        if not self.completed then
+            error("Cannot commit Aitheron history before stream completion", 2)
+        end
+        if self.history_committed then
+            return false
+        end
+
+        self.history_committed = true
+        self.manager:append_history_turn(
+            self.agent_id,
+            self.user_message,
+            self.source_response.message
+        )
+        self.manager.active_streams[self.agent_id] = nil
+        return true
+    end
 
     function stream:close()
         if self.closed then
@@ -59,10 +82,10 @@ function AgentChatStream.new(manager, id, agent, user_message, source, copy_mess
 
         if event.type == "completed" and not self.completed then
             self.completed = true
-            self.agent.history[#self.agent.history + 1] = self.user_message
-            self.agent.history[#self.agent.history + 1] =
-                self.copy_message(event.response.message)
-            self.manager.active_streams[self.agent_id] = nil
+            self.source_response = event.response
+            if not self.defer_history_commit then
+                self:commit_history()
+            end
         end
         return event
     end

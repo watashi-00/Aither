@@ -1,6 +1,6 @@
 # Aither
 
-### An embeddable AI runtime for applications
+## An embeddable AI runtime for applications
 
 Aither is a runtime embedded into host applications to make it easier to
 integrate AI models through a shared core. The host configures the provider and
@@ -11,14 +11,13 @@ chat and embeddings. Logical agents add independent, in-memory chat histories.
 
 - A shared runtime for working with AI models through configured providers.
 - Chat and logical agents with independent, in-memory conversation histories.
-- Pull-based chat streaming through the Lua Runtime and Java SDK.
+- Pull-based chat streaming.
 - An embedding API with normalized provider results.
 - A local-only standalone HTTP service for embeddings, indexing, and retrieval.
-- A Java client that can select the embedded Runtime or that HTTP service.
 - Ollama adapters for embeddings and chat.
 - Trusted Lua extensions that can be loaded at runtime without extension-specific
-  native or SDK changes.
-- Lua access and native C/Java host bindings to the same runtime.
+  native changes.
+- Lua access and a native C host binding to the same runtime.
 
 See the [Aither Extensions guide](docs/extensions.md) to create and load a
 custom Lua extension.
@@ -29,12 +28,16 @@ The same runtime can be used directly from Lua or through native host bindings:
 
 ```text
 Lua application ───────────────────────────────┐
-C / Java application ── C Shim / SDK ──────────┴─> Aither Runtime
+Host application ────── C Shim / binding ──────┴─> Aither Runtime
                                                     │
                                              Provider adapter
                                                     │
                                              Model provider
 ```
+
+## SDKs
+
+- [Java](sdks/java/README.md)
 
 **Project status:** Aither is in early development. The standalone service
 reuses the embeddable Runtime and exposes embeddings, indexing, and retrieval
@@ -57,7 +60,7 @@ local runtime = Aither.new({
     timeout = 5,
     embedding_provider = {
         embed = function(_, text, options)
-            -- Replace this with the host's chosen embedding SDK or model.
+            -- Replace this with the host's chosen embedding provider or model.
             return {
                 vector = { 0.12, -0.34, 0.56 },
                 model = "example-model-v1"
@@ -160,8 +163,8 @@ use `runtime:aitheron_chat_stream(aitheron_id, message, options)`; their history
 is updated only when the stream completes. Call `close()` when stopping early. It releases
 the transport, interrupts an in-progress native TCP read, and discards an
 incomplete Aitheron turn. `timeout` remains the limit for an individual transport
-operation; `total_timeout` limits the entire streaming request and defaults to
-the configured `timeout`.
+operation; `total_timeout` limits the entire provider request, including
+non-streaming embedding requests, and defaults to the configured `timeout`.
 The current Ollama streaming contract is text-only; returned tool calls,
 thinking content, or image content produce an explicit unsupported-feature
 error rather than being silently dropped.
@@ -208,19 +211,12 @@ runtime:clear_aitheron_history(aitheron_id)
 runtime:destroy_aitheron(aitheron_id)
 ```
 
-The old Lua flag `agentic`, capacity fields `max_resident_agents` and
-`max_agents`, and Agent method names remain deprecated aliases. Java callers
-should use `enableAitherons()`, `Aitheron`, `createAitheron(...)`, and
-`maxResidentAitherons()`; former Agent names remain deprecated compatibility
-aliases.
+Stateless `runtime.chat(...)` does not require Aitheron management. Aitheron
+history is cleared explicitly through the Runtime API, when the Aitheron is
+destroyed, or when the Runtime stops. Task scheduling, cancellation, and
+persistent memory remain future capabilities.
 
-Language SDKs wrap this identifier in an Aitheron object. Stateless
-`runtime.chat(...)` does not require Aitheron management. Aitheron history is
-cleared explicitly with `clearHistory()`, when the Aitheron is destroyed, or
-when the Runtime stops. Task scheduling, cancellation, and persistent memory
-remain future capabilities.
-
-## Implemented provider capabilities
+## Provider capabilities
 
 | Capability | Core contract | Bundled Ollama adapter |
 | --- | --- | --- |
@@ -260,11 +256,12 @@ print(result.model, result.dimensions)
 runtime:stop()
 ```
 
-The host can inject a transport implementing `open_tcp(host, port, timeout_ms)`
-and returning a channel with `send(bytes)`, `receive(capacity, timeout_ms)`,
-and `close()`. Stream calls may also pass `total_timeout_ms` and an opaque
-`cancel_token` to `open_tcp`/`open_tls`, and pass a remaining operation timeout
-to `send`. Stream transports must provide a monotonic `monotonic_ms()` clock.
+The host can inject a transport implementing
+`open_tcp(host, port, timeout_ms, total_timeout_ms, cancel_token, max_response_bytes)`
+and returning a channel with `send(bytes, timeout_ms)`,
+`receive(capacity, timeout_ms)`, and `close()`. All provider requests pass an
+overall `total_timeout_ms`; stream calls may also pass an opaque `cancel_token`.
+Transports must provide a monotonic `monotonic_ms()` clock.
 To support prompt cancellation, a transport receiving a cancellation token
 must advertise `supports_cancellation = true` and use that token to interrupt
 its active I/O. If omitted, the adapter uses the native TCP transport. The
@@ -282,17 +279,19 @@ loopback URL; remote endpoints must use HTTPS. Keep keys out of source control.
 For Cloud, load the key from the environment, for example with
 `os.getenv("OLLAMA_API_KEY")`.
 
-The native transport currently supports plain TCP only. Cloud mode requires a
-transport that implements TLS through `open_tls`; using the native transport
-with an HTTPS endpoint fails explicitly until a TLS transport is added.
+The native transport implements HTTPS through `open_tls`, with certificate and
+hostname verification. The asynchronous worker pool supports TLS too, so both
+embedded streaming and the standalone service can use Ollama Cloud. Native
+builds require OpenSSL 1.1.1 or newer. If the OpenSSL default trust paths are
+unavailable, set `SSL_CERT_FILE` to a PEM CA bundle.
 
 ### Custom provider modules
 
-Lua, C, and Java hosts can select a custom trusted Lua provider module through
-`module_path`. The module is loaded from the host filesystem and must return a
-table with a `new(options)` function. The returned object implements `chat` or
-`embed`; `chat_stream` is optional. For example, a host bootstrap configuration
-can select a custom chat adapter:
+Hosts can select a custom trusted Lua provider module through `module_path`.
+The module is loaded from the host filesystem and must return a table with a
+`new(options)` function. The returned object implements `chat` or `embed`;
+`chat_stream` is optional. For example, a host bootstrap configuration can
+select a custom chat adapter:
 
 ```lua
 local HostBootstrap = require("aither.host.bootstrap")
@@ -316,37 +315,34 @@ cannot be combined with `module_path`.
 
 The M1 VectorStore adapter contract is documented in
 [docs/retrieval.md](docs/retrieval.md); Runtime indexing and retrieval
-are available in Lua through `runtime:index_documents(...)` and
-`runtime:retrieve(...)`, and in Java through `indexDocuments(...)` and
-`retrieve(...)`.
+are available through the Lua Runtime and host bindings.
 
 ## Standalone HTTP service
 
 The local-only service reuses the same Runtime for single and batch embeddings,
 document indexing, and retrieval. The VM process is the default deployment;
 optional Docker/Compose files are declarative and must be run by the user. The
-Java `AitherClient` selects `SERVICE_ONLY`, `EMBEDDED_ONLY`, or `AUTO`
-independently of deployment target. See [docs/service.md](docs/service.md) for
-the HTTP contract, local-only network restrictions, startup configuration, and
-volatile in-memory store behavior.
+service and its clients are independent of deployment target. See
+[docs/service.md](docs/service.md) for the HTTP contract, local-only network
+restrictions, startup configuration, and volatile in-memory store behavior.
 
 ## Native byte transport
 
 The native transport API is protocol-agnostic: Lua supplies connection
-parameters and byte buffers; the native layer opens outbound TCP channels and
-provides a TCP listener for the standalone service. It does not interpret
+parameters and byte buffers; the native layer opens outbound TCP/TLS channels
+and provides a TCP listener for the standalone service. It does not interpret
 models, providers, HTTP, or gRPC. HTTP parsing and routing and the JSON codec
-remain in Lua. The initial driver supports plain TCP; TLS is not implemented
-yet.
+remain in Lua. TLS verifies the peer certificate and the requested hostname
+against the OpenSSL default trust paths or the configured `SSL_CERT_FILE`.
 
 The C module is exposed to Lua as `aither.transport.native`. Channel
 `receive` returns one byte chunk or `nil` at EOF. The model remains host
 configuration: the Ollama provider requires a model name and Lua puts it in
 the protocol payload; the native transport never selects or embeds a model.
 
-Building requires CMake, Ninja, a C compiler, Lua 5.5.1, and LLVM's
-`llvm-readobj` and `llvm-dlltool` utilities. On Windows, prepare the Lua
-development headers and import library, then configure and build:
+Prepare the Lua development headers and import library, then configure and
+build. See [Build from source](#build-from-source) at the end for the complete
+dependency list:
 
 ```powershell
 .\native\scripts\setup_lua_dev.ps1
@@ -355,6 +351,7 @@ cmake -S .\native -B .\build\native -G Ninja `
   -DLUA_INCLUDE_DIR="$PWD\native\.deps\lua-5.5.1\include" `
   -DLUA_LIBRARIES="$PWD\native\.deps\lua-5.5.1\lua55.lib"
 cmake --build .\build\native
+$env:PATH = ".\build\native;$env:PATH"
 $env:LUA_CPATH = ".\build\native\lua\?.dll;;"
 $env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
 lua .\examples\native_transport_ollama.lua nomic-embed-text:latest
@@ -381,13 +378,12 @@ supplies a Runtime method name and an array of arguments, and the Shim converts
 between typed C values and Lua values. Supported values are null, booleans,
 finite numbers, UTF-8 strings, arrays, and string-keyed objects.
 `src/aither/host/bootstrap.lua` is the shared factory used by the C host and
-language SDKs. It delegates provider lookup and construction to
-`src/aither/providers/registry.lua`; SDKs do not carry their own production
-bootstrap. The C host example passes model names through host configuration
-and invokes Runtime methods without any model-specific C API. This boundary is
-an in-process C ABI, not a host/runtime network protocol. Calls on one Shim
-handle must be serialized by the host; invoke `stop` before destroying a
-started Runtime.
+delegates provider lookup and construction to
+`src/aither/providers/registry.lua`. The C host example passes model names
+through host configuration and invokes Runtime methods without any
+model-specific C API. This boundary is an in-process C ABI, not a host/runtime
+network protocol. Calls on one Shim handle must be serialized by the host;
+invoke `stop` before destroying a started Runtime.
 
 The public API is in `native/include/aither/shim.h`. Input values are borrowed;
 returned values and errors are owned by the caller and released with
@@ -408,38 +404,69 @@ The first invocation exercises chat; the second exercises embeddings. The
 bootstrap Lua file, provider names, models, and both Lua module search paths
 are configured in the example host.
 
-Language bindings that adapt host values to this same generic C ABI live under
-[`sdks/`](sdks/). The Java `AitherRuntime` exposes the embedded Runtime, and
-`AitherClient` can route embeddings and retrieval to the Shim or the standalone
-HTTP service; see [sdks/java/README.md](sdks/java/README.md).
+## Build from source
 
-## Development environment
+Build this repository when developing the Lua Runtime, native C transport/C
+Shim, or language bindings. The following instructions cover the source build
+and repository test suite.
 
-Configure the Lua module search path before running Aither.
+### Build the native Runtime
 
-### Windows (PowerShell)
+The native project requires Lua 5.5 or newer and OpenSSL 1.1.1 or newer. The
+helpers below prepare Lua 5.5.1 development files if they are not already
+available.
+
+Windows (PowerShell):
 
 ```powershell
+.\native\scripts\setup_lua_dev.ps1
+cmake -S .\native -B .\build\native -G Ninja `
+  -DCMAKE_C_COMPILER=clang-cl `
+  -DLUA_INCLUDE_DIR="$PWD\native\.deps\lua-5.5.1\include" `
+  -DLUA_LIBRARIES="$PWD\native\.deps\lua-5.5.1\lua55.lib"
+cmake --build .\build\native
+```
+
+Linux (Bash):
+
+```bash
+bash native/scripts/setup_lua_linux.sh
+export PATH="$PWD/native/.deps/lua-5.5.1:$PATH"
+cmake -S native -B build/native -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
+  -DLUA_LIBRARY:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
+  -DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+cmake --build build/native --parallel
+```
+
+### Run Lua from the source tree
+
+Configure the module paths from the repository root.
+
+Windows (PowerShell):
+
+```powershell
+$env:PATH = "$PWD\build\native;$env:PATH"
 $env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
-```
-
-### Linux (Bash)
-
-```bash
-export LUA_PATH="./src/?.lua;./src/?/init.lua;;"
-```
-
-### Load the module
-
-```bash
+$env:LUA_CPATH = ".\build\native\lua\?.dll;;"
 lua -e "local Aither = require('aither'); print('Aither loaded successfully')"
 ```
 
-### Full test suite
+Linux (Bash):
+
+```bash
+export LUA_PATH="$PWD/src/?.lua;$PWD/src/?/init.lua;;"
+export LUA_CPATH="$PWD/build/native/lua/?.so;;"
+export LD_LIBRARY_PATH="$PWD/build/native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+lua -e "local Aither = require('aither'); print('Aither loaded successfully')"
+```
+
+### Run the full test suite
 
 The test scripts remove and recreate only `build/native`,
 `build/embedding-benchmark`, and `sdks/java/target`. They preserve benchmark
-results and the cached Lua development files in `native/.deps/`.
+results and cached Lua development files in `native/.deps/`.
 
 Windows (PowerShell):
 
@@ -453,20 +480,30 @@ Linux (Bash):
 bash ./scripts/test-all.sh
 ```
 
-Both scripts build the native runtime and Java/JNI libraries, build the
-benchmark host executables, run the Lua runtime tests, native worker-pool and
-standalone service process integration tests, package the Java SDK, and execute
-its JNI and HTTP client smoke tests. The PowerShell script also runs the GPU-free
-benchmark integration tests. The Bash script skips those benchmark tests
-because their current native-host helper expects Windows DLL outputs. Neither
-script runs GPU-backed benchmark workloads. Both scripts require Lua 5.5.1 or
-later, CMake, Ninja, a C compiler, a JDK, Maven, and Python 3 for the local
-fake-provider integration test. The PowerShell script also requires pip; it
-installs benchmark test dependencies into a temporary virtual environment. On
-a clean checkout, Lua development setup may require the platform-specific
-tools used by `native/scripts/setup_lua_dev.ps1` or
-`native/scripts/setup_lua_linux.sh`.
+Both scripts build the native runtime and language bindings, build benchmark
+hosts, and run Lua, native, service/client, and binding integration tests. The
+Windows script also runs GPU-free benchmark integration tests; the Linux script
+skips them because their native helper expects Windows DLLs. Neither script
+runs GPU-backed benchmark workloads.
 
-### Requirements
+### Dependencies
 
-- Lua 5.5.1 or later
+Required to build the native Runtime:
+
+- CMake 3.20 or newer and Ninja (the documented build and test commands use
+  Ninja).
+- A C99-compatible compiler (for example, MSVC/Clang on Windows or GCC/Clang
+  on Linux) and the platform thread libraries. The Windows build command uses
+  `clang-cl`.
+- Lua 5.5.1 development headers and runtime library. On Windows,
+  `setup_lua_dev.ps1` also needs `lua.exe` with `lua55.dll` and LLVM's
+  `llvm-readobj` and `llvm-dlltool`. On Linux, the Lua setup script uses
+  `curl`, `sha256sum`, `tar`, `make`, and `ar`.
+- OpenSSL 1.1.1 or newer development libraries, discoverable by CMake.
+
+To run the full repository test suite, also install JDK 17 or newer, Maven,
+Python 3, and pip (the Windows script uses pip to create a temporary
+environment for benchmark integration tests). Docker/Compose is only needed
+for container workflows and service validation. Ollama is only needed for
+live-provider examples; model selection is supplied explicitly by the host or
+standalone-service configuration.

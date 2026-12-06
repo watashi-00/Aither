@@ -1,10 +1,13 @@
-package io.aither.sdk;
+package io.aither.sdk.client;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-
+import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.VectorSearchResult;
+import io.aither.sdk.runtime.AitherRuntime;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -16,10 +19,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 
 /**
- * Client for the local Aither Runtime, using the embedded Shim or standalone HTTP service.
+ * Synchronous client for the local Aither Runtime, using the embedded Shim or standalone
+ * HTTP service.
+ *
+ * <p>Operations may run concurrently. Closing the client waits for in-flight
+ * operations to finish and rejects operations that begin afterward.</p>
  */
 public final class AitherClient implements AutoCloseable {
     public enum Mode {
@@ -65,6 +74,7 @@ public final class AitherClient implements AutoCloseable {
     private final HttpClient httpClient;
     private final Duration requestTimeout;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock(true);
     private boolean closed;
 
     private AitherClient(Builder builder) {
@@ -130,8 +140,11 @@ public final class AitherClient implements AutoCloseable {
         return transport;
     }
 
-    public AitherRuntime.Embedding embed(String input) {
-        ensureOpen();
+    public Embedding embed(String input) {
+        return withOpenClient(() -> embedOpen(input));
+    }
+
+    private Embedding embedOpen(String input) {
         Objects.requireNonNull(input, "input");
         if (input.isBlank()) {
             throw new IllegalArgumentException("input must not be blank");
@@ -143,8 +156,11 @@ public final class AitherClient implements AutoCloseable {
         return readEmbedding(requireObjectField(response, "embedding"));
     }
 
-    public List<AitherRuntime.Embedding> embedMany(List<String> inputs) {
-        ensureOpen();
+    public List<Embedding> embedMany(List<String> inputs) {
+        return withOpenClient(() -> embedManyOpen(inputs));
+    }
+
+    private List<Embedding> embedManyOpen(List<String> inputs) {
         Objects.requireNonNull(inputs, "inputs");
         List<String> request = List.copyOf(inputs);
         if (request.size() > MAX_BATCH_SIZE) {
@@ -173,17 +189,20 @@ public final class AitherClient implements AutoCloseable {
                 "Aither service returned an embedding count that does not match the request"
             );
         }
-        List<AitherRuntime.Embedding> embeddings = new ArrayList<>(values.size());
+        List<Embedding> embeddings = new ArrayList<>(values.size());
         for (JsonNode value : values) {
             embeddings.add(readEmbedding(value));
         }
         return List.copyOf(embeddings);
     }
 
-    public int indexDocuments(List<AitherRuntime.Document> documents) {
-        ensureOpen();
+    public int indexDocuments(List<Document> documents) {
+        return withOpenClient(() -> indexDocumentsOpen(documents));
+    }
+
+    private int indexDocumentsOpen(List<Document> documents) {
         Objects.requireNonNull(documents, "documents");
-        List<AitherRuntime.Document> request = List.copyOf(documents);
+        List<Document> request = List.copyOf(documents);
         if (request.size() > MAX_BATCH_SIZE) {
             throw new IllegalArgumentException(
                 "documents must contain at most " + MAX_BATCH_SIZE + " items"
@@ -194,7 +213,7 @@ public final class AitherClient implements AutoCloseable {
         }
 
         List<Map<String, Object>> values = new ArrayList<>(request.size());
-        for (AitherRuntime.Document document : request) {
+        for (Document document : request) {
             Map<String, Object> value = new LinkedHashMap<>();
             value.put("id", document.id());
             value.put("text", document.text());
@@ -216,8 +235,11 @@ public final class AitherClient implements AutoCloseable {
         return indexed.intValue();
     }
 
-    public List<AitherRuntime.VectorSearchResult> retrieve(String query, int limit) {
-        ensureOpen();
+    public List<VectorSearchResult> retrieve(String query, int limit) {
+        return withOpenClient(() -> retrieveOpen(query, limit));
+    }
+
+    private List<VectorSearchResult> retrieveOpen(String query, int limit) {
         Objects.requireNonNull(query, "query");
         if (query.isBlank()) {
             throw new IllegalArgumentException("query must not be blank");
@@ -235,29 +257,35 @@ public final class AitherClient implements AutoCloseable {
             post("/v1/retrieve", Map.of("query", query, "limit", limit)),
             "results"
         );
-        List<AitherRuntime.VectorSearchResult> results = new ArrayList<>(values.size());
+        List<VectorSearchResult> results = new ArrayList<>(values.size());
         for (JsonNode value : values) {
             JsonNode documentNode = requireObjectField(value, "document");
-            AitherRuntime.Document document = readDocument(documentNode);
+            Document document = readDocument(documentNode);
             JsonNode score = value.get("score");
             if (score == null || !score.isNumber() || !Double.isFinite(score.doubleValue())) {
                 throw new IllegalStateException(
                     "Aither service returned an invalid VectorStore score"
                 );
             }
-            results.add(new AitherRuntime.VectorSearchResult(document, score.doubleValue()));
+            results.add(new VectorSearchResult(document, score.doubleValue()));
         }
         return List.copyOf(results);
     }
 
     @Override
     public void close() {
-        if (closed) {
-            return;
-        }
-        closed = true;
-        if (embeddedRuntime != null) {
-            embeddedRuntime.close();
+        Lock writeLock = lifecycleLock.writeLock();
+        writeLock.lock();
+        try {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (embeddedRuntime != null) {
+                embeddedRuntime.close();
+            }
+        } finally {
+            writeLock.unlock();
         }
     }
 
@@ -318,7 +346,7 @@ public final class AitherClient implements AutoCloseable {
         return responseBody;
     }
 
-    private AitherRuntime.Embedding readEmbedding(JsonNode value) {
+    private Embedding readEmbedding(JsonNode value) {
         JsonNode model = value.get("model");
         JsonNode dimensions = value.get("dimensions");
         JsonNode vectorNode = value.get("vector");
@@ -345,10 +373,10 @@ public final class AitherClient implements AutoCloseable {
             }
             vector.add(component.doubleValue());
         }
-        return new AitherRuntime.Embedding(model.textValue(), vector);
+        return new Embedding(model.textValue(), vector);
     }
 
-    private AitherRuntime.Document readDocument(JsonNode value) {
+    private Document readDocument(JsonNode value) {
         JsonNode id = value.get("id");
         JsonNode text = value.get("text");
         if (id == null || !id.isTextual() || id.textValue().isBlank()) {
@@ -367,7 +395,7 @@ public final class AitherClient implements AutoCloseable {
             }
             metadata = objectMapper.convertValue(metadataNode, OBJECT_MAP);
         }
-        return new AitherRuntime.Document(id.textValue(), text.textValue(), metadata);
+        return new Document(id.textValue(), text.textValue(), metadata);
     }
 
     private static JsonNode requireObjectField(JsonNode value, String field) {
@@ -393,6 +421,17 @@ public final class AitherClient implements AutoCloseable {
     private void ensureOpen() {
         if (closed) {
             throw new IllegalStateException("Aither client has been closed");
+        }
+    }
+
+    private <T> T withOpenClient(Supplier<T> operation) {
+        Lock readLock = lifecycleLock.readLock();
+        readLock.lock();
+        try {
+            ensureOpen();
+            return operation.get();
+        } finally {
+            readLock.unlock();
         }
     }
 
