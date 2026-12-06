@@ -31,15 +31,13 @@ do not merge anything into `main` or push without explicit approval.
 
 ## Current checkpoint
 
-- Current branch: `refactor/m2-design-cleanup`
-- This work started at `1217af5` (M2 merge); the current branch tracks
-  `origin/main`. The service foundation is committed as `3424147`; documentation
-  commits maintain this handoff. The working tree is clean.
-  The local `main` branch is stale; do not switch to or modify it.
-- The current branch has local commits ahead of `origin/main`. No push or merge
-  has been performed, and no follow-up topic branches have been created yet.
-- The next step is to finish classifying the remaining audit findings and then
-  create the first stacked child branch from this clean branch.
+- The work started at `1217af5` (M2 merge) on `refactor/m2-design-cleanup`.
+  The service foundation is committed as `3424147`.
+- Active branch: `fix/http-transport-reliability`, stacked on the clean
+  refactor branch. The current change set fixes non-stream request deadlines
+  and response parsing; inspect `git status`/`git log` for its commit state.
+- The local `main` branch is stale; do not switch to or modify it. No push or
+  merge has been performed.
 
 ### Files included in the service foundation commit
 
@@ -88,6 +86,21 @@ reported “no work to do”; the Lua and Python tests ran successfully. The ser
 HTTP tests intentionally log simulated provider/VectorStore failures to stderr.
 `git diff --check` also passed at the initial checkpoint.
 
+### Transport progress on `fix/http-transport-reliability`
+
+- Added a regression test that failed before the fix: a non-streaming response
+  trickling one chunk per second completed successfully despite a 2.5-second
+  total timeout.
+- `HTTP.request` now propagates `total_timeout_ms`, constrains each operation by
+  the remaining deadline, and closes its channel on timeout.
+- Embedding provider options now pass the configured `total_timeout` through
+  to Ollama HTTP requests.
+- `Response.read` now parses headers once and uses the existing incremental
+  `HTTPStream` body parser, with a 64 KiB response-header limit.
+- A 1 MiB response regression asserts headers are parsed exactly once.
+- All Lua tests under `src/tests` passed after these changes.
+- Native TLS/OpenSSL is still pending on this branch or a stacked TLS child.
+
 Not yet run: Maven/Java build and smoke tests, Docker build/run, Linux CI,
 CTest/sanitizers, and the complete CI workflow.
 
@@ -106,8 +119,8 @@ CTest/sanitizers, and the complete CI workflow.
 
 | Finding | Current evidence | Planned action |
 | --- | --- | --- |
-| `HTTP.request` does not enforce `total_timeout` | Non-stream `HTTP.request` passes only `timeout_ms` to `open_tcp` and calls `Response.read` with that same per-operation timeout. `HTTP.open_stream` already has an overall deadline. | Apply a total deadline to non-streaming requests, including send/connect/receive; add a trickle-response regression test. |
-| HTTP response parsing is quadratic | `Response.read` concatenates all accumulated chunks and reparses the entire response after each receive. | Make response parsing incremental/linear; retain framing and response-size checks; add large/trickled response coverage. |
+| `HTTP.request` did not enforce `total_timeout` | Regression reproduced before the fix: a slow fake response completed despite the configured deadline. | Fixed by propagating the overall timeout through connect/send/receive and bounding each receive by remaining time; regression now passes. |
+| HTTP response parsing was quadratic | `Response.read` previously concatenated all chunks and reparsed the complete response after each receive. | Fixed by parsing headers once and handing the body to the existing incremental `HTTPStream` parser; 1 MiB regression confirms one header parse. |
 | Scheduler success/deadline race | `Executions.poll` ignores the return from `scheduler:complete` on the successful coroutine path, then emits a completed stream event. `Scheduler:complete` can instead return `TIMED_OUT` or `CANCELLED`. | Emit the scheduler’s terminal state, do not persist/announce success after deadline/cancellation; add deterministic clock test. |
 | Temporary Java extraction directory persists | `NativeRuntimeLoader.load()` creates `aither-java-sdk-*` but `RuntimeFiles` has no cleanup lifecycle. | Add safe lifecycle cleanup for extracted files while respecting loaded native libraries/platform constraints; test cleanup policy. |
 | JNI cancellation mutates token internals | `nativeCancelStream` locks the token, writes `cancelled`, reads `socket_handle`, and calls `shutdown` directly rather than using the public transport cancellation function. | Route through the C cancellation API; add native/JNI cancellation coverage. |
@@ -185,7 +198,7 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 - [ ] Complete the audit/reproduction matrix and record environment limitations.
 - [x] Review and commit the service foundation on `refactor/m2-design-cleanup`
       as `3424147`.
-- [ ] Implement total deadlines and linear HTTP response parsing with regression
+- [x] Implement total deadlines and linear HTTP response parsing with regression
       tests.
 - [ ] Implement and cross-platform validate native TLS/OpenSSL, including
       hostname/certificate verification and timeout/cancellation behavior.
@@ -210,8 +223,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 1. Read this file and inspect `git status --short --branch`.
 2. Preserve all existing changes; do not reset, discard, or amend commits.
 3. Continue the audit checklist and update this file after each commit/branch.
-4. The service foundation is already committed as `3424147`; its focused
-   Lua/Python tests passed as listed above. Create follow-up work on a child
-   branch based on the current clean branch.
+4. The service foundation is committed as `3424147`; the active stacked branch
+   is `fix/http-transport-reliability`. Its total-timeout/parser regression and
+   the full Lua test set pass.
 5. Keep all follow-up work stacked. Do not merge to `main` or push without the
    user's explicit approval.

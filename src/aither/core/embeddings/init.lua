@@ -118,7 +118,8 @@ function Embeddings.generate(config, input)
     end
 
     return normalize_response(provider:embed(input, {
-        timeout = config.timeout
+        timeout = config.timeout,
+        total_timeout = config.total_timeout
     }))
 end
 
@@ -142,7 +143,8 @@ function Embeddings.generate_many(config, inputs)
         end
 
         local responses = provider:embed_many(inputs, {
-            timeout = config.timeout
+            timeout = config.timeout,
+            total_timeout = config.total_timeout
         })
         validate_batch_responses(responses, count)
 

@@ -1,6 +1,7 @@
 local Aither = require("aither")
 local HostBootstrap = require("aither.host.bootstrap")
 local HTTP = require("aither.protocols.http")
+local HTTPResponse = require("aither.protocols.http.response")
 local JSON = require("aither.codecs.json")
 local OllamaChat = require("aither.providers.ollama_chat")
 local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
@@ -314,12 +315,18 @@ local function make_http_response(status, body, headers)
     return table.concat(lines, "\r\n") .. "\r\n\r\n" .. body
 end
 
-local function make_fake_transport(response_bytes)
-    local state = {}
-    local function open_channel(host, port, timeout_ms)
+local function make_fake_transport(response_bytes, options)
+    options = options or {}
+    local state = {
+        now_ms = 0,
+        receive_count = 0,
+        receive_timeouts = {}
+    }
+    local function open_channel(host, port, timeout_ms, total_timeout_ms)
         state.host = host
         state.port = port
         state.timeout_ms = timeout_ms
+        state.total_timeout_ms = total_timeout_ms
         state.position = 1
         state.closed = false
 
@@ -328,12 +335,15 @@ local function make_fake_transport(response_bytes)
                 state.request = bytes
             end,
             receive = function(_, capacity, receive_timeout_ms)
-                assert(receive_timeout_ms == timeout_ms)
+                assert(receive_timeout_ms <= timeout_ms)
+                state.receive_count = state.receive_count + 1
+                state.receive_timeouts[state.receive_count] = receive_timeout_ms
+                state.now_ms = state.now_ms + (options.receive_delay_ms or 0)
                 if state.position > #response_bytes then
                     return nil
                 end
 
-                local chunk_size = math.min(capacity, 7)
+                local chunk_size = math.min(capacity, options.chunk_size or 7)
                 local chunk = response_bytes:sub(
                     state.position,
                     state.position + chunk_size - 1
@@ -349,7 +359,10 @@ local function make_fake_transport(response_bytes)
 
     return {
         open_tcp = open_channel,
-        open_tls = open_channel
+        open_tls = open_channel,
+        monotonic_ms = function()
+            return state.now_ms
+        end
     }, state
 end
 
@@ -382,6 +395,7 @@ assert(captured_request.host == "127.0.0.1")
 assert(captured_request.port == 11434)
 assert(captured_request.timeout_ms == 8000)
 assert(captured_request.closed)
+assert(captured_request.total_timeout_ms == 8000)
 assert(captured_request.request:find("POST /api/embed HTTP/1.1", 1, true))
 assert(captured_request.request:find("Content-Type: application/json", 1, true))
 local request_body = captured_request.request:match("\r\n\r\n(.*)$")
@@ -793,6 +807,49 @@ local chunked_http_response = HTTP.request(
 )
 assert(chunked_http_response.status == 200)
 assert(JSON.decode(chunked_http_response.body).result == "chunked")
+
+local total_timeout_transport, total_timeout_state = make_fake_transport(
+    make_http_response("200", "{\"result\":\"slow\"}"),
+    { receive_delay_ms = 1000 }
+)
+assert_error(function()
+    HTTP.request(
+        total_timeout_transport,
+        "http://localhost:9000/test",
+        "GET",
+        {},
+        "",
+        { timeout_ms = 5000, total_timeout_ms = 2500 }
+    )
+end, "total_timeout_ms")
+assert(total_timeout_state.total_timeout_ms == 2500)
+assert(total_timeout_state.receive_count == 3)
+assert(total_timeout_state.receive_timeouts[1] == 2500)
+assert(total_timeout_state.receive_timeouts[2] == 1500)
+assert(total_timeout_state.receive_timeouts[3] == 500)
+assert(total_timeout_state.closed)
+
+local large_response_transport = make_fake_transport(
+    make_http_response("200", string.rep("x", 1024 * 1024)),
+    { chunk_size = 8192 }
+)
+local original_parse_headers = HTTPResponse.parse_headers
+local header_parse_count = 0
+HTTPResponse.parse_headers = function(...)
+    header_parse_count = header_parse_count + 1
+    return original_parse_headers(...)
+end
+local large_http_response = HTTP.request(
+    large_response_transport,
+    "http://localhost:9000/test",
+    "GET",
+    {},
+    "",
+    { timeout_ms = 5000 }
+)
+HTTPResponse.parse_headers = original_parse_headers
+assert(#large_http_response.body == 1024 * 1024)
+assert(header_parse_count == 1)
 
 local truncated_transport, truncated_state = make_fake_transport(
     "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc"

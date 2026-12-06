@@ -160,8 +160,8 @@ use `runtime:aitheron_chat_stream(aitheron_id, message, options)`; their history
 is updated only when the stream completes. Call `close()` when stopping early. It releases
 the transport, interrupts an in-progress native TCP read, and discards an
 incomplete Aitheron turn. `timeout` remains the limit for an individual transport
-operation; `total_timeout` limits the entire streaming request and defaults to
-the configured `timeout`.
+operation; `total_timeout` limits the entire provider request, including
+non-streaming embedding requests, and defaults to the configured `timeout`.
 The current Ollama streaming contract is text-only; returned tool calls,
 thinking content, or image content produce an explicit unsupported-feature
 error rather than being silently dropped.
@@ -260,11 +260,12 @@ print(result.model, result.dimensions)
 runtime:stop()
 ```
 
-The host can inject a transport implementing `open_tcp(host, port, timeout_ms)`
-and returning a channel with `send(bytes)`, `receive(capacity, timeout_ms)`,
-and `close()`. Stream calls may also pass `total_timeout_ms` and an opaque
-`cancel_token` to `open_tcp`/`open_tls`, and pass a remaining operation timeout
-to `send`. Stream transports must provide a monotonic `monotonic_ms()` clock.
+The host can inject a transport implementing
+`open_tcp(host, port, timeout_ms, total_timeout_ms, cancel_token, max_response_bytes)`
+and returning a channel with `send(bytes, timeout_ms)`,
+`receive(capacity, timeout_ms)`, and `close()`. All provider requests pass an
+overall `total_timeout_ms`; stream calls may also pass an opaque `cancel_token`.
+Transports must provide a monotonic `monotonic_ms()` clock.
 To support prompt cancellation, a transport receiving a cancellation token
 must advertise `supports_cancellation = true` and use that token to interrupt
 its active I/O. If omitted, the adapter uses the native TCP transport. The

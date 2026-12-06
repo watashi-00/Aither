@@ -80,7 +80,7 @@ local function make_ollama_transport()
                 response_bytes = make_http_response("200", JSON.encode(response))
             end,
             receive = function(_, capacity, receive_timeout_ms)
-                assert(receive_timeout_ms == timeout_ms)
+                assert(receive_timeout_ms <= timeout_ms)
                 if position > #response_bytes then
                     return nil
                 end
