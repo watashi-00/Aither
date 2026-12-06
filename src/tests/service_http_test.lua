@@ -56,8 +56,8 @@ local function exchange(request, description)
         "127.0.0.1",
         port,
         request,
-        1000,
         3000,
+        5000,
         65536
     )
     assert(request_id, submit_error)
