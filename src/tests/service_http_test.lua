@@ -270,6 +270,28 @@ end
 local status, response = send_request("GET", "/healthz")
 assert(status == 200 and response.status == "ok")
 
+local original_persistence_status = runtime.persistence_status
+runtime.persistence_status = function()
+    return {
+        vector_store = {
+            pending = 2,
+            failed = 1,
+            oldest_pending_sequence = 4,
+            bytes = 123,
+            max_bytes = 1024,
+            last_error = "credential-must-not-be-exposed"
+        }
+    }
+end
+status, response = send_request("GET", "/v1/persistence")
+assert(status == 200)
+assert(response.stores.vector_store.pending == 2)
+assert(response.stores.vector_store.failed == 1)
+assert(response.stores.vector_store.last_error == nil)
+status, response = send_request("POST", "/v1/persistence", "{}", "application/json")
+assert(status == 405 and response.error.code == "method_not_allowed")
+runtime.persistence_status = original_persistence_status
+
 local response_headers
 status, response, response_headers = send_request("GET", "/readyz")
 assert(status == 200 and response.status == "ready")
@@ -626,6 +648,17 @@ for _, channel in ipairs(idle_channels) do
     channel:close()
 end
 third_idle_channel:close()
+
+local run_checks = 0
+local tick_count = 0
+server:run(function()
+    run_checks = run_checks + 1
+    return run_checks >= 3
+end, function()
+    tick_count = tick_count + 1
+end)
+assert(tick_count == 2, "HTTP server run loop did not invoke its tick callback")
+
 parallel_pool:close()
 pool:close()
 server:close()

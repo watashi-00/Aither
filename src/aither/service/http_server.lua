@@ -621,12 +621,18 @@ function HTTPServer:serve_once()
     return completed
 end
 
-function HTTPServer:run(should_stop)
+function HTTPServer:run(should_stop, on_tick)
     if should_stop ~= nil and type(should_stop) ~= "function" then
         error("HTTP server stop predicate must be a function", 2)
     end
+    if on_tick ~= nil and type(on_tick) ~= "function" then
+        error("HTTP server tick callback must be a function", 2)
+    end
     while not (should_stop and should_stop()) do
         self:serve_once()
+        if on_tick then
+            on_tick()
+        end
     end
     self.accepting = false
     local drain_deadline = NativeTransport.monotonic_ms()
