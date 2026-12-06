@@ -2,15 +2,9 @@
     "cmake.sourceDirectory": "${workspaceFolder}/native",
     "cmake.buildDirectory": "${workspaceFolder}/build/native",
     "cmake.generator": "Ninja",
-    "cmake.configureSettings": {
-        "LUA_INCLUDE_DIR": "${workspaceFolder}/native/.deps/lua-5.5.1/include",
-        "LUA_LIBRARIES": "${workspaceFolder}/native/.deps/lua-5.5.1/lua55.lib"
-    },
     "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
-    "C_Cpp.default.intelliSenseMode": "windows-clang-x64",
     "C_Cpp.default.compileCommands": "${workspaceFolder}/build/native/compile_commands.json",
     "C_Cpp.default.includePath": [
-        "${workspaceFolder}/native/include",
-        "${workspaceFolder}/native/.deps/lua-5.5.1/include"
+        "${workspaceFolder}/native/include"
     ]
 }

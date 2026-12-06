@@ -3,6 +3,24 @@ project(AitherNative C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(WIN32
+    AND NOT LUA_INCLUDE_DIR
+    AND NOT LUA_LIBRARIES
+    AND NOT LUA_LIBRARY)
+    set(_aither_lua_include_dir "${CMAKE_CURRENT_SOURCE_DIR}/.deps/lua-5.5.1/include")
+    if(EXISTS "${_aither_lua_include_dir}/lua.h")
+        find_file(_aither_lua_library
+            NAMES lua55.lib
+            HINTS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/lua-5.5.1"
+            NO_DEFAULT_PATH
+        )
+        if(_aither_lua_library)
+            set(LUA_INCLUDE_DIR "${_aither_lua_include_dir}")
+            set(LUA_LIBRARY "${_aither_lua_library}")
+        endif()
+    endif()
+endif()
+
 if(LUA_INCLUDE_DIR AND (LUA_LIBRARIES OR LUA_LIBRARY))
     if(NOT EXISTS "${LUA_INCLUDE_DIR}/lua.h")
         message(FATAL_ERROR "LUA_INCLUDE_DIR does not contain lua.h: ${LUA_INCLUDE_DIR}")
