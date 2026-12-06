@@ -104,6 +104,13 @@ local function default_config()
             1,
             100
         ),
+        max_concurrent_requests = environment_integer(
+            "AITHER_SERVICE_MAX_CONCURRENT_REQUESTS",
+            16,
+            1,
+            1024
+        ),
+        worker_count = environment_integer("AITHER_SERVICE_WORKER_COUNT", 4, 1, 64),
         runtime = {
             debug = false,
             timeout = environment_positive_number(
@@ -174,6 +181,8 @@ local function validate_config(config)
     config.max_request_bytes = config.max_request_bytes or 1024 * 1024
     config.max_batch_size = config.max_batch_size or 64
     config.max_results = config.max_results or 100
+    config.max_concurrent_requests = config.max_concurrent_requests or 16
+    config.worker_count = config.worker_count or 4
     config.runtime.timeout = config.runtime.timeout or 30
     config.runtime.total_timeout = config.runtime.total_timeout
         or config.runtime.timeout
@@ -199,6 +208,16 @@ local function validate_config(config)
     validate_integer(config.max_request_bytes, 1, 1024 * 1024, "Service request body limit")
     validate_integer(config.max_batch_size, 1, 64, "Service batch size limit")
     validate_integer(config.max_results, 1, 100, "Service result limit")
+    validate_integer(
+        config.max_concurrent_requests,
+        1,
+        1024,
+        "Service maximum concurrent requests"
+    )
+    validate_integer(config.worker_count, 1, 64, "Service worker count")
+    if config.worker_count > config.max_concurrent_requests then
+        error("Service worker count must not exceed maximum concurrent requests", 3)
+    end
 
     for _, timeout in ipairs({
         config.runtime.timeout,
@@ -238,7 +257,9 @@ function Service.run(config)
                 host = config.host,
                 port = config.port,
                 request_timeout_ms = config.request_timeout_ms,
-                max_request_bytes = config.max_request_bytes
+                max_request_bytes = config.max_request_bytes,
+                max_concurrent_requests = config.max_concurrent_requests,
+                worker_count = config.worker_count
             }
         )
 

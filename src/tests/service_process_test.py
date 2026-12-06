@@ -30,10 +30,24 @@ class ServiceProcessTest(unittest.TestCase):
 return {
     new = function()
         return {
+            supports_worker_transport = true,
             embed = function(_, text)
                 return { vector = { #text, 1 }, model = "process-test-model" }
             end,
             embed_many = function(_, inputs)
+                local results = {}
+                for index, text in ipairs(inputs) do
+                    results[index] = {
+                        vector = { #text, 1 },
+                        model = "process-test-model"
+                    }
+                end
+                return results
+            end,
+            embed_async = function(_, text)
+                return { vector = { #text, 1 }, model = "process-test-model" }
+            end,
+            embed_many_async = function(_, inputs)
                 local results = {}
                 for index, text in ipairs(inputs) do
                     results[index] = {

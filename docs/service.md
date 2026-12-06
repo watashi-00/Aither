@@ -38,11 +38,22 @@ second request through another transport.
 
 The VM service binds to `127.0.0.1` by default. Docker may bind inside its
 container, but the supplied Compose configuration publishes the host port on
-`127.0.0.1` only. M2 does not provide TLS, authentication, remote exposure, or
-a chat endpoint; do not expose the service directly to an untrusted network.
+bom,`127.0.0.1` only. Requests must use a `Host` value of `localhost`,
+`127.0.0.1`, or `[::1]` with the exact service port. M2 does not provide TLS,
+authentication, remote exposure, or a chat endpoint; do not expose the service
+directly to an untrusted network.
+
+The server keeps one Lua Runtime and VectorStore owner. It yields while reading
+slow client connections and while supported embedding providers perform
+network I/O, so health requests can progress independently. The default limit
+is 16 active requests with 4 native network workers. Requests beyond the
+active limit receive `503 service_busy`; the in-memory VectorStore is never
+accessed concurrently from worker threads.
 
 The default VectorStore is in memory. Indexed documents are lost when the
 service process or container restarts. A persistent store is not included.
+The in-memory store pins its vector dimension on the first successful upsert;
+changing to a model with a different dimension requires rebuilding the store.
 
 ## HTTP contract
 
@@ -51,7 +62,8 @@ connection after one response. API routes are versioned under `/v1`.
 
 ### `GET /healthz`
 
-Returns `200` when the Runtime is started:
+Returns `200` when the Runtime is started, even while embedding requests are
+waiting on provider I/O:
 
 ```json
 {"status":"ok"}
@@ -128,12 +140,15 @@ Errors use this JSON shape:
 {"error":{"code":"invalid_request","message":"..."}}
 ```
 
-The service responds with `400` for malformed JSON or invalid fields, `404`
-for unknown routes, `405` for unsupported methods, `408` when reading a request
-times out, `413` when the request body exceeds 1 MiB, `415` for a non-JSON
-content type, `431` when request headers exceed 16 KiB, and `500` for Runtime,
-provider, or VectorStore failures. The default per-request timeout is 30
-seconds. Oversized batches and result limits are rejected as `400`.
+The service responds with `400` for malformed JSON, invalid fields, or an
+untrusted `Host`; `404` for unknown routes; `405` for unsupported methods;
+`408` when reading a request times out; `409` when indexed embeddings do not
+match the VectorStore's existing dimensions; `413` when the request body
+exceeds 1 MiB; `415` for a non-JSON content type; `431` when request headers
+exceed 16 KiB; `500` for Runtime, provider, or VectorStore failures; and
+`503` when the active request limit is reached. The default per-request
+timeout is 30 seconds. Oversized batches and result limits are rejected as
+`400`.
 
 ## Configuration and lifecycle
 
@@ -153,15 +168,28 @@ The service also reads `AITHER_SERVICE_PORT`,
 `AITHER_SERVICE_REQUEST_TIMEOUT_MS` (default `30000`),
 `AITHER_SERVICE_MAX_REQUEST_BYTES` (maximum `1048576`),
 `AITHER_SERVICE_MAX_BATCH_SIZE` (maximum `64`), and
-`AITHER_SERVICE_MAX_RESULTS` (maximum `100`). A trusted Lua configuration
-module can be selected with `AITHER_SERVICE_CONFIG`; it must return a table
-with deployment, host, port, and Runtime settings. This allows the host to
-configure a custom embedding provider and VectorStore. If no VectorStore is
-provided, the service uses the built-in in-memory implementation.
+`AITHER_SERVICE_MAX_RESULTS` (maximum `100`),
+`AITHER_SERVICE_MAX_CONCURRENT_REQUESTS` (default `16`), and
+`AITHER_SERVICE_WORKER_COUNT` (default `4`, no greater than the active request
+limit). A trusted Lua configuration module can be selected with
+`AITHER_SERVICE_CONFIG`; it must return a table with deployment, host, port,
+and Runtime settings. This allows the host to configure a custom embedding
+provider and VectorStore. If no VectorStore is provided, the service uses the
+built-in in-memory implementation.
 
-The host starts the Runtime before accepting requests and stops it during
-graceful shutdown. A startup failure is reported to standard error and the
-process exits without reporting readiness.
+Embedding providers used by the standalone service must set
+`supports_worker_transport = true` and implement `embed_async`; they may also
+implement `embed_many_async` to handle batches in one request. These methods
+receive the service's transport in `options._aither_transport` and must use it
+for network I/O so the Lua Runtime can continue serving other requests.
+Synchronous-only custom providers remain usable through the embedded Runtime
+API, but the standalone service rejects them at startup rather than silently
+blocking its event loop.
+
+The host starts the Runtime before accepting requests. On shutdown it stops
+admitting new work, drains active requests for up to the configured request
+timeout, and then stops the Runtime. A startup failure is reported to standard
+error and the process exits without reporting readiness.
 
 After building the native runtime, start the default VM process from the
 repository root:

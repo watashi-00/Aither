@@ -18,12 +18,14 @@
 typedef SOCKET aither_socket;
 #define AITHER_INVALID_SOCKET INVALID_SOCKET
 #define aither_close_socket closesocket
+#define AITHER_POLL_READ POLLRDNORM
+#define AITHER_POLL_WRITE POLLWRNORM
 #else
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -31,6 +33,8 @@ typedef SOCKET aither_socket;
 typedef int aither_socket;
 #define AITHER_INVALID_SOCKET (-1)
 #define aither_close_socket close
+#define AITHER_POLL_READ POLLIN
+#define AITHER_POLL_WRITE POLLOUT
 #endif
 
 struct aither_transport_channel {
@@ -49,6 +53,30 @@ struct aither_transport_listener {
     int winsock_started;
 #endif
 };
+
+static int aither_poll_socket(
+    aither_socket socket_handle,
+    short events,
+    uint32_t timeout_ms
+)
+{
+    int wait_ms = timeout_ms > (uint32_t)INT_MAX
+        ? INT_MAX
+        : (int)timeout_ms;
+#ifdef _WIN32
+    WSAPOLLFD descriptor;
+    descriptor.fd = socket_handle;
+    descriptor.events = events;
+    descriptor.revents = 0;
+    return WSAPoll(&descriptor, 1, wait_ms);
+#else
+    struct pollfd descriptor;
+    descriptor.fd = socket_handle;
+    descriptor.events = events;
+    descriptor.revents = 0;
+    return poll(&descriptor, 1, wait_ms);
+#endif
+}
 
 uint64_t aither_transport_monotonic_ms(void)
 {
@@ -212,13 +240,11 @@ static aither_transport_status aither_connect_with_timeout(
                 return AITHER_TRANSPORT_TIMEOUT;
             }
             uint32_t wait_ms = remaining_ms > 100 ? 100 : remaining_ms;
-            fd_set writable;
-            FD_ZERO(&writable);
-            FD_SET(socket_handle, &writable);
-            struct timeval timeout;
-            timeout.tv_sec = (long)(wait_ms / 1000);
-            timeout.tv_usec = (long)((wait_ms % 1000) * 1000);
-            select_result = select(0, NULL, &writable, NULL, &timeout);
+            select_result = aither_poll_socket(
+                socket_handle,
+                AITHER_POLL_WRITE,
+                wait_ms
+            );
             if (select_result < 0) {
                 return aither_cancel_token_is_cancelled(cancel_token)
                     ? AITHER_TRANSPORT_CANCELLED
@@ -272,18 +298,10 @@ static aither_transport_status aither_connect_with_timeout(
                 return AITHER_TRANSPORT_TIMEOUT;
             }
             uint32_t wait_ms = remaining_ms > 100 ? 100 : remaining_ms;
-            fd_set writable;
-            FD_ZERO(&writable);
-            FD_SET(socket_handle, &writable);
-            struct timeval timeout;
-            timeout.tv_sec = (long)(wait_ms / 1000);
-            timeout.tv_usec = (long)((wait_ms % 1000) * 1000);
-            select_result = select(
-                socket_handle + 1,
-                NULL,
-                &writable,
-                NULL,
-                &timeout
+            select_result = aither_poll_socket(
+                socket_handle,
+                AITHER_POLL_WRITE,
+                wait_ms
             );
             if (select_result < 0) {
                 fcntl(socket_handle, F_SETFL, original_flags);
@@ -449,30 +467,27 @@ aither_transport_status aither_transport_listener_accept(
     }
     *out_channel = NULL;
 
-    fd_set readable;
-    FD_ZERO(&readable);
-    FD_SET(listener->socket, &readable);
-    struct timeval timeout;
-    timeout.tv_sec = (long)(wait_timeout_ms / 1000);
-    timeout.tv_usec = (long)((wait_timeout_ms % 1000) * 1000);
+    int poll_result = aither_poll_socket(
+        listener->socket,
+        AITHER_POLL_READ,
+        wait_timeout_ms
+    );
 #ifdef _WIN32
-    int select_result = select(0, &readable, NULL, NULL, &timeout);
-    if (select_result == SOCKET_ERROR) {
+    if (poll_result == SOCKET_ERROR) {
         if (WSAGetLastError() == WSAEINTR) {
             return AITHER_TRANSPORT_TIMEOUT;
         }
         return AITHER_TRANSPORT_IO_ERROR;
     }
 #else
-    int select_result = select(listener->socket + 1, &readable, NULL, NULL, &timeout);
-    if (select_result < 0) {
+    if (poll_result < 0) {
         if (errno == EINTR) {
             return AITHER_TRANSPORT_TIMEOUT;
         }
         return AITHER_TRANSPORT_IO_ERROR;
     }
 #endif
-    if (select_result == 0) {
+    if (poll_result == 0) {
         return AITHER_TRANSPORT_TIMEOUT;
     }
 

@@ -78,12 +78,18 @@ end
 
 function Routes.new(runtime, options)
     if type(runtime) ~= "table"
-        or type(runtime.embed) ~= "function"
-        or type(runtime.embed_many) ~= "function"
-        or type(runtime.index_documents) ~= "function"
-        or type(runtime.retrieve) ~= "function"
+        or type(runtime.embed_async) ~= "function"
+        or type(runtime.embed_many_async) ~= "function"
+        or type(runtime.index_documents_async) ~= "function"
+        or type(runtime.retrieve_async) ~= "function"
         or type(runtime.status) ~= "function" then
         error("Service routes require a Runtime with embedding and retrieval operations", 2)
+    end
+    local embedding_provider = runtime.config and runtime.config.embedding_provider
+    if type(embedding_provider) ~= "table"
+        or embedding_provider.supports_worker_transport ~= true
+        or type(embedding_provider.embed_async) ~= "function" then
+        error("Standalone service requires an embedding provider with asynchronous worker transport support", 2)
     end
     if options ~= nil and type(options) ~= "table" then
         error("Service route options must be a table", 2)
@@ -92,7 +98,7 @@ function Routes.new(runtime, options)
     local max_batch_size = options.max_batch_size or 64
     local max_results = options.max_results or 100
 
-    local function handle_embedding(request)
+    local function handle_embedding(request, transport)
         local payload, decode_error = decode_object(request)
         if not payload then
             return error_response(400, "invalid_request", decode_error)
@@ -113,7 +119,7 @@ function Routes.new(runtime, options)
                 return error_response(400, "invalid_request", "input must be a non-empty string")
             end
             return 200, {
-                embedding = map_embedding(runtime:embed(payload.input))
+                embedding = map_embedding(runtime:embed_async(payload.input, transport))
             }
         end
 
@@ -137,7 +143,7 @@ function Routes.new(runtime, options)
             end
         end
 
-        local embeddings = runtime:embed_many(payload.inputs)
+        local embeddings = runtime:embed_many_async(payload.inputs, transport)
         local results = JSON.array()
         for index, embedding in ipairs(embeddings) do
             results[index] = map_embedding(embedding)
@@ -145,7 +151,7 @@ function Routes.new(runtime, options)
         return 200, { embeddings = results }
     end
 
-    local function handle_index(request)
+    local function handle_index(request, transport)
         local payload, decode_error = decode_object(request)
         if not payload then
             return error_response(400, "invalid_request", decode_error)
@@ -155,12 +161,26 @@ function Routes.new(runtime, options)
         if not documents then
             return error_response(400, "invalid_request", validation_error)
         end
-        return 200, {
-            indexed = runtime:index_documents(documents)
-        }
+        local ok, indexed = pcall(
+            runtime.index_documents_async,
+            runtime,
+            documents,
+            transport
+        )
+        if not ok then
+            if tostring(indexed):find("VECTOR_STORE_DIMENSION_MISMATCH", 1, true) then
+                return error_response(
+                    409,
+                    "vector_dimension_mismatch",
+                    "Document embeddings do not match the VectorStore dimensions"
+                )
+            end
+            error(indexed, 0)
+        end
+        return 200, { indexed = indexed }
     end
 
-    local function handle_retrieve(request)
+    local function handle_retrieve(request, transport)
         local payload, decode_error = decode_object(request)
         if not payload then
             return error_response(400, "invalid_request", decode_error)
@@ -183,9 +203,9 @@ function Routes.new(runtime, options)
         end
 
         local results = JSON.array()
-        for index, result in ipairs(runtime:retrieve(payload.query, {
+        for index, result in ipairs(runtime:retrieve_async(payload.query, {
             limit = payload.limit
-        })) do
+        }, transport)) do
             local document = {
                 id = result.document.id,
                 text = result.document.text
@@ -201,7 +221,7 @@ function Routes.new(runtime, options)
         return 200, { results = results }
     end
 
-    return function(request)
+    return function(request, transport)
         if request.path == "/healthz" then
             if request.method ~= "GET" then
                 return error_response(
@@ -234,7 +254,7 @@ function Routes.new(runtime, options)
                 { Allow = "POST" }
             )
         end
-        return handler(request)
+        return handler(request, transport)
     end
 end
 

@@ -257,4 +257,15 @@ assert(#memory_results == 2)
 assert(memory_results[1].document.id == "first")
 assert(memory_results[1].document.metadata.source == "one")
 
+local upserted, dimension_error = memory_store:upsert({
+    { document = { id = "third", text = "third document" }, vector = { 1, 2, 3 } }
+})
+assert(upserted == false)
+assert(dimension_error == "VECTOR_STORE_DIMENSION_MISMATCH")
+memory_results = memory_store:search({ 0, 1 }, { limit = 2 })
+assert(#memory_results == 2)
+assert_error(function()
+    memory_store:search({ 1, 2, 3 }, { limit = 1 })
+end, "different dimensions")
+
 print("retrieval tests passed")

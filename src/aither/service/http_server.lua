@@ -1,5 +1,6 @@
 local JSON = require("aither.codecs.json")
 local NativeTransport = require("aither.transport.native")
+local WorkerTransport = require("aither.transport.worker_pool")
 
 local HTTPServer = {}
 HTTPServer.__index = HTTPServer
@@ -8,10 +9,12 @@ local DEFAULT_OPTIONS = {
     host = "127.0.0.1",
     port = 8080,
     backlog = 128,
-    accept_wait_ms = 200,
+    accept_wait_ms = 10,
     request_timeout_ms = 30000,
     max_request_bytes = 1024 * 1024,
-    max_header_bytes = 16 * 1024
+    max_header_bytes = 16 * 1024,
+    max_concurrent_requests = 16,
+    worker_count = 4
 }
 
 local STATUS_REASONS = {
@@ -20,6 +23,7 @@ local STATUS_REASONS = {
     [404] = "Not Found",
     [405] = "Method Not Allowed",
     [408] = "Request Timeout",
+    [409] = "Conflict",
     [413] = "Payload Too Large",
     [415] = "Unsupported Media Type",
     [431] = "Request Header Fields Too Large",
@@ -62,7 +66,7 @@ local function receive_chunk(channel, timeout_ms)
         local normalized_message = message:lower()
         if normalized_message:find("timeout", 1, true)
             or normalized_message:find("timed out", 1, true) then
-            return nil, 408, "request_timeout", "Request timed out"
+            return nil, "pending"
         end
         error(message, 0)
     end
@@ -141,18 +145,55 @@ local function parse_content_length(value)
     return length
 end
 
-local function read_request(channel, options, deadline_ms)
-    local buffer = ""
-    local header_end
-    while not header_end do
+local function valid_host_header(value, expected_port)
+    if type(value) ~= "string" then
+        return false
+    end
+
+    local host
+    local port_text
+    if value:sub(1, 1) == "[" then
+        host, port_text = value:match("^%[([^%]]+)%]:(%d+)$")
+    else
+        host, port_text = value:match("^([^:]+):(%d+)$")
+    end
+    if not host or not port_text then
+        return false
+    end
+    host = host:lower()
+    if host ~= "localhost" and host ~= "127.0.0.1" and host ~= "::1" then
+        return false
+    end
+    local port = tonumber(port_text)
+    return port ~= nil and port == expected_port
+end
+
+local function receive_request_chunk(channel, options, deadline_ms)
+    while true do
         local timeout_ms = remaining_request_timeout(deadline_ms)
         if timeout_ms == nil then
-            return bad_request(408, "request_timeout", "Request timed out")
+            return nil, 408, "request_timeout", "Request timed out"
         end
         local chunk, status, code, message = receive_chunk(
             channel,
-            math.min(timeout_ms, options.request_timeout_ms)
+            math.min(timeout_ms, options.request_timeout_ms, 1)
         )
+        if status ~= "pending" then
+            return chunk, status, code, message
+        end
+        if remaining_request_timeout(deadline_ms) == nil then
+            return nil, 408, "request_timeout", "Request timed out"
+        end
+        coroutine.yield("client_io")
+    end
+end
+
+local function read_request(channel, options, deadline_ms, expected_port)
+    local buffer = ""
+    local header_end
+    while not header_end do
+        local chunk, status, code, message =
+            receive_request_chunk(channel, options, deadline_ms)
         if status then
             return bad_request(status, code, message)
         end
@@ -177,6 +218,9 @@ local function read_request(channel, options, deadline_ms)
     if request.headers["transfer-encoding"] ~= nil then
         return bad_request(400, "invalid_request", "Transfer-Encoding is not supported")
     end
+    if not valid_host_header(request.headers.host, expected_port) then
+        return bad_request(400, "invalid_host", "Host must be a loopback address and match the service port")
+    end
 
     local content_length = parse_content_length(request.headers["content-length"])
     if content_length == nil then
@@ -189,14 +233,8 @@ local function read_request(channel, options, deadline_ms)
     local body_start = header_end + 4
     local body = buffer:sub(body_start)
     while #body < content_length do
-        local timeout_ms = remaining_request_timeout(deadline_ms)
-        if timeout_ms == nil then
-            return bad_request(408, "request_timeout", "Request timed out")
-        end
-        local chunk, status, code, message = receive_chunk(
-            channel,
-            math.min(timeout_ms, options.request_timeout_ms)
-        )
+        local chunk, status, code, message =
+            receive_request_chunk(channel, options, deadline_ms)
         if status then
             return bad_request(status, code, message)
         end
@@ -262,15 +300,40 @@ function HTTPServer.new(handler, options)
     if not is_integer(normalized.max_header_bytes, 1, 1024 * 1024) then
         error("HTTP server max_header_bytes must be between 1 byte and 1 MiB", 2)
     end
+    if not is_integer(normalized.max_concurrent_requests, 1, 1024) then
+        error("HTTP server max_concurrent_requests must be between 1 and 1024", 2)
+    end
+    if not is_integer(normalized.worker_count, 1, 64)
+        or normalized.worker_count > normalized.max_concurrent_requests then
+        error("HTTP server worker_count must be between 1 and max_concurrent_requests", 2)
+    end
+
+    local listener = NativeTransport.listen_tcp(
+        normalized.host,
+        normalized.port,
+        normalized.backlog
+    )
+    local pool_ok, worker_pool = pcall(
+        NativeTransport.new_worker_pool,
+        normalized.worker_count,
+        normalized.max_concurrent_requests,
+        normalized.max_concurrent_requests * 2
+    )
+    if not pool_ok then
+        listener:close()
+        error(worker_pool, 0)
+    end
 
     local self = setmetatable({
         handler = handler,
         options = normalized,
-        listener = NativeTransport.listen_tcp(
-            normalized.host,
-            normalized.port,
-            normalized.backlog
-        )
+        listener = listener,
+        worker_pool = worker_pool,
+        tasks = {},
+        native_tasks = {},
+        active_count = 0,
+        next_task_id = 0,
+        accepting = true
     }, HTTPServer)
     return self
 end
@@ -282,81 +345,224 @@ function HTTPServer:port()
     return self.listener:port()
 end
 
+local function close_task(self, task)
+    if task.native_id then
+        self.native_tasks[task.native_id] = nil
+    end
+    if task.channel then
+        pcall(function()
+            task.channel:close()
+        end)
+    end
+    if task.inbound_channel then
+        pcall(function()
+            task.inbound_channel:close()
+        end)
+        task.inbound_channel = nil
+    end
+    self.tasks[task.id] = nil
+    self.active_count = self.active_count - 1
+end
+
+local function send_task_response(self, task, status, body, headers)
+    task.responded = true
+    write_response(
+        task.inbound_channel,
+        status,
+        body,
+        headers,
+        math.min(self.options.request_timeout_ms, 100)
+    )
+end
+
+local function process_request(self, task)
+    local request_deadline_ms = NativeTransport.monotonic_ms()
+        + self.options.request_timeout_ms
+    local request, status, body = read_request(
+        task.inbound_channel,
+        self.options,
+        request_deadline_ms,
+        self.listener:port()
+    )
+    if not request then
+        send_task_response(self, task, status, body)
+        return
+    end
+
+    local content_type = request.headers["content-type"]
+    if request.method == "POST" then
+        local media_type = content_type and content_type:match("^%s*([^;]+)")
+        if not media_type or media_type:lower() ~= "application/json" then
+            send_task_response(
+                self,
+                task,
+                415,
+                error_body("unsupported_media_type", "Content-Type must be application/json")
+            )
+            return
+        end
+    end
+
+    local handler_ok, response_status, response_body, response_headers =
+        pcall(self.handler, request, WorkerTransport.new(self.worker_pool, task))
+    if not handler_ok then
+        local handler_error = tostring(response_status)
+        io.stderr:write("Aither HTTP handler failed: ", handler_error, "\n")
+        response_status = 500
+        response_body = error_body("runtime_error", handler_error)
+        response_headers = nil
+    end
+    if not is_integer(response_status, 200, 599) or type(response_body) ~= "table" then
+        io.stderr:write("Aither HTTP handler returned an invalid response\n")
+        response_status = 500
+        response_body = error_body("internal_error", "HTTP handler returned an invalid response")
+        response_headers = nil
+    end
+    send_task_response(self, task, response_status, response_body, response_headers)
+end
+
+local function resume_task(self, task)
+    local ok, yielded = coroutine.resume(task.coroutine)
+    if task.native_id and task.channel and not task.channel.terminal then
+        self.native_tasks[task.native_id] = task
+    end
+    if not ok then
+        local failure = tostring(yielded)
+        io.stderr:write("Aither HTTP connection failed: ", failure, "\n")
+        if not task.responded and task.inbound_channel then
+            pcall(function()
+                send_task_response(
+                    self,
+                    task,
+                    500,
+                    error_body("internal_error", "The request could not be completed")
+                )
+            end)
+        end
+        close_task(self, task)
+        return true
+    end
+
+    if coroutine.status(task.coroutine) == "dead" then
+        close_task(self, task)
+        return true
+    end
+    if yielded == "client_io" then
+        task.state = "client_io"
+    elseif yielded == "io" then
+        task.state = "io"
+    else
+        io.stderr:write("Aither HTTP task yielded an unsupported value\n")
+        close_task(self, task)
+        return true
+    end
+    return false
+end
+
+local function reject_overload(self, channel)
+    local drain_deadline = NativeTransport.monotonic_ms() + 50
+    while NativeTransport.monotonic_ms() < drain_deadline do
+        local ok, chunk = pcall(channel.receive, channel, 16384, 1)
+        if not ok then
+            local message = tostring(chunk):lower()
+            if message:find("timeout", 1, true) or message:find("timed out", 1, true) then
+                -- A brief receive timeout is expected while a client sends its request.
+            else
+                break
+            end
+        elseif chunk == nil then
+            break
+        end
+    end
+
+    local ok, failure = pcall(function()
+        write_response(
+            channel,
+            503,
+            error_body("service_busy", "The service is at its request capacity"),
+            nil,
+            50
+        )
+    end)
+    if not ok then
+        io.stderr:write("Aither HTTP overload response failed: ", tostring(failure), "\n")
+    end
+    pcall(function()
+        channel:close()
+    end)
+end
+
 function HTTPServer:serve_once()
     if not self.listener then
         error("HTTP server is closed", 2)
     end
 
-    local channel = self.listener:accept(
-        self.options.accept_wait_ms,
-        self.options.request_timeout_ms
-    )
-    if channel == nil then
-        return false
-    end
-
-    local request_deadline_ms = NativeTransport.monotonic_ms()
-        + self.options.request_timeout_ms
-    local ok, failure = xpcall(function()
-        local request, status, body = read_request(
-            channel,
-            self.options,
-            request_deadline_ms
-        )
-        if not request then
-            write_response(channel, status, body, nil, self.options.request_timeout_ms)
-            return
-        end
-
-        local content_type = request.headers["content-type"]
-        if request.method == "POST" then
-            local media_type = content_type and content_type:match("^%s*([^;]+)")
-            if not media_type or media_type:lower() ~= "application/json" then
-                write_response(
-                    channel,
-                    415,
-                    error_body("unsupported_media_type", "Content-Type must be application/json"),
-                    nil,
-                    self.options.request_timeout_ms
-                )
-                return
-            end
-        end
-
-        local handler_ok, response_status, response_body, response_headers =
-            pcall(self.handler, request)
-        if not handler_ok then
-            local handler_error = tostring(response_status)
-            io.stderr:write("Aither HTTP handler failed: ", handler_error, "\n")
-            response_status = 500
-            response_body = error_body("runtime_error", handler_error)
-            response_headers = nil
-        end
-        if not is_integer(response_status, 200, 599) or type(response_body) ~= "table" then
-            io.stderr:write("Aither HTTP handler returned an invalid response\n")
-            response_status = 500
-            response_body = error_body("internal_error", "HTTP handler returned an invalid response")
-            response_headers = nil
-        end
-        write_response(
-            channel,
-            response_status,
-            response_body,
-            response_headers,
+    local completed = false
+    local accepted_ok, channel = pcall(function()
+        return self.listener:accept(
+            self.options.accept_wait_ms,
             self.options.request_timeout_ms
         )
-    end, debug.traceback)
-
-    local close_ok, close_error = pcall(function()
-        channel:close()
     end)
-    if not ok then
-        io.stderr:write("Aither HTTP connection failed: ", tostring(failure), "\n")
+    if not accepted_ok then
+        io.stderr:write("Aither HTTP accept failed: ", tostring(channel), "\n")
+    elseif channel then
+        if not self.accepting or self.active_count >= self.options.max_concurrent_requests then
+            reject_overload(self, channel)
+        else
+            self.next_task_id = self.next_task_id + 1
+            local task = {
+                id = self.next_task_id,
+                inbound_channel = channel,
+                state = "ready",
+                responded = false
+            }
+            task.coroutine = coroutine.create(function()
+                process_request(self, task)
+            end)
+            self.tasks[task.id] = task
+            self.active_count = self.active_count + 1
+        end
     end
-    if not close_ok then
-        io.stderr:write("Aither HTTP channel close failed: ", tostring(close_error), "\n")
+
+    local ready_tasks = {}
+    for _, event in ipairs(self.worker_pool:poll()) do
+        local task = self.native_tasks[event.id]
+        if task and task.channel then
+            if event.type == "data" then
+                task.channel:push(event.data)
+            else
+                self.native_tasks[event.id] = nil
+                task.channel:finish(event.type, event.error)
+            end
+            if task.state == "io" then
+                ready_tasks[task.id] = task
+            end
+        end
     end
-    return true
+
+    local task_ids = {}
+    for id, task in pairs(self.tasks) do
+        if task.state == "ready" or task.state == "client_io" then
+            task_ids[#task_ids + 1] = id
+            ready_tasks[id] = task
+        end
+    end
+    table.sort(task_ids)
+    for _, id in ipairs(task_ids) do
+        local task = ready_tasks[id]
+        if task then
+            completed = resume_task(self, task) or completed
+            ready_tasks[id] = nil
+        end
+    end
+    for id, task in pairs(ready_tasks) do
+        if self.tasks[id] == task then
+            completed = resume_task(self, task) or completed
+        end
+    end
+
+    return completed
 end
 
 function HTTPServer:run(should_stop)
@@ -366,12 +572,30 @@ function HTTPServer:run(should_stop)
     while not (should_stop and should_stop()) do
         self:serve_once()
     end
+    self.accepting = false
+    local drain_deadline = NativeTransport.monotonic_ms()
+        + self.options.request_timeout_ms
+    while self.active_count > 0
+        and NativeTransport.monotonic_ms() < drain_deadline do
+        self:serve_once()
+    end
 end
 
 function HTTPServer:close()
     if self.listener then
         self.listener:close()
         self.listener = nil
+    end
+    local tasks = {}
+    for _, task in pairs(self.tasks) do
+        tasks[#tasks + 1] = task
+    end
+    for _, task in ipairs(tasks) do
+        close_task(self, task)
+    end
+    if self.worker_pool then
+        self.worker_pool:close()
+        self.worker_pool = nil
     end
 end
 

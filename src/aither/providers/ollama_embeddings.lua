@@ -23,7 +23,35 @@ end
 ---@return AitherEmbeddingModel
 function OllamaEmbeddings.new(options)
     local config = Ollama.configure(options, "Ollama embedding provider")
+    config.supports_worker_transport = config.base_url:match("^http://") ~= nil
     return setmetatable(config, OllamaEmbeddings)
+end
+
+local function single_embedding(response, configured_model)
+    if type(response.embeddings) ~= "table"
+        or type(response.embeddings[1]) ~= "table" then
+        error("Ollama API returned no embedding vector", 3)
+    end
+    return {
+        vector = response.embeddings[1],
+        model = response_model(response, configured_model)
+    }
+end
+
+local function batch_embeddings(response, configured_model)
+    if type(response.embeddings) ~= "table" then
+        error("Ollama API returned no embedding vectors", 3)
+    end
+
+    local model = response_model(response, configured_model)
+    local embeddings = {}
+    for index, vector in ipairs(response.embeddings) do
+        embeddings[index] = {
+            vector = vector,
+            model = model
+        }
+    end
+    return embeddings
 end
 
 ---@param input string
@@ -46,15 +74,7 @@ function OllamaEmbeddings:embed(input, options)
         "Ollama embedding provider"
     )
 
-    if type(response.embeddings) ~= "table"
-        or type(response.embeddings[1]) ~= "table" then
-        error("Ollama API returned no embedding vector", 2)
-    end
-
-    return {
-        vector = response.embeddings[1],
-        model = response_model(response, self.model)
-    }
+    return single_embedding(response, self.model)
 end
 
 ---@param inputs string[]
@@ -77,19 +97,51 @@ function OllamaEmbeddings:embed_many(inputs, options)
         "Ollama embedding provider"
     )
 
-    if type(response.embeddings) ~= "table" then
-        error("Ollama API returned no embedding vectors", 2)
+    return batch_embeddings(response, self.model)
+end
+
+---@param input string
+---@param options? table
+---@return AitherEmbeddingModelResponse
+function OllamaEmbeddings:embed_async(input, options)
+    options = options or {}
+    if type(options) ~= "table" then
+        error("Embedding options must be a table", 2)
     end
 
-    local model = response_model(response, self.model)
-    local embeddings = {}
-    for index, vector in ipairs(response.embeddings) do
-        embeddings[index] = {
-            vector = vector,
-            model = model
-        }
+    local response = Ollama.post_json_async(
+        self,
+        "/api/embed",
+        {
+            model = self.model,
+            input = input
+        },
+        options,
+        "Ollama embedding provider"
+    )
+    return single_embedding(response, self.model)
+end
+
+---@param inputs string[]
+---@param options? table
+---@return AitherEmbeddingModelResponse[]
+function OllamaEmbeddings:embed_many_async(inputs, options)
+    options = options or {}
+    if type(options) ~= "table" then
+        error("Embedding options must be a table", 2)
     end
-    return embeddings
+
+    local response = Ollama.post_json_async(
+        self,
+        "/api/embed",
+        {
+            model = self.model,
+            input = inputs
+        },
+        options,
+        "Ollama embedding provider"
+    )
+    return batch_embeddings(response, self.model)
 end
 
 return OllamaEmbeddings

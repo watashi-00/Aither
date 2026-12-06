@@ -159,13 +159,29 @@ function Config.validate(config)
 
     if config.embedding_provider ~= nil
         and (type(config.embedding_provider) ~= "table"
-            or type(config.embedding_provider.embed) ~= "function") then
-        return false, "embedding_provider must expose an embed function"
+            or (type(config.embedding_provider.embed) ~= "function"
+                and type(config.embedding_provider.embed_async) ~= "function")) then
+        return false, "embedding_provider must expose embed or embed_async"
     end
     if config.embedding_provider ~= nil
         and config.embedding_provider.embed_many ~= nil
         and type(config.embedding_provider.embed_many) ~= "function" then
         return false, "embedding_provider.embed_many must be a function when provided"
+    end
+    if config.embedding_provider ~= nil
+        and config.embedding_provider.embed_async ~= nil
+        and type(config.embedding_provider.embed_async) ~= "function" then
+        return false, "embedding_provider.embed_async must be a function when provided"
+    end
+    if config.embedding_provider ~= nil
+        and config.embedding_provider.embed_many_async ~= nil
+        and type(config.embedding_provider.embed_many_async) ~= "function" then
+        return false, "embedding_provider.embed_many_async must be a function when provided"
+    end
+    if config.embedding_provider ~= nil
+        and config.embedding_provider.supports_worker_transport ~= nil
+        and type(config.embedding_provider.supports_worker_transport) ~= "boolean" then
+        return false, "embedding_provider.supports_worker_transport must be a boolean when provided"
     end
 
     if config.vector_store ~= nil
@@ -215,8 +231,11 @@ end
 ---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
 
 ---@class AitherEmbeddingModel
----@field embed fun(self: AitherEmbeddingModel, input: string, options?: table): AitherEmbeddingModelResponse
+---@field embed? fun(self: AitherEmbeddingModel, input: string, options?: table): AitherEmbeddingModelResponse
 ---@field embed_many? fun(self: AitherEmbeddingModel, inputs: string[], options?: table): AitherEmbeddingModelResponse[]
+---@field supports_worker_transport? boolean
+---@field embed_async? fun(self: AitherEmbeddingModel, input: string, options: table): AitherEmbeddingModelResponse
+---@field embed_many_async? fun(self: AitherEmbeddingModel, inputs: string[], options: table): AitherEmbeddingModelResponse[]
 
 ---@alias AitherEmbeddingProvider AitherEmbeddingModel
 
