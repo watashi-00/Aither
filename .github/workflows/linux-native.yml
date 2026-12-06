@@ -328,6 +328,16 @@ jobs:
             "$endpoint/v1/embeddings" > "$test_config/embedding.json"
           python3 -c 'import json,sys; result=json.load(open(sys.argv[1]))["embedding"]; assert result["model"] == "docker-test" and result["dimensions"] == 2' \
             "$test_config/embedding.json"
+          unauthenticated_metrics_status="$(curl --silent --output /dev/null \
+            --write-out '%{http_code}' \
+            -H 'Host: 127.0.0.1:8080' \
+            "$endpoint/metrics" || true)"
+          test "$unauthenticated_metrics_status" = "401"
+          curl --silent --show-error --fail \
+            -H 'Host: 127.0.0.1:8080' \
+            -H 'Authorization: Bearer docker-ci-service-token' \
+            "$endpoint/metrics" > "$test_config/metrics.txt"
+          grep -q 'aither_http_in_flight' "$test_config/metrics.txt"
 
   java-compatibility:
     needs: [changes, linux-native]

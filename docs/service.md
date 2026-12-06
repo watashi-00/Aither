@@ -66,6 +66,10 @@ the token; ensure the file is readable by container UID `10001`. Do not put
 tokens in the repository or service config module. The Java HTTP client can
 send the token with `AitherClient.builder().bearerToken(token)`.
 
+The service writes one request log line with a request ID, a bounded route
+label, an HTTP status, and a duration. `AITHER_LOG_FORMAT=json` (the default)
+emits JSON; `AITHER_LOG_FORMAT=keyvalue` emits `key=value` fields.
+
 The server keeps one Lua Runtime and VectorStore owner. It yields while reading
 slow client connections and while supported embedding providers perform
 network I/O, so health requests can progress independently. The default limit
@@ -115,6 +119,20 @@ Custom embedding providers used by the standalone service should implement
 `ready_async(self, options)` and return `true` when they can accept embedding
 requests. The `options._aither_transport` field must be used for network I/O.
 An absent probe is reported as `readiness_unavailable`.
+
+### `GET /metrics`
+
+Returns Prometheus text-format counters for requests by normalized route and
+status, active requests, and overload rejections. Metrics labels use a fixed
+route set; unknown paths are grouped as `unmatched`. In loopback VM mode the
+endpoint is available without a token unless service authentication is
+configured. Externally bound services require a bearer token.
+
+```text
+aither_http_requests_total{route="/v1/embeddings",status="200"} 12
+aither_http_in_flight 1
+aither_http_rejected_busy_total 0
+```
 
 ### `GET /v1/persistence`
 
@@ -261,7 +279,8 @@ The service also reads `AITHER_SERVICE_PORT`,
 `AITHER_SERVICE_MAX_CONCURRENT_REQUESTS` (default `128`),
 `AITHER_SERVICE_WORKER_COUNT` (default `4`, no greater than the active request
 limit), and `AITHER_SERVICE_PERSISTENCE_RETRY_INTERVAL_MS` (default `1000`,
-between `100` and `60000`). A trusted Lua configuration module can be selected with
+between `100` and `60000`). `AITHER_LOG_FORMAT` accepts `json` (default) or
+`keyvalue`. A trusted Lua configuration module can be selected with
 `AITHER_SERVICE_CONFIG`; it must return a table with deployment, host, port,
 and Runtime settings. Nested settings override the defaults while preserving
 unspecified Runtime/provider values. This allows the host to configure

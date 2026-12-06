@@ -1,5 +1,6 @@
 local HostBootstrap = require("aither.host.bootstrap")
 local HTTPServer = require("aither.service.http_server")
+local Metrics = require("aither.service.metrics")
 local Routes = require("aither.service.routes")
 local ServiceUtils = require("aither.service.utils")
 local NativeTransport = require("aither.transport.native")
@@ -157,6 +158,7 @@ local function default_config()
             1,
             1024
         ),
+        log_format = environment("AITHER_LOG_FORMAT", "json"),
         persistence_retry_interval_ms = environment_integer(
             "AITHER_SERVICE_PERSISTENCE_RETRY_INTERVAL_MS",
             1000,
@@ -237,6 +239,10 @@ local function validate_config(config)
                 .. "AITHER_SERVICE_TOKEN_FILE unless AITHER_SERVICE_ALLOW_NO_AUTH=1",
             3
         )
+    end
+    config.log_format = config.log_format or "json"
+    if config.log_format ~= "json" and config.log_format ~= "keyvalue" then
+        error("AITHER_LOG_FORMAT must be 'json' or 'keyvalue'", 3)
     end
     if config.deployment == "DOCKER" and not running_in_container() then
         error("DOCKER deployment is only allowed inside a container", 3)
@@ -334,6 +340,7 @@ function Service.run(config)
     validate_config(config)
 
     local runtime = HostBootstrap(config.runtime)
+    local metrics = Metrics.new()
     local server
     local operation_ok, operation_error = xpcall(function()
         runtime:start()
@@ -341,7 +348,8 @@ function Service.run(config)
         server = HTTPServer.new(
             Routes.new(runtime, {
                 max_batch_size = config.max_batch_size,
-                max_results = config.max_results
+                max_results = config.max_results,
+                metrics = metrics
             }),
             {
                 host = config.host,
@@ -352,7 +360,9 @@ function Service.run(config)
                 max_request_bytes = config.max_request_bytes,
                 max_concurrent_requests = config.max_concurrent_requests,
                 worker_count = config.worker_count,
-                service_token = config.service_token
+                service_token = config.service_token,
+                log_format = config.log_format,
+                metrics = metrics
             }
         )
 
