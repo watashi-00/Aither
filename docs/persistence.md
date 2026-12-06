@@ -116,5 +116,53 @@ retention, vector-ranking, and delete PoC is in
 [examples/persistence/postgres](../examples/persistence/postgres/README.md).
 
 This decision selects an engine, not a generic SQL compatibility layer. The
-PostgreSQL client dependency and concrete adapter implementation are handled
-separately from the Runtime contracts.
+PostgreSQL providers use [pgmoon 1.18.x](https://github.com/leafo/pgmoon).
+Install pgmoon and its socket dependencies into the host's Lua environment;
+LuaSocket is required for TCP, LuaSec for TLS, and luaossl for SCRAM-SHA-256
+authentication. These optional Lua dependencies are not bundled with Aither.
+
+Configure the two stores independently:
+
+```lua
+local password = assert(os.getenv("AITHER_PG_PASSWORD"))
+local host = os.getenv("AITHER_PG_HOST") or "127.0.0.1"
+
+local runtime = HostBootstrap({
+    session_store = {
+        provider = "postgres",
+        host = host,
+        port = 5432,
+        database = "aither",
+        user = "aither",
+        password = password,
+        schema = "aither",
+        ssl = false
+    },
+    vector_store = {
+        provider = "postgres",
+        host = host,
+        port = 5432,
+        database = "aither",
+        user = "aither",
+        password = password,
+        schema = "aither",
+        table_name = "vector_documents_768",
+        dimensions = 768,
+        ssl = false
+    }
+})
+```
+
+The vector provider requires a collection dimension from 1 through 2000, the
+pgvector HNSW limit for the indexed `vector` type. Use a distinct table for
+each dimension. Search filters by the query embedding's model and dimensions,
+so different models with the same dimensionality do not rank against each
+other. Both providers create and version their schema on first use; the
+database role needs permission to create the schema objects, and the vector
+provider also needs permission to install pgvector when it is not already
+enabled.
+
+When `ssl = true`, certificate-chain and server-hostname verification are
+enabled by default; `ssl_verify = false` is an explicit opt-out for controlled
+environments. Keep passwords in host-managed secrets such as environment
+variables, not source-controlled configuration.

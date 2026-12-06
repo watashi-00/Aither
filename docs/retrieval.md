@@ -35,8 +35,11 @@ returns a table with `new(options)`. The created store implements:
   Raise an error or return `false, reason` to report a failed write; otherwise
   the batch is accepted.
 - `search(vector, options)`: search by a dense query vector. `options.limit` is
-  a positive integer. Return at most that many `{ document, score }` results in
-  the store's relevance order.
+  a positive integer. The Runtime also supplies `options.model` and
+  `options.dimensions` to identify the embedding space; providers should use
+  them to avoid ranking vectors from a different model or dimensionality.
+  Return at most that many `{ document, score }` results in the store's
+  relevance order.
 - Optional `delete(document_ids, options)`: delete documents by ID and return
   the number actually removed. Missing IDs are ignored, making repeated
   deletion idempotent. `Runtime:delete_documents` requires this capability;

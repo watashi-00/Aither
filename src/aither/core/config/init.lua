@@ -290,9 +290,12 @@ end
 
 ---@class AitherVectorStoreOptions
 ---@field timeout number?
+---@field total_timeout number?
 
 ---@class AitherVectorStoreSearchOptions : AitherVectorStoreOptions
 ---@field limit integer
+---@field model string Embedding model for the query vector.
+---@field dimensions integer Query vector dimensionality.
 
 ---@class AitherVectorSearchResult
 ---@field document AitherDocument
