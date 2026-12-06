@@ -45,6 +45,7 @@ else()
 endif()
 find_package(Threads REQUIRED)
 find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS SSL)
+include(CTest)
 
 add_library(aither_transport STATIC
     src/tcp.c
@@ -63,6 +64,18 @@ set_target_properties(aither_transport PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(WIN32)
     target_link_libraries(aither_transport PUBLIC ws2_32)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(aither_transport_test tests/transport_test.c)
+    target_link_libraries(aither_transport_test PRIVATE aither_transport)
+    add_test(NAME native_transport_test COMMAND aither_transport_test)
+    set_tests_properties(native_transport_test PROPERTIES TIMEOUT 10)
+
+    add_executable(aither_transport_pool_test tests/transport_pool_test.c)
+    target_link_libraries(aither_transport_pool_test PRIVATE aither_transport)
+    add_test(NAME native_transport_pool_test COMMAND aither_transport_pool_test)
+    set_tests_properties(native_transport_pool_test PROPERTIES TIMEOUT 10)
 endif()
 
 add_library(aither_transport_native MODULE
