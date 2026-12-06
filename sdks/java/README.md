@@ -406,6 +406,9 @@ format and trust considerations.
 
 ## Native packaging
 
+Applications consuming a prebuilt Maven artifact do not need to build this
+repository.
+
 The Maven JAR contains the Java SDK, shared Lua Runtime, shared host bootstrap,
 and the native libraries required by the SDK. At startup, the SDK extracts
 these resources to a temporary directory, loads the native dependencies, and

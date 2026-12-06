@@ -11,14 +11,13 @@ chat and embeddings. Logical agents add independent, in-memory chat histories.
 
 - A shared runtime for working with AI models through configured providers.
 - Chat and logical agents with independent, in-memory conversation histories.
-- Pull-based chat streaming through the Lua Runtime and Java SDK.
+- Pull-based chat streaming.
 - An embedding API with normalized provider results.
 - A local-only standalone HTTP service for embeddings, indexing, and retrieval.
-- A Java client that can select the embedded Runtime or that HTTP service.
 - Ollama adapters for embeddings and chat.
 - Trusted Lua extensions that can be loaded at runtime without extension-specific
-  native or SDK changes.
-- Lua access and native C/Java host bindings to the same runtime.
+  native changes.
+- Lua access and a native C host binding to the same runtime.
 
 See the [Aither Extensions guide](docs/extensions.md) to create and load a
 custom Lua extension.
@@ -29,19 +28,16 @@ The same runtime can be used directly from Lua or through native host bindings:
 
 ```text
 Lua application ───────────────────────────────┐
-C / Java application ── C Shim / SDK ──────────┴─> Aither Runtime
+Host application ────── C Shim / binding ──────┴─> Aither Runtime
                                                     │
                                              Provider adapter
                                                     │
                                              Model provider
 ```
 
-The Java SDK packages this same Runtime, its Lua bootstrap, and supported
-platform-native libraries in its artifacts; Java applications do not need to
-build this repository to consume the SDK. See the
-[Java SDK guide](sdks/java/README.md) for supported platforms and dependency
-details. Building the project itself has separate native-toolchain
-requirements, listed at the end of this README.
+## SDKs
+
+- [Java](sdks/java/README.md)
 
 **Project status:** Aither is in early development. The standalone service
 reuses the embeddable Runtime and exposes embeddings, indexing, and retrieval
@@ -64,7 +60,7 @@ local runtime = Aither.new({
     timeout = 5,
     embedding_provider = {
         embed = function(_, text, options)
-            -- Replace this with the host's chosen embedding SDK or model.
+            -- Replace this with the host's chosen embedding provider or model.
             return {
                 vector = { 0.12, -0.34, 0.56 },
                 model = "example-model-v1"
@@ -215,11 +211,10 @@ runtime:clear_aitheron_history(aitheron_id)
 runtime:destroy_aitheron(aitheron_id)
 ```
 
-Language SDKs wrap this identifier in an Aitheron object. Stateless
-`runtime.chat(...)` does not require Aitheron management. Aitheron history is
-cleared explicitly with `clearHistory()`, when the Aitheron is destroyed, or
-when the Runtime stops. Task scheduling, cancellation, and persistent memory
-remain future capabilities.
+Stateless `runtime.chat(...)` does not require Aitheron management. Aitheron
+history is cleared explicitly through the Runtime API, when the Aitheron is
+destroyed, or when the Runtime stops. Task scheduling, cancellation, and
+persistent memory remain future capabilities.
 
 ## Provider capabilities
 
@@ -292,11 +287,11 @@ unavailable, set `SSL_CERT_FILE` to a PEM CA bundle.
 
 ### Custom provider modules
 
-Lua, C, and Java hosts can select a custom trusted Lua provider module through
-`module_path`. The module is loaded from the host filesystem and must return a
-table with a `new(options)` function. The returned object implements `chat` or
-`embed`; `chat_stream` is optional. For example, a host bootstrap configuration
-can select a custom chat adapter:
+Hosts can select a custom trusted Lua provider module through `module_path`.
+The module is loaded from the host filesystem and must return a table with a
+`new(options)` function. The returned object implements `chat` or `embed`;
+`chat_stream` is optional. For example, a host bootstrap configuration can
+select a custom chat adapter:
 
 ```lua
 local HostBootstrap = require("aither.host.bootstrap")
@@ -320,19 +315,16 @@ cannot be combined with `module_path`.
 
 The M1 VectorStore adapter contract is documented in
 [docs/retrieval.md](docs/retrieval.md); Runtime indexing and retrieval
-are available in Lua through `runtime:index_documents(...)` and
-`runtime:retrieve(...)`, and in Java through `indexDocuments(...)` and
-`retrieve(...)`.
+are available through the Lua Runtime and host bindings.
 
 ## Standalone HTTP service
 
 The local-only service reuses the same Runtime for single and batch embeddings,
 document indexing, and retrieval. The VM process is the default deployment;
 optional Docker/Compose files are declarative and must be run by the user. The
-Java `AitherClient` selects `SERVICE_ONLY`, `EMBEDDED_ONLY`, or `AUTO`
-independently of deployment target. See [docs/service.md](docs/service.md) for
-the HTTP contract, local-only network restrictions, startup configuration, and
-volatile in-memory store behavior.
+service and its clients are independent of deployment target. See
+[docs/service.md](docs/service.md) for the HTTP contract, local-only network
+restrictions, startup configuration, and volatile in-memory store behavior.
 
 ## Native byte transport
 
@@ -386,13 +378,12 @@ supplies a Runtime method name and an array of arguments, and the Shim converts
 between typed C values and Lua values. Supported values are null, booleans,
 finite numbers, UTF-8 strings, arrays, and string-keyed objects.
 `src/aither/host/bootstrap.lua` is the shared factory used by the C host and
-language SDKs. It delegates provider lookup and construction to
-`src/aither/providers/registry.lua`; SDKs do not carry their own production
-bootstrap. The C host example passes model names through host configuration
-and invokes Runtime methods without any model-specific C API. This boundary is
-an in-process C ABI, not a host/runtime network protocol. Calls on one Shim
-handle must be serialized by the host; invoke `stop` before destroying a
-started Runtime.
+delegates provider lookup and construction to
+`src/aither/providers/registry.lua`. The C host example passes model names
+through host configuration and invokes Runtime methods without any
+model-specific C API. This boundary is an in-process C ABI, not a host/runtime
+network protocol. Calls on one Shim handle must be serialized by the host;
+invoke `stop` before destroying a started Runtime.
 
 The public API is in `native/include/aither/shim.h`. Input values are borrowed;
 returned values and errors are owned by the caller and released with
@@ -413,18 +404,11 @@ The first invocation exercises chat; the second exercises embeddings. The
 bootstrap Lua file, provider names, models, and both Lua module search paths
 are configured in the example host.
 
-Language bindings that adapt host values to this same generic C ABI live under
-[`sdks/`](sdks/). The Java `AitherRuntime` exposes the embedded Runtime, and
-`AitherClient` can route embeddings and retrieval to the Shim or the standalone
-HTTP service; see [sdks/java/README.md](sdks/java/README.md).
-
 ## Build from source
 
-Use the language SDK when integrating Aither into an application; build this
-repository when developing the Lua Runtime, native C transport/C Shim, or SDK
-bindings. The Java SDK artifact includes the Runtime and native files for
-Windows x86_64 and Linux x86_64 (glibc 2.17+), so consuming that artifact does
-not require this source build.
+Build this repository when developing the Lua Runtime, native C transport/C
+Shim, or language bindings. The following instructions cover the source build
+and repository test suite.
 
 ### Build the native Runtime
 
@@ -455,10 +439,6 @@ cmake -S native -B build/native -G Ninja \
   -DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
 cmake --build build/native --parallel
 ```
-
-For Java/JNI native libraries, add `-DAITHER_BUILD_JAVA_SDK=ON` to the CMake
-configure command, then package the SDK with
-`mvn -f sdks/java/reactor/pom.xml clean install`.
 
 ### Run Lua from the source tree
 
@@ -500,11 +480,11 @@ Linux (Bash):
 bash ./scripts/test-all.sh
 ```
 
-Both scripts build the native runtime and Java/JNI libraries, build benchmark
-hosts, run Lua and native integration tests, package the Java SDK, and run JNI
-and HTTP-client smoke tests. The Windows script also runs GPU-free benchmark
-integration tests; the Linux script skips them because their native helper
-expects Windows DLLs. Neither script runs GPU-backed benchmark workloads.
+Both scripts build the native runtime and language bindings, build benchmark
+hosts, and run Lua, native, service/client, and binding integration tests. The
+Windows script also runs GPU-free benchmark integration tests; the Linux script
+skips them because their native helper expects Windows DLLs. Neither script
+runs GPU-backed benchmark workloads.
 
 ### Dependencies
 

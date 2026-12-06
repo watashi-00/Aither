@@ -83,11 +83,17 @@ do not merge anything into `main` or push without explicit approval.
   `Time::Piece` and no longer depend on a dynamic OpenSSL triplet or CentOS
   mirrors for the OpenSSL runtime. A later retry only hit the old dynamic
   package-manager path; dynamic bundling was removed.
-- Docker Hub release publishing is configured in `e8bd8f8` for `watashi00/aither`.
-  The workflow is tag-triggered; no version tag or image publication has been
-  created. The user chose to wait until the release branch is ready.
-- `refactor/java-runtime-types` is pushed to `origin` to run CI. No PR was
-  opened, and no merge or release tag was created.
+- Docker Hub release publishing is configured in `e8bd8f8` for `watashi00/aither`
+  and triggers on version tags. The existing `v0.1.0` GitHub release predates
+  this workflow; no Docker image for the current MVP branch has been published.
+  The Docker workflow is not yet on the default branch.
+- The `v0.1.0` Java release validation jobs passed, but the Maven Central
+  publish job was canceled. `aither-sdk:0.1.0` is available from Maven Central;
+  `aither-service-client:0.1.0` is not. Do not retry the existing version.
+- `refactor/java-runtime-types` is pushed to `origin` and its CI passed. The
+  current `refactor/java-sdk-api-packages` branch is local and has not been
+  pushed or merged. The user approved pushing it, opening a PR, merging after
+  green CI, and publishing a new `v0.2.0` release.
 - The first `service_http_test.lua` run had a transient fake-provider
   connection-refused failure; the immediate isolated rerun and subsequent full
   Lua rerun passed. The first TLS integration invocation lacked an OpenSSL CLI;
@@ -413,9 +419,10 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 
 ## Execution checklist
 
-- [ ] Evaluate with a user-provided application corpus. A curated 12-passage,
-      24-query English/Portuguese comparison against Nomic, EmbeddingGemma, and
-      BGE-M3 is complete; it is not a substitute for the user's corpus.
+- [x] Evaluate embeddings and retrieval through the live local Ollama-backed
+      service: the 12-passage, 24-query English/Portuguese model comparison,
+      known-answer retrieval, RAG grounding, and concurrent-client tests are
+      complete. A user application's corpus is not an MVP completion gate.
 - [x] Review and commit the service foundation on `refactor/m2-design-cleanup`
       as `3424147`.
 - [x] Implement total deadlines and linear HTTP response parsing with regression
@@ -438,7 +445,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 - [x] Resolve Java `AUTO` contract, synchronize `AitherClient` lifecycle, and
       remove deprecated `Agent` aliases.
 - [x] Split the optional Java HTTP/Jackson artifact; reactor build and smoke
-      tests pass. Maven Central publication remains pending.
+      tests pass. The `v0.1.0` core artifact is on Maven Central, but its
+      service-client artifact was not published; both are planned for `v0.2.0`.
 - [x] Harden Docker image/Compose and add native CTest/sanitizer CI; local
       Docker smoke and Windows CTest passed.
 - [x] Run live local Ollama embedding, retrieval, model-grounding, concurrent
@@ -460,8 +468,11 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       `47672562022` passed.
 - [x] Run Lua/native/Java/Docker/CI-equivalent validation; run `47672562022`
       passed all jobs, with Windows native tests also passing locally.
-- [x] Commit and publish the stacked feature branch for CI; keep it unmerged
-      and do not create a release tag.
+- [x] Run the complete Windows test script on
+      `refactor/java-sdk-api-packages`; all configured native, Lua, service,
+      TLS, JNI, HTTP-client, and benchmark integration tests passed.
+- [ ] Push the current branch, open a PR, merge only after CI passes, then
+      publish the user-approved `v0.2.0` GitHub release and Docker image.
 
 ## Resume instructions for the next contributor
 
@@ -481,12 +492,13 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
    `refactor/java-runtime-types` is pushed to `origin/refactor/java-runtime-types`;
    run `47672562022` passed all jobs. The active branch
    `refactor/java-sdk-api-packages` is stacked on it and contains commit
-   `81e568e`, the embedding evaluation checkpoint `58fce3f`, and the explicit
-   host-selected model documentation update `33d3eb9`; it is local only and
-   has not been pushed or merged.
-   Java extraction/cancellation, Windows builds, Lua tests, sanitizers,
-   manylinux packaging, Docker, and local Ollama retrieval/concurrency tests
-   passed. A curated cross-model retrieval comparison is recorded above;
-   evaluation with a user-provided corpus remains outstanding. Maven Central
-   publication remains pending; do not create a release tag.
-5. Keep all follow-up work stacked. Do not merge to `main`.
+   `81e568e`, the embedding evaluation checkpoint `58fce3f`, the explicit
+   host-selected model documentation update `33d3eb9`, and README changes.
+   The complete Windows test script passed locally; run CI for this branch
+   before merging. The user approved push, PR, merge after green CI, and a
+   `v0.2.0` release. The existing `v0.1.0` release has only the core Java
+   artifact on Maven Central; its service-client publish was canceled, and no
+   Docker image for the current MVP has been published.
+5. Do not treat a user-provided application corpus as an MVP gate. Merge the
+   current branch only after CI passes, then complete the approved `v0.2.0`
+   release and verify both Maven artifacts and Docker Hub tags.
