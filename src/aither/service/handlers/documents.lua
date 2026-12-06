@@ -1,0 +1,80 @@
+local JSON = require("aither.codecs.json")
+local Utils = require("aither.service.utils")
+
+local Documents = {}
+
+local function validate_documents(documents, max_batch_size)
+    if not JSON.is_array(documents) then
+        return nil, "documents must be a JSON array"
+    end
+    if #documents > max_batch_size then
+        return nil, "documents exceeds the maximum batch size of " .. max_batch_size
+    end
+
+    local normalized = {}
+    local seen_ids = {}
+    for index, document in ipairs(documents) do
+        if not Utils.is_object(document) then
+            return nil, "document at index " .. index .. " must be a JSON object"
+        end
+        if not Utils.is_non_empty_string(document.id) then
+            return nil, "document at index " .. index .. " requires a non-empty id"
+        end
+        if not Utils.is_non_empty_string(document.text) then
+            return nil, "document at index " .. index .. " requires non-empty text"
+        end
+        if document.metadata ~= nil and not Utils.is_object(document.metadata) then
+            return nil, "document metadata must be a JSON object"
+        end
+        if seen_ids[document.id] then
+            return nil, "documents contain duplicate id '" .. document.id .. "'"
+        end
+        seen_ids[document.id] = true
+        normalized[index] = {
+            id = document.id,
+            text = document.text,
+            metadata = document.metadata
+        }
+    end
+    return normalized
+end
+
+function Documents.new(runtime, max_batch_size)
+    return function(request, transport)
+        local payload, decode_error = Utils.decode_object(request)
+        if not payload then
+            return Utils.error_response(400, "invalid_request", decode_error)
+        end
+        local documents, validation_error =
+            validate_documents(payload.documents, max_batch_size)
+        if not documents then
+            return Utils.error_response(400, "invalid_request", validation_error)
+        end
+        local ok, indexed = pcall(
+            runtime.index_documents_async,
+            runtime,
+            documents,
+            transport
+        )
+        if not ok then
+            if tostring(indexed):find("VECTOR_STORE_DIMENSION_MISMATCH", 1, true) then
+                return Utils.error_response(
+                    409,
+                    "vector_dimension_mismatch",
+                    "Document embeddings do not match the VectorStore dimensions"
+                )
+            end
+            if tostring(indexed):find("VECTOR_STORE_CAPACITY_EXCEEDED", 1, true) then
+                return Utils.error_response(
+                    409,
+                    "vector_store_capacity_exceeded",
+                    "The VectorStore has reached its document capacity"
+                )
+            end
+            error(indexed, 0)
+        end
+        return 200, { indexed = indexed }
+    end
+end
+
+return Documents
