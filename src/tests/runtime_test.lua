@@ -93,9 +93,27 @@ assert_error(function()
         timeout = 1
     })
 end, "configure only max_resident_aitherons")
+---@type any
+local invalid_aitherons_config = {
+    aitherons_enabled = "yes",
+    debug = false,
+    timeout = 1
+}
 assert_error(function()
-    Aither.new({ aitherons_enabled = "yes", debug = false, timeout = 1 })
+    Aither.new(invalid_aitherons_config)
 end, "aitherons_enabled")
+---@type any
+local invalid_chat_provider = {
+    chat = function() return {} end,
+    chat_stream = true
+}
+assert_error(function()
+    Aither.new({
+        debug = false,
+        timeout = 1,
+        chat_provider = invalid_chat_provider
+    })
+end, "chat_provider.chat_stream must be a function")
 assert_error(function()
     Aither.new({
         max_resident_aitherons = 1,

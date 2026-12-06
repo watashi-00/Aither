@@ -12,7 +12,7 @@ OllamaEmbeddings.__index = OllamaEmbeddings
 ---@field max_response_bytes integer?
 
 ---@param options OllamaEmbeddingProviderOptions
----@return AitherEmbeddingProvider
+---@return AitherEmbeddingModel
 function OllamaEmbeddings.new(options)
     local config = Ollama.configure(options, "Ollama embedding provider")
     return setmetatable(config, OllamaEmbeddings)
@@ -20,7 +20,7 @@ end
 
 ---@param input string
 ---@param options? table
----@return AitherEmbeddingProviderResponse
+---@return AitherEmbeddingModelResponse
 function OllamaEmbeddings:embed(input, options)
     options = options or {}
     if type(options) ~= "table" then

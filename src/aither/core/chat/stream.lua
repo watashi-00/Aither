@@ -68,7 +68,7 @@ function Stream:close()
     self.source:close()
 end
 
----@param source AitherChatProviderStream
+---@param source AitherChatModelStream
 ---@return AitherChatStream
 function ChatStream.new(source)
     if type(source) ~= "table"

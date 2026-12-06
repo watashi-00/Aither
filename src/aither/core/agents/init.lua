@@ -42,7 +42,7 @@ end
 
 ---@class AitheronManager
 ---@field max_resident_aitherons integer
----@field chat_provider AitherChatProvider?
+---@field chat_provider AitherChatModel?
 ---@field timeout number
 ---@field total_timeout number
 ---@field next_id integer
@@ -62,7 +62,7 @@ end
 ---@field history AitherChatMessage[]
 
 ---@param max_resident_aitherons integer
----@param chat_provider AitherChatProvider?
+---@param chat_provider AitherChatModel?
 ---@param timeout number
 ---@param total_timeout number
 ---@return AitheronManager

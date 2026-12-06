@@ -37,7 +37,7 @@ end
 ---@field max_response_bytes integer?
 
 ---@param options OllamaChatProviderOptions
----@return AitherChatProvider
+---@return AitherChatModel
 function OllamaChat.new(options)
     local config = Ollama.configure(options, "Ollama chat provider")
     config.supports_worker_transport = true
@@ -46,7 +46,7 @@ end
 
 ---@param messages AitherChatMessage[]
 ---@param options table
----@return AitherChatProviderResponse
+---@return AitherChatModelResponse
 function OllamaChat:chat(messages, options)
     options = options or {}
     if type(options) ~= "table" then
@@ -69,7 +69,7 @@ end
 
 ---@param messages AitherChatMessage[]
 ---@param options table
----@return AitherChatProviderStream
+---@return AitherChatModelStream
 function OllamaChat:chat_stream(messages, options)
     options = options or {}
     if type(options) ~= "table" then
