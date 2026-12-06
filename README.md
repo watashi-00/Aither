@@ -75,6 +75,11 @@ The provider must implement `embed(text, options)` and return a table with a
 `options.timeout` contains the configured timeout. Provider errors are
 propagated to the host.
 
+`runtime:embed_many(inputs)` preserves input order. Providers may implement
+`embed_many(inputs, options)` for native batching; otherwise the Runtime calls
+`embed` sequentially. An empty input list returns an empty list, and a failure
+for any input fails the whole operation rather than returning partial results.
+
 The example uses an illustrative vector, not a real semantic embedding. A real
 provider can call an API or a local model. The standalone service and vector
 storage are not part of the current MVP.

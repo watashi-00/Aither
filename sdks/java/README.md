@@ -51,8 +51,17 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     .start()) {
     AitherRuntime.Embedding embedding = runtime.embed("Text to embed");
     System.out.println(embedding.model() + ": " + embedding.dimensions());
+    List<AitherRuntime.Embedding> batch = runtime.embedMany(
+        List.of("First text", "Second text")
+    );
+    System.out.println(batch.size());
 }
 ```
+
+`embedMany(...)` preserves input order and returns an immutable list. It uses
+the provider's native batch operation when available, otherwise it falls back
+to sequential single-text embeddings. A failed input fails the whole batch;
+an empty input list returns an empty list.
 
 The built-in registry is not required for custom providers. Pass the path to a
 trusted Lua adapter module in the provider options; the module must return a
