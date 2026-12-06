@@ -171,27 +171,27 @@ jobs:
             quay.io/pypa/manylinux2014_x86_64 \
             bash -lc '
               set -euo pipefail
-              yum install -y zip kernel-headers perl-IPC-Cmd
+              yum install -y zip kernel-headers perl-IPC-Cmd perl-Time-Piece
               export PATH="/opt/python/cp311-cp311/bin:$PATH"
               python -m pip install --disable-pip-version-check cmake ninja
               export VCPKG_ROOT=/tmp/aither-vcpkg
               git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
               git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
               "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-              "$VCPKG_ROOT/vcpkg" install openssl:x64-linux
+              "$VCPKG_ROOT/vcpkg" install openssl:x64-linux-dynamic
               bash native/scripts/setup_lua_linux.sh
               cmake -S native -B build/native -G Ninja \
                 -DCMAKE_C_COMPILER=gcc \
                 -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
-                -DVCPKG_TARGET_TRIPLET=x64-linux \
+                -DVCPKG_TARGET_TRIPLET=x64-linux-dynamic \
                 -DAITHER_BUILD_JAVA_SDK=ON \
                 -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
                 -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
                 -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
               cmake --build build/native
-              cp -L "$VCPKG_ROOT"/installed/x64-linux/lib/libssl.so* build/native/
-              cp -L "$VCPKG_ROOT"/installed/x64-linux/lib/libcrypto.so* build/native/
-              cp "$VCPKG_ROOT/installed/x64-linux/share/openssl/copyright" \
+              cp -L "$VCPKG_ROOT"/installed/x64-linux-dynamic/lib/libssl.so* build/native/
+              cp -L "$VCPKG_ROOT"/installed/x64-linux-dynamic/lib/libcrypto.so* build/native/
+              cp "$VCPKG_ROOT/installed/x64-linux-dynamic/share/openssl/copyright" \
                 build/native/OPENSSL-LICENSE.txt
               for file in \
                 build/native/libaither_java.so \
