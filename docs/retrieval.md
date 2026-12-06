@@ -9,7 +9,7 @@ APIs.
 
 A document has a non-empty string `id`, non-empty string `text`, and optional
 `metadata` table. An indexed entry pairs one document with its dense numeric
-embedding vector:
+embedding vector, the model that generated it, and its dimension count:
 
 ```lua
 {
@@ -18,7 +18,9 @@ embedding vector:
         text = "Aither is a pluggable AI runtime.",
         metadata = { source = "intro" }
     },
-    vector = { 0.1, 0.2, 0.3 }
+    vector = { 0.1, 0.2, 0.3 },
+    model = "example-model",
+    dimensions = 3
 }
 ```
 
@@ -27,12 +29,18 @@ embedding vector:
 A custom adapter module follows the existing trusted Lua module convention and
 returns a table with `new(options)`. The created store implements:
 
-- `upsert(entries, options)`: insert or replace entries by document ID. A
-  duplicate ID within one input batch is invalid. Raise an error or return
-  `false, reason` to report a failed write; otherwise the batch is accepted.
+- `upsert(entries, options)`: insert or replace entries by document ID. Each
+  entry has a non-empty model name and a positive `dimensions` value matching
+  the dense vector length. A duplicate ID within one input batch is invalid.
+  Raise an error or return `false, reason` to report a failed write; otherwise
+  the batch is accepted.
 - `search(vector, options)`: search by a dense query vector. `options.limit` is
   a positive integer. Return at most that many `{ document, score }` results in
   the store's relevance order.
+- Optional `delete(document_ids, options)`: delete documents by ID and return
+  the number actually removed. Missing IDs are ignored, making repeated
+  deletion idempotent. `Runtime:delete_documents` requires this capability;
+  older adapters without it remain usable for indexing and search.
 
 `score` is a finite, adapter-defined number; its scale and direction are not
 portable across stores. Consumers rely on the returned ordering, not on

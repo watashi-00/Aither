@@ -73,9 +73,20 @@ function MemoryVectorStore.new(options)
         upsert = function(_, entries)
             local batch_dimensions
             for _, entry in ipairs(entries) do
+                if type(entry) ~= "table" then
+                    return false, "invalid_entry"
+                end
                 local entry_dimensions = vector_dimensions(entry.vector)
                 if not entry_dimensions then
                     return false, "invalid_vector"
+                end
+                if type(entry.document) ~= "table"
+                    or type(entry.document.id) ~= "string"
+                    or entry.document.id:match("^%s*$")
+                    or type(entry.model) ~= "string"
+                    or entry.model:match("^%s*$")
+                    or entry.dimensions ~= entry_dimensions then
+                    return false, "invalid_entry"
                 end
                 if batch_dimensions and entry_dimensions ~= batch_dimensions then
                     return false, "VECTOR_STORE_DIMENSION_MISMATCH"
@@ -136,6 +147,25 @@ function MemoryVectorStore.new(options)
                 results[#results] = nil
             end
             return results
+        end,
+        delete = function(_, document_ids)
+            for _, id in ipairs(document_ids) do
+                if type(id) ~= "string" or id:match("^%s*$") then
+                    return false, "invalid_document_id"
+                end
+            end
+            local deleted = 0
+            for _, id in ipairs(document_ids) do
+                if entries_by_id[id] ~= nil then
+                    entries_by_id[id] = nil
+                    entry_count = entry_count - 1
+                    deleted = deleted + 1
+                end
+            end
+            if entry_count == 0 then
+                dimensions = nil
+            end
+            return deleted
         end
     }
 end

@@ -22,6 +22,7 @@ local Executions = require("aither.core.runtime.executions")
 ---@field embed_many_async fun(self: AitherRuntime, inputs: string[], transport: AitherTransport): AitherEmbeddingResponse[]
 ---@field index_documents fun(self: AitherRuntime, documents: AitherDocument[]): integer
 ---@field index_documents_async fun(self: AitherRuntime, documents: AitherDocument[], transport: AitherTransport): integer
+---@field delete_documents fun(self: AitherRuntime, document_ids: string[]): integer
 ---@field retrieve fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
 ---@field retrieve_async fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions, transport: AitherTransport): AitherVectorSearchResult[]
 ---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
@@ -39,6 +40,7 @@ local Executions = require("aither.core.runtime.executions")
 ---@field agent_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatStream Deprecated alias.
 ---@field clear_aitheron_history fun(self: AitherRuntime, id: integer)
 ---@field clear_agent_history fun(self: AitherRuntime, id: integer) Deprecated alias.
+---@field delete_aitheron_session fun(self: AitherRuntime, session_id: string)
 ---@field destroy_aitheron fun(self: AitherRuntime, id: integer)
 ---@field destroy_agent fun(self: AitherRuntime, id: integer) Deprecated alias.
 ---@field chat_streams AitherChatStreams
@@ -69,6 +71,23 @@ local RuntimeState = {
     STOPPED = "STOPPED",
     FAILED = "FAILED"
 }
+
+local function close_storage_provider(provider, closed_providers)
+    if type(provider) ~= "table"
+        or type(provider.close) ~= "function"
+        or closed_providers[provider] then
+        return nil
+    end
+    closed_providers[provider] = true
+    local ok, result, close_error = pcall(provider.close, provider)
+    if not ok then
+        return tostring(result)
+    end
+    if result == false then
+        return tostring(close_error or "provider close returned false")
+    end
+    return nil
+end
 
 local function ensure_aitheron_has_no_execution(self, id, level)
     if (self.scheduler and self.scheduler:has_aitheron_task(id))
@@ -128,7 +147,8 @@ function Runtime.new(config)
             self.config.chat_provider,
             self.config.timeout,
             self.config.total_timeout,
-            self.config.max_aitheron_history_turns
+            self.config.max_aitheron_history_turns,
+            self.config.session_store
         )
     end
     self.chat_streams = ChatStreams.new()
@@ -228,6 +248,15 @@ function Runtime:stop()
 
     local stream_error = self.chat_streams:close_all()
     local extension_error = self.extensions:shutdown_all()
+    local closed_providers = {}
+    local vector_store_error = close_storage_provider(
+        self.config.vector_store,
+        closed_providers
+    )
+    local session_store_error = close_storage_provider(
+        self.config.session_store,
+        closed_providers
+    )
     if self.aitherons then
         self.aitherons:destroy_all()
     end
@@ -239,6 +268,12 @@ function Runtime:stop()
     end
     if extension_error then
         errors[#errors + 1] = extension_error
+    end
+    if vector_store_error then
+        errors[#errors + 1] = "VectorStore close failed: " .. vector_store_error
+    end
+    if session_store_error then
+        errors[#errors + 1] = "SessionStore close failed: " .. session_store_error
     end
     if #errors > 0 then
         error(table.concat(errors, "; "), 2)
@@ -306,6 +341,16 @@ function Runtime:index_documents_async(documents, transport)
     end
 
     return Retrieval.index_documents_async(self.config, documents, transport)
+end
+
+---@param document_ids string[]
+---@return integer
+function Runtime:delete_documents(document_ids)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to delete documents", 2)
+    end
+
+    return Retrieval.delete_documents(self.config, document_ids)
 end
 
 ---@param query string
@@ -487,6 +532,14 @@ function Runtime:clear_aitheron_history(id)
     local aitherons = require_aitherons(self, 2)
     ensure_aitheron_has_no_execution(self, id)
     aitherons:clear_history(id)
+end
+
+---@param session_id string
+function Runtime:delete_aitheron_session(session_id)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to delete an Aitheron session", 2)
+    end
+    require_aitherons(self, 2):delete_session(session_id)
 end
 
 ---@deprecated Use Runtime:clear_aitheron_history.

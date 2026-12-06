@@ -86,6 +86,7 @@ function Config.new(config)
     self.total_timeout = config.total_timeout or config.timeout
     self.embedding_provider = config.embedding_provider
     self.vector_store = config.vector_store
+    self.session_store = config.session_store
     self.chat_provider = config.chat_provider
     self.concurrency = config.concurrency
 
@@ -200,6 +201,24 @@ function Config.validate(config)
             or type(config.vector_store.search) ~= "function") then
         return false, "vector_store must expose upsert and search functions"
     end
+    if config.vector_store ~= nil
+        and config.vector_store.close ~= nil
+        and type(config.vector_store.close) ~= "function" then
+        return false, "vector_store.close must be a function when provided"
+    end
+    if config.session_store ~= nil then
+        if type(config.session_store) ~= "table"
+            or type(config.session_store.load) ~= "function"
+            or type(config.session_store.append_turn) ~= "function"
+            or type(config.session_store.clear) ~= "function"
+            or type(config.session_store.delete) ~= "function" then
+            return false, "session_store must expose load, append_turn, clear, and delete functions"
+        end
+        if config.session_store.close ~= nil
+            and type(config.session_store.close) ~= "function" then
+            return false, "session_store.close must be a function when provided"
+        end
+    end
 
     if config.chat_provider ~= nil
         and (type(config.chat_provider) ~= "table"
@@ -231,6 +250,7 @@ end
 ---@field concurrency AitherConcurrencyOptions?
 ---@field embedding_provider AitherEmbeddingModel?
 ---@field vector_store AitherVectorStore?
+---@field session_store AitheronSessionStore?
 
 ---@class AitherConcurrencyOptions
 ---@field max_in_flight integer
@@ -265,6 +285,8 @@ end
 ---@class AitherVectorStoreEntry
 ---@field document AitherDocument
 ---@field vector number[]
+---@field model string Embedding model that generated the vector.
+---@field dimensions integer Vector dimensionality.
 
 ---@class AitherVectorStoreOptions
 ---@field timeout number?
@@ -279,8 +301,25 @@ end
 ---@class AitherVectorStore
 ---@field upsert fun(self: AitherVectorStore, entries: AitherVectorStoreEntry[], options?: AitherVectorStoreOptions)
 ---@field search fun(self: AitherVectorStore, vector: number[], options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
+---@field delete? fun(self: AitherVectorStore, document_ids: string[], options?: AitherVectorStoreOptions): integer, string? Number of documents actually deleted.
+---@field close? fun(self: AitherVectorStore)
 
 ---@alias AitherVectorStoreProvider AitherVectorStore
+
+---@class AitherSessionStoreOptions
+---@field max_turns integer Maximum retained conversation turns.
+---@field timeout number Request timeout in seconds.
+---@field total_timeout number Total operation timeout in seconds.
+---@field idempotency_key string? Adapter deduplication key for retried writes.
+
+---@class AitheronSessionStore
+---@field load fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): AitherChatMessage[] Returns complete turns in chronological order; throw on failure.
+---@field append_turn fun(self: AitheronSessionStore, session_id: string, user_message: AitherChatMessage, assistant_message: AitherChatMessage, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure; deduplicate writes with a supplied idempotency_key.
+---@field clear fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure.
+---@field delete fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure.
+---@field close? fun(self: AitheronSessionStore)
+
+---@alias AitherSessionStore AitheronSessionStore
 
 ---@class AitherChatModel
 ---@field supports_worker_transport? boolean

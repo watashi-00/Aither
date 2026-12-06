@@ -39,23 +39,27 @@ end
 ---@class AitheronConfig
 ---@field name string
 ---@field instructions string?
+---@field session_id string? Stable host-provided ID required when session_store is configured.
 
 ---@class AitheronManager
 ---@field max_resident_aitherons integer
 ---@field max_history_turns integer
 ---@field chat_provider AitherChatModel?
+---@field session_store AitheronSessionStore?
 ---@field timeout number
 ---@field total_timeout number
 ---@field next_id integer
 ---@field active_count integer
 ---@field aitherons table<integer, Aitheron>
 ---@field active_streams table<integer, table>
+---@field active_session_ids table<string, integer>
 ---@field create fun(self: AitheronManager, config: AitheronConfig): integer
 ---@field chat fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
 ---@field chat_stream fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field chat_stream_deferred fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field append_history_turn fun(self: AitheronManager, id: integer, user_message: AitherChatMessage, assistant_message: AitherChatMessage)
 ---@field clear_history fun(self: AitheronManager, id: integer)
+---@field delete_session fun(self: AitheronManager, session_id: string)
 ---@field destroy fun(self: AitheronManager, id: integer)
 ---@field destroy_all fun(self: AitheronManager)
 
@@ -63,6 +67,7 @@ end
 ---@field name string
 ---@field instructions string
 ---@field history AitherChatMessage[]
+---@field session_id string?
 
 ---@param max_resident_aitherons integer
 ---@param chat_provider AitherChatModel?
@@ -75,19 +80,78 @@ function Agents.new(
     chat_provider,
     timeout,
     total_timeout,
-    max_history_turns
+    max_history_turns,
+    session_store
 )
     return setmetatable({
         max_resident_aitherons = max_resident_aitherons,
         max_history_turns = max_history_turns,
         chat_provider = chat_provider,
+        session_store = session_store,
         timeout = timeout,
         total_timeout = total_timeout,
         next_id = 0,
         active_count = 0,
         aitherons = {},
-        active_streams = {}
+        active_streams = {},
+        active_session_ids = {}
     }, AgentManager)
+end
+
+local function session_store_options(self)
+    return {
+        max_turns = self.max_history_turns,
+        timeout = self.timeout,
+        total_timeout = self.total_timeout
+    }
+end
+
+local function copy_history(history, max_turns)
+    if type(history) ~= "table" then
+        error("SessionStore.load must return a message array", 3)
+    end
+
+    local length = #history
+    local count = 0
+    for index in pairs(history) do
+        if type(index) ~= "number"
+            or index % 1 ~= 0
+            or index < 1
+            or index > length then
+            error("SessionStore.load returned an invalid message array", 3)
+        end
+        count = count + 1
+    end
+    if count ~= length or length % 2 ~= 0 then
+        error("SessionStore.load must return complete user/assistant turns", 3)
+    end
+
+    for index = 1, length, 2 do
+        local user_message = history[index]
+        local assistant_message = history[index + 1]
+        if type(user_message) ~= "table"
+            or user_message.role ~= "user"
+            or (type(user_message.content) ~= "string"
+                and type(user_message.content) ~= "table") then
+            error("SessionStore.load returned an invalid user message", 3)
+        end
+        if type(assistant_message) ~= "table"
+            or assistant_message.role ~= "assistant"
+            or (type(assistant_message.content) ~= "string"
+                and type(assistant_message.content) ~= "table") then
+            error("SessionStore.load returned an invalid assistant message", 3)
+        end
+    end
+
+    local first = math.max(1, length - max_turns * 2 + 1)
+    if first % 2 == 0 then
+        first = first + 1
+    end
+    local result = {}
+    for index = first, length do
+        result[#result + 1] = copy_message(history[index])
+    end
+    return result
 end
 
 ---@param config AitheronConfig
@@ -101,6 +165,17 @@ function AgentManager:create(config)
     if config.instructions ~= nil and type(config.instructions) ~= "string" then
         error("Agent instructions must be a string", 2)
     end
+    if config.session_id ~= nil
+        and (type(config.session_id) ~= "string"
+            or config.session_id:match("^%s*$")) then
+        error("Aitheron session_id must be a non-empty string", 2)
+    end
+    if self.session_store and config.session_id == nil then
+        error("Aitheron requires a stable session_id when session_store is configured", 2)
+    end
+    if self.session_store and self.active_session_ids[config.session_id] then
+        error("Aitheron session_id is already active", 2)
+    end
     if not self.chat_provider then
         error("Cannot create an Aitheron without a chat provider", 2)
     end
@@ -108,13 +183,25 @@ function AgentManager:create(config)
         error("Maximum number of resident Aitherons reached", 2)
     end
 
+    local history = {}
+    if self.session_store then
+        history = copy_history(
+            self.session_store:load(config.session_id, session_store_options(self)),
+            self.max_history_turns
+        )
+    end
+
     self.next_id = self.next_id + 1
     self.active_count = self.active_count + 1
     self.aitherons[self.next_id] = {
         name = config.name,
         instructions = config.instructions or "",
-        history = {}
+        history = history,
+        session_id = config.session_id
     }
+    if self.session_store then
+        self.active_session_ids[config.session_id] = self.next_id
+    end
     return self.next_id
 end
 
@@ -140,12 +227,12 @@ local function prepare_messages(agent, message)
     return messages, user_message
 end
 
-local function append_history_turn(aitheron, user_message, assistant_message, max_turns)
-    aitheron.history[#aitheron.history + 1] = copy_message(user_message)
-    aitheron.history[#aitheron.history + 1] = copy_message(assistant_message)
-    while #aitheron.history > max_turns * 2 do
-        table.remove(aitheron.history, 1)
-        table.remove(aitheron.history, 1)
+local function append_history_turn(history, user_message, assistant_message, max_turns)
+    history[#history + 1] = copy_message(user_message)
+    history[#history + 1] = copy_message(assistant_message)
+    while #history > max_turns * 2 do
+        table.remove(history, 1)
+        table.remove(history, 1)
     end
 end
 
@@ -154,12 +241,28 @@ function AgentManager:append_history_turn(id, user_message, assistant_message)
     if not aitheron then
         error("Aitheron is not active", 2)
     end
+    local next_history = {}
+    for _, message in ipairs(aitheron.history) do
+        next_history[#next_history + 1] = copy_message(message)
+    end
     append_history_turn(
-        aitheron,
+        next_history,
         user_message,
         assistant_message,
         self.max_history_turns
     )
+    if self.session_store then
+        local stored, store_error = self.session_store:append_turn(
+            aitheron.session_id,
+            user_message,
+            assistant_message,
+            session_store_options(self)
+        )
+        if stored == false then
+            error("SessionStore append_turn failed: " .. tostring(store_error), 2)
+        end
+    end
+    aitheron.history = next_history
 end
 
 ---@param id integer
@@ -237,12 +340,42 @@ function AgentManager:clear_history(id)
     if self.active_streams[id] then
         error("Cannot clear Aitheron history while a chat stream is active", 2)
     end
+    if self.session_store then
+        local cleared, store_error = self.session_store:clear(
+            aitheron.session_id,
+            session_store_options(self)
+        )
+        if cleared == false then
+            error("SessionStore clear failed: " .. tostring(store_error), 2)
+        end
+    end
     aitheron.history = {}
+end
+
+---@param session_id string
+function AgentManager:delete_session(session_id)
+    if not self.session_store then
+        error("Aitheron session deletion requires a configured session_store", 2)
+    end
+    if type(session_id) ~= "string" or session_id:match("^%s*$") then
+        error("Aitheron session_id must be a non-empty string", 2)
+    end
+    if self.active_session_ids[session_id] then
+        error("Cannot delete an active Aitheron session", 2)
+    end
+    local deleted, store_error = self.session_store:delete(
+        session_id,
+        session_store_options(self)
+    )
+    if deleted == false then
+        error("SessionStore delete failed: " .. tostring(store_error), 2)
+    end
 end
 
 ---@param id integer
 function AgentManager:destroy(id)
-    if not self.aitherons[id] then
+    local aitheron = self.aitherons[id]
+    if not aitheron then
         error("Aitheron is not active", 2)
     end
     local stream = self.active_streams[id]
@@ -250,11 +383,15 @@ function AgentManager:destroy(id)
         stream:close()
     end
     self.aitherons[id] = nil
+    if self.session_store and aitheron.session_id then
+        self.active_session_ids[aitheron.session_id] = nil
+    end
     self.active_count = self.active_count - 1
 end
 
 function AgentManager:destroy_all()
     self.aitherons = {}
+    self.active_session_ids = {}
     self.active_count = 0
 end
 
