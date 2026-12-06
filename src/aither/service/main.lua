@@ -110,6 +110,12 @@ local function default_config()
             1,
             1024
         ),
+        persistence_retry_interval_ms = environment_integer(
+            "AITHER_SERVICE_PERSISTENCE_RETRY_INTERVAL_MS",
+            1000,
+            100,
+            60000
+        ),
         worker_count = environment_integer("AITHER_SERVICE_WORKER_COUNT", 4, 1, 64),
         runtime = {
             debug = false,
@@ -190,6 +196,8 @@ local function validate_config(config)
     config.max_batch_size = config.max_batch_size or 64
     config.max_results = config.max_results or 100
     config.max_concurrent_requests = config.max_concurrent_requests or 16
+    config.persistence_retry_interval_ms =
+        config.persistence_retry_interval_ms or 1000
     config.worker_count = config.worker_count or 4
     config.runtime.timeout = config.runtime.timeout or 30
     config.runtime.total_timeout = config.runtime.total_timeout
@@ -221,6 +229,12 @@ local function validate_config(config)
         1,
         1024,
         "Service maximum concurrent requests"
+    )
+    validate_integer(
+        config.persistence_retry_interval_ms,
+        100,
+        60000,
+        "Service persistence retry interval"
     )
     validate_integer(config.worker_count, 1, 64, "Service worker count")
     if config.worker_count > config.max_concurrent_requests then
@@ -282,7 +296,37 @@ function Service.run(config)
         )
         io.stdout:flush()
 
-        server:run(NativeTransport.shutdown_requested)
+        local retry_interval_ms = config.persistence_retry_interval_ms
+        local next_persistence_retry_ms = NativeTransport.monotonic_ms()
+            + retry_interval_ms
+        local previous_pending = {}
+        server:run(NativeTransport.shutdown_requested, function()
+            local now = NativeTransport.monotonic_ms()
+            if now < next_persistence_retry_ms or server.active_count > 0 then
+                return
+            end
+            next_persistence_retry_ms = now + retry_interval_ms
+
+            for capability, result in pairs(runtime:retry_persistence()) do
+                local previous = previous_pending[capability]
+                if result.remaining > 0 and result.remaining ~= previous then
+                    io.stderr:write(
+                        "Aither ",
+                        capability,
+                        " outbox has ",
+                        tostring(result.remaining),
+                        " pending operation(s)\n"
+                    )
+                elseif result.remaining == 0 and previous and previous > 0 then
+                    io.stdout:write(
+                        "Aither ",
+                        capability,
+                        " outbox delivery recovered\n"
+                    )
+                end
+                previous_pending[capability] = result.remaining
+            end
+        end)
     end, debug.traceback)
 
     local cleanup_errors = {}

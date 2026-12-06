@@ -155,6 +155,343 @@ return {
                     process.kill()
                     process.communicate(timeout=5)
 
+    def test_service_persistence_configuration_retries_and_survives_restart(self):
+        with tempfile.TemporaryDirectory(prefix="aither-service-persistence-") as directory:
+            temp_root = Path(directory)
+            embedding_path = temp_root / "embedding.lua"
+            vector_path = temp_root / "vector-store.lua"
+            session_path = temp_root / "session-store.lua"
+            config_path = temp_root / "service-config.lua"
+            vector_state_path = temp_root / "vectors.json"
+            vector_outbox_path = temp_root / "vector-outbox.json"
+            session_outbox_path = temp_root / "session-outbox.json"
+            availability_path = temp_root / "backend-online"
+            session_marker_path = temp_root / "session-store-initialized"
+
+            embedding_path.write_text(
+                """
+return {
+    new = function()
+        return {
+            supports_worker_transport = true,
+            ready_async = function()
+                return true
+            end,
+            embed = function(_, text)
+                return { vector = { #text, 1 }, model = "persistence-test-model" }
+            end,
+            embed_many = function(_, inputs)
+                local results = {}
+                for index, text in ipairs(inputs) do
+                    results[index] = {
+                        vector = { #text, 1 },
+                        model = "persistence-test-model"
+                    }
+                end
+                return results
+            end,
+            embed_async = function(_, text)
+                return { vector = { #text, 1 }, model = "persistence-test-model" }
+            end,
+            embed_many_async = function(_, inputs)
+                local results = {}
+                for index, text in ipairs(inputs) do
+                    results[index] = {
+                        vector = { #text, 1 },
+                        model = "persistence-test-model"
+                    }
+                end
+                return results
+            end
+        }
+    end
+}
+""",
+                encoding="utf-8",
+            )
+            vector_path.write_text(
+                """
+local JSON = require("aither.codecs.json")
+local MemoryVectorStore = require("aither.providers.memory_vector_store")
+
+return {
+    new = function(options)
+        local store = MemoryVectorStore.new()
+        local records = {}
+        local state_file = io.open(options.state_path, "rb")
+        if state_file then
+            local raw = state_file:read("*a")
+            state_file:close()
+            local entries = JSON.decode(raw)
+            store:upsert(entries)
+            for _, entry in ipairs(entries) do
+                records[entry.document.id] = entry
+            end
+        end
+
+        local function ensure_available()
+            local marker = io.open(options.availability_path, "rb")
+            if not marker then
+                error("simulated VectorStore backend outage")
+            end
+            marker:close()
+        end
+
+        local function persist()
+            local entries = {}
+            for _, entry in pairs(records) do
+                entries[#entries + 1] = entry
+            end
+            local file = assert(io.open(options.state_path, "wb"))
+            file:write(JSON.encode(entries))
+            file:close()
+        end
+
+        return {
+            upsert = function(_, entries)
+                ensure_available()
+                local accepted, failure = store:upsert(entries)
+                if accepted == false then
+                    return false, failure
+                end
+                for _, entry in ipairs(entries) do
+                    records[entry.document.id] = entry
+                end
+                persist()
+                return true
+            end,
+            search = function(_, vector, search_options)
+                ensure_available()
+                return store:search(vector, search_options)
+            end,
+            delete = function(_, ids)
+                ensure_available()
+                local deleted, failure = store:delete(ids)
+                if deleted == false then
+                    return false, failure
+                end
+                for _, id in ipairs(ids) do
+                    records[id] = nil
+                end
+                persist()
+                return deleted
+            end,
+            close = function()
+                return true
+            end
+        }
+    end
+}
+""",
+                encoding="utf-8",
+            )
+            session_path.write_text(
+                """
+return {
+    new = function(options)
+        local marker = assert(io.open(options.marker_path, "wb"))
+        marker:write("initialized")
+        marker:close()
+        local sessions = {}
+        return {
+            load = function(_, session_id)
+                return sessions[session_id] or {}
+            end,
+            append_turn = function(_, session_id, user, assistant)
+                sessions[session_id] = sessions[session_id] or {}
+                table.insert(sessions[session_id], {
+                    user = user,
+                    assistant = assistant
+                })
+                return true
+            end,
+            clear = function(_, session_id)
+                sessions[session_id] = {}
+                return true
+            end,
+            delete = function(_, session_id)
+                sessions[session_id] = nil
+                return true
+            end,
+            close = function()
+                return true
+            end
+        }
+    end
+}
+""",
+                encoding="utf-8",
+            )
+
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+
+            config_path.write_text(
+                "return {\n"
+                '  deployment = "VM",\n'
+                '  host = "127.0.0.1",\n'
+                f"  port = {port},\n"
+                "  runtime = {\n"
+                "    embedding = {\n"
+                '      provider = "persistence-test",\n'
+                f"      module_path = {lua_quote(embedding_path)}\n"
+                "    },\n"
+                "    vector_store = {\n"
+                '      provider = "persistent-test",\n'
+                f"      module_path = {lua_quote(vector_path)},\n"
+                f"      state_path = {lua_quote(vector_state_path)},\n"
+                f"      availability_path = {lua_quote(availability_path)},\n"
+                '      write_policy = "outbox",\n'
+                "      outbox = {\n"
+                f"        path = {lua_quote(vector_outbox_path)},\n"
+                "        retry_base_delay = 1,\n"
+                "        retry_max_delay = 1\n"
+                "      }\n"
+                "    },\n"
+                "    session_store = {\n"
+                '      provider = "session-test",\n'
+                f"      module_path = {lua_quote(session_path)},\n"
+                f"      marker_path = {lua_quote(session_marker_path)},\n"
+                '      write_policy = "outbox",\n'
+                "      outbox = {\n"
+                f"        path = {lua_quote(session_outbox_path)}\n"
+                "      }\n"
+                "    }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            environment = os.environ.copy()
+            environment["AITHER_SERVICE_CONFIG"] = str(config_path)
+            environment["AITHER_EMBEDDING_MODEL"] = "persistence-test-model"
+            environment["AITHER_SERVICE_PERSISTENCE_RETRY_INTERVAL_MS"] = "100"
+            endpoint = f"http://127.0.0.1:{port}"
+
+            def start_service():
+                process = subprocess.Popen(
+                    ["lua", "scripts/aither-service.lua"],
+                    cwd=ROOT,
+                    env=environment,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        stdout, stderr = process.communicate()
+                        self.fail(
+                            "service exited before readiness: "
+                            f"exit={process.returncode}\nstdout={stdout}\nstderr={stderr}"
+                        )
+                    try:
+                        with urllib.request.urlopen(endpoint + "/healthz", timeout=0.5):
+                            return process
+                    except (urllib.error.URLError, TimeoutError, ConnectionError):
+                        time.sleep(0.05)
+                process.terminate()
+                process.communicate(timeout=5)
+                self.fail("service did not become ready within 10 seconds")
+
+            def request_json(path, payload=None):
+                request = urllib.request.Request(
+                    endpoint + path,
+                    data=None if payload is None else json.dumps(payload).encode("utf-8"),
+                    headers={} if payload is None else {"Content-Type": "application/json"},
+                    method="GET" if payload is None else "POST",
+                )
+                try:
+                    with urllib.request.urlopen(request, timeout=2) as response:
+                        return response.status, json.loads(response.read())
+                except urllib.error.HTTPError as error:
+                    try:
+                        return error.code, json.loads(error.read())
+                    finally:
+                        error.close()
+
+            def stop_service(process):
+                if os.name == "posix":
+                    process.send_signal(signal.SIGTERM)
+                    self.assertEqual(process.wait(timeout=5), 0)
+                    return process.communicate()
+                process.terminate()
+                return process.communicate(timeout=5)
+
+            process = start_service()
+            try:
+                self.assertTrue(session_marker_path.exists())
+                status, indexed = request_json(
+                    "/v1/documents/index",
+                    {
+                        "documents": [
+                            {
+                                "id": "persistent-doc",
+                                "text": "durable persistence",
+                                "metadata": {"source": "test"},
+                            }
+                        ]
+                    },
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(indexed["indexed"], 1)
+
+                status, persistence = request_json("/v1/persistence")
+                self.assertEqual(status, 200)
+                self.assertEqual(persistence["stores"]["vector_store"]["pending"], 1)
+                self.assertEqual(persistence["stores"]["session_store"]["pending"], 0)
+                self.assertNotIn("last_error", persistence["stores"]["vector_store"])
+
+                status, unavailable = request_json(
+                    "/v1/retrieve",
+                    {"query": "durable persistence", "limit": 5},
+                )
+                self.assertEqual(status, 500)
+                self.assertEqual(unavailable["error"]["code"], "internal_error")
+
+                availability_path.write_text("online", encoding="utf-8")
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    status, persistence = request_json("/v1/persistence")
+                    if (
+                        status == 200
+                        and persistence["stores"]["vector_store"]["pending"] == 0
+                    ):
+                        break
+                    time.sleep(0.1)
+                else:
+                    self.fail("service did not deliver pending vector writes")
+
+                status, retrieved = request_json(
+                    "/v1/retrieve",
+                    {"query": "durable persistence", "limit": 5},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    retrieved["results"][0]["document"]["id"],
+                    "persistent-doc",
+                )
+                stop_service(process)
+                process = None
+
+                process = start_service()
+                status, retrieved = request_json(
+                    "/v1/retrieve",
+                    {"query": "durable persistence", "limit": 5},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    retrieved["results"][0]["document"]["id"],
+                    "persistent-doc",
+                )
+                status, persistence = request_json("/v1/persistence")
+                self.assertEqual(status, 200)
+                self.assertEqual(persistence["stores"]["vector_store"]["pending"], 0)
+            finally:
+                if process is not None and process.poll() is None:
+                    stop_service(process)
+
 
 if __name__ == "__main__":
     unittest.main()

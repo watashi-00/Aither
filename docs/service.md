@@ -58,13 +58,13 @@ active limit receive `503 service_busy`; the in-memory VectorStore is never
 accessed concurrently from worker threads.
 
 The default VectorStore is in memory. Indexed documents are lost when the
-service process or container restarts. A persistent store is not included.
-It retains up to 10,000 unique documents by default. At capacity, new document
-IDs are rejected atomically; upserting an existing ID remains allowed. Set
-`runtime.vector_store.max_documents` in the trusted service config module to
-change the limit. The in-memory store pins its vector dimension on the first
-successful upsert; changing to a model with a different dimension requires
-rebuilding the store.
+service process or container restarts. It retains up to 10,000 unique documents
+by default. At capacity, new document IDs are rejected atomically; upserting an
+existing ID remains allowed. Set `runtime.vector_store.max_documents` in the
+trusted service config module to change the limit. The in-memory store pins its
+vector dimension on the first successful upsert; changing to a model with a
+different dimension requires rebuilding the store. A persistent VectorStore can
+be selected independently through the same trusted config module.
 
 The in-memory store ranks by dot product and does not normalize vectors.
 Returned scores are dot products, not cosine similarity, unless the embedding
@@ -99,6 +99,28 @@ Custom embedding providers used by the standalone service should implement
 `ready_async(self, options)` and return `true` when they can accept embedding
 requests. The `options._aither_transport` field must be used for network I/O.
 An absent probe is reported as `readiness_unavailable`.
+
+### `GET /v1/persistence`
+
+Returns pending outbox counts and bounded storage usage for configured stores.
+Provider error text and credentials are intentionally omitted:
+
+```json
+{
+  "stores": {
+    "vector_store": {
+      "pending": 2,
+      "failed": 1,
+      "oldest_pending_sequence": 8,
+      "bytes": 4096,
+      "max_bytes": 16777216
+    }
+  }
+}
+```
+
+Stores without an outbox are omitted. An empty `stores` object means no
+configured store currently exposes outbox status.
 
 ### `POST /v1/embeddings`
 
@@ -211,16 +233,79 @@ The service also reads `AITHER_SERVICE_PORT`,
 `AITHER_SERVICE_MAX_REQUEST_BYTES` (maximum `1048576`),
 `AITHER_SERVICE_MAX_BATCH_SIZE` (maximum `64`), and
 `AITHER_SERVICE_MAX_RESULTS` (maximum `100`),
-`AITHER_SERVICE_MAX_CONCURRENT_REQUESTS` (default `16`), and
+`AITHER_SERVICE_MAX_CONCURRENT_REQUESTS` (default `16`),
 `AITHER_SERVICE_WORKER_COUNT` (default `4`, no greater than the active request
-limit). A trusted Lua configuration module can be selected with
+limit), and `AITHER_SERVICE_PERSISTENCE_RETRY_INTERVAL_MS` (default `1000`,
+between `100` and `60000`). A trusted Lua configuration module can be selected with
 `AITHER_SERVICE_CONFIG`; it must return a table with deployment, host, port,
 and Runtime settings. Nested settings override the defaults while preserving
-unspecified Runtime/provider values. This allows the host to configure a
-custom embedding provider and VectorStore. If no VectorStore is provided, the
-service uses the built-in in-memory implementation. Its `max_documents` option
-sets the number of unique document IDs it retains; existing IDs can still be
-updated when the store is full.
+unspecified Runtime/provider values. This allows the host to configure
+`runtime.session_store` and `runtime.vector_store` independently, including
+first-party PostgreSQL and Qdrant or custom extension providers. If no
+VectorStore is provided, the service uses the built-in in-memory implementation.
+The service's current HTTP routes use the VectorStore for document indexing and
+retrieval. SessionStore is passed to the Runtime, but the current standalone
+HTTP API does not expose Aitheron/session operations; hosts that manage
+Aitherons through Runtime APIs can use `runtime.session_store` independently.
+Connection options and credentials belong in host-managed environment
+variables or secret files read by the trusted config module, never in the
+repository or logs.
+
+For example, the service can use PostgreSQL for sessions and Qdrant for vectors:
+
+```lua
+local function required_environment(name)
+    local value = os.getenv(name)
+    if value == nil or value == "" then
+        error(name .. " must be configured")
+    end
+    return value
+end
+
+return {
+    runtime = {
+        session_store = {
+            provider = "postgres",
+            host = required_environment("AITHER_PG_HOST"),
+            database = required_environment("AITHER_PG_DATABASE"),
+            user = required_environment("AITHER_PG_USER"),
+            password = required_environment("AITHER_PG_PASSWORD"),
+            ssl = true
+        },
+        vector_store = {
+            provider = "qdrant",
+            base_url = required_environment("AITHER_QDRANT_URL"),
+            api_key = os.getenv("AITHER_QDRANT_API_KEY"),
+            collection = "knowledge",
+            dimensions = 768
+        }
+    }
+}
+```
+
+`write_policy` defaults to `fail_fast` independently for each store. To enable
+the durable local outbox, set `write_policy = "outbox"` and configure its state
+file under a protected, writable directory. The service retries due operations
+on its event loop at the configured interval when no HTTP request is active.
+`GET /v1/persistence` reports pending counts and storage usage without
+returning provider error strings or credentials. Vector search always goes to
+the remote store; pending vectors are not served from the outbox. In Docker
+Compose, `/var/lib/aither` is backed by a named volume so configured outbox
+files survive container restarts. Mount a trusted config module read-only and
+set `AITHER_SERVICE_CONFIG` to its container path:
+
+```yaml
+services:
+  aither-service:
+    environment:
+      AITHER_SERVICE_CONFIG: /run/aither/service-config.lua
+    volumes:
+      - ./service-config.lua:/run/aither/service-config.lua:ro
+```
+
+The config module is executable Lua and must only be supplied by a trusted
+operator. If no config module is set, the service retains its default in-memory
+VectorStore.
 
 Embedding providers used by the standalone service must set
 `supports_worker_transport = true` and implement `embed_async`; they may also

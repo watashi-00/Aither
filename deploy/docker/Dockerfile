@@ -44,7 +44,9 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
         ca-certificates \
         curl \
         libssl3 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/lib/aither \
+    && chown 10001:10001 /var/lib/aither
 
 COPY --from=build /app/native/.deps/lua-5.5.1/lua /usr/local/bin/lua
 COPY --from=build --chown=10001:10001 /app/build/native/liblua5.5.so.0 /app/build/native/liblua5.5.so.0

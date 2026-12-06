@@ -40,6 +40,21 @@ local function map_embedding(embedding)
     }
 end
 
+local function persistence_status(runtime)
+    local status = runtime:persistence_status()
+    local stores = {}
+    for capability, store_status in pairs(status) do
+        stores[capability] = {
+            pending = store_status.pending,
+            failed = store_status.failed,
+            oldest_pending_sequence = store_status.oldest_pending_sequence,
+            bytes = store_status.bytes,
+            max_bytes = store_status.max_bytes
+        }
+    end
+    return stores
+end
+
 local function validate_documents(documents, max_batch_size)
     if not JSON.is_array(documents) then
         return nil, "documents must be a JSON array"
@@ -295,6 +310,17 @@ function Routes.new(runtime, options)
         end
         if request.path == "/readyz" then
             return handle_readiness(request, transport)
+        end
+        if request.path == "/v1/persistence" then
+            if request.method ~= "GET" then
+                return error_response(
+                    405,
+                    "method_not_allowed",
+                    "Use GET for /v1/persistence",
+                    { Allow = "GET" }
+                )
+            end
+            return 200, { stores = persistence_status(runtime) }
         end
 
         local handlers = {
