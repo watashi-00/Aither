@@ -13,6 +13,52 @@ function Invoke-External {
     }
 }
 
+function Import-VisualStudioEnvironment {
+    $compiler = Get-Command cl.exe -ErrorAction SilentlyContinue
+    if ($env:VSCMD_ARG_TGT_ARCH -eq "x64" -and $compiler) {
+        return
+    }
+
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path -LiteralPath $vswhere)) {
+        throw "Visual Studio C++ Build Tools are required. Install the x64 C++ tools workload."
+    }
+
+    $installation = & $vswhere -latest -products "*" `
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+        -property installationPath
+    if ($LASTEXITCODE -ne 0 -or -not $installation) {
+        throw "Could not locate Visual Studio C++ Build Tools. Install the x64 C++ tools workload."
+    }
+
+    $developerCommand = Join-Path $installation "Common7\Tools\VsDevCmd.bat"
+    if (-not (Test-Path -LiteralPath $developerCommand)) {
+        throw "Visual Studio developer command was not found: $developerCommand"
+    }
+
+    $environmentLines = & $env:ComSpec /d /s /c `
+        "call `"$developerCommand`" -arch=x64 -host_arch=x64 >nul && set"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not initialize the Visual Studio x64 build environment."
+    }
+    foreach ($line in $environmentLines) {
+        $separator = $line.IndexOf("=")
+        if ($separator -gt 0) {
+            $name = $line.Substring(0, $separator)
+            [Environment]::SetEnvironmentVariable(
+                $name,
+                $line.Substring($separator + 1),
+                "Process"
+            )
+        }
+    }
+    if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+        throw "Visual Studio environment did not provide cl.exe."
+    }
+}
+
+$vcpkgRevision = "0e54c56a29db185d784a3afeb864b8ca822c1866"
+
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $pythonEnvironment = $null
 Push-Location $repoRoot
@@ -26,6 +72,7 @@ try {
     $maven = Get-Command mvn.cmd -ErrorAction Stop
     $lua = Get-Command lua.exe -ErrorAction Stop
     $python = Get-Command python.exe -ErrorAction Stop
+    $git = Get-Command git.exe -ErrorAction Stop
 
     if (-not $env:JAVA_HOME) {
         $env:JAVA_HOME = Split-Path (Split-Path $javac.Source -Parent) -Parent
@@ -50,6 +97,45 @@ try {
         }
     }
 
+    Import-VisualStudioEnvironment
+
+    $vcpkgRoot = Join-Path $repoRoot "native\.deps\vcpkg"
+    $vcpkgExecutable = Join-Path $vcpkgRoot "vcpkg.exe"
+    if (-not (Test-Path -LiteralPath (Join-Path $vcpkgRoot ".git"))) {
+        if (Test-Path -LiteralPath $vcpkgRoot) {
+            throw "The vcpkg cache exists but is not a Git checkout: $vcpkgRoot"
+        }
+        Write-Host "Cloning the pinned vcpkg checkout..."
+        Invoke-External $git.Source @(
+            "clone",
+            "https://github.com/microsoft/vcpkg.git",
+            $vcpkgRoot
+        )
+    }
+    Invoke-External $git.Source @(
+        "-C", $vcpkgRoot, "checkout", $vcpkgRevision
+    )
+    if (-not (Test-Path -LiteralPath $vcpkgExecutable)) {
+        Write-Host "Bootstrapping vcpkg..."
+        Invoke-External (Join-Path $vcpkgRoot "bootstrap-vcpkg.bat") @("-disableMetrics")
+    }
+    Write-Host "Preparing pinned OpenSSL development files..."
+    Invoke-External $vcpkgExecutable @(
+        "install", "openssl[tools]:x64-windows"
+    )
+    $env:VCPKG_ROOT = $vcpkgRoot
+    $opensslBin = Join-Path $vcpkgRoot "installed\x64-windows\bin"
+    $opensslTools = Join-Path $vcpkgRoot "installed\x64-windows\tools\openssl"
+    $env:PATH = "$opensslBin;$env:PATH"
+    $env:PATH = "$opensslTools;$env:PATH"
+    $env:OPENSSL_BIN_DIR = $opensslTools
+    $env:OPENSSL_EXECUTABLE = Join-Path `
+        $vcpkgRoot `
+        "installed\x64-windows\tools\openssl\openssl.exe"
+    if (-not (Test-Path -LiteralPath $env:OPENSSL_EXECUTABLE)) {
+        throw "vcpkg did not install the OpenSSL test executable: $($env:OPENSSL_EXECUTABLE)"
+    }
+
     $nativeBuild = Join-Path $repoRoot "build\native"
     $benchmarkBuild = Join-Path $repoRoot "build\embedding-benchmark"
     $javaTarget = Join-Path $repoRoot "sdks\java\target"
@@ -64,6 +150,9 @@ try {
         "-S", "native",
         "-B", "build/native",
         "-G", "Ninja",
+        "-DCMAKE_C_COMPILER=cl",
+        "-DCMAKE_TOOLCHAIN_FILE=$vcpkgRoot/scripts/buildsystems/vcpkg.cmake",
+        "-DVCPKG_TARGET_TRIPLET=x64-windows",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DAITHER_BUILD_JAVA_SDK=ON",
         "-DLUA_INCLUDE_DIR:PATH=$luaInclude",

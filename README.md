@@ -468,7 +468,9 @@ lua -e "local Aither = require('aither'); print('Aither loaded successfully')"
 
 The test scripts remove and recreate only `build/native`,
 `build/embedding-benchmark`, and `sdks/java/target`. They preserve benchmark
-results and cached Lua development files in `native/.deps/`.
+results and cached Lua/vcpkg development files in `native/.deps/`. On first
+run, they bootstrap the repository-pinned vcpkg checkout and install OpenSSL;
+subsequent runs reuse that cache.
 
 Windows (PowerShell):
 
@@ -494,14 +496,21 @@ Required to build the native Runtime:
 
 - CMake 3.20 or newer and Ninja (the documented build and test commands use
   Ninja).
+- Git and network access on the first full-suite run so the scripts can
+  bootstrap the pinned vcpkg checkout and OpenSSL dependency in
+  `native/.deps/vcpkg`.
 - A C99-compatible compiler (for example, MSVC/Clang on Windows or GCC/Clang
-  on Linux) and the platform thread libraries. The Windows build command uses
-  `clang-cl`.
+  on Linux) and the platform thread libraries. The Windows full-suite script
+  initializes the Visual Studio x64 developer environment and uses MSVC; the
+  manual native build command above uses `clang-cl`.
 - Lua 5.5.1 development headers and runtime library. On Windows,
   `setup_lua_dev.ps1` also needs `lua.exe` with `lua55.dll` and LLVM's
   `llvm-readobj` and `llvm-dlltool`. On Linux, the Lua setup script uses
   `curl`, `sha256sum`, `tar`, `make`, and `ar`.
-- OpenSSL 1.1.1 or newer development libraries, discoverable by CMake.
+- Visual Studio 2022 C++ x64 Build Tools on Windows. The full-suite script
+  locates and initializes them automatically.
+- OpenSSL 1.1.1 or newer development libraries for manual native builds. The
+  full-suite scripts install OpenSSL through the pinned vcpkg checkout.
 
 To run the full repository test suite, also install JDK 17 or newer, Maven,
 Python 3, and pip (the Windows script uses pip to create a temporary
