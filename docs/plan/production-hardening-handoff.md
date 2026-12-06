@@ -126,6 +126,35 @@ do not merge anything into `main` or push without explicit approval.
   ranked the expected chunk first for all 10 (Recall@3 10/10, MRR 1.0);
   indexing took 1.85 s and warm retrieval took 14-76 ms. These are curated
   questions against project documentation, not an independent user corpus.
+- Compared three embedding models through the actual loopback VM service using
+  12 curated passages from Aither docs and 24 manually labeled questions (12
+  English, 12 Portuguese), with serial requests and the memory store's actual
+  dot-product ranking:
+
+  | Model | Dimensions | Top-1 | Recall@3 | MRR@3 | Warm query median |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | `nomic-embed-text:latest` | 768 | 16/24 | 22/24 | 0.7847 | 31.1 ms |
+  | `embeddinggemma:latest` | 768 | 22/24 | 24/24 | 0.9583 | 30.9 ms |
+  | `bge-m3:latest` | 1024 | 20/24 | 24/24 | 0.9097 | 46.0 ms |
+
+  Indexing the 12 passages after warmup took 320/323/286 ms respectively.
+  Sampled vectors were finite and had L2 norm 1.0. EmbeddingGemma led this
+  small curated set; it is not sufficient evidence to select a production
+  default. Rebuild the index when changing models, even when dimensions match.
+- The Aither Ollama provider sends raw text and has no separate query/document
+  prefixes. Official [Nomic](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5)
+  and [EmbeddingGemma](https://gemma.ai/models/embeddinggemma/model-card-v1/)
+  guidance recommends task-specific prefixes. A separate direct-Ollama
+  diagnostic using those prefixes and the same dot-product ranking scored
+  Nomic at Top-1 17/24, Recall@3 22/24, MRR@3 0.7847, and EmbeddingGemma at
+  20/24, 24/24, 0.9028. Prefix handling did not improve this sample; these
+  diagnostic results are not the current Aither provider path.
+- Models were downloaded sequentially and loaded one at a time on the
+  GeForce RTX 4050 (6,141 MiB). Global GPU memory usage was about 1,291-1,393
+  MiB at baseline and at most 2,036 MiB in sampled snapshots while a model was
+  loaded; Ollama reported each model entirely on GPU. After each explicit
+  unload, `ollama ps` was empty and GPU memory returned to baseline. No chat
+  models or existing containers were changed.
 - RAG generation with the retrieved concurrency passage was correct in both
   `qwen3.5:4b` (`think: false`) and `llama3.2:latest`: each reported the
   16-active-request limit and `503 service_busy` behavior in about 4 s.
@@ -135,11 +164,9 @@ do not merge anything into `main` or push without explicit approval.
   (512 embeddings total), and 4 were rejected with `503 service_busy`.
   Successful request latency was 468/1,788/3,095 ms (min/median/max);
   `/healthz` remained 200 in 46 ms.
-- Only the installed `nomic-embed-text` embedding model was evaluated; no
-  alternative embedding models or Ollama Cloud were tested. The combined
-  evaluation is still a functional/curated validation, not a broad independent
-  retrieval benchmark or long-running soak test. No existing containers were
-  changed.
+- The model comparison is a small curated project-document evaluation, not a
+  user-provided application corpus or broad independent retrieval benchmark.
+  Ollama Cloud was not tested. No existing containers were changed.
 
 ### Files included in the service foundation commit
 
@@ -385,8 +412,9 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 
 ## Execution checklist
 
-- [ ] Evaluate with a user-provided application corpus and compare additional
-      embedding models; only the installed Nomic model has been evaluated.
+- [ ] Evaluate with a user-provided application corpus. A curated 12-passage,
+      24-query English/Portuguese comparison against Nomic, EmbeddingGemma, and
+      BGE-M3 is complete; it is not a substitute for the user's corpus.
 - [x] Review and commit the service foundation on `refactor/m2-design-cleanup`
       as `3424147`.
 - [x] Implement total deadlines and linear HTTP response parsing with regression
@@ -455,7 +483,7 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
    `81e568e`; it is local only and has not been pushed or merged.
    Java extraction/cancellation, Windows builds, Lua tests, sanitizers,
    manylinux packaging, Docker, and local Ollama retrieval/concurrency tests
-   passed. Remaining evaluation is a user-provided corpus and alternative
-   embedding models. Maven Central publication remains pending; do not create
-   a release tag.
+   passed. A curated cross-model retrieval comparison is recorded above;
+   evaluation with a user-provided corpus remains outstanding. Maven Central
+   publication remains pending; do not create a release tag.
 5. Keep all follow-up work stacked. Do not merge to `main`.
