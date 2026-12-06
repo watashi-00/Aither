@@ -36,8 +36,8 @@ do not merge anything into `main` or push without explicit approval.
 - Active branch: `feat/native-tls`, stacked on
   `fix/http-transport-reliability`, which is stacked on the clean refactor
   branch. The HTTP deadline/parser change is committed as `4a4d8a3`; native TLS
-  is implemented and validated on Windows, with Linux POSIX source-level
-  integration tests passing; the changes are currently uncommitted.
+  is committed as `3b98332`. Windows validation and Linux POSIX source-level
+  integration tests pass; pinned manylinux packaging is still pending.
 - The local `main` branch is stale; do not switch to or modify it. No push or
   merge has been performed.
 
@@ -200,7 +200,8 @@ into `main` during this task.
      workflow dependencies, documentation, and regression tests are implemented.
    - Windows and Ubuntu Linux source-level tests pass; pinned manylinux and Java
      Linux package validation remain pending.
-   - Review and commit these cohesive changes before starting the next branch.
+   - Committed as `3b98332`; perform any Linux CI follow-up here before starting
+     the next stacked branch.
 4. **`fix/runtime-deadline-and-lifecycle`**, based on the TLS branch
    - Scheduler terminal-state race, JNI cancellation API boundary, Java
      extraction lifecycle cleanup.
@@ -259,8 +260,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 2. Preserve all existing changes; do not reset, discard, or amend commits.
 3. Continue the audit checklist and update this file after each commit/branch.
 4. The service foundation is committed as `3424147`; HTTP deadlines and
-   incremental parsing are committed as `4a4d8a3`. The active stacked branch is
-   `feat/native-tls`; Windows and Ubuntu Linux TLS tests pass, but pinned
-   manylinux packaging is still pending.
+   incremental parsing are committed as `4a4d8a3`; native TLS is committed as
+   `3b98332`. The active stacked branch is `feat/native-tls`; Windows and
+   Ubuntu Linux TLS tests pass, but pinned manylinux packaging is pending.
 5. Keep all follow-up work stacked. Do not merge to `main` or push without the
    user's explicit approval.
