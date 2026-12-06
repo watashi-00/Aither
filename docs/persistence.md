@@ -155,6 +155,30 @@ entries include the source document, dense vector, embedding model, and vector
 dimensionality. Vector search remains the responsibility of the configured
 VectorStore; the SessionStore does not participate in retrieval.
 
+## First-party vector service
+
+Qdrant is the first-party remote VectorStore. Configure one collection per
+embedding dimension; a missing collection is created with cosine distance,
+while an existing collection with a different vector configuration is
+rejected. The adapter stores document text, metadata, model, and dimensions in
+the payload. It maps arbitrary Aither document IDs to stable UUIDv5 point IDs,
+which requires the optional `luaossl` dependency.
+
+```lua
+vector_store = {
+    provider = "qdrant",
+    base_url = os.getenv("AITHER_QDRANT_URL") or "http://127.0.0.1:6333",
+    api_key = os.getenv("AITHER_QDRANT_API_KEY"),
+    collection = "knowledge",
+    dimensions = 768
+}
+```
+
+An API key is sent using Qdrant's `api-key` header and requires HTTPS except
+for loopback URLs. Keep credentials in host-managed secrets. The reproducible
+Qdrant 1.20.3 integration setup is in
+[examples/persistence/qdrant](../examples/persistence/qdrant/README.md).
+
 ## First-party SQL decision
 
 PostgreSQL with pgvector 0.8.7 is the first-party SQL target for M3, tested
@@ -173,5 +197,55 @@ retention, vector-ranking, and delete PoC is in
 [examples/persistence/postgres](../examples/persistence/postgres/README.md).
 
 This decision selects an engine, not a generic SQL compatibility layer. The
-PostgreSQL client dependency and concrete adapter implementation are handled
-separately from the Runtime contracts.
+PostgreSQL providers use [pgmoon 1.18.x](https://github.com/leafo/pgmoon).
+Install pgmoon and its socket dependencies into the host's Lua environment;
+LuaSocket is required for TCP, LuaSec for TLS, and luaossl for SCRAM-SHA-256
+authentication. LuaRocks resolves pgmoon's lpeg dependency; Lua 5.1 and 5.2
+also need LuaBitOp (`luabitop`). These optional Lua dependencies are not
+bundled with Aither.
+
+Configure the two stores independently:
+
+```lua
+local password = assert(os.getenv("AITHER_PG_PASSWORD"))
+local host = os.getenv("AITHER_PG_HOST") or "127.0.0.1"
+
+local runtime = HostBootstrap({
+    session_store = {
+        provider = "postgres",
+        host = host,
+        port = 5432,
+        database = "aither",
+        user = "aither",
+        password = password,
+        schema = "aither",
+        ssl = false
+    },
+    vector_store = {
+        provider = "postgres",
+        host = host,
+        port = 5432,
+        database = "aither",
+        user = "aither",
+        password = password,
+        schema = "aither",
+        table_name = "vector_documents_768",
+        dimensions = 768,
+        ssl = false
+    }
+})
+```
+
+The vector provider requires a collection dimension from 1 through 2000, the
+pgvector HNSW limit for the indexed `vector` type. Use a distinct table for
+each dimension. Search filters by the query embedding's model and dimensions,
+so different models with the same dimensionality do not rank against each
+other. Both providers create and version their schema on first use; the
+database role needs permission to create the schema objects, and the vector
+provider also needs permission to install pgvector when it is not already
+enabled.
+
+When `ssl = true`, certificate-chain and server-hostname verification are
+enabled by default; `ssl_verify = false` is an explicit opt-out for controlled
+environments. Keep passwords in host-managed secrets such as environment
+variables, not source-controlled configuration.

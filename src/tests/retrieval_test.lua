@@ -55,18 +55,23 @@ local vector_store = {
     upsert = function(_, entries, options)
         store_state.upsert_calls = store_state.upsert_calls + 1
         assert(options.timeout == 4)
+        assert(options.total_timeout == 9)
         store_state.entries = entries
     end,
     search = function(_, vector, options)
         store_state.search_calls = store_state.search_calls + 1
         store_state.query_vector = vector
         store_state.search_options = options
+        assert(options.model == "retrieval-test-model")
+        assert(options.dimensions == 2)
+        assert(options.total_timeout == 9)
         return store_state.results
     end,
     delete = function(_, document_ids, options)
         store_state.delete_calls = store_state.delete_calls + 1
         store_state.deleted_ids = document_ids
         assert(options.timeout == 4)
+        assert(options.total_timeout == 9)
         return #document_ids - 1
     end
 }
@@ -74,6 +79,7 @@ local vector_store = {
 local runtime = Aither.new({
     debug = false,
     timeout = 4,
+    total_timeout = 9,
     embedding_provider = embedding_provider,
     vector_store = vector_store
 })
@@ -321,11 +327,14 @@ memory_store:upsert({
         dimensions = 2
     }
 })
-local memory_results = memory_store:search({ 0, 1 }, { limit = 1 })
+local memory_results = memory_store:search({ 0, 1 }, {
+    limit = 1, model = "test-model", dimensions = 2
+})
 assert(#memory_results == 1)
 assert(memory_results[1].document.id == "second")
 assert(memory_results[1].document.metadata.source == "two")
 assert(memory_results[1].score == 1)
+assert(#memory_store:search({ 0, 1 }, { limit = 2 }) == 2)
 
 memory_store:upsert({
     {
@@ -335,7 +344,9 @@ memory_store:upsert({
         dimensions = 2
     }
 })
-memory_results = memory_store:search({ 0, 1 }, { limit = 2 })
+memory_results = memory_store:search({ 0, 1 }, {
+    limit = 2, model = "test-model", dimensions = 2
+})
 assert(#memory_results == 2)
 assert(memory_results[1].document.id == "first")
 assert(memory_results[1].document.metadata.source == "one")
@@ -356,7 +367,9 @@ local capacity_upserted, capacity_error = memory_store:upsert({
 })
 assert(capacity_upserted == false)
 assert(capacity_error == "VECTOR_STORE_CAPACITY_EXCEEDED")
-memory_results = memory_store:search({ 0, 1 }, { limit = 2 })
+memory_results = memory_store:search({ 0, 1 }, {
+    limit = 2, model = "test-model", dimensions = 2
+})
 assert(memory_results[1].document.id == "first")
 assert(memory_results[1].score == 1)
 
@@ -379,10 +392,14 @@ local upserted, dimension_error = memory_store:upsert({
 })
 assert(upserted == false)
 assert(dimension_error == "VECTOR_STORE_DIMENSION_MISMATCH")
-memory_results = memory_store:search({ 0, 1 }, { limit = 2 })
+memory_results = memory_store:search({ 0, 1 }, {
+    limit = 2, model = "test-model", dimensions = 2
+})
 assert(#memory_results == 2)
 assert_error(function()
-    memory_store:search({ 1, 2, 3 }, { limit = 1 })
+    memory_store:search({ 1, 2, 3 }, {
+        limit = 1, model = "test-model", dimensions = 3
+    })
 end, "different dimensions")
 
 local default_capacity_store = MemoryVectorStore.new()
@@ -426,13 +443,20 @@ assert(built_in_store:upsert({
         dimensions = 2
     }
 }) ~= false)
+assert(#built_in_store:search({ 0, 1 }, {
+    limit = 2, model = "other-model", dimensions = 2
+}) == 0)
 assert(built_in_store:delete({ "first", "missing" }) == 1)
-local remaining_results = built_in_store:search({ 0, 1 }, { limit = 2 })
+local remaining_results = built_in_store:search({ 0, 1 }, {
+    limit = 2, model = "retrieval-test-model", dimensions = 2
+})
 assert(#remaining_results == 1)
 assert(remaining_results[1].document.id == "second")
 assert(built_in_store:delete({ "second" }) == 1)
 assert(built_in_store:delete({ "second" }) == 0)
-assert(#built_in_store:search({ 1, 0 }, { limit = 1 }) == 0)
+assert(#built_in_store:search({ 1, 0 }, {
+    limit = 1, model = "new-model", dimensions = 2
+}) == 0)
 assert(built_in_store:upsert({
     {
         document = { id = "third", text = "third document" },
@@ -441,6 +465,8 @@ assert(built_in_store:upsert({
         dimensions = 3
     }
 }) ~= false)
-assert(#built_in_store:search({ 1, 2, 3 }, { limit = 1 }) == 1)
+assert(#built_in_store:search({ 1, 2, 3 }, {
+    limit = 1, model = "new-model", dimensions = 3
+}) == 1)
 
 print("retrieval tests passed")
