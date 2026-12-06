@@ -1,3 +1,4 @@
+import concurrent.futures
 import json
 import os
 import random
@@ -6,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -87,6 +89,68 @@ class ServiceProcessTest(unittest.TestCase):
             ]
             self.assertEqual(len(content_lengths), 1)
             self.assertEqual(int(content_lengths[0]), len(body))
+
+    def assert_health_responsive_under_concurrent_load(self, endpoint, port):
+        slow_client = socket.create_connection(("127.0.0.1", port), timeout=3)
+        slow_client.settimeout(3)
+        slow_client.sendall(
+            (
+                f"POST /v1/embeddings HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                "Content-Type: application/json\r\n"
+                "Authorization: Bearer process-service-token\r\n"
+                "Content-Length: 100\r\n\r\n"
+            ).encode("ascii")
+            + b'{"input":'
+        )
+        start_gate = threading.Barrier(17)
+
+        def embed(index):
+            start_gate.wait(timeout=3)
+            request = urllib.request.Request(
+                endpoint + "/v1/embeddings",
+                data=json.dumps({"input": f"load-{index}"}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer process-service-token",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                body = json.loads(response.read())
+            self.assertEqual(body["embedding"]["model"], "process-test-model")
+
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
+                requests = [executor.submit(embed, index) for index in range(16)]
+                start_gate.wait(timeout=3)
+
+                health_started = time.monotonic()
+                with urllib.request.urlopen(endpoint + "/healthz", timeout=3) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read())["status"], "ok")
+                health_elapsed = time.monotonic() - health_started
+                self.assertLess(
+                    health_elapsed,
+                    1.0,
+                    f"health probe took {health_elapsed:.3f}s during concurrent load",
+                )
+
+                for request in requests:
+                    request.result(timeout=6)
+        finally:
+            try:
+                slow_client.shutdown(socket.SHUT_WR)
+                response = bytearray()
+                while True:
+                    chunk = slow_client.recv(4096)
+                    if not chunk:
+                        break
+                    response.extend(chunk)
+                self.assertTrue(response.startswith(b"HTTP/1.1 400"))
+            finally:
+                slow_client.close()
 
     def test_service_token_environment_and_docker_policy(self):
         config_loader = 'require("aither.service.main").load_config()'
@@ -388,6 +452,9 @@ return {
                 finally:
                     for idle_socket in idle_sockets:
                         idle_socket.close()
+
+                self.assert_health_responsive_under_concurrent_load(endpoint, port)
+                self.assertIsNone(process.poll(), "service crashed under concurrent load")
 
                 if os.name == "posix":
                     process.send_signal(signal.SIGTERM)
