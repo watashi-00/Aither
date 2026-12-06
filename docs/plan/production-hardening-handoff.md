@@ -481,8 +481,9 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
    `refactor/java-runtime-types` is pushed to `origin/refactor/java-runtime-types`;
    run `47672562022` passed all jobs. The active branch
    `refactor/java-sdk-api-packages` is stacked on it and contains commit
-   `81e568e` and the embedding evaluation checkpoint `58fce3f`; it is local
-   only and has not been pushed or merged.
+   `81e568e`, the embedding evaluation checkpoint `58fce3f`, and the explicit
+   host-selected model documentation update `33d3eb9`; it is local only and
+   has not been pushed or merged.
    Java extraction/cancellation, Windows builds, Lua tests, sanitizers,
    manylinux packaging, Docker, and local Ollama retrieval/concurrency tests
    passed. A curated cross-model retrieval comparison is recorded above;
