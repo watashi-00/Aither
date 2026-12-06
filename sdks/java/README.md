@@ -328,6 +328,9 @@ and the native libraries required by the SDK. At startup, the SDK extracts
 these resources to a temporary directory, loads the native dependencies, and
 points the embedded Lua VM at the extracted Runtime. Application code does not
 need to set `java.library.path` or `aither.home`.
+Because the JVM keeps native libraries loaded for the process lifetime, the
+SDK removes extraction directories from exited processes on the next startup;
+it leaves active or unmarked directories untouched.
 
 The SDK bundles **Windows x86_64** and **Linux x86_64 (glibc 2.17+)** native
 libraries. Linux builds use a Lua 5.5 shared library built against the same

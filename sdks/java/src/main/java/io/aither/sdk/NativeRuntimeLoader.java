@@ -3,7 +3,9 @@ package io.aither.sdk;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
@@ -16,6 +18,8 @@ import java.util.stream.Stream;
 final class NativeRuntimeLoader {
     private static final String RUNTIME_RESOURCE_PREFIX = "META-INF/aither/runtime/";
     private static final String NATIVE_RESOURCE_PREFIX = "META-INF/aither/native/";
+    static final String TEMP_DIRECTORY_PREFIX = "aither-java-sdk-";
+    static final String OWNER_MARKER = ".aither-owner";
 
     private NativeRuntimeLoader() {}
 
@@ -25,7 +29,19 @@ final class NativeRuntimeLoader {
             Path artifact = Path.of(
                 AitherRuntime.class.getProtectionDomain().getCodeSource().getLocation().toURI()
             );
-            Path root = Files.createTempDirectory("aither-java-sdk-").toAbsolutePath();
+            Path tempDirectory = Path.of(System.getProperty("java.io.tmpdir"));
+            // Native libraries stay loaded for this process, so clean up only dead owners.
+            cleanupStaleDirectories(tempDirectory);
+            Path root = Files.createTempDirectory(
+                tempDirectory,
+                TEMP_DIRECTORY_PREFIX
+            ).toAbsolutePath();
+            long processId = ProcessHandle.current().pid();
+            Files.writeString(
+                root.resolve(OWNER_MARKER),
+                Long.toString(processId),
+                StandardCharsets.US_ASCII
+            );
             extractPrefix(artifact, RUNTIME_RESOURCE_PREFIX, root, "");
             extractPrefix(
                 artifact,
@@ -47,6 +63,72 @@ final class NativeRuntimeLoader {
             );
             loadError.initCause(error);
             throw loadError;
+        }
+    }
+
+    static void cleanupStaleDirectories(Path tempDirectory) {
+        if (!Files.isDirectory(tempDirectory)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.list(tempDirectory)) {
+            paths
+                .filter(path -> path.getFileName().toString().startsWith(TEMP_DIRECTORY_PREFIX))
+                .filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                .forEach(path -> {
+                    try {
+                        Long processId = readOwnerProcessId(path);
+                        if (processId == null
+                            || ProcessHandle.of(processId)
+                                .map(ProcessHandle::isAlive)
+                                .orElse(false)) {
+                            return;
+                        }
+                        deleteOwnedDirectory(path, processId);
+                    } catch (IOException error) {
+                        System.err.println(
+                            "Could not remove stale Aither runtime directory "
+                                + path + ": " + error.getMessage()
+                        );
+                    }
+                });
+        } catch (IOException error) {
+            System.err.println(
+                "Could not scan for stale Aither runtime directories in "
+                    + tempDirectory + ": " + error.getMessage()
+            );
+        }
+    }
+
+    private static Long readOwnerProcessId(Path root) throws IOException {
+        Path marker = root.resolve(OWNER_MARKER);
+        if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        try {
+            long processId = Long.parseLong(
+                Files.readString(marker, StandardCharsets.US_ASCII).trim()
+            );
+            return processId > 0 ? processId : null;
+        } catch (NumberFormatException error) {
+            System.err.println(
+                "Skipping Aither runtime directory with an invalid owner marker: " + root
+            );
+            return null;
+        }
+    }
+
+    private static void deleteOwnedDirectory(Path root, long processId) throws IOException {
+        if (!root.getFileName().toString().startsWith(TEMP_DIRECTORY_PREFIX)
+            || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)
+            || !Long.valueOf(processId).equals(readOwnerProcessId(root))) {
+            throw new IOException("Aither runtime directory ownership could not be verified");
+        }
+        List<Path> paths;
+        try (Stream<Path> walk = Files.walk(root)) {
+            paths = walk.sorted(Comparator.reverseOrder()).toList();
+        }
+        for (Path path : paths) {
+            Files.deleteIfExists(path);
         }
     }
 

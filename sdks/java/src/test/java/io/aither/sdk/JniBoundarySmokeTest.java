@@ -20,6 +20,8 @@ import java.util.concurrent.TimeoutException;
 
 public final class JniBoundarySmokeTest {
     public static void main(String[] args) throws IOException {
+        verifyNativeRuntimeDirectoryCleanup();
+
         String input = "Olá, mundo 🌍";
         try (AitherRuntime ignored = AitherRuntime.builder().build()) {
         }
@@ -750,6 +752,54 @@ public final class JniBoundarySmokeTest {
                 + "}\n",
             StandardCharsets.UTF_8
         );
+    }
+
+    private static void verifyNativeRuntimeDirectoryCleanup() throws IOException {
+        Path tempDirectory = Files.createTempDirectory("aither-loader-cleanup-test-");
+        Path staleDirectory = tempDirectory.resolve(
+            NativeRuntimeLoader.TEMP_DIRECTORY_PREFIX + "stale"
+        );
+        Path activeDirectory = tempDirectory.resolve(
+            NativeRuntimeLoader.TEMP_DIRECTORY_PREFIX + "active"
+        );
+        Path unownedDirectory = tempDirectory.resolve(
+            NativeRuntimeLoader.TEMP_DIRECTORY_PREFIX + "unowned"
+        );
+        Path nestedLibrary = staleDirectory.resolve("native/library.dll");
+        try {
+            Files.createDirectories(nestedLibrary.getParent());
+            Files.writeString(nestedLibrary, "stale");
+            Files.writeString(
+                staleDirectory.resolve(NativeRuntimeLoader.OWNER_MARKER),
+                Long.toString(Long.MAX_VALUE),
+                StandardCharsets.US_ASCII
+            );
+            Files.createDirectories(activeDirectory);
+            Files.writeString(
+                activeDirectory.resolve(NativeRuntimeLoader.OWNER_MARKER),
+                Long.toString(ProcessHandle.current().pid()),
+                StandardCharsets.US_ASCII
+            );
+            Files.createDirectories(unownedDirectory);
+
+            NativeRuntimeLoader.cleanupStaleDirectories(tempDirectory);
+
+            if (Files.exists(staleDirectory)) {
+                throw new AssertionError("Stale native runtime directory was not removed");
+            }
+            if (!Files.isDirectory(activeDirectory) || !Files.isDirectory(unownedDirectory)) {
+                throw new AssertionError("Active or unowned temp directory was removed");
+            }
+        } finally {
+            Files.deleteIfExists(nestedLibrary);
+            Files.deleteIfExists(staleDirectory.resolve(NativeRuntimeLoader.OWNER_MARKER));
+            Files.deleteIfExists(staleDirectory.resolve("native"));
+            Files.deleteIfExists(staleDirectory);
+            Files.deleteIfExists(activeDirectory.resolve(NativeRuntimeLoader.OWNER_MARKER));
+            Files.deleteIfExists(activeDirectory);
+            Files.deleteIfExists(unownedDirectory);
+            Files.deleteIfExists(tempDirectory);
+        }
     }
 
     private static void deleteTemporaryExtension(Path extensionPath) throws IOException {
