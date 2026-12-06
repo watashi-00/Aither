@@ -27,20 +27,27 @@ do not merge anything into `main` or push without explicit approval.
 - Keep `/healthz` as liveness and add `/readyz` for provider readiness.
 - The in-memory VectorStore default capacity is **10,000 documents**, and
   Aitheron history defaults to **100 turns**. Both limits must be configurable.
+- When the memory store is full, reject new IDs atomically but allow updates to
+  existing IDs. Aitheron history keeps the newest complete turns and evicts the
+  oldest only after a successful response.
 - Split the Java HTTP client/Jackson dependency into an optional module/artifact.
 
 ## Current checkpoint
 
 - The work started at `1217af5` (M2 merge) on `refactor/m2-design-cleanup`.
   The service foundation is committed as `3424147`.
-- Active branch: `refactor/java-client-modules`, stacked on
-  `fix/service-readiness-and-errors`, then `fix/runtime-deadline-and-lifecycle`,
+- Active branch: `fix/storage-and-history-bounds`, stacked on
+  `refactor/java-client-modules`, then `fix/service-readiness-and-errors` and
+  `fix/runtime-deadline-and-lifecycle`,
   `feat/native-tls`, `fix/http-transport-reliability`, and the refactor branch.
   The service branch contains runtime lifecycle commits `b34ee5f`, `42ca031`,
-  and `926dd1a`, and service commits `57c5d28` and `7d38d68`. On the active
-  branch, deprecated Java aliases were removed in `a0ec9db`, and client
-  lifecycle synchronization was committed as `6db7fd8`. The optional HTTP
-  module split is committed as `55181f5`.
+  and `926dd1a`, and service commits `57c5d28` and `7d38d68`. The Java branch
+  contains alias removal `a0ec9db`, lifecycle synchronization `6db7fd8`,
+  optional HTTP module split `55181f5`, and the docs checkpoint `88aa7d7`.
+- Storage/history fixes are committed on the active branch as `47f1641`.
+  The full Lua test suite, worker-pool integration, service-process test,
+  Maven reactor build, Java HTTP-client smoke, and JNI smoke passed. The
+  configured history limit is exercised through Java/JNI.
 - Java verification passes: `mvn -B -f sdks/java/reactor/pom.xml clean install`,
   `JniBoundarySmokeTest`, and `AitherClientSmokeTest`. The core dependency tree
   has no Jackson dependency; `aither-service-client` depends on the core plus
@@ -166,8 +173,8 @@ CTest/sanitizers, and the complete CI workflow.
 | Errors expose internal details to HTTP callers | Handler failures logged raw details and returned them in HTTP 500 messages. | Fixed in `57c5d28`: generic error bodies, request IDs in the body/header and logs, provider failures mapped to 502/503, VectorStore failures remain 500, and tests assert details are not exposed. |
 | Custom service config shallow-merges nested Runtime config | `load_config()` overwrote top-level keys only; a custom `runtime` table replaced defaults. | Fixed in `7d38d68`: recursively merge custom config into defaults; process test proves environment-derived embedding settings survive partial nested overrides. |
 | `/healthz` is only a liveness check | Route only checked `runtime:status() == "RUNNING"`; it did not check provider readiness. | Fixed in `57c5d28`: `/healthz` remains liveness; `/readyz` uses a bounded async provider readiness probe. Ollama checks `/api/version`; custom providers implement optional `ready_async`. Docker healthcheck uses `/readyz`. |
-| Store/history can grow without bound | Memory VectorStore has no entry limit; Aitheron histories append every user/assistant turn indefinitely. | Add configurable 10,000-document and 100-turn defaults, deterministic eviction/rejection semantics, tests and docs. |
-| Memory VectorStore scores by dot product | `memory_vector_store.lua` uses `dot_product`; it does not normalize or calculate cosine similarity. | Document the score contract clearly; do not silently change ranking semantics unless separate evidence justifies it. |
+| Store/history can grow without bound | Memory VectorStore had no entry limit; Aitheron histories appended every user/assistant turn indefinitely. | Implemented on the active branch: configurable 10,000-document and 100-turn defaults; memory-store batches reject atomically when they exceed capacity while updates remain allowed; Aitherons retain the newest complete turns after successful responses. Lua, service HTTP, and Java/JNI regressions pass. |
+| Memory VectorStore scores by dot product | `memory_vector_store.lua` uses `dot_product`; it does not normalize or calculate cosine similarity. | Documented in `docs/service.md` and the Java SDK README: scores are dot products unless the provider returns normalized vectors. |
 | Docker image runs as root and has mutable/unpinned inputs | Dockerfile uses `debian:bookworm-slim`, downloads Lua during build, and defines no non-root user. Compose has no read-only filesystem policy. | Pin base/build inputs, use non-root runtime, harden filesystem/capabilities where compatible, and validate Compose behavior. |
 | No native CTest/sanitizer coverage | `native/CMakeLists.txt` currently has no CTest registration; test script reports zero native tests. | Add focused transport/pool C tests and Linux sanitizer jobs (ASan/TSan where supported). |
 | Java client makes Jackson mandatory for embedded-only consumers | Jackson was a compile dependency of the only Java artifact. | Split implemented on `refactor/java-client-modules`: core `aither-sdk` has no Jackson or HTTP client; `aither-service-client` contains the HTTP client and declares core/Jackson dependencies. Reactor build, smoke tests, dependency trees, docs, scripts, and workflows updated. Maven Central release itself remains unverified. |
@@ -220,7 +227,7 @@ into `main` during this task.
      Python integration test, `mvn clean package`, and
      `JniBoundarySmokeTest` pass. The worker integration must be invoked via
      `python src/tests/worker_pool_integration_test.py`.
-5. **Current branch `fix/service-readiness-and-errors`**, based on the Runtime
+5. **`fix/service-readiness-and-errors`**, based on the Runtime
    branch
    - Provider readiness, generic error responses/correlation IDs, 502/503
      mapping, accept recovery test, Docker readiness check, and service docs
@@ -229,17 +236,20 @@ into `main` during this task.
      regression is committed as `7d38d68`.
    - All Lua tests, worker-pool Python integration, and service process test
      pass on Windows. Docker build/run validation remains pending.
-6. **Current branch `refactor/java-client-modules`**, based on the service
+6. **`refactor/java-client-modules`**, based on the service
    branch
    - Deprecated Agent aliases removed as `a0ec9db`.
    - Client close/use synchronization and concurrent-operation tests committed
      as `6db7fd8`.
    - Optional HTTP/Jackson split, reactor build, docs, scripts, and release
      workflow changes are committed as `55181f5`.
-7. **`fix/storage-and-history-bounds`**, based on the Java branch
-   - Configurable VectorStore/history limits, eviction/rejection policy, score
-     documentation and focused tests.
-8. **`hardening/docker-and-native-ci`**, based on the storage branch
+7. **`fix/storage-and-history-bounds`**, based on the Java
+   branch
+   - Configurable 10,000-document memory VectorStore and 100-turn Aitheron
+     history defaults; capacity rejection/overwrite and oldest-turn eviction
+     behavior; score docs and regression tests. Implemented and validated in
+     `47f1641`.
+8. **Current branch `hardening/docker-and-native-ci`**, based on the storage branch
    - Docker hardening, CTest, sanitizer CI, final docs and full verification.
 
 Branch names may be adjusted to match repository naming conventions, but preserve
@@ -270,8 +280,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 - [x] Define and test Java native extraction cleanup/lifecycle.
 - [x] Harden service errors/statuses, readiness, config merge, and accept
       recovery.
-- [ ] Add configurable VectorStore/history bounds and document dot-product
-      semantics.
+- [x] Add configurable VectorStore/history bounds and document dot-product
+      semantics; verify Lua, service HTTP, and Java/JNI regressions.
 - [x] Resolve Java `AUTO` contract, synchronize `AitherClient` lifecycle, and
       remove deprecated `Agent` aliases.
 - [x] Split the optional Java HTTP/Jackson artifact; reactor build and smoke
@@ -289,10 +299,11 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 3. Continue the audit checklist and update this file after each commit/branch.
 4. The service foundation is committed as `3424147`; HTTP deadlines and
    incremental parsing as `4a4d8a3`; native TLS as `3b98332`; service and
-   lifecycle fixes are on the stacked service branch. The current branch is
-   `refactor/java-client-modules`, with commits `a0ec9db`, `6db7fd8`, and
-   `55181f5`. Windows Java packaging and both smoke tests pass; the core
-   artifact has no Jackson dependency. Pinned manylinux, Maven Central
-   publication, and Docker validation are pending.
+   lifecycle fixes are on the stacked service branch. The Java refactor branch
+   contains `a0ec9db`, `6db7fd8`, `55181f5`, and `88aa7d7`. The current branch
+   `fix/storage-and-history-bounds` contains storage/history fixes in
+   `47f1641`. Next create `hardening/docker-and-native-ci` on top of it.
+   Pinned manylinux, Maven Central publication, and Docker validation are
+   pending.
 5. Keep all follow-up work stacked. Do not merge to `main` or push without the
    user's explicit approval.
