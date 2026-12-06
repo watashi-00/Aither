@@ -1,0 +1,17 @@
+services:
+  aither-service:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    environment:
+      AITHER_SERVICE_DEPLOYMENT: DOCKER
+      AITHER_SERVICE_PORT: ${AITHER_SERVICE_PORT:-8080}
+      AITHER_EMBEDDING_PROVIDER: ${AITHER_EMBEDDING_PROVIDER:-ollama}
+      AITHER_EMBEDDING_MODEL: ${AITHER_EMBEDDING_MODEL:?Set AITHER_EMBEDDING_MODEL}
+      AITHER_EMBEDDING_BASE_URL: ${AITHER_EMBEDDING_BASE_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${AITHER_SERVICE_PORT:-8080}:${AITHER_SERVICE_PORT:-8080}"
+    restart: unless-stopped
+    stop_grace_period: 10s

@@ -1,0 +1,7 @@
+.git
+.github
+build
+native/.deps
+sdks/java/target
+**/__pycache__
+**/*.pyc
