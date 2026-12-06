@@ -12,11 +12,17 @@ local PROVIDERS = {
     vector_store = {
         memory = function()
             return require("aither.providers.memory_vector_store")
+        end,
+        postgres = function()
+            return require("aither.providers.postgres.vector_store")
         end
     },
     session_store = {
         memory = function()
             return require("aither.providers.memory_session_store")
+        end,
+        postgres = function()
+            return require("aither.providers.postgres.session_store")
         end
     }
 }

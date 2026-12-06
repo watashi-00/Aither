@@ -121,19 +121,35 @@ function MemoryVectorStore.new(options)
             end
         end,
         search = function(_, vector, options)
+            options = options or {}
             local query_dimensions = vector_dimensions(vector)
             if not query_dimensions then
                 error("In-memory VectorStore search vector is invalid", 2)
+            end
+            if type(options) ~= "table" or not is_positive_integer(options.limit) then
+                error("In-memory VectorStore search options are invalid", 2)
+            end
+            if (options.model == nil) ~= (options.dimensions == nil)
+                or (options.model ~= nil
+                    and (type(options.model) ~= "string"
+                        or options.model:match("^%s*$")
+                        or not is_positive_integer(options.dimensions)
+                        or options.dimensions ~= query_dimensions)) then
+                error("In-memory VectorStore embedding filter is invalid", 2)
             end
             if dimensions and query_dimensions ~= dimensions then
                 error("In-memory VectorStore cannot compare vectors with different dimensions", 2)
             end
             local results = {}
             for _, entry in pairs(entries_by_id) do
-                results[#results + 1] = {
-                    document = entry.document,
-                    score = dot_product(vector, entry.vector)
-                }
+                if options.model == nil
+                    or (entry.model == options.model
+                        and entry.dimensions == options.dimensions) then
+                    results[#results + 1] = {
+                        document = entry.document,
+                        score = dot_product(vector, entry.vector)
+                    }
+                end
             end
 
             table.sort(results, function(left, right)
