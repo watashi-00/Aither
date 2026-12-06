@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Read the documentation
+    url: https://github.com/watashi-00/Aither/tree/main/docs
+    about: Check the guides for runtime, extensions, retrieval, persistence, and service usage.
+  - name: Security vulnerability
+    url: https://github.com/watashi-00/Aither/security/advisories/new
+    about: Report vulnerabilities privately; do not open a public issue.
