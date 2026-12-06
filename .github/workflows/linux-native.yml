@@ -172,7 +172,7 @@ jobs:
           - sanitizer: "address,undefined"
             allow_failure: false
           - sanitizer: "thread"
-            allow_failure: true
+            allow_failure: false
     steps:
       - uses: actions/checkout@v7
 

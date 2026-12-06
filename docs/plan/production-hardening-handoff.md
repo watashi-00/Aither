@@ -52,9 +52,10 @@ do not merge anything into `main` or push without explicit approval.
   `fix/storage-and-history-bounds`, contains native CTest coverage (`1c0e78e`),
   hardened Docker runtime and Compose configuration (`238424f`), and Linux
   sanitizer/Docker CI (`576d390`).
-- Its validation passed: Windows CTest (2/2), Compose/workflow checks, Docker
-  image build, and the read-only/non-root container API smoke test. Linux
-  sanitizers, pinned manylinux packaging, and full CI remain pending.
+- Its initial validation passed: Windows CTest (2/2), Compose/workflow checks,
+  Docker image build, and the read-only/non-root container API smoke test.
+  Linux sanitizers, pinned manylinux packaging, and full CI were pending then;
+  the later run below passed them.
 - Active branch: `refactor/java-runtime-types`, stacked on
   `hardening/docker-and-native-ci`. The user approved source-breaking Java API
   extraction. Commits `499e4d8` (top-level Java API types and opaque
@@ -66,12 +67,13 @@ do not merge anything into `main` or push without explicit approval.
   the vendored Windows Lua SDK without platform-specific VS Code settings.
   All Lua tests, worker-pool integration, service-process integration, and
   native TLS integration passed (one platform-specific TLS test skipped).
-- Linux ASan/UBSan CTest passed (2/2). TSan binaries built, but Clang and GCC
-  runtimes on this Docker host failed both tests before execution with
-  `ThreadSanitizer: unexpected memory mapping`, even after disabling PIE.
-  This is an environment/runtime limitation, not a reported race. The CI job
-  remains advisory so a runner-level TSan limitation cannot turn it into a
-  false project failure; ASan/UBSan remain required.
+- GitHub Actions run [47672562022](https://github.com/watashi-00/Aither/actions/runs/47672562022)
+  completed successfully: pinned manylinux2014 native build/CTest, Lua runtime
+  and TLS integration, Docker image/runtime smoke, ASan/UBSan, TSan, and Java
+  compatibility/smoke tests on JDK 17, 21, and 25 all passed. The TSan job is
+  still advisory in that run; because its tests passed on Ubuntu, the follow-up
+  makes TSan blocking and reruns CI. Local TSan remains unable to start in this
+  Docker host (`unexpected memory mapping`).
 - The pinned manylinux2014 C core compiled against glibc 2.17 and CTest passed
   (2/2) with the static OpenSSL triplet. Static linking avoids runtime
   `libssl.so`/`libcrypto.so` files in the Java JAR. The workflows install Perl
@@ -81,11 +83,13 @@ do not merge anything into `main` or push without explicit approval.
 - Docker Hub release publishing is configured in `e8bd8f8` for `watashi00/aither`.
   The workflow is tag-triggered; no version tag or image publication has been
   created. The user chose to wait until the release branch is ready.
+- `refactor/java-runtime-types` is pushed to `origin` to run CI. No PR was
+  opened, and no merge or release tag was created.
 - The first `service_http_test.lua` run had a transient fake-provider
   connection-refused failure; the immediate isolated rerun and subsequent full
   Lua rerun passed. The first TLS integration invocation lacked an OpenSSL CLI;
   rerunning with the existing vcpkg OpenSSL executable passed.
-- No changes have been pushed or merged. Do not modify the stale local `main`.
+- Do not modify the stale local `main`; do not merge this branch.
 
 ### Live local Ollama validation
 
@@ -216,13 +220,11 @@ HTTP tests intentionally log simulated provider/VectorStore failures to stderr.
   OpenSSL 3 and Lua 5.4 in an Ubuntu 22.04 container; both TLS integration
   tests passed. This does not replace pinned manylinux release-builder
   verification.
-- The pinned manylinux/vcpkg static build passed CTest locally. Workflows install
-  `zip`, kernel headers, Perl `IPC::Cmd`, and Perl `Time::Piece`; OpenSSL stays
-  statically linked and the license remains included. Linux CI and Java JAR
-  validation remain pending.
-
-Still pending for the full hardening task: Linux ASan/UBSan and TSan jobs,
-pinned manylinux packaging, and the complete CI workflow.
+- The pinned manylinux/vcpkg static build passed CTest locally and in GitHub
+  Actions run `47672562022`; the Java compatibility/package smoke matrix also
+  passed there. Workflows install `zip`, kernel headers, Perl `IPC::Cmd`, and
+  Perl `Time::Piece`; OpenSSL stays statically linked and the license remains
+  included.
 
 ## Audit findings and current evidence
 
@@ -251,7 +253,7 @@ pinned manylinux packaging, and the complete CI workflow.
 | Store/history can grow without bound | Memory VectorStore had no entry limit; Aitheron histories appended every user/assistant turn indefinitely. | Implemented on the active branch: configurable 10,000-document and 100-turn defaults; memory-store batches reject atomically when they exceed capacity while updates remain allowed; Aitherons retain the newest complete turns after successful responses. Lua, service HTTP, and Java/JNI regressions pass. |
 | Memory VectorStore scores by dot product | `memory_vector_store.lua` uses `dot_product`; it does not normalize or calculate cosine similarity. | Documented in `docs/service.md` and the Java SDK README: scores are dot products unless the provider returns normalized vectors. |
 | Docker image runs as root and has mutable/unpinned inputs | Dockerfile now pins a Debian image digest and APT snapshot, runs as UID/GID 10001, and installs only runtime OpenSSL in the final stage. Compose is read-only with tmpfs, no capabilities, and `no-new-privileges`. | Implemented and locally validated: image build succeeds; smoke test confirms container restrictions, readiness, and embedding API response using a test provider. Compose config validation passes. |
-| No native CTest/sanitizer coverage | Two focused transport/pool C tests are registered with CTest and passed on Windows. Linux CI runs CTest plus ASan/UBSan and an advisory TSan matrix job. | Implemented; local CTest passes 2/2. ASan/UBSan pass locally; TSan cannot start in this Docker host. |
+| No native CTest/sanitizer coverage | Two focused transport/pool C tests are registered with CTest. | Implemented; Windows and Linux CTest pass 2/2. GitHub Actions run `47672562022` passed ASan/UBSan and TSan; local TSan cannot start in this Docker host. |
 | Java client makes Jackson mandatory for embedded-only consumers | Jackson was a compile dependency of the only Java artifact. | Split implemented on `refactor/java-client-modules`: core `aither-sdk` has no Jackson or HTTP client; `aither-service-client` contains the HTTP client and declares core/Jackson dependencies. Reactor build, smoke tests, dependency trees, docs, scripts, and workflows updated. Maven Central release itself remains unverified. |
 | Deprecated Java aliases remain in 0.1.0 | `AitherRuntime` exposed deprecated `AgentConfig`, `Agent`, and `agent_*` compatibility APIs. | Removed in `a0ec9db`; the implementation now resides directly on `Aitheron`. JNI smoke tests and SDK docs use only Aitheron names. |
 | `AUTO` documentation and behavior may diverge | `AitherClient` selects a transport during construction and falls back only on `LinkageError` while starting the embedded Runtime. | Verified and documented as implemented: fallback is only for Shim initialization/linkage; provider/model/VectorStore failures propagate without HTTP retry. `AitherClientSmokeTest` covers this. |
@@ -267,9 +269,8 @@ pinned manylinux packaging, and the complete CI workflow.
   behavior is covered by the live validation above.
 - The error/status mapping and readiness contract are covered for built-in
   Ollama and custom providers; local VM and Docker embeddings/readiness passed.
-- Linux sanitizer behavior still needs CI validation; Docker build/run now
-  passes locally. Java client concurrency is covered by the smoke test and
-  passes.
+- Linux ASan/UBSan and TSan passed in GitHub Actions run `47672562022`;
+  Docker build/run and Java client concurrency also pass.
 - `.vscode/settings.json` previously embedded Windows-only Lua paths and
   IntelliSense mode. It now relies on CMake compilation settings; Windows CMake
   auto-detects the repository's Lua import library, while other platforms use
@@ -292,10 +293,10 @@ into `main` during this task.
 3. **`feat/native-tls`**, based on the transport branch
    - Native OpenSSL TLS, async worker-pool routing, Java runtime packaging,
      workflow dependencies, documentation, and regression tests are implemented.
-   - Windows and Ubuntu Linux source-level tests pass; pinned manylinux and Java
-     Linux package validation remain pending.
-   - Committed as `3b98332`; perform any Linux CI follow-up here before starting
-     the next stacked branch.
+   - Windows and Ubuntu Linux source-level tests passed; pinned manylinux and
+     Java Linux package validation were pending then and later passed in
+     GitHub Actions run `47672562022`.
+   - Committed as `3b98332`; the Linux CI follow-up is complete.
 4. **`fix/runtime-deadline-and-lifecycle`**, based on the TLS branch
    - Scheduler terminal-state/history fix: `b34ee5f`.
    - JNI cancellation through the public transport API: `42ca031`.
@@ -337,9 +338,9 @@ into `main` during this task.
      read-only/non-root Docker service smoke test.
    - Compose validation, workflow YAML, embedded Bash syntax, whitespace
      checks, Docker image build, and the read-only/non-root container API smoke
-     test pass locally. Linux sanitizer and full workflow results await CI.
-     Implementation and CI commits are recorded in the current checkpoint
-     above; do not push or merge.
+     test pass locally. Linux sanitizer and full workflow results were pending
+     then and have since passed in run `47672562022`; this branch remains
+     unmerged.
 9. **Current branch `refactor/java-runtime-types`**, based on
    `hardening/docker-and-native-ci`
    - Breaks nested `AitherRuntime` API types into public top-level types and
@@ -352,14 +353,14 @@ into `main` during this task.
    - Local Windows native build/CTest, Maven reactor, Java examples, JNI smoke,
      Lua suite, worker-pool/service-process tests, and TLS integration passed.
      The first run of the service HTTP suite had a transient fake-provider
-     failure; isolated and subsequent full reruns passed. Linux ASan/UBSan and
-     core CTest passed. TSan cannot start in this Docker host due to an
-     unexpected memory mapping, and is advisory in CI until confirmed. The
-     manylinux workflow now uses validated static OpenSSL and removes runtime
-     shared-library packaging.
+     failure; isolated and subsequent full reruns passed. Linux ASan/UBSan,
+     TSan, manylinux, Docker, and Java compatibility CI passed in run
+     `47672562022`. Local TSan cannot start in this Docker host due to an
+     unexpected memory mapping. The manylinux workflow uses static OpenSSL
+     and removes runtime shared-library packaging.
    - Implementation is committed as `499e4d8`, `4ff5671`, and `053aec5`.
-     Keep the branch local; finish the pending manylinux/TSan validation before
-     considering this work complete.
+     Follow-up handoff/test commits are also recorded on the pushed branch;
+     do not merge it.
 
 Branch names may be adjusted to match repository naming conventions, but preserve
 the stacked dependency chain. Create conventional commits per cohesive change;
@@ -371,7 +372,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 
 ## Execution checklist
 
-- [ ] Complete the audit/reproduction matrix and record environment limitations.
+- [ ] Evaluate with a user-provided application corpus and compare additional
+      embedding models; only the installed Nomic model has been evaluated.
 - [x] Review and commit the service foundation on `refactor/m2-design-cleanup`
       as `3424147`.
 - [x] Implement total deadlines and linear HTTP response parsing with regression
@@ -380,8 +382,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       timeout/cancellation, async worker-pool routing, graceful close, and
       POSIX `SIGPIPE` protection; Windows and Ubuntu Linux source-level tests
       pass.
-- [ ] Validate native TLS and Java packaging in the pinned manylinux
-      release-builder/CI environment.
+- [x] Validate native TLS and Java packaging in the pinned manylinux
+      release-builder/CI environment; GitHub Actions run `47672562022` passed.
 - [x] Fix scheduler deadline/cancellation terminal-state propagation and defer
       scheduled Aitheron history writes until success.
 - [x] Use the transport cancellation API from JNI; remove unsafe internals
@@ -400,9 +402,11 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 - [x] Run live local Ollama embedding, retrieval, model-grounding, concurrent
       client, VM-service, and Docker-service smoke tests; record limitations.
 - [x] Run Linux ASan/UBSan CTest; both tests pass.
-- [ ] Re-run TSan on a supported host/CI runner; the Docker host cannot start
-      the TSan runtime. The GitHub TSan job is advisory until confirmed.
-- [ ] Validate pinned manylinux packaging and verify full CI.
+- [x] Run TSan on a supported GitHub runner; tests passed in run `47672562022`.
+- [ ] Make TSan blocking after the successful supported-runner test and verify
+      it in a follow-up CI run.
+- [x] Validate pinned manylinux packaging and verify full CI in run
+      `47672562022`.
 - [x] Commit Java top-level type extraction and migration docs as `499e4d8`.
 - [x] Commit opaque JNI/Lua stream-cancellation handles as `499e4d8`; Java/JNI
       smoke tests cover completed streams and cancellation.
@@ -410,11 +414,12 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       and verify Windows CMake auto-detection.
 - [x] Revert manylinux OpenSSL to the statically linked triplet that passed
       CTest and remove runtime `libssl.so`/`libcrypto.so` JAR entries.
-- [ ] Re-run pinned manylinux/Java JAR validation in CI.
-- [ ] Run Lua/native/Java/Docker/platform/CI-equivalent validation; record exact
-      commands and results.
-- [ ] Confirm every stage is committed and worktree state is documented; do not
-      merge `main` or push.
+- [x] Run pinned manylinux/Java package validation in CI; run
+      `47672562022` passed.
+- [x] Run Lua/native/Java/Docker/CI-equivalent validation; run `47672562022`
+      passed all jobs, with Windows native tests also passing locally.
+- [x] Commit and publish the stacked feature branch for CI; keep it unmerged
+      and do not create a release tag.
 
 ## Resume instructions for the next contributor
 
@@ -429,12 +434,12 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
    `47f1641`; `hardening/docker-and-native-ci` is stacked on top with commits
    `1c0e78e`, `238424f`, and `576d390`. The active branch
    `refactor/java-runtime-types` contains commits `499e4d8`, `4ff5671`,
-   `053aec5`, `08f5bdf`, `12617ba`, and `e8bd8f8`. Java extraction/
-   cancellation, Windows builds, Lua tests, ASan/UBSan, local Docker, and
-   live Ollama VM/Docker embedding tests passed. The live Ollama retrieval
-   and two-client results are recorded above; the small corpus is not a
-   production quality benchmark. TSan and full GitHub CI remain pending;
-   the local manylinux C core build/CTest passed. Maven Central publication
-   remains pending. No tag, push, or merge was made.
-5. Keep all follow-up work stacked. Do not merge to `main` or push without the
-   user's explicit approval.
+   `053aec5`, `08f5bdf`, `12617ba`, `e8bd8f8`, `b661495`, and `3c379ae`,
+   followed by the current CI handoff update. The branch is pushed to
+   `origin/refactor/java-runtime-types`; run `47672562022` passed all jobs.
+   Java extraction/cancellation, Windows builds, Lua tests, sanitizers,
+   manylinux packaging, Docker, and local Ollama retrieval/concurrency tests
+   passed. Remaining evaluation is a user-provided corpus and alternative
+   embedding models. Maven Central publication remains pending; do not create
+   a release tag.
+5. Keep all follow-up work stacked. Do not merge to `main`.
