@@ -48,20 +48,41 @@ do not merge anything into `main` or push without explicit approval.
   `47f1641`, with handoff checkpoint `09ecf7a`. The full Lua test suite,
   worker-pool integration, service-process test, Maven reactor build, Java
   HTTP-client smoke, and JNI smoke passed.
-- Active branch: `hardening/docker-and-native-ci`, based on
-  `fix/storage-and-history-bounds`. This branch contains native CTest coverage
-  (`1c0e78e`), hardened Docker runtime and Compose configuration (`238424f`),
-  and Linux sanitizer/Docker CI (`576d390`).
-- Current-branch validation: Windows native build and CTest passed (2/2);
-  Compose `config --quiet`, workflow YAML parsing, embedded Docker smoke-test
-  Bash syntax, and `git diff --check` passed. Docker Linux image build and
-  runtime smoke test now pass locally: the container runs as `10001:10001`
-  with read-only rootfs, dropped capabilities, and `no-new-privileges`; `/readyz`
-  returns ready and `/v1/embeddings` returns a valid two-dimensional response
-  from a test provider. Linux sanitizers, pinned manylinux packaging, and full
-  CI remain pending.
-- The local `main` branch is stale; do not switch to or modify it. No push or
-  merge has been performed.
+- The preceding branch `hardening/docker-and-native-ci`, based on
+  `fix/storage-and-history-bounds`, contains native CTest coverage (`1c0e78e`),
+  hardened Docker runtime and Compose configuration (`238424f`), and Linux
+  sanitizer/Docker CI (`576d390`).
+- Its validation passed: Windows CTest (2/2), Compose/workflow checks, Docker
+  image build, and the read-only/non-root container API smoke test. Linux
+  sanitizers, pinned manylinux packaging, and full CI remain pending.
+- Active branch: `refactor/java-runtime-types`, stacked on
+  `hardening/docker-and-native-ci`. The user approved source-breaking Java API
+  extraction. Commits `499e4d8` (top-level Java API types and opaque
+  cancellation handles), `4ff5671` (portable VS Code/CMake Lua configuration),
+  and `053aec5` (manylinux OpenSSL linkage/dependency fixes) are complete.
+- Active-branch validation: Maven reactor `clean install`, Java examples
+  compilation, and JNI boundary smoke test passed after rebuilding the native
+  DLLs. Native build/CTest passed (2/2); fresh CMake configuration auto-detected
+  the vendored Windows Lua SDK without platform-specific VS Code settings.
+  All Lua tests, worker-pool integration, service-process integration, and
+  native TLS integration passed (one platform-specific TLS test skipped).
+- Linux ASan/UBSan CTest passed (2/2). TSan binaries built, but this Docker
+  host's runtime failed both tests before execution with
+  `ThreadSanitizer: unexpected memory mapping`; this is an environment/runtime
+  limitation, not a reported race.
+- The pinned manylinux2014 C core compiled against glibc 2.17 and CTest passed
+  (2/2) with the workflow's original static OpenSSL triplet. The artifact
+  contract expects `libssl.so.3`, so both Linux workflows now select the
+  `x64-linux-dynamic` vcpkg triplet. The pinned OpenSSL build also exposed a
+  missing Perl `Time::Piece` module, now included in both package-install
+  commands. A retry was blocked before build by `vault.centos.org` returning
+  HTTP 403 to yum; the corrected dynamic-triplet package build remains
+  unverified locally.
+- The first `service_http_test.lua` run had a transient fake-provider
+  connection-refused failure; the immediate isolated rerun and subsequent full
+  Lua rerun passed. The first TLS integration invocation lacked an OpenSSL CLI;
+  rerunning with the existing vcpkg OpenSSL executable passed.
+- No changes have been pushed or merged. Do not modify the stale local `main`.
 
 ### Files included in the service foundation commit
 
@@ -199,9 +220,10 @@ pinned manylinux packaging, and the complete CI workflow.
 - Linux sanitizer behavior still needs CI validation; Docker build/run now
   passes locally. Java client concurrency is covered by the smoke test and
   passes.
-- Check the versioned `.vscode/settings.json` concern and whether removing it
-  is appropriate; do not remove user/editor configuration without confirming
-  it is repository-specific and not required.
+- `.vscode/settings.json` previously embedded Windows-only Lua paths and
+  IntelliSense mode. It now relies on CMake compilation settings; Windows CMake
+  auto-detects the repository's Lua import library, while other platforms use
+  normal Lua package discovery.
 - The scheduler race was reproduced and fixed with a deterministic fake-clock
   test; successful scheduled streams still commit history, while timed-out
   streams do not.
@@ -255,7 +277,7 @@ into `main` during this task.
      history defaults; capacity rejection/overwrite and oldest-turn eviction
      behavior; score docs and regression tests. Implemented and validated in
      `47f1641`.
-8. **Current branch `hardening/docker-and-native-ci`**, based on the storage branch
+8. **`hardening/docker-and-native-ci`**, based on the storage branch
    - Dockerfile pins the Debian base digest and package snapshot, uses a
      non-root runtime, and includes only runtime OpenSSL libraries.
    - Compose enables read-only rootfs, bounded `/tmp`, dropped capabilities,
@@ -268,6 +290,27 @@ into `main` during this task.
      test pass locally. Linux sanitizer and full workflow results await CI.
      Implementation and CI commits are recorded in the current checkpoint
      above; do not push or merge.
+9. **Current branch `refactor/java-runtime-types`**, based on
+   `hardening/docker-and-native-ci`
+   - Breaks nested `AitherRuntime` API types into public top-level types and
+     updates examples, HTTP client call sites, and migration documentation.
+   - JNI stream cancellation now uses per-Runtime numeric IDs stored in the Lua
+     registry; native pointers remain behind the Java cancellation registry and
+     cross the Shim only as internal light userdata.
+   - CMake auto-detects the vendored Windows Lua SDK; VS Code settings no longer
+     pin Windows-only paths or IntelliSense mode.
+   - Local Windows native build/CTest, Maven reactor, Java examples, JNI smoke,
+     Lua suite, worker-pool/service-process tests, and TLS integration passed.
+     The first run of the service HTTP suite had a transient fake-provider
+     failure; isolated and subsequent full reruns passed. Linux ASan/UBSan and
+     core CTest passed. TSan cannot start in this Docker host due to an
+     unexpected memory mapping. Manylinux packaging changes address the
+     detected static/dynamic OpenSSL mismatch and missing Perl module, but a
+     post-fix build is blocked locally by CentOS vault HTTP 403. CI still needs
+     to validate those changes.
+   - Implementation is committed as `499e4d8`, `4ff5671`, and `053aec5`.
+     Keep the branch local; finish the pending manylinux/TSan validation before
+     considering this work complete.
 
 Branch names may be adjusted to match repository naming conventions, but preserve
 the stacked dependency chain. Create conventional commits per cohesive change;
@@ -303,7 +346,20 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       remove deprecated `Agent` aliases.
 - [x] Split the optional Java HTTP/Jackson artifact; reactor build and smoke
       tests pass. Maven Central publication remains pending.
-- [ ] Harden Docker image/Compose and add native CTest/sanitizer CI.
+- [x] Harden Docker image/Compose and add native CTest/sanitizer CI; local
+      Docker smoke and Windows CTest passed.
+- [x] Run Linux ASan/UBSan CTest; both tests pass.
+- [ ] Run TSan on a supported host/CI runner; this Docker host cannot start the
+      TSan runtime.
+- [ ] Validate pinned manylinux packaging and verify full CI.
+- [x] Commit Java top-level type extraction and migration docs as `499e4d8`.
+- [x] Commit opaque JNI/Lua stream-cancellation handles as `499e4d8`; Java/JNI
+      smoke tests cover completed streams and cancellation.
+- [x] Remove platform-specific Lua paths/IntelliSense mode from VS Code settings
+      and verify Windows CMake auto-detection.
+- [ ] Re-run the pinned manylinux package build after the OpenSSL triplet and
+      Perl module fixes; verify the generated `libssl.so.3`/`libcrypto.so.3`
+      bundle and Java JNI library.
 - [ ] Run Lua/native/Java/Docker/platform/CI-equivalent validation; record exact
       commands and results.
 - [ ] Confirm every stage is committed and worktree state is documented; do not
@@ -319,8 +375,12 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
    lifecycle fixes are on the stacked service branch. The Java refactor branch
    contains `a0ec9db`, `6db7fd8`, `55181f5`, and `88aa7d7`. The current branch
    `fix/storage-and-history-bounds` contains storage/history fixes in
-   `47f1641`. Next create `hardening/docker-and-native-ci` on top of it.
-   Pinned manylinux, Maven Central publication, and Docker validation are
-   pending.
+   `47f1641`; `hardening/docker-and-native-ci` is stacked on top with commits
+   `1c0e78e`, `238424f`, and `576d390`. The active branch
+   `refactor/java-runtime-types` contains commits `499e4d8`, `4ff5671`, and
+   `053aec5`. Java extraction/cancellation, Windows builds, Lua tests, ASan/
+   UBSan, and local Docker validation passed. TSan and a post-fix pinned
+   manylinux build remain pending; CentOS vault returned HTTP 403 during the
+   local retry. Maven Central publication remains pending.
 5. Keep all follow-up work stacked. Do not merge to `main` or push without the
    user's explicit approval.
