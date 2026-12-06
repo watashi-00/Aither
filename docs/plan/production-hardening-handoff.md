@@ -32,10 +32,12 @@ do not merge anything into `main` or push without explicit approval.
 ## Current checkpoint
 
 - Current branch: `refactor/m2-design-cleanup`
-- Current branch base/HEAD at last inspection: `1217af5` (M2 merge); it tracks
-  `origin/main`. The local `main` branch is stale; do not switch to or modify it.
-- The working tree has **17 modified, uncommitted files**. No commits or new
-  branches have been created for this hardening task yet.
+- This work started at `1217af5` (M2 merge); the current branch tracks
+  `origin/main`. A documentation-only handoff commit has been created; use
+  `git log --oneline` for the current HEAD. The local `main` branch is stale;
+  do not switch to or modify it.
+- The working tree has **17 modified, uncommitted implementation files**. No
+  implementation commits or new topic branches have been created yet.
 - No push or merge has been performed.
 - Current pending changes are the service-concurrency foundation described
   below. Review/stage/commit these as the first coherent commit on the current
