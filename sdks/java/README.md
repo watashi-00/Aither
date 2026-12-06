@@ -145,8 +145,10 @@ try (AitherClient client = AitherClient.builder()
 
 `AUTO` does not retry through HTTP when an embedding provider, model, or
 VectorStore operation fails. `AitherClient.close()` closes an embedded Runtime
-that it started, but never stops a standalone service. The HTTP client supports
-the local-only M2 API; it does not provide chat, TLS, or authentication.
+that it started, but never stops a standalone service. The client is thread-safe:
+concurrent operations are supported, and `close()` waits for in-flight
+operations before closing the embedded Runtime. The HTTP client supports the
+local-only M2 API; it does not provide chat, TLS, or authentication.
 See [docs/service.md](../../docs/service.md) for routes, limits, and the
 declarative Docker/Compose deployment.
 

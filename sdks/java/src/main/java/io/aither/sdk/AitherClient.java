@@ -16,10 +16,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 
 /**
  * Client for the local Aither Runtime, using the embedded Shim or standalone HTTP service.
+ *
+ * <p>Operations may run concurrently. Closing the client waits for in-flight
+ * operations to finish and rejects operations that begin afterward.</p>
  */
 public final class AitherClient implements AutoCloseable {
     public enum Mode {
@@ -65,6 +70,7 @@ public final class AitherClient implements AutoCloseable {
     private final HttpClient httpClient;
     private final Duration requestTimeout;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock(true);
     private boolean closed;
 
     private AitherClient(Builder builder) {
@@ -131,7 +137,10 @@ public final class AitherClient implements AutoCloseable {
     }
 
     public AitherRuntime.Embedding embed(String input) {
-        ensureOpen();
+        return withOpenClient(() -> embedOpen(input));
+    }
+
+    private AitherRuntime.Embedding embedOpen(String input) {
         Objects.requireNonNull(input, "input");
         if (input.isBlank()) {
             throw new IllegalArgumentException("input must not be blank");
@@ -144,7 +153,10 @@ public final class AitherClient implements AutoCloseable {
     }
 
     public List<AitherRuntime.Embedding> embedMany(List<String> inputs) {
-        ensureOpen();
+        return withOpenClient(() -> embedManyOpen(inputs));
+    }
+
+    private List<AitherRuntime.Embedding> embedManyOpen(List<String> inputs) {
         Objects.requireNonNull(inputs, "inputs");
         List<String> request = List.copyOf(inputs);
         if (request.size() > MAX_BATCH_SIZE) {
@@ -181,7 +193,10 @@ public final class AitherClient implements AutoCloseable {
     }
 
     public int indexDocuments(List<AitherRuntime.Document> documents) {
-        ensureOpen();
+        return withOpenClient(() -> indexDocumentsOpen(documents));
+    }
+
+    private int indexDocumentsOpen(List<AitherRuntime.Document> documents) {
         Objects.requireNonNull(documents, "documents");
         List<AitherRuntime.Document> request = List.copyOf(documents);
         if (request.size() > MAX_BATCH_SIZE) {
@@ -217,7 +232,10 @@ public final class AitherClient implements AutoCloseable {
     }
 
     public List<AitherRuntime.VectorSearchResult> retrieve(String query, int limit) {
-        ensureOpen();
+        return withOpenClient(() -> retrieveOpen(query, limit));
+    }
+
+    private List<AitherRuntime.VectorSearchResult> retrieveOpen(String query, int limit) {
         Objects.requireNonNull(query, "query");
         if (query.isBlank()) {
             throw new IllegalArgumentException("query must not be blank");
@@ -252,12 +270,18 @@ public final class AitherClient implements AutoCloseable {
 
     @Override
     public void close() {
-        if (closed) {
-            return;
-        }
-        closed = true;
-        if (embeddedRuntime != null) {
-            embeddedRuntime.close();
+        Lock writeLock = lifecycleLock.writeLock();
+        writeLock.lock();
+        try {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (embeddedRuntime != null) {
+                embeddedRuntime.close();
+            }
+        } finally {
+            writeLock.unlock();
         }
     }
 
@@ -393,6 +417,17 @@ public final class AitherClient implements AutoCloseable {
     private void ensureOpen() {
         if (closed) {
             throw new IllegalStateException("Aither client has been closed");
+        }
+    }
+
+    private <T> T withOpenClient(Supplier<T> operation) {
+        Lock readLock = lifecycleLock.readLock();
+        readLock.lock();
+        try {
+            ensureOpen();
+            return operation.get();
+        } finally {
+            readLock.unlock();
         }
     }
 
