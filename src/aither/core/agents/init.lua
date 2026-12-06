@@ -52,6 +52,7 @@ end
 ---@field create fun(self: AitheronManager, config: AitheronConfig): integer
 ---@field chat fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
 ---@field chat_stream fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
+---@field chat_stream_deferred fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field clear_history fun(self: AitheronManager, id: integer)
 ---@field destroy fun(self: AitheronManager, id: integer)
 ---@field destroy_all fun(self: AitheronManager)
@@ -154,11 +155,7 @@ function AgentManager:chat(id, message, options)
     return response
 end
 
----@param id integer
----@param message AitherChatMessage
----@param options table?
----@return AitherChatStream
-function AgentManager:chat_stream(id, message, options)
+local function create_chat_stream(self, id, message, options, defer_history_commit)
     local aitheron = self.aitherons[id]
     if not aitheron then
         error("Aitheron is not active", 2)
@@ -179,10 +176,27 @@ function AgentManager:chat_stream(id, message, options)
         aitheron,
         user_message,
         source,
-        copy_message
+        copy_message,
+        defer_history_commit
     )
     self.active_streams[id] = stream
     return stream
+end
+
+---@param id integer
+---@param message AitherChatMessage
+---@param options table?
+---@return AitherChatStream
+function AgentManager:chat_stream(id, message, options)
+    return create_chat_stream(self, id, message, options, false)
+end
+
+---@param id integer
+---@param message AitherChatMessage
+---@param options table?
+---@return AitherChatStream
+function AgentManager:chat_stream_deferred(id, message, options)
+    return create_chat_stream(self, id, message, options, true)
 end
 
 ---@param id integer
