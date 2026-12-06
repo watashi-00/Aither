@@ -2,6 +2,9 @@
 
 ## An embeddable AI runtime for applications
 
+[![CI](https://github.com/watashi-00/Aither/actions/workflows/linux-native.yml/badge.svg?branch=main)](https://github.com/watashi-00/Aither/actions/workflows/linux-native.yml)
+[![Latest release](https://img.shields.io/github/v/release/watashi-00/Aither)](https://github.com/watashi-00/Aither/releases)
+
 Aither is a runtime embedded into host applications to make it easier to
 integrate AI models through a shared core. The host configures the provider and
 model, while Aither provides a consistent runtime API for capabilities such as
@@ -35,9 +38,22 @@ Host application ────── C Shim / binding ──────┴─> A
                                              Model provider
 ```
 
-## SDKs
+## SDKs and host bindings
 
-- [Java](sdks/java/README.md)
+Aither keeps provider, chat, embedding, and retrieval behavior in a shared
+runtime so host-language SDKs can expose it without reimplementing the core.
+The [Java SDK](sdks/java/README.md) is the current high-level language SDK; the
+generic native C Shim provides the host boundary for bindings in other
+languages.
+
+## Community
+
+- [Contributing guide](CONTRIBUTING.md)
+- [Report a bug](https://github.com/watashi-00/Aither/issues/new?template=bug_report.yml)
+- [Request a feature](https://github.com/watashi-00/Aither/issues/new?template=feature_request.yml)
+- [Getting help](SUPPORT.md)
+- [Security policy](SECURITY.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
 
 **Project status:** Aither is in early development. The standalone service
 reuses the embeddable Runtime and exposes embeddings, indexing, and retrieval
