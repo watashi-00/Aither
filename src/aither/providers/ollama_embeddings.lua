@@ -23,7 +23,7 @@ end
 ---@return AitherEmbeddingModel
 function OllamaEmbeddings.new(options)
     local config = Ollama.configure(options, "Ollama embedding provider")
-    config.supports_worker_transport = config.base_url:match("^http://") ~= nil
+    config.supports_worker_transport = true
     return setmetatable(config, OllamaEmbeddings)
 end
 

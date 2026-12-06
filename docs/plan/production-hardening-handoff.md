@@ -468,6 +468,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       `47672562022` passed.
 - [x] Run Lua/native/Java/Docker/CI-equivalent validation; run `47672562022`
       passed all jobs, with Windows native tests also passing locally.
+- [x] Allow standalone service startup with HTTPS-configured Ollama embedding
+      providers and cover route construction with a regression test.
 - [x] Run the complete Windows test script on
       `refactor/java-sdk-api-packages`; all configured native, Lua, service,
       TLS, JNI, HTTP-client, and benchmark integration tests passed.

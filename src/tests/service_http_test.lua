@@ -5,6 +5,7 @@ local Routes = require("aither.service.routes")
 local MemoryVectorStore = require("aither.providers.memory_vector_store")
 local NativeTransport = require("aither.transport.native")
 local HTTP = require("aither.protocols.http")
+local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
 
 local delayed_embedding_started
 local provider_ready = true
@@ -75,6 +76,21 @@ assert(tostring(sync_service_error):find(
     true
 ))
 sync_only_runtime:stop()
+
+local https_embedding_runtime = Aither.new({
+    debug = false,
+    timeout = 1,
+    embedding_provider = OllamaEmbeddings.new({
+        model = "https-service-test-model",
+        mode = "cloud",
+        api_key = "test-api-key",
+        base_url = "https://ollama.com"
+    })
+})
+local https_service_ok, https_service_routes =
+    pcall(Routes.new, https_embedding_runtime)
+assert(https_service_ok, tostring(https_service_routes))
+assert(type(https_service_routes) == "function")
 
 local function embed(input)
     if input == "fail-operation" then
