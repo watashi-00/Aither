@@ -15,6 +15,44 @@ local function environment(name, default)
     return value
 end
 
+local function environment_secret(name)
+    local value = environment(name, nil)
+    local file_path = environment(name .. "_FILE", nil)
+    if value and file_path then
+        error(name .. " and " .. name .. "_FILE cannot both be set", 3)
+    end
+    if value then
+        if value:match("^%s*$") or value:find("[\r\n]") then
+            error(name .. " must be a non-empty single-line value", 3)
+        end
+        return value
+    end
+    if not file_path then
+        return nil
+    end
+
+    local secret_file, open_error = io.open(file_path, "rb")
+    if not secret_file then
+        error("Unable to read " .. name .. "_FILE: " .. tostring(open_error), 3)
+    end
+    local secret, read_error = secret_file:read("*a")
+    local close_ok, close_error = secret_file:close()
+    if secret == nil then
+        error("Unable to read " .. name .. "_FILE: " .. tostring(read_error), 3)
+    end
+    if not close_ok then
+        error("Unable to close " .. name .. "_FILE: " .. tostring(close_error), 3)
+    end
+    secret = secret:gsub("[\r\n]+$", "")
+    if secret:match("^%s*$") then
+        error(name .. "_FILE must contain a non-empty value", 3)
+    end
+    if secret:find("[\r\n]") then
+        error(name .. "_FILE must contain a single-line value", 3)
+    end
+    return secret
+end
+
 local function environment_integer(name, default, minimum, maximum)
     local value = environment(name, nil)
     if value == nil then
@@ -102,14 +140,18 @@ local function default_config()
     local model = environment("AITHER_EMBEDDING_MODEL", nil)
     local embedding
     if model and not model:match("^%s*$") then
+        local provider = environment("AITHER_EMBEDDING_PROVIDER", "ollama")
+        local base_url = environment(
+            "AITHER_EMBEDDING_BASE_URL",
+            "http://127.0.0.1:11434"
+        )
         embedding = {
-            provider = environment("AITHER_EMBEDDING_PROVIDER", "ollama"),
+            provider = provider,
             model = model,
-            mode = "local",
-            base_url = environment(
-                "AITHER_EMBEDDING_BASE_URL",
-                "http://127.0.0.1:11434"
-            )
+            mode = provider == "ollama" and base_url:match("^https://")
+                and "cloud"
+                or "local",
+            base_url = base_url
         }
         local module_path = environment("AITHER_EMBEDDING_MODULE", nil)
         if module_path then
@@ -191,15 +233,89 @@ local function merge_tables(defaults, overrides)
     return defaults
 end
 
+local ROOT_CONFIG_KEYS = {
+    deployment = true,
+    host = true,
+    backlog = true,
+    port = true,
+    request_timeout_ms = true,
+    header_timeout_ms = true,
+    max_request_bytes = true,
+    max_batch_size = true,
+    max_results = true,
+    max_concurrent_requests = true,
+    log_format = true,
+    persistence_retry_interval_ms = true,
+    worker_count = true,
+    service_token = true,
+    allow_no_auth = true,
+    runtime = true
+}
+
+local RUNTIME_CONFIG_KEYS = {
+    aitherons_enabled = true,
+    agentic = true,
+    max_resident_aitherons = true,
+    max_aitheron_history_turns = true,
+    max_resident_agents = true,
+    max_agents = true,
+    debug = true,
+    timeout = true,
+    total_timeout = true,
+    concurrency = true,
+    chat = true,
+    embedding = true,
+    vector_store = true,
+    session_store = true
+}
+
+local CONCURRENCY_CONFIG_KEYS = {
+    max_in_flight = true,
+    max_queued = true,
+    max_pending_events = true,
+    worker_count = true,
+    provider_limits = true
+}
+
+local function reject_unknown_keys(values, allowed, prefix)
+    for key in pairs(values) do
+        if not allowed[key] then
+            error(
+                "Unknown service configuration key: "
+                    .. prefix
+                    .. tostring(key),
+                3
+            )
+        end
+    end
+end
+
+local function validate_config_keys(config)
+    reject_unknown_keys(config, ROOT_CONFIG_KEYS, "")
+    if type(config.runtime) ~= "table" then
+        return
+    end
+    reject_unknown_keys(config.runtime, RUNTIME_CONFIG_KEYS, "runtime.")
+    if type(config.runtime.concurrency) == "table" then
+        reject_unknown_keys(
+            config.runtime.concurrency,
+            CONCURRENCY_CONFIG_KEYS,
+            "runtime.concurrency."
+        )
+    end
+end
+
 local function load_config()
     local config = default_config()
     local path = environment("AITHER_SERVICE_CONFIG", nil)
+    local custom_config
     if path ~= nil then
         local chunk, load_error = loadfile(path)
         if not chunk then
             error("Unable to load service configuration '" .. path .. "': " .. load_error, 2)
         end
-        local ok, custom_config = pcall(chunk)
+        local ok
+        ok, custom_config = pcall(chunk)
         if not ok then
             error("Service configuration failed: " .. tostring(custom_config), 2)
         end
@@ -207,6 +323,26 @@ local function load_config()
             error("Service configuration file must return a table", 2)
         end
         merge_tables(config, custom_config)
+    end
+
+    local embedding = config.runtime and config.runtime.embedding
+    if type(embedding) == "table" then
+        local api_key = environment_secret("AITHER_EMBEDDING_API_KEY")
+        if api_key then
+            embedding.api_key = api_key
+        end
+        local embedding_overrides = custom_config
+            and custom_config.runtime
+            and custom_config.runtime.embedding
+        if embedding.provider == "ollama"
+            and type(embedding.base_url) == "string"
+            and embedding.base_url:match("^https://")
+            and (type(embedding_overrides) ~= "table"
+                or embedding_overrides.mode == nil) then
+            embedding.mode = "cloud"
+        end
+    else
+        environment_secret("AITHER_EMBEDDING_API_KEY")
     end
     config.service_token = service_token_from_environment()
     config.allow_no_auth = allow_no_auth_from_environment()
@@ -217,6 +353,7 @@ local function validate_config(config)
     if type(config) ~= "table" then
         error("Service configuration must be a table", 3)
     end
+    validate_config_keys(config)
     if config.deployment ~= "VM" and config.deployment ~= "DOCKER" then
         error("Service deployment must be VM or DOCKER", 3)
     end

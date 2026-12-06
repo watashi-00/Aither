@@ -31,6 +31,92 @@ def service_test_environment():
 
 
 class ServiceProcessTest(unittest.TestCase):
+    def test_embedding_environment_secrets_and_https_mode(self):
+        config_loader = (
+            'local config = require("aither.service.main").load_config()\n'
+            "local embedding = config.runtime.embedding\n"
+            'assert(embedding.mode == "cloud")\n'
+            'assert(embedding.base_url == "https://ollama.com")\n'
+            'assert(embedding.api_key == "process-test-secret")\n'
+        )
+        with tempfile.TemporaryDirectory(prefix="aither-service-config-test-") as directory:
+            secret_path = Path(directory) / "embedding-api-key"
+            secret_path.write_text("process-test-secret\n", encoding="utf-8")
+            base_environment = os.environ.copy()
+            for name in (
+                "AITHER_SERVICE_CONFIG",
+                "AITHER_EMBEDDING_API_KEY",
+                "AITHER_EMBEDDING_API_KEY_FILE",
+            ):
+                base_environment.pop(name, None)
+            base_environment["AITHER_EMBEDDING_MODEL"] = "config-test-model"
+            base_environment["AITHER_EMBEDDING_BASE_URL"] = "https://ollama.com"
+
+            for variable, value in (
+                ("AITHER_EMBEDDING_API_KEY", "process-test-secret"),
+                ("AITHER_EMBEDDING_API_KEY_FILE", str(secret_path)),
+            ):
+                environment = base_environment.copy()
+                environment[variable] = value
+                result = subprocess.run(
+                    ["lua", "-e", config_loader],
+                    cwd=ROOT,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            environment = base_environment.copy()
+            environment["AITHER_EMBEDDING_API_KEY"] = "process-test-secret"
+            environment["AITHER_EMBEDDING_API_KEY_FILE"] = str(secret_path)
+            result = subprocess.run(
+                ["lua", "-e", config_loader],
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cannot both be set", result.stderr)
+
+    def test_service_config_rejects_unknown_top_level_keys(self):
+        with tempfile.TemporaryDirectory(prefix="aither-service-config-test-") as directory:
+            config_path = Path(directory) / "service-config.lua"
+            config_path.write_text(
+                "return {\n"
+                "  unexpected_service_key = true,\n"
+                "  runtime = {\n"
+                '    embedding = { provider = "ollama", model = "config-test-model" }\n'
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            environment = os.environ.copy()
+            environment["AITHER_SERVICE_CONFIG"] = str(config_path)
+            result = subprocess.run(
+                [
+                    "lua",
+                    "-e",
+                    'require("aither.service.main").load_config()',
+                ],
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(
+                "Unknown service configuration key: unexpected_service_key",
+                result.stderr,
+            )
+
     def assert_parser_requests_are_safe(self, port):
         host_header = f"Host: 127.0.0.1:{port}\r\n".encode("ascii")
         requests = [

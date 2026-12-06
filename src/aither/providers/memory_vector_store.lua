@@ -50,6 +50,77 @@ local function dot_product(left, right)
     return score
 end
 
+local function normalize_vector(vector)
+    local scale = 0
+    for index = 1, #vector do
+        scale = math.max(scale, math.abs(vector[index]))
+    end
+    if scale == 0 then
+        local zero_vector = {}
+        for index = 1, #vector do
+            zero_vector[index] = 0
+        end
+        return zero_vector
+    end
+
+    local scaled_norm = 0
+    for index = 1, #vector do
+        local scaled_value = vector[index] / scale
+        scaled_norm = scaled_norm + scaled_value * scaled_value
+    end
+    local norm = math.sqrt(scaled_norm)
+    local normalized = {}
+    for index = 1, #vector do
+        normalized[index] = (vector[index] / scale) / norm
+    end
+    return normalized
+end
+
+local function is_better_result(left, right)
+    if left.score == right.score then
+        return left.document.id < right.document.id
+    end
+    return left.score > right.score
+end
+
+local function is_worse_result(left, right)
+    return is_better_result(right, left)
+end
+
+local function heap_push_worst_first(heap, result)
+    heap[#heap + 1] = result
+    local index = #heap
+    while index > 1 do
+        local parent = math.floor(index / 2)
+        if not is_worse_result(heap[index], heap[parent]) then
+            break
+        end
+        heap[index], heap[parent] = heap[parent], heap[index]
+        index = parent
+    end
+end
+
+local function heap_replace_worst(heap, result)
+    heap[1] = result
+    local index = 1
+    while true do
+        local left = index * 2
+        local right = left + 1
+        local worst = index
+        if left <= #heap and is_worse_result(heap[left], heap[worst]) then
+            worst = left
+        end
+        if right <= #heap and is_worse_result(heap[right], heap[worst]) then
+            worst = right
+        end
+        if worst == index then
+            return
+        end
+        heap[index], heap[worst] = heap[worst], heap[index]
+        index = worst
+    end
+end
+
 function MemoryVectorStore.new(options)
     if options == nil then
         options = {}
@@ -63,6 +134,13 @@ function MemoryVectorStore.new(options)
     end
     if not is_positive_integer(max_documents) then
         error("In-memory VectorStore max_documents must be a positive integer", 2)
+    end
+    local similarity = options.similarity
+    if similarity == nil then
+        similarity = "dot"
+    end
+    if similarity ~= "dot" and similarity ~= "cosine" then
+        error("In-memory VectorStore similarity must be 'dot' or 'cosine'", 2)
     end
 
     local entries_by_id = {}
@@ -117,7 +195,16 @@ function MemoryVectorStore.new(options)
                 if entries_by_id[entry.document.id] == nil then
                     entry_count = entry_count + 1
                 end
-                entries_by_id[entry.document.id] = entry
+                if similarity == "cosine" then
+                    entries_by_id[entry.document.id] = {
+                        document = entry.document,
+                        vector = normalize_vector(entry.vector),
+                        model = entry.model,
+                        dimensions = entry.dimensions
+                    }
+                else
+                    entries_by_id[entry.document.id] = entry
+                end
             end
         end,
         search = function(_, vector, options)
@@ -140,28 +227,29 @@ function MemoryVectorStore.new(options)
             if dimensions and query_dimensions ~= dimensions then
                 error("In-memory VectorStore cannot compare vectors with different dimensions", 2)
             end
+            local query_vector = similarity == "cosine"
+                and normalize_vector(vector)
+                or vector
             local results = {}
+            local result_count = 0
             for _, entry in pairs(entries_by_id) do
                 if options.model == nil
                     or (entry.model == options.model
                         and entry.dimensions == options.dimensions) then
-                    results[#results + 1] = {
+                    local result = {
                         document = entry.document,
-                        score = dot_product(vector, entry.vector)
+                        score = dot_product(query_vector, entry.vector)
                     }
+                    if result_count < options.limit then
+                        heap_push_worst_first(results, result)
+                        result_count = result_count + 1
+                    elseif is_better_result(result, results[1]) then
+                        heap_replace_worst(results, result)
+                    end
                 end
             end
 
-            table.sort(results, function(left, right)
-                if left.score == right.score then
-                    return left.document.id < right.document.id
-                end
-                return left.score > right.score
-            end)
-
-            while #results > options.limit do
-                results[#results] = nil
-            end
+            table.sort(results, is_better_result)
             return results
         end,
         delete = function(_, document_ids)

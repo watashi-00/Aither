@@ -311,6 +311,9 @@ failed_embedding_runtime:stop()
 assert_error(function()
     MemoryVectorStore.new({ max_documents = 0 })
 end, "max_documents must be a positive integer")
+assert_error(function()
+    BuiltInMemoryVectorStore.new({ similarity = "euclidean" })
+end, "similarity must be 'dot' or 'cosine'")
 
 local memory_store = MemoryVectorStore.new({ max_documents = 2 })
 memory_store:upsert({
@@ -427,6 +430,78 @@ local exceeds_default_capacity, default_capacity_error =
     })
 assert(exceeds_default_capacity == false)
 assert(default_capacity_error == "VECTOR_STORE_CAPACITY_EXCEEDED")
+
+local similarity_entries = {
+    {
+        document = { id = "large-x", text = "large x vector" },
+        vector = { 100, 0 },
+        model = "cosine-test-model",
+        dimensions = 2
+    },
+    {
+        document = { id = "aligned", text = "aligned vector" },
+        vector = { 1, 1 },
+        model = "cosine-test-model",
+        dimensions = 2
+    },
+    {
+        document = { id = "zero", text = "zero vector" },
+        vector = { 0, 0 },
+        model = "cosine-test-model",
+        dimensions = 2
+    }
+}
+local dot_store = BuiltInMemoryVectorStore.new()
+assert(dot_store:upsert(similarity_entries) ~= false)
+local dot_results = dot_store:search({ 1, 1 }, {
+    limit = 3,
+    model = "cosine-test-model",
+    dimensions = 2
+})
+assert(dot_results[1].document.id == "large-x")
+assert(dot_results[1].score == 100)
+
+local cosine_store = BuiltInMemoryVectorStore.new({ similarity = "cosine" })
+assert(cosine_store:upsert(similarity_entries) ~= false)
+local cosine_results = cosine_store:search({ 1, 1 }, {
+    limit = 3,
+    model = "cosine-test-model",
+    dimensions = 2
+})
+assert(cosine_results[1].document.id == "aligned")
+assert(math.abs(cosine_results[1].score - 1) < 1e-12)
+assert(cosine_results[2].document.id == "large-x")
+assert(math.abs(cosine_results[2].score - math.sqrt(0.5)) < 1e-12)
+assert(cosine_results[3].document.id == "zero")
+assert(cosine_results[3].score == 0)
+local cosine_top_two = cosine_store:search({ 1, 1 }, {
+    limit = 2,
+    model = "cosine-test-model",
+    dimensions = 2
+})
+assert(#cosine_top_two == 2)
+for index, result in ipairs(cosine_top_two) do
+    assert(result.document.id == cosine_results[index].document.id)
+    assert(result.score == cosine_results[index].score)
+end
+local zero_query_results = cosine_store:search({ 0, 0 }, {
+    limit = 3,
+    model = "cosine-test-model",
+    dimensions = 2
+})
+assert(zero_query_results[1].document.id == "aligned")
+assert(zero_query_results[2].document.id == "large-x")
+assert(zero_query_results[3].document.id == "zero")
+for _, result in ipairs(zero_query_results) do
+    assert(result.score == 0)
+end
+local zero_query_top_two = cosine_store:search({ 0, 0 }, {
+    limit = 2,
+    model = "cosine-test-model",
+    dimensions = 2
+})
+assert(zero_query_top_two[1].document.id == "aligned")
+assert(zero_query_top_two[2].document.id == "large-x")
 
 local built_in_store = BuiltInMemoryVectorStore.new()
 assert(built_in_store:upsert({

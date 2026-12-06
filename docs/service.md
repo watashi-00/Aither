@@ -87,9 +87,11 @@ vector dimension on the first successful upsert; changing to a model with a
 different dimension requires rebuilding the store. A persistent VectorStore can
 be selected independently through the same trusted config module.
 
-The in-memory store ranks by dot product and does not normalize vectors.
-Returned scores are dot products, not cosine similarity, unless the embedding
-provider returns normalized vectors.
+The in-memory store ranks by dot product by default and does not normalize
+vectors. Set `runtime.vector_store.similarity = "cosine"` to normalize vectors
+on upsert and queries and rank by cosine similarity; zero vectors receive a
+score of zero. Equal scores are ordered by document ID. Other VectorStore
+providers keep their own similarity behavior.
 
 ## HTTP contract
 
@@ -266,7 +268,11 @@ The standalone service does not select an embedding model. Set
 When using the bundled Ollama provider, `AITHER_EMBEDDING_PROVIDER` defaults
 to `ollama` and `AITHER_EMBEDDING_BASE_URL` defaults to
 `http://127.0.0.1:11434`. These select the provider implementation and endpoint,
-not a model. Set
+not a model. Configure `AITHER_EMBEDDING_API_KEY` or
+`AITHER_EMBEDDING_API_KEY_FILE` for Ollama Cloud; setting both is an error.
+The file form reads the secret from the named file and removes trailing newline
+characters. An HTTPS base URL defaults the Ollama provider to cloud mode when
+`mode` is not explicitly configured, and cloud mode requires an API key. Set
 `AITHER_SERVICE_OPERATION_TIMEOUT_SECONDS` (default `30`) to configure
 Runtime operations.
 
@@ -284,7 +290,10 @@ between `100` and `60000`). `AITHER_LOG_FORMAT` accepts `json` (default) or
 `keyvalue`. A trusted Lua configuration module can be selected with
 `AITHER_SERVICE_CONFIG`; it must return a table with deployment, host, port,
 and Runtime settings. Nested settings override the defaults while preserving
-unspecified Runtime/provider values. This allows the host to configure
+unspecified Runtime/provider values. Unknown service, Runtime, and concurrency
+keys are rejected; provider-specific options under `runtime.chat`,
+`runtime.embedding`, `runtime.vector_store`, and `runtime.session_store` are
+preserved. This allows the host to configure
 `runtime.session_store` and `runtime.vector_store` independently, including
 first-party PostgreSQL and Qdrant or custom extension providers. If no
 VectorStore is provided, the service uses the built-in in-memory implementation.
@@ -293,8 +302,7 @@ retrieval. SessionStore is passed to the Runtime, but the current standalone
 HTTP API does not expose Aitheron/session operations; hosts that manage
 Aitherons through Runtime APIs can use `runtime.session_store` independently.
 Connection options and credentials belong in host-managed environment
-variables or secret files read by the trusted config module, never in the
-repository or logs.
+variables or secret files, never in the repository or logs.
 
 For the service bearer token, set exactly one of `AITHER_SERVICE_TOKEN` or
 `AITHER_SERVICE_TOKEN_FILE`. A token file may end with a newline. In Docker,
