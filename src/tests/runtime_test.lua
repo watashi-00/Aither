@@ -15,6 +15,7 @@ local default_host_runtime = HostBootstrap({})
 assert(default_host_runtime.aitherons == nil)
 assert(default_host_runtime.config.chat_provider == nil)
 assert(default_host_runtime.config.embedding_provider == nil)
+assert(default_host_runtime.config.vector_store == nil)
 assert(not default_host_runtime.config.aitherons_enabled)
 
 local custom_provider_module_path = assert(package.searchpath(
@@ -52,6 +53,35 @@ local custom_embedding = custom_embedding_runtime:embed("custom")
 assert(custom_embedding.model == "custom-embedding-model")
 assert(custom_embedding.vector[1] == #"custom")
 custom_embedding_runtime:stop()
+
+local custom_vector_store_module_path = assert(package.searchpath(
+    "tests.fixtures.custom_vector_store",
+    package.path
+))
+local custom_vector_store_runtime = HostBootstrap({
+    debug = false,
+    timeout = 3,
+    vector_store = {
+        provider = "custom",
+        module_path = custom_vector_store_module_path,
+        namespace = "conformance"
+    }
+})
+local custom_vector_store = custom_vector_store_runtime.config.vector_store
+assert(type(custom_vector_store.upsert) == "function")
+assert(type(custom_vector_store.search) == "function")
+assert(custom_vector_store.options.namespace == "conformance")
+assert(custom_vector_store.options.module_path == nil)
+
+assert_error(function()
+    Aither.new({
+        debug = false,
+        timeout = 3,
+        vector_store = {
+            upsert = function() end
+        }
+    })
+end, "vector_store must expose upsert and search functions")
 
 local missing_provider_module_path = custom_provider_module_path:gsub(
     "custom_chat_provider%.lua$",

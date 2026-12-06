@@ -59,19 +59,25 @@ capability:
 
 ```java
 import io.aither.sdk.AitherRuntime;
-import java.util.Map;
 
 try (AitherRuntime runtime = AitherRuntime.builder()
-    .embeddingProvider("ollama", "nomic-embed-text:latest")
-    .vectorStore("acme-store", Map.of(
-        "module_path", "/path/to/acme_vector_store.lua",
-        "collection", "documents"
-    ))
+    .embeddingProvider(AitherRuntime.EmbeddingProviderConfig.builder("ollama")
+        .model("nomic-embed-text:latest")
+        .build())
+    .vectorStore(AitherRuntime.VectorStoreConfig.builder("acme-store")
+        .modulePath("/path/to/acme_vector_store.lua")
+        .option("collection", "documents")
+        .build())
     .build()
     .start()) {
     // Index and retrieve documents.
 }
 ```
+
+`ChatProviderConfig` uses the same builder style. `ChatOptions.builder().option(...)`
+configures provider-specific generation settings, while `Document.builder()`
+adds metadata without constructing a map. Existing map-based overloads remain
+available for compatibility and advanced integration.
 
 The in-memory adapter is for tests and examples only; persistent backends
 remain host-provided and are outside this milestone.

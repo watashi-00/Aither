@@ -8,7 +8,8 @@ local PROVIDERS = {
         ollama = function()
             return require("aither.providers.ollama_embeddings")
         end
-    }
+    },
+    vector_store = {}
 }
 
 return function(config, capability)

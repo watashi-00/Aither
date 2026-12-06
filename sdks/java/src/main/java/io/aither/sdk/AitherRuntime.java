@@ -4,6 +4,7 @@ import io.aither.sdk.internal.chat.AsyncAgentChatCoordinator;
 import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import io.aither.sdk.internal.stream.StreamCancellationRegistry;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -149,6 +150,41 @@ public final class AitherRuntime implements AutoCloseable {
      */
     public record ChatStreamEvent(String type, String content, ChatResponse response) {}
 
+    /** Provider-specific generation settings with a fluent Java builder. */
+    public static final class ChatOptions {
+        private final Map<String, Object> values;
+
+        private ChatOptions(Map<String, Object> values) {
+            this.values = Map.copyOf(values);
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        private Map<String, Object> toMap() {
+            return values;
+        }
+
+        public static final class Builder {
+            private final Map<String, Object> values = new LinkedHashMap<>();
+
+            private Builder() {}
+
+            public Builder option(String name, Object value) {
+                if (name == null || name.isBlank()) {
+                    throw new IllegalArgumentException("Option name must not be blank");
+                }
+                values.put(name, Objects.requireNonNull(value, "value"));
+                return this;
+            }
+
+            public ChatOptions build() {
+                return new ChatOptions(values);
+            }
+        }
+    }
+
     public record Embedding(String model, List<Double> vector) {
         public Embedding {
             vector = List.copyOf(vector);
@@ -157,6 +193,257 @@ public final class AitherRuntime implements AutoCloseable {
         public int dimensions() {
             return vector.size();
         }
+    }
+
+    /** A document indexed by the Runtime's configured VectorStore. */
+    public record Document(String id, String text, Map<String, Object> metadata) {
+        public Document {
+            if (id == null || id.isBlank()) {
+                throw new IllegalArgumentException("Document id must not be blank");
+            }
+            if (text == null || text.isBlank()) {
+                throw new IllegalArgumentException("Document text must not be blank");
+            }
+            if (metadata != null) {
+                metadata = Map.copyOf(metadata);
+            }
+        }
+
+        public Document(String id, String text) {
+            this(id, text, null);
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("id", id);
+            value.put("text", text);
+            if (metadata != null) {
+                value.put("metadata", metadata);
+            }
+            return value;
+        }
+
+        public static final class Builder {
+            private String id;
+            private String text;
+            private final Map<String, Object> metadata = new LinkedHashMap<>();
+
+            private Builder() {}
+
+            public Builder id(String id) {
+                this.id = id;
+                return this;
+            }
+
+            public Builder text(String text) {
+                this.text = text;
+                return this;
+            }
+
+            public Builder metadata(String key, Object value) {
+                if (key == null || key.isBlank()) {
+                    throw new IllegalArgumentException("Metadata key must not be blank");
+                }
+                metadata.put(key, Objects.requireNonNull(value, "value"));
+                return this;
+            }
+
+            public Builder metadata(Map<String, ?> values) {
+                Objects.requireNonNull(values, "metadata");
+                for (Map.Entry<String, ?> entry : values.entrySet()) {
+                    metadata(entry.getKey(), entry.getValue());
+                }
+                return this;
+            }
+
+            public Document build() {
+                return new Document(id, text, metadata.isEmpty() ? null : metadata);
+            }
+        }
+    }
+
+    /** A document returned by a VectorStore, with its adapter-defined score. */
+    public record VectorSearchResult(Document document, double score) {
+        public VectorSearchResult {
+            Objects.requireNonNull(document, "document");
+            if (!Double.isFinite(score)) {
+                throw new IllegalArgumentException("Vector search score must be finite");
+            }
+        }
+    }
+
+    /** Typed builder for a chat provider and its provider-specific settings. */
+    public static final class ChatProviderConfig {
+        private final String provider;
+        private final Map<String, Object> options;
+
+        private ChatProviderConfig(String provider, Map<String, Object> options) {
+            this.provider = validateProviderName(provider);
+            this.options = Map.copyOf(options);
+        }
+
+        public static Builder builder(String provider) {
+            return new Builder(provider);
+        }
+
+        public static final class Builder {
+            private final String provider;
+            private final Map<String, Object> options = new LinkedHashMap<>();
+
+            private Builder(String provider) {
+                this.provider = validateProviderName(provider);
+            }
+
+            public Builder model(String model) {
+                if (model == null || model.isBlank()) {
+                    throw new IllegalArgumentException("model must not be blank");
+                }
+                return option("model", model);
+            }
+
+            public Builder modulePath(String modulePath) {
+                if (modulePath == null || modulePath.isBlank()) {
+                    throw new IllegalArgumentException("modulePath must not be blank");
+                }
+                return option("module_path", modulePath);
+            }
+
+            public Builder modulePath(Path modulePath) {
+                return modulePath(Objects.requireNonNull(modulePath, "modulePath").toString());
+            }
+
+            public Builder option(String name, Object value) {
+                putProviderOption(options, name, value);
+                return this;
+            }
+
+            public ChatProviderConfig build() {
+                return new ChatProviderConfig(provider, options);
+            }
+        }
+    }
+
+    /** Typed builder for an embedding provider and its provider-specific settings. */
+    public static final class EmbeddingProviderConfig {
+        private final String provider;
+        private final Map<String, Object> options;
+
+        private EmbeddingProviderConfig(String provider, Map<String, Object> options) {
+            this.provider = validateProviderName(provider);
+            this.options = Map.copyOf(options);
+        }
+
+        public static Builder builder(String provider) {
+            return new Builder(provider);
+        }
+
+        public static final class Builder {
+            private final String provider;
+            private final Map<String, Object> options = new LinkedHashMap<>();
+
+            private Builder(String provider) {
+                this.provider = validateProviderName(provider);
+            }
+
+            public Builder model(String model) {
+                if (model == null || model.isBlank()) {
+                    throw new IllegalArgumentException("model must not be blank");
+                }
+                return option("model", model);
+            }
+
+            public Builder modulePath(String modulePath) {
+                if (modulePath == null || modulePath.isBlank()) {
+                    throw new IllegalArgumentException("modulePath must not be blank");
+                }
+                return option("module_path", modulePath);
+            }
+
+            public Builder modulePath(Path modulePath) {
+                return modulePath(Objects.requireNonNull(modulePath, "modulePath").toString());
+            }
+
+            public Builder option(String name, Object value) {
+                putProviderOption(options, name, value);
+                return this;
+            }
+
+            public EmbeddingProviderConfig build() {
+                return new EmbeddingProviderConfig(provider, options);
+            }
+        }
+    }
+
+    /** Typed builder for a VectorStore adapter and its adapter-specific settings. */
+    public static final class VectorStoreConfig {
+        private final String provider;
+        private final Map<String, Object> options;
+
+        private VectorStoreConfig(String provider, Map<String, Object> options) {
+            this.provider = validateProviderName(provider);
+            this.options = Map.copyOf(options);
+        }
+
+        public static Builder builder(String provider) {
+            return new Builder(provider);
+        }
+
+        public static final class Builder {
+            private final String provider;
+            private final Map<String, Object> options = new LinkedHashMap<>();
+
+            private Builder(String provider) {
+                this.provider = validateProviderName(provider);
+            }
+
+            public Builder modulePath(String modulePath) {
+                if (modulePath == null || modulePath.isBlank()) {
+                    throw new IllegalArgumentException("modulePath must not be blank");
+                }
+                return option("module_path", modulePath);
+            }
+
+            public Builder modulePath(Path modulePath) {
+                return modulePath(Objects.requireNonNull(modulePath, "modulePath").toString());
+            }
+
+            public Builder option(String name, Object value) {
+                putProviderOption(options, name, value);
+                return this;
+            }
+
+            public VectorStoreConfig build() {
+                return new VectorStoreConfig(provider, options);
+            }
+        }
+    }
+
+    private static String validateProviderName(String provider) {
+        Objects.requireNonNull(provider, "provider");
+        if (provider.isBlank()) {
+            throw new IllegalArgumentException("provider must not be blank");
+        }
+        return provider;
+    }
+
+    private static void putProviderOption(
+        Map<String, Object> options,
+        String name,
+        Object value
+    ) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("Option name must not be blank");
+        }
+        if (name.equals("provider")) {
+            throw new IllegalArgumentException(
+                "provider is selected by the configuration builder"
+            );
+        }
+        options.put(name, Objects.requireNonNull(value, "value"));
     }
 
     /**
@@ -197,6 +484,13 @@ public final class AitherRuntime implements AutoCloseable {
             return runtime.chatAitheron(id, message, options);
         }
 
+        public synchronized ChatResponse chatWithOptions(
+            ChatMessage message,
+            ChatOptions options
+        ) {
+            return chat(message, Objects.requireNonNull(options, "options").toMap());
+        }
+
         /**
          * Submits this Aitheron's next chat turn and completes with its final response.
          * Cancelling the returned future requests cancellation of the native execution.
@@ -225,6 +519,13 @@ public final class AitherRuntime implements AutoCloseable {
             return runtime.chatAitheronAsync(id, message, options);
         }
 
+        public synchronized CompletableFuture<ChatResponse> chatAsyncWithOptions(
+            ChatMessage message,
+            ChatOptions options
+        ) {
+            return chatAsync(message, Objects.requireNonNull(options, "options").toMap());
+        }
+
         /**
          * Opens a pull-based stream for this Aitheron's next chat turn.
          *
@@ -248,6 +549,13 @@ public final class AitherRuntime implements AutoCloseable {
         ) {
             ensureOpen();
             return runtime.openAitheronChatStream(id, message, options);
+        }
+
+        public ChatStream chatStreamWithOptions(
+            ChatMessage message,
+            ChatOptions options
+        ) {
+            return chatStream(message, Objects.requireNonNull(options, "options").toMap());
         }
 
         public synchronized void clearHistory() {
@@ -297,7 +605,7 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         public Builder chatProvider(String provider, String model) {
-            return chatProvider(provider, Map.of("model", model));
+            return chatProvider(ChatProviderConfig.builder(provider).model(model).build());
         }
 
         public Builder chatProvider(String provider, Map<String, ?> options) {
@@ -305,12 +613,56 @@ public final class AitherRuntime implements AutoCloseable {
             return this;
         }
 
+        public Builder chatProvider(ChatProviderConfig configuration) {
+            Objects.requireNonNull(configuration, "configuration");
+            hostConfiguration.put(
+                "chat",
+                providerConfiguration(configuration.provider, configuration.options)
+            );
+            return this;
+        }
+
         public Builder embeddingProvider(String provider, String model) {
-            return embeddingProvider(provider, Map.of("model", model));
+            return embeddingProvider(
+                EmbeddingProviderConfig.builder(provider).model(model).build()
+            );
         }
 
         public Builder embeddingProvider(String provider, Map<String, ?> options) {
             hostConfiguration.put("embedding", providerConfiguration(provider, options));
+            return this;
+        }
+
+        public Builder embeddingProvider(EmbeddingProviderConfig configuration) {
+            Objects.requireNonNull(configuration, "configuration");
+            hostConfiguration.put(
+                "embedding",
+                providerConfiguration(configuration.provider, configuration.options)
+            );
+            return this;
+        }
+
+        /**
+         * Configures a host-supplied VectorStore adapter.
+         *
+         * @param provider adapter identifier
+         * @param options adapter configuration, commonly including {@code module_path}
+         * @return this builder
+         */
+        public Builder vectorStore(String provider, Map<String, ?> options) {
+            hostConfiguration.put(
+                "vector_store",
+                providerConfiguration(provider, options)
+            );
+            return this;
+        }
+
+        public Builder vectorStore(VectorStoreConfig configuration) {
+            Objects.requireNonNull(configuration, "configuration");
+            hostConfiguration.put(
+                "vector_store",
+                providerConfiguration(configuration.provider, configuration.options)
+            );
             return this;
         }
 
@@ -528,14 +880,11 @@ public final class AitherRuntime implements AutoCloseable {
             String provider,
             Map<String, ?> options
         ) {
-            Objects.requireNonNull(provider, "provider");
+            validateProviderName(provider);
             Objects.requireNonNull(options, "options");
-            if (provider.isBlank()) {
-                throw new IllegalArgumentException("provider must not be blank");
-            }
             if (options.containsKey("provider")) {
                 throw new IllegalArgumentException(
-                    "provider is selected by chatProvider/embeddingProvider"
+                    "provider is selected by chatProvider/embeddingProvider/vectorStore"
                 );
             }
 
@@ -686,6 +1035,20 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     /**
+     * Sends a stateless chat request with fluent provider-specific options.
+     *
+     * @param messages conversation history for this request
+     * @param options provider-specific generation options
+     * @return the normalized chat response
+     */
+    public ChatResponse chatWithOptions(
+        List<ChatMessage> messages,
+        ChatOptions options
+    ) {
+        return chat(messages, Objects.requireNonNull(options, "options").toMap());
+    }
+
+    /**
      * Sends a stateless chat request with provider-specific generation options.
      *
      * @param messages conversation history for this request
@@ -717,6 +1080,20 @@ public final class AitherRuntime implements AutoCloseable {
      */
     public ChatStream chatStream(List<ChatMessage> messages) {
         return chatStream(messages, Map.of());
+    }
+
+    /**
+     * Opens a pull-based stream using fluent provider-specific options.
+     *
+     * @param messages conversation history for the request
+     * @param options provider-specific generation options
+     * @return the stream of response events
+     */
+    public ChatStream chatStreamWithOptions(
+        List<ChatMessage> messages,
+        ChatOptions options
+    ) {
+        return chatStream(messages, Objects.requireNonNull(options, "options").toMap());
     }
 
     /**
@@ -778,6 +1155,52 @@ public final class AitherRuntime implements AutoCloseable {
         }
         return RuntimeValueMapper.readEmbeddings(
             invokeInternal("embed_many", new Object[] { request }, true)
+        );
+    }
+
+    /**
+     * Embeds and indexes documents using the configured VectorStore.
+     *
+     * @param documents documents to index
+     * @return number of indexed documents
+     */
+    public int indexDocuments(List<Document> documents) {
+        ensureStarted();
+        Objects.requireNonNull(documents, "documents");
+        List<Document> request = List.copyOf(documents);
+        List<Map<String, Object>> values = new ArrayList<>(request.size());
+        for (Document document : request) {
+            values.add(document.toMap());
+        }
+
+        long count = RuntimeValueMapper.requireNonNegativeLong(
+            invokeInternal("index_documents", new Object[] { values }, true),
+            "indexed document count"
+        );
+        if (count > Integer.MAX_VALUE) {
+            throw new IllegalStateException("Indexed document count exceeds Java list limits");
+        }
+        return (int)count;
+    }
+
+    /**
+     * Embeds a query and retrieves VectorStore results in adapter ranking order.
+     *
+     * @param query non-empty query text
+     * @param limit positive maximum number of results
+     * @return immutable search results in relevance order
+     */
+    public List<VectorSearchResult> retrieve(String query, int limit) {
+        ensureStarted();
+        Objects.requireNonNull(query, "query");
+        if (query.isBlank()) {
+            throw new IllegalArgumentException("query must not be blank");
+        }
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive");
+        }
+        return RuntimeValueMapper.readVectorSearchResults(
+            invokeInternal("retrieve", new Object[] { query, Map.of("limit", limit) }, true)
         );
     }
 

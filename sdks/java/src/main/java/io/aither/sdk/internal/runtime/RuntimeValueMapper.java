@@ -105,6 +105,32 @@ public final class RuntimeValueMapper {
     }
 
     /**
+     * Converts a native VectorStore search response to its public SDK representation.
+     *
+     * @param result native ordered search results
+     * @return immutable search results in adapter order
+     */
+    public static List<AitherRuntime.VectorSearchResult> readVectorSearchResults(
+        Object result
+    ) {
+        if (!(result instanceof List<?> values)) {
+            throw new IllegalStateException("VectorStore search response must be a list");
+        }
+
+        List<AitherRuntime.VectorSearchResult> results = new ArrayList<>(values.size());
+        for (Object value : values) {
+            Map<?, ?> entry = requireMap(value, "VectorStore search result");
+            AitherRuntime.Document document = readDocument(entry.get("document"));
+            Object rawScore = entry.get("score");
+            if (!(rawScore instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+                throw new IllegalStateException("VectorStore search score must be finite");
+            }
+            results.add(new AitherRuntime.VectorSearchResult(document, number.doubleValue()));
+        }
+        return List.copyOf(results);
+    }
+
+    /**
      * Validates and converts a positive integer returned by the native Runtime.
      *
      * @param value native value
@@ -122,6 +148,49 @@ public final class RuntimeValueMapper {
             }
         }
         throw new IllegalStateException("Expected a positive integer for " + description);
+    }
+
+    /**
+     * Validates and converts a non-negative integer returned by the native Runtime.
+     *
+     * @param value native value
+     * @param description field description for validation errors
+     * @return validated non-negative integer
+     */
+    public static long requireNonNegativeLong(Object value, String description) {
+        if (value instanceof Number number) {
+            double numericValue = number.doubleValue();
+            if (Double.isFinite(numericValue)
+                && numericValue >= 0
+                && numericValue <= Long.MAX_VALUE
+                && numericValue == Math.rint(numericValue)) {
+                return (long)numericValue;
+            }
+        }
+        throw new IllegalStateException("Expected a non-negative integer for " + description);
+    }
+
+    private static AitherRuntime.Document readDocument(Object value) {
+        Map<?, ?> document = requireMap(value, "document");
+        Object rawMetadata = document.get("metadata");
+        Map<String, Object> metadata = null;
+        if (rawMetadata != null) {
+            Map<?, ?> values = requireMap(rawMetadata, "document metadata");
+            metadata = new java.util.LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : values.entrySet()) {
+                if (!(entry.getKey() instanceof String key)) {
+                    throw new IllegalStateException(
+                        "Document metadata keys must be strings"
+                    );
+                }
+                metadata.put(key, entry.getValue());
+            }
+        }
+        return new AitherRuntime.Document(
+            requireString(document.get("id"), "document id"),
+            requireString(document.get("text"), "document text"),
+            metadata
+        );
     }
 
     private static Map<?, ?> requireMap(Object value, String description) {
