@@ -278,7 +278,7 @@ public final class JniBoundarySmokeTest {
         verifyAsyncChatCancellation();
 
         System.out.println(
-            "Java/JNI lifecycle, synchronous and asynchronous chat, and UTF-8 smoke tests passed."
+            "Java/JNI lifecycle, chat, embeddings, retrieval, and UTF-8 smoke tests passed."
         );
     }
 
@@ -289,21 +289,33 @@ public final class JniBoundarySmokeTest {
             "fixtures",
             "custom_chat_provider.lua"
         ).toAbsolutePath().toString();
+        String vectorStorePath = Path.of(
+            "src",
+            "tests",
+            "fixtures",
+            "memory_vector_store.lua"
+        ).toAbsolutePath().toString();
 
         try (AitherRuntime runtime = AitherRuntime.builder()
-            .chatProvider("custom", Map.of(
-                "module_path", modulePath,
-                "model", "custom-java-chat"
-            ))
-            .embeddingProvider("custom", Map.of(
-                "module_path", modulePath,
-                "model", "custom-java-embedding"
-            ))
+            .chatProvider(AitherRuntime.ChatProviderConfig.builder("custom")
+                .modulePath(modulePath)
+                .model("custom-java-chat")
+                .build())
+            .embeddingProvider(AitherRuntime.EmbeddingProviderConfig.builder("custom")
+                .modulePath(modulePath)
+                .model("custom-java-embedding")
+                .build())
+            .vectorStore(AitherRuntime.VectorStoreConfig.builder("custom")
+                .modulePath(vectorStorePath)
+                .build())
             .build()
             .start()) {
-            AitherRuntime.ChatResponse response = runtime.chat(List.of(
-                AitherRuntime.ChatMessage.user("hello from Java")
-            ));
+            AitherRuntime.ChatResponse response = runtime.chatWithOptions(
+                List.of(AitherRuntime.ChatMessage.user("hello from Java")),
+                AitherRuntime.ChatOptions.builder()
+                    .option("temperature", 0.2)
+                    .build()
+            );
             if (!"custom-java-chat".equals(response.model())
                 || !"custom:hello from Java".equals(response.message().content())) {
                 throw new AssertionError("Custom chat provider module was not loaded");
@@ -314,6 +326,31 @@ public final class JniBoundarySmokeTest {
                 || embedding.dimensions() != 1
                 || embedding.vector().get(0) != 6) {
                 throw new AssertionError("Custom embedding provider module was not loaded");
+            }
+
+            List<AitherRuntime.Document> documents = List.of(
+                AitherRuntime.Document.builder()
+                    .id("first")
+                    .text("first")
+                    .metadata("source", "one")
+                    .build(),
+                AitherRuntime.Document.builder()
+                    .id("second")
+                    .text("second")
+                    .metadata("source", "two")
+                    .build()
+            );
+            if (runtime.indexDocuments(documents) != 2) {
+                throw new AssertionError("Java retrieval did not report the indexed count");
+            }
+            List<AitherRuntime.VectorSearchResult> results = runtime.retrieve("query", 1);
+            if (results.size() != 1
+                || !"second".equals(results.get(0).document().id())
+                || !"two".equals(results.get(0).document().metadata().get("source"))
+                || results.get(0).score() != 30) {
+                throw new AssertionError(
+                    "Java retrieval did not preserve the store ranking and metadata"
+                );
             }
         }
     }

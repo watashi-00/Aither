@@ -84,6 +84,7 @@ function Config.new(config)
     self.timeout    = config.timeout
     self.total_timeout = config.total_timeout or config.timeout
     self.embedding_provider = config.embedding_provider
+    self.vector_store = config.vector_store
     self.chat_provider = config.chat_provider
     self.concurrency = config.concurrency
 
@@ -167,6 +168,13 @@ function Config.validate(config)
         return false, "embedding_provider.embed_many must be a function when provided"
     end
 
+    if config.vector_store ~= nil
+        and (type(config.vector_store) ~= "table"
+            or type(config.vector_store.upsert) ~= "function"
+            or type(config.vector_store.search) ~= "function") then
+        return false, "vector_store must expose upsert and search functions"
+    end
+
     if config.chat_provider ~= nil
         and (type(config.chat_provider) ~= "table"
             or type(config.chat_provider.chat) ~= "function") then
@@ -195,6 +203,7 @@ end
 ---@field debug boolean
 ---@field concurrency AitherConcurrencyOptions?
 ---@field embedding_provider AitherEmbeddingModel?
+---@field vector_store AitherVectorStore?
 
 ---@class AitherConcurrencyOptions
 ---@field max_in_flight integer
@@ -216,6 +225,31 @@ end
 ---@field model string
 
 ---@alias AitherEmbeddingProviderResponse AitherEmbeddingModelResponse
+
+---@class AitherDocument
+---@field id string
+---@field text string
+---@field metadata table?
+
+---@class AitherVectorStoreEntry
+---@field document AitherDocument
+---@field vector number[]
+
+---@class AitherVectorStoreOptions
+---@field timeout number?
+
+---@class AitherVectorStoreSearchOptions : AitherVectorStoreOptions
+---@field limit integer
+
+---@class AitherVectorSearchResult
+---@field document AitherDocument
+---@field score number Adapter-defined score; results are returned in relevance order.
+
+---@class AitherVectorStore
+---@field upsert fun(self: AitherVectorStore, entries: AitherVectorStoreEntry[], options?: AitherVectorStoreOptions)
+---@field search fun(self: AitherVectorStore, vector: number[], options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
+
+---@alias AitherVectorStoreProvider AitherVectorStore
 
 ---@class AitherChatModel
 ---@field supports_worker_transport? boolean

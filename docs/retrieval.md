@@ -1,0 +1,113 @@
+# Retrieval contracts
+
+M1 adds a host-supplied VectorStore contract so the Runtime can connect its
+existing embedding capability to retrieval without depending on a database.
+Lua and Java expose indexing and retrieval operations through their Runtime
+APIs.
+
+## Documents and entries
+
+A document has a non-empty string `id`, non-empty string `text`, and optional
+`metadata` table. An indexed entry pairs one document with its dense numeric
+embedding vector:
+
+```lua
+{
+    document = {
+        id = "doc-1",
+        text = "Aither is a pluggable AI runtime.",
+        metadata = { source = "intro" }
+    },
+    vector = { 0.1, 0.2, 0.3 }
+}
+```
+
+## VectorStore adapter
+
+A custom adapter module follows the existing trusted Lua module convention and
+returns a table with `new(options)`. The created store implements:
+
+- `upsert(entries, options)`: insert or replace entries by document ID. A
+  duplicate ID within one input batch is invalid. Raise an error or return
+  `false, reason` to report a failed write; otherwise the batch is accepted.
+- `search(vector, options)`: search by a dense query vector. `options.limit` is
+  a positive integer. Return at most that many `{ document, score }` results in
+  the store's relevance order.
+
+`score` is a finite, adapter-defined number; its scale and direction are not
+portable across stores. Consumers rely on the returned ordering, not on
+cross-provider score comparisons. Adapter and validation failures are raised to
+the host rather than converted to empty results.
+
+Lua hosts configure the adapter through `vector_store`:
+
+```lua
+local HostBootstrap = require("aither.host.bootstrap")
+
+local runtime = HostBootstrap({
+    vector_store = {
+        provider = "acme-store",
+        module_path = "/path/to/acme_vector_store.lua",
+        -- Adapter-specific options follow.
+        collection = "documents"
+    }
+})
+```
+
+The Java builder maps a host-supplied adapter to the same `vector_store`
+capability:
+
+```java
+import io.aither.sdk.AitherRuntime;
+
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .embeddingProvider(AitherRuntime.EmbeddingProviderConfig.builder("ollama")
+        .model("nomic-embed-text:latest")
+        .build())
+    .vectorStore(AitherRuntime.VectorStoreConfig.builder("acme-store")
+        .modulePath("/path/to/acme_vector_store.lua")
+        .option("collection", "documents")
+        .build())
+    .build()
+    .start()) {
+    // Index and retrieve documents.
+}
+```
+
+`ChatProviderConfig` uses the same builder style. `ChatOptions.builder().option(...)`
+configures provider-specific generation settings, while `Document.builder()`
+adds metadata without constructing a map. Existing map-based overloads remain
+available for compatibility and advanced integration.
+
+The in-memory adapter is for tests and examples only; persistent backends
+remain host-provided and are outside this milestone.
+
+## Runtime operations
+
+Configure both an embedding provider and a VectorStore, then use
+`index_documents` to embed and upsert a dense batch of documents. An empty
+document batch is a no-op and returns `0`; otherwise the method returns the
+number of indexed documents only after the store accepts the batch.
+
+`retrieve(query, { limit = n })` embeds the non-empty query and calls
+`VectorStore:search` with the query vector, result limit, and configured
+timeout. It returns validated results in the order supplied by the store.
+`limit` must be a positive integer. Missing capabilities, malformed documents
+or results, inconsistent embedding dimensions, and adapter failures are
+reported as errors; the Runtime does not substitute empty results.
+
+```lua
+local indexed = runtime:index_documents({
+    { id = "doc-1", text = "Aither is a pluggable AI runtime." },
+    { id = "doc-2", text = "Retrieval connects embeddings to documents." }
+})
+
+local matches = runtime:retrieve("How does retrieval work?", { limit = 3 })
+```
+
+The Java API uses immutable `AitherRuntime.Document` and
+`AitherRuntime.VectorSearchResult` values. `indexDocuments(documents)` returns
+the number accepted by the store; `retrieve(query, limit)` returns results in
+the adapter's ranking order. See
+[`RetrievalExample.java`](../sdks/java/examples/io/aither/sdk/RetrievalExample.java)
+for a runnable example using the test-only embedding and in-memory adapters.

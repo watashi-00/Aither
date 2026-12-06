@@ -1,5 +1,6 @@
 local Config = require("aither.core.config")
 local Embeddings = require("aither.core.embeddings")
+local Retrieval = require("aither.core.retrieval")
 local Chat = require("aither.core.chat")
 local ChatStreams = require("aither.core.chat.streams")
 local Agents = require("aither.core.agents")
@@ -17,6 +18,8 @@ local Executions = require("aither.core.runtime.executions")
 ---@field stop fun(self: AitherRuntime)
 ---@field embed fun(self: AitherRuntime, input: string): AitherEmbeddingResponse
 ---@field embed_many fun(self: AitherRuntime, inputs: string[]): AitherEmbeddingResponse[]
+---@field index_documents fun(self: AitherRuntime, documents: AitherDocument[]): integer
+---@field retrieve fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
 ---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
 ---@field chat_stream fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatStream
 ---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
@@ -236,6 +239,27 @@ function Runtime:embed_many(inputs)
     end
 
     return Embeddings.generate_many(self.config, inputs)
+end
+
+---@param documents AitherDocument[]
+---@return integer
+function Runtime:index_documents(documents)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to index documents", 2)
+    end
+
+    return Retrieval.index_documents(self.config, documents)
+end
+
+---@param query string
+---@param options AitherVectorStoreSearchOptions
+---@return AitherVectorSearchResult[]
+function Runtime:retrieve(query, options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to retrieve documents", 2)
+    end
+
+    return Retrieval.retrieve(self.config, query, options)
 end
 
 ---@param messages AitherChatMessage[]
