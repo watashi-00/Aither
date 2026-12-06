@@ -56,17 +56,20 @@ do not merge anything into `main` or push without explicit approval.
   Docker image build, and the read-only/non-root container API smoke test.
   Linux sanitizers, pinned manylinux packaging, and full CI were pending then;
   the later run below passed them.
-- Active branch: `refactor/java-runtime-types`, stacked on
-  `hardening/docker-and-native-ci`. The user approved source-breaking Java API
-  extraction. Commits `499e4d8` (top-level Java API types and opaque
-  cancellation handles), `4ff5671` (portable VS Code/CMake Lua configuration),
-  and `053aec5` (manylinux OpenSSL linkage/dependency fixes) are complete.
-- Active-branch validation: Maven reactor `clean install`, Java examples
-  compilation, and JNI boundary smoke test passed after rebuilding the native
-  DLLs. Native build/CTest passed (2/2); fresh CMake configuration auto-detected
-  the vendored Windows Lua SDK without platform-specific VS Code settings.
-  All Lua tests, worker-pool integration, service-process integration, and
-  native TLS integration passed (one platform-specific TLS test skipped).
+- Active branch: `refactor/java-sdk-api-packages`, stacked on
+  `refactor/java-runtime-types`. The user approved source-breaking Java API
+  extraction and package reorganization. The preceding branch contains
+  `499e4d8` (top-level Java API types and opaque cancellation handles),
+  `4ff5671` (portable VS Code/CMake Lua configuration), and `053aec5`
+  (manylinux OpenSSL linkage/dependency fixes).
+- Validation inherited from the preceding branch: native build/CTest passed
+  (2/2); fresh CMake configuration auto-detected the vendored Windows Lua SDK
+  without platform-specific VS Code settings. All Lua tests, worker-pool
+  integration, service-process integration, and native TLS integration passed
+  (one platform-specific TLS test skipped).
+- Current Java API package branch validation: Maven reactor `clean install`,
+  Java examples compilation, JNI boundary smoke, and HTTP-client smoke passed
+  after rebuilding the native DLLs.
 - GitHub Actions run [47672562022](https://github.com/watashi-00/Aither/actions/runs/47672562022)
   completed successfully: pinned manylinux2014 native build/CTest, Lua runtime
   and TLS integration, Docker image/runtime smoke, ASan/UBSan, TSan, and Java
@@ -341,7 +344,7 @@ into `main` during this task.
      test pass locally. Linux sanitizer and full workflow results were pending
      then and have since passed in run `47672562022`; this branch remains
      unmerged.
-9. **Current branch `refactor/java-runtime-types`**, based on
+9. **`refactor/java-runtime-types`**, based on
    `hardening/docker-and-native-ci`
    - Breaks nested `AitherRuntime` API types into public top-level types and
      updates examples, HTTP client call sites, and migration documentation.
@@ -361,6 +364,16 @@ into `main` during this task.
    - Implementation is committed as `499e4d8`, `4ff5671`, and `053aec5`.
      Follow-up handoff/test commits are also recorded on the pushed branch;
      do not merge it.
+10. **Current branch `refactor/java-sdk-api-packages`**, based on
+    `refactor/java-runtime-types`
+    - Organizes Java SDK types into `runtime`, `chat`, `embedding`,
+      `retrieval`, `service`, `client`, and `internal` packages; documents
+      synchronous calls and blocking streams, and names asynchronous overloads
+      with the `Async` suffix.
+    - Updates JNI symbols, examples, tests, workflows, scripts, and usage docs.
+      Maven reactor `clean install`, Java examples, JNI smoke, and HTTP-client
+      smoke passed.
+    - Committed as `81e568e`; local only, not pushed or merged.
 
 Branch names may be adjusted to match repository naming conventions, but preserve
 the stacked dependency chain. Create conventional commits per cohesive change;
@@ -432,11 +445,14 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
    contains `a0ec9db`, `6db7fd8`, `55181f5`, and `88aa7d7`. The current branch
    `fix/storage-and-history-bounds` contains storage/history fixes in
    `47f1641`; `hardening/docker-and-native-ci` is stacked on top with commits
-   `1c0e78e`, `238424f`, and `576d390`. The active branch
+   `1c0e78e`, `238424f`, and `576d390`. The preceding branch
    `refactor/java-runtime-types` contains commits `499e4d8`, `4ff5671`,
    `053aec5`, `08f5bdf`, `12617ba`, `e8bd8f8`, `b661495`, and `3c379ae`,
-   followed by the current CI handoff update. The branch is pushed to
-   `origin/refactor/java-runtime-types`; run `47672562022` passed all jobs.
+   followed by the current CI handoff update. The branch
+   `refactor/java-runtime-types` is pushed to `origin/refactor/java-runtime-types`;
+   run `47672562022` passed all jobs. The active branch
+   `refactor/java-sdk-api-packages` is stacked on it and contains commit
+   `81e568e`; it is local only and has not been pushed or merged.
    Java extraction/cancellation, Windows builds, Lua tests, sanitizers,
    manylinux packaging, Docker, and local Ollama retrieval/concurrency tests
    passed. Remaining evaluation is a user-provided corpus and alternative
