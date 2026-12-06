@@ -1,0 +1,7 @@
+return {
+    name = "example.cycle-a",
+    version = "1.0.0",
+    aither_api = ">=1, <2",
+    requires = { "example.cycle-b" },
+    entrypoint = "init"
+}

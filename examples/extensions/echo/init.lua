@@ -20,6 +20,9 @@ return {
             end
         }
     end,
+    start = function(instance)
+        instance.started = true
+    end,
     shutdown = function(instance)
         instance.closed = true
     end

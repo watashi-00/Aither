@@ -2,6 +2,9 @@ local Extensions = {}
 local ExtensionManager = {}
 ExtensionManager.__index = ExtensionManager
 
+local LocalSource = require("aither.core.extensions.sources.local")
+local LuaRocksSource = require("aither.core.extensions.sources.luarocks")
+
 local API_VERSION = 1
 
 local function non_empty_string(value)
@@ -15,8 +18,13 @@ local function join_path(directory, path)
     return directory .. "/" .. path
 end
 
-local function load_lua_file(path, description)
-    local chunk, load_error = loadfile(path)
+local function load_lua_file(path, description, environment)
+    local chunk, load_error
+    if environment then
+        chunk, load_error = loadfile(path, "t", environment)
+    else
+        chunk, load_error = loadfile(path)
+    end
     if not chunk then
         error("Could not load " .. description .. ": " .. tostring(load_error), 0)
     end
@@ -33,37 +41,115 @@ local function validate_entrypoint(entrypoint)
         error("Extension manifest requires a non-empty entrypoint", 3)
     end
 
-    local normalized = entrypoint:gsub("\\", "/")
-    if normalized:sub(1, 1) == "/"
-        or normalized:match("^[%a]:")
-        or normalized:sub(-4) ~= ".lua" then
-        error("Extension entrypoint must be a relative Lua file path", 3)
+    if entrypoint:sub(1, 1) == "."
+        or entrypoint:sub(-1) == "."
+        or entrypoint:find("..", 1, true)
+        or entrypoint:find("[^%w_%.]") then
+        error("Extension entrypoint must be a dotted Lua module name", 3)
     end
-    for segment in normalized:gmatch("[^/]+") do
-        if segment == "." or segment == ".." then
-            error("Extension entrypoint must not contain dot path segments", 3)
+    for segment in entrypoint:gmatch("[^%.]+") do
+        if not segment:match("^[%a_][%w_]*$") then
+            error("Extension entrypoint must be a dotted Lua module name", 3)
         end
     end
-    return normalized
+    return entrypoint
+end
+
+local function valid_extension_name(name)
+    return non_empty_string(name)
+        and name:match("^[%a][%w%._%-]*$") ~= nil
+end
+
+local function validate_string_array(value, description)
+    if type(value) ~= "table" then
+        error(description .. " must be an array of non-empty strings", 3)
+    end
+
+    local count = 0
+    for key, item in next, value do
+        if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+            error(description .. " must be a dense array of non-empty strings", 3)
+        end
+        count = count + 1
+        if not non_empty_string(item) then
+            error(description .. " must contain only non-empty strings", 3)
+        end
+    end
+    if count ~= rawlen(value) then
+        error(description .. " must be a dense array of non-empty strings", 3)
+    end
+    return value
+end
+
+local function supports_api_version(value)
+    if type(value) ~= "string" then
+        return false
+    end
+
+    local minimum, maximum = value:match("^%s*>=%s*(%d+)%s*,%s*<%s*(%d+)%s*$")
+    minimum = tonumber(minimum)
+    maximum = tonumber(maximum)
+    return minimum ~= nil
+        and maximum ~= nil
+        and minimum <= API_VERSION
+        and API_VERSION < maximum
 end
 
 local function validate_manifest(manifest)
     if type(manifest) ~= "table" then
         error("Extension manifest must return a table", 3)
     end
-    if not non_empty_string(manifest.name)
-        or not manifest.name:match("^[%a][%w%._%-]*$") then
+    local name = rawget(manifest, "name")
+    if not valid_extension_name(name) then
         error("Extension manifest name must be a valid extension identifier", 3)
     end
-    if not non_empty_string(manifest.version) then
+    if not non_empty_string(rawget(manifest, "version")) then
         error("Extension manifest requires a version", 3)
     end
-    if type(manifest.aither_api) ~= "number"
-        or manifest.aither_api % 1 ~= 0
-        or manifest.aither_api ~= API_VERSION then
+    if not supports_api_version(rawget(manifest, "aither_api")) then
         error("Extension requires an unsupported Aither extension API version", 3)
     end
-    return validate_entrypoint(manifest.entrypoint)
+
+    local requires = rawget(manifest, "requires")
+    if requires ~= nil then
+        validate_string_array(requires, "Extension manifest requires")
+    end
+
+    local provides = rawget(manifest, "provides")
+    if provides ~= nil then
+        if type(provides) ~= "table" then
+            error("Extension manifest provides must be a table", 3)
+        end
+        for capability, names in next, provides do
+            if type(capability) ~= "string"
+                or not capability:match("^[%a][%w_]*$") then
+                error("Extension manifest capability names must be valid identifiers", 3)
+            end
+            validate_string_array(
+                names,
+                "Extension manifest capability " .. capability
+            )
+            local seen_names = {}
+            for index = 1, rawlen(names) do
+                local provided_name = rawget(names, index)
+                if not valid_extension_name(provided_name) then
+                    error(
+                        "Extension capability names must be valid identifiers",
+                        3
+                    )
+                end
+                if seen_names[provided_name] then
+                    error(
+                        "Extension capability names must not contain duplicates",
+                        3
+                    )
+                end
+                seen_names[provided_name] = true
+            end
+        end
+    end
+
+    return validate_entrypoint(rawget(manifest, "entrypoint"))
 end
 
 local function extend_package_path(extension_path)
@@ -99,7 +185,7 @@ end
 ---@field extensions table<string, AitherLoadedExtension>
 ---@field order string[]
 ---@field load fun(self: AitherExtensionManager, manifest_path: string, config: table?): table
----@field load_all fun(self: AitherExtensionManager, root_path: string?): table[]
+---@field load_all fun(self: AitherExtensionManager, options: table): table[]
 ---@field invoke fun(self: AitherExtensionManager, name: string, method: string, arguments: table?): any
 ---@field shutdown_all fun(self: AitherExtensionManager): string?
 
@@ -114,14 +200,20 @@ function Extensions.new(runtime)
     return setmetatable({
         runtime = runtime,
         extensions = {},
-        order = {}
+        order = {},
+        records = {}
     }, ExtensionManager)
 end
 
----@param manifest_path string
----@param config table?
----@return table
-function ExtensionManager:load(manifest_path, config)
+local function load_extension(
+    self,
+    manifest_path,
+    config,
+    provided_manifest,
+    provided_entrypoint,
+    module_name,
+    dependencies_resolved
+)
     if not non_empty_string(manifest_path) then
         error("Extension manifest path must be a non-empty string", 2)
     end
@@ -134,24 +226,52 @@ function ExtensionManager:load(manifest_path, config)
     local ok, result = pcall(function()
         extend_package_path(directory)
 
-        local manifest = load_lua_file(
-            manifest_path,
-            "extension manifest"
-        )
-        local entrypoint = validate_manifest(manifest)
-        if self.extensions[manifest.name] then
-            error("Extension is already loaded: " .. manifest.name, 0)
+        local manifest = provided_manifest
+        if manifest == nil then
+            manifest = load_lua_file(
+                manifest_path,
+                "extension manifest",
+                {}
+            )
+        end
+        local entrypoint = provided_entrypoint or validate_manifest(manifest)
+        local name = rawget(manifest, "name")
+        if not dependencies_resolved
+            and rawlen(rawget(manifest, "requires") or {}) > 0 then
+            error(
+                "Extensions with dependencies must be loaded through load_extensions",
+                0
+            )
+        end
+        if self.extensions[name] then
+            error("Extension is already loaded: " .. name, 0)
         end
 
-        local definition = load_lua_file(
-            join_path(directory, entrypoint),
-            "extension entrypoint"
-        )
+        local definition
+        if module_name then
+            local entrypoint_module = entrypoint == "init"
+                and module_name
+                or module_name .. "." .. entrypoint
+            local loaded, value = pcall(require, entrypoint_module)
+            if not loaded then
+                error("Could not load extension entrypoint: " .. tostring(value), 0)
+            end
+            definition = value
+        else
+            local entrypoint_path = entrypoint:gsub("%.", "/") .. ".lua"
+            definition = load_lua_file(
+                join_path(directory, entrypoint_path),
+                "extension entrypoint"
+            )
+        end
         if type(definition) ~= "table" or type(definition.initialize) ~= "function" then
             error("Extension entrypoint must return a table with initialize(runtime, config)", 0)
         end
         if definition.shutdown ~= nil and type(definition.shutdown) ~= "function" then
             error("Extension shutdown must be a function when provided", 0)
+        end
+        if definition.start ~= nil and type(definition.start) ~= "function" then
+            error("Extension start must be a function when provided", 0)
         end
 
         local initialized, instance = pcall(
@@ -161,7 +281,7 @@ function ExtensionManager:load(manifest_path, config)
         )
         if not initialized then
             error(
-                "Extension initialization failed for " .. manifest.name .. ": "
+                "Extension initialization failed for " .. name .. ": "
                     .. tostring(instance),
                 0
             )
@@ -174,18 +294,38 @@ function ExtensionManager:load(manifest_path, config)
                 error("Extension operations must be named functions", 0)
             end
         end
+        if definition.start then
+            local started, start_error = pcall(
+                definition.start,
+                instance,
+                self.runtime
+            )
+            if not started then
+                if definition.shutdown then
+                    pcall(definition.shutdown, instance, self.runtime)
+                end
+                error(
+                    "Extension start failed for " .. name .. ": "
+                        .. tostring(start_error),
+                    0
+                )
+            end
+        end
 
-        self.extensions[manifest.name] = {
+        local metadata = {
+            name = name,
+            version = rawget(manifest, "version"),
+            state = "STARTED"
+        }
+        self.extensions[name] = {
             manifest = manifest,
             definition = definition,
-            instance = instance
+            instance = instance,
+            metadata = metadata
         }
-        self.order[#self.order + 1] = manifest.name
-        return {
-            name = manifest.name,
-            version = manifest.version,
-            state = "ACTIVE"
-        }
+        self.order[#self.order + 1] = name
+        self.records[#self.records + 1] = metadata
+        return metadata
     end)
 
     if not ok then
@@ -195,22 +335,564 @@ function ExtensionManager:load(manifest_path, config)
     return result
 end
 
----@param root_path string?
----@return table[]
-function ExtensionManager:load_all(root_path)
-    local use_default_root = root_path == nil
-    local root = use_default_root and "extensions" or root_path
-    if not non_empty_string(root) then
-        error("Extension root path must be a non-empty string", 2)
+---@param manifest_path string
+---@param config table?
+---@return table
+function ExtensionManager:load(manifest_path, config)
+    return load_extension(self, manifest_path, config)
+end
+
+local function normalize_load_options(options)
+    if type(options) ~= "table" then
+        error("Extension loading options must be a table", 3)
     end
 
-    local FileSystem = require("aither.fs")
-    local manifests = FileSystem.list_extension_manifests(root, use_default_root)
-    local loaded = {}
-    for _, manifest_path in ipairs(manifests) do
-        loaded[#loaded + 1] = self:load(manifest_path)
+    local allowed_options = {
+        sources = true,
+        enabled = true,
+        config = true,
+        source_precedence = true
+    }
+    for key in next, options do
+        if not allowed_options[key] then
+            error("Unknown extension loading option: " .. tostring(key), 3)
+        end
     end
-    return setmetatable(loaded, { __aither_array = true })
+
+    local sources = rawget(options, "sources")
+    if type(sources) ~= "table" then
+        error("Extension loading options require a sources array", 3)
+    end
+    local source_count = 0
+    for key in next, sources do
+        if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+            error("Extension sources must be a dense array", 3)
+        end
+        source_count = source_count + 1
+    end
+    if source_count ~= rawlen(sources) then
+        error("Extension sources must be a dense array", 3)
+    end
+
+    local normalized_sources = {}
+    for index = 1, rawlen(sources) do
+        local source = rawget(sources, index)
+        if type(source) ~= "table" then
+            error("Extension source must be a table", 3)
+        end
+        local source_type = rawget(source, "type")
+        local allowed_source_options
+        if source_type == "local" then
+            allowed_source_options = { type = true, path = true }
+        elseif source_type == "luarocks" then
+            allowed_source_options = {
+                type = true,
+                tree = true,
+                namespace = true,
+                load_all = true
+            }
+        else
+            error("Unsupported extension source type: " .. tostring(source_type), 3)
+        end
+        for source_key in next, source do
+            if not allowed_source_options[source_key] then
+                error("Unknown extension source option: " .. tostring(source_key), 3)
+            end
+        end
+        if source_type == "local" then
+            local path = rawget(source, "path")
+            if not non_empty_string(path) then
+                error("Local extension source requires a non-empty path", 3)
+            end
+            normalized_sources[#normalized_sources + 1] = {
+                type = source_type,
+                path = path,
+                allow_missing = false
+            }
+        else
+            local tree = rawget(source, "tree")
+            if not non_empty_string(tree) then
+                error("LuaRocks extension source requires a non-empty tree path", 3)
+            end
+            local namespace = rawget(source, "namespace") or "aither.extensions"
+            if type(namespace) ~= "string" or namespace == "" then
+                error("LuaRocks extension namespace must be a non-empty string", 3)
+            end
+            local load_all = rawget(source, "load_all")
+            if load_all ~= nil and type(load_all) ~= "boolean" then
+                error("LuaRocks source load_all must be a boolean", 3)
+            end
+            normalized_sources[#normalized_sources + 1] = {
+                type = source_type,
+                tree = tree,
+                namespace = namespace,
+                load_all = load_all == true
+            }
+        end
+    end
+
+    local source_precedence = rawget(options, "source_precedence")
+    if source_precedence == nil then
+        source_precedence = { "local", "luarocks" }
+    else
+        validate_string_array(source_precedence, "Extension source precedence")
+    end
+    local source_precedence_set = {}
+    for index = 1, rawlen(source_precedence) do
+        local source_type = rawget(source_precedence, index)
+        if source_type ~= "local" and source_type ~= "luarocks" then
+            error("Unsupported extension source precedence: " .. source_type, 3)
+        end
+        if source_precedence_set[source_type] then
+            error("Extension source precedence must not contain duplicates", 3)
+        end
+        source_precedence_set[source_type] = index
+    end
+
+    local enabled = rawget(options, "enabled")
+    local enabled_set
+    if enabled ~= nil then
+        validate_string_array(enabled, "Enabled extension names")
+        enabled_set = {}
+        for index = 1, rawlen(enabled) do
+            local name = rawget(enabled, index)
+            if not valid_extension_name(name) then
+                error("Enabled extension names must be valid identifiers", 3)
+            end
+
+            if enabled_set[name] then
+                error("Enabled extension names must not contain duplicates: " .. name, 3)
+            end
+            enabled_set[name] = true
+        end
+    end
+
+    local config = rawget(options, "config")
+    if config ~= nil and type(config) ~= "table" then
+        error("Extension configurations must be a table", 3)
+    end
+    config = config or {}
+    for name, extension_config in next, config do
+        if not valid_extension_name(name) then
+            error("Extension configuration keys must be valid identifiers", 3)
+        end
+        if type(extension_config) ~= "table" then
+            error("Extension configuration for " .. name .. " must be a table", 3)
+        end
+    end
+    for _, source in ipairs(normalized_sources) do
+        if source.type == "luarocks"
+            and enabled_set == nil
+            and not source.load_all then
+            error(
+                "LuaRocks extension sources require enabled names or load_all = true",
+                3
+            )
+        end
+    end
+
+    return {
+        sources = normalized_sources,
+        enabled = enabled_set,
+        config = config,
+        source_precedence = source_precedence,
+        source_precedence_set = source_precedence_set
+    }
+end
+
+---@param options table
+---@return table[]
+function ExtensionManager:load_all(options)
+    options = normalize_load_options(options)
+    local results = {}
+    local candidates_by_name = {}
+    local names_seen = {}
+    local ordered_candidates = {}
+    local candidate_order = 0
+
+    local function record_failure(name, source_type, manifest_path, message)
+        local metadata = {
+            name = name,
+            source = source_type,
+            manifest_path = manifest_path,
+            state = "FAILED",
+            error = tostring(message)
+        }
+        self.records[#self.records + 1] = metadata
+        results[#results + 1] = metadata
+        return metadata
+    end
+
+    for _, source_options in ipairs(options.sources) do
+        local source
+        if source_options.type == "local" then
+            source = LocalSource.new(
+                source_options.path,
+                source_options.allow_missing
+            )
+        else
+            source = LuaRocksSource.new(
+                source_options.tree,
+                source_options.namespace
+            )
+            source:configure()
+        end
+        for _, discovered in ipairs(source:discover()) do
+            local manifest_ok, manifest = pcall(
+                load_lua_file,
+                discovered.manifest_path,
+                "extension manifest",
+                {}
+            )
+            local manifest_name = manifest_ok and type(manifest) == "table"
+                and rawget(manifest, "name")
+                or nil
+            local entrypoint_ok, entrypoint
+            if manifest_ok then
+                entrypoint_ok, entrypoint = pcall(validate_manifest, manifest)
+            else
+                entrypoint_ok = false
+                entrypoint = manifest
+            end
+
+            if not entrypoint_ok then
+                record_failure(
+                    manifest_name or discovered.manifest_path,
+                    source_options.type,
+                    discovered.manifest_path,
+                    entrypoint
+                )
+            else
+                local name = rawget(manifest, "name")
+                names_seen[name] = true
+                local selected = options.enabled ~= nil
+                    and options.enabled[name] == true
+                if options.enabled == nil then
+                    selected = source_options.type == "local"
+                        or source_options.load_all
+                end
+                if selected then
+                    candidate_order = candidate_order + 1
+                    local candidate = {
+                        manifest = manifest,
+                        entrypoint = entrypoint,
+                        manifest_path = discovered.manifest_path,
+                        module_name = discovered.module_name,
+                        source = source_options.type,
+                        order = candidate_order,
+                        requirements = rawget(manifest, "requires") or {}
+                    }
+                    local candidates = candidates_by_name[name]
+                    if not candidates then
+                        candidates = {}
+                        candidates_by_name[name] = candidates
+                    end
+                    candidates[#candidates + 1] = candidate
+                end
+            end
+        end
+    end
+
+    if options.enabled then
+        for name in pairs(options.enabled) do
+            if not names_seen[name] then
+                error("Enabled extension was not discovered: " .. name, 2)
+            end
+        end
+    end
+
+    local selected_by_name = {}
+    for name, candidates in pairs(candidates_by_name) do
+        local winner = candidates[1]
+        local winner_rank = options.source_precedence_set[winner.source] or math.huge
+        local duplicate_source = false
+        for index = 2, #candidates do
+            local candidate = candidates[index]
+            local candidate_rank =
+                options.source_precedence_set[candidate.source] or math.huge
+            if candidate.source == winner.source then
+                duplicate_source = true
+            elseif candidate_rank < winner_rank then
+                winner = candidate
+                winner_rank = candidate_rank
+                duplicate_source = false
+            elseif candidate_rank == winner_rank then
+                duplicate_source = true
+            end
+        end
+        if duplicate_source then
+            record_failure(
+                name,
+                winner.source,
+                winner.manifest_path,
+                "Extension name is provided by multiple sources without precedence"
+            )
+        else
+            selected_by_name[name] = winner
+        end
+    end
+
+    local function parse_version(value)
+        if type(value) ~= "string" then
+            return nil
+        end
+        local parts = {}
+        for part in value:gmatch("[^.]+") do
+            if not part:match("^%d+$") then
+                return nil
+            end
+            parts[#parts + 1] = tonumber(part)
+        end
+        if #parts < 1
+            or #parts > 3
+            or value:match("^%.")
+            or value:match("%.$")
+            or value:find("..", 1, true) then
+            return nil
+        end
+        while #parts < 3 do
+            parts[#parts + 1] = 0
+        end
+        return parts
+    end
+
+    local function compare_versions(left, right)
+        for index = 1, 3 do
+            if left[index] < right[index] then
+                return -1
+            elseif left[index] > right[index] then
+                return 1
+            end
+        end
+        return 0
+    end
+
+    local function parse_requirement(declaration)
+        local name, constraint =
+            declaration:match("^%s*([%w][%w%._%-]*)%s*(.-)%s*$")
+        if not valid_extension_name(name) then
+            error("Invalid extension dependency declaration: " .. declaration, 0)
+        end
+        if constraint == "" then
+            return { name = name }
+        end
+        local operator = constraint:match("^([><=]+)")
+        local version_text = operator and constraint:sub(#operator + 1):match("^%s*(.-)%s*$")
+        local operators = {
+            [">"] = true,
+            [">="] = true,
+            ["<"] = true,
+            ["<="] = true,
+            ["="] = true,
+            ["=="] = true
+        }
+        local version = version_text and parse_version(version_text)
+        if not operators[operator] or not version then
+            error("Invalid extension dependency constraint: " .. declaration, 0)
+        end
+        return {
+            name = name,
+            operator = operator,
+            version = version
+        }
+    end
+
+    local function satisfies_version(actual_text, requirement)
+        if not requirement.operator then
+            return true
+        end
+        local actual = parse_version(actual_text)
+        if not actual then
+            return false
+        end
+        local comparison = compare_versions(actual, requirement.version)
+        if requirement.operator == ">" then
+            return comparison > 0
+        elseif requirement.operator == ">=" then
+            return comparison >= 0
+        elseif requirement.operator == "<" then
+            return comparison < 0
+        elseif requirement.operator == "<=" then
+            return comparison <= 0
+        end
+        return comparison == 0
+    end
+
+    local visit_state = {}
+    local function resolve(name, chain)
+        local candidate = selected_by_name[name]
+        if not candidate then
+            return false, "Required extension is not enabled or discovered: " .. name
+        end
+        if candidate.failure then
+            visit_state[name] = "failed"
+            return false, candidate.failure
+        end
+        if visit_state[name] == "visiting" then
+            return false, "Extension dependency cycle: "
+                .. table.concat(chain, " -> ")
+                .. " -> "
+                .. name
+        end
+        if visit_state[name] == "resolved" then
+            return true
+        end
+        if visit_state[name] == "failed" then
+            return false, candidate.failure
+        end
+
+        visit_state[name] = "visiting"
+        chain[#chain + 1] = name
+        for _, declaration in ipairs(candidate.requirements) do
+            local requirement_ok, requirement = pcall(parse_requirement, declaration)
+            if not requirement_ok then
+                candidate.failure = requirement
+                visit_state[name] = "failed"
+                chain[#chain] = nil
+                return false, requirement
+            end
+            local dependency = selected_by_name[requirement.name]
+            if not dependency then
+                candidate.failure =
+                    "Required extension is not enabled or discovered: "
+                    .. requirement.name
+                visit_state[name] = "failed"
+                chain[#chain] = nil
+                return false, candidate.failure
+            end
+            if not satisfies_version(
+                rawget(dependency.manifest, "version"),
+                requirement
+            ) then
+                candidate.failure =
+                    "Required extension version is incompatible: "
+                    .. requirement.name
+                visit_state[name] = "failed"
+                chain[#chain] = nil
+                return false, candidate.failure
+            end
+            local dependency_ok, dependency_error =
+                resolve(requirement.name, chain)
+            if not dependency_ok then
+                candidate.failure =
+                    "Required extension failed: "
+                    .. requirement.name
+                    .. " ("
+                    .. tostring(dependency_error)
+                    .. ")"
+                visit_state[name] = "failed"
+                chain[#chain] = nil
+                return false, candidate.failure
+            end
+        end
+        chain[#chain] = nil
+        visit_state[name] = "resolved"
+        ordered_candidates[#ordered_candidates + 1] = candidate
+        return true
+    end
+
+    local resolution_order = {}
+    for name in pairs(selected_by_name) do
+        resolution_order[#resolution_order + 1] = name
+    end
+    table.sort(resolution_order, function(left, right)
+        return selected_by_name[left].order < selected_by_name[right].order
+    end)
+
+    local capability_owners = {}
+    for _, name in ipairs(resolution_order) do
+        local candidate = selected_by_name[name]
+        for capability, provided_names in pairs(
+            rawget(candidate.manifest, "provides") or {}
+        ) do
+            for _, provided_name in ipairs(provided_names) do
+                local key = capability .. "\0" .. provided_name
+                local previous_owner = capability_owners[key]
+                if previous_owner then
+                    local failure =
+                        "Capability is provided by multiple extensions: "
+                        .. capability
+                        .. "."
+                        .. provided_name
+                    candidate.failure = failure
+                    selected_by_name[previous_owner].failure = failure
+                else
+                    capability_owners[key] = name
+                end
+            end
+        end
+    end
+
+    for _, name in ipairs(resolution_order) do
+        local resolved, failure = resolve(name, {})
+        if not resolved then
+            local candidate = selected_by_name[name]
+            candidate.failure = candidate.failure or failure
+        end
+    end
+
+    for name, candidate in pairs(selected_by_name) do
+        if candidate.failure and visit_state[name] == "failed" then
+            record_failure(
+                name,
+                candidate.source,
+                candidate.manifest_path,
+                candidate.failure
+            )
+        end
+    end
+
+    for _, candidate in ipairs(ordered_candidates) do
+        local name = rawget(candidate.manifest, "name")
+        local dependency_failed
+        for _, declaration in ipairs(candidate.requirements) do
+            local requirement_ok, requirement = pcall(parse_requirement, declaration)
+            if requirement_ok then
+                local dependency = self.extensions[requirement.name]
+                if not dependency or dependency.metadata.state ~= "STARTED" then
+                    dependency_failed = "Required extension did not start: "
+                        .. requirement.name
+                    break
+                end
+            else
+                dependency_failed = requirement
+                break
+            end
+        end
+        if dependency_failed then
+            record_failure(
+                name,
+                candidate.source,
+                candidate.manifest_path,
+                dependency_failed
+            )
+        else
+            local loaded_ok, metadata = pcall(
+                load_extension,
+                self,
+                candidate.manifest_path,
+                options.config[name],
+                candidate.manifest,
+                candidate.entrypoint,
+                candidate.module_name,
+                true
+            )
+            if loaded_ok then
+                metadata.source = candidate.source
+                metadata.manifest_path = candidate.manifest_path
+                results[#results + 1] = metadata
+            else
+                record_failure(
+                    name,
+                    candidate.source,
+                    candidate.manifest_path,
+                    metadata
+                )
+            end
+        end
+    end
+
+    return setmetatable(results, { __aither_array = true })
 end
 
 ---@param name string
@@ -247,6 +929,62 @@ function ExtensionManager:invoke(name, method, arguments)
     return result
 end
 
+function ExtensionManager:capabilities()
+    local capabilities = {}
+    for _, name in ipairs(self.order) do
+        local loaded = self.extensions[name]
+        if loaded and loaded.metadata.state == "STARTED" then
+            local operations = {}
+            for operation in pairs(loaded.instance) do
+                operations[#operations + 1] = operation
+            end
+            table.sort(operations)
+            setmetatable(operations, { __aither_array = true })
+
+            for capability, provided_names in pairs(
+                rawget(loaded.manifest, "provides") or {}
+            ) do
+                local capability_entries = capabilities[capability]
+                if not capability_entries then
+                    capability_entries = {}
+                    capabilities[capability] = capability_entries
+                end
+                for _, provided_name in ipairs(provided_names) do
+                    capability_entries[provided_name] = {
+                        extension = name,
+                        operations = operations
+                    }
+                end
+            end
+        end
+    end
+    return capabilities
+end
+
+function ExtensionManager:invoke_capability(
+    capability,
+    provided_name,
+    operation,
+    arguments
+)
+    if not non_empty_string(capability) or not non_empty_string(provided_name) then
+        error("Extension capability and name must be non-empty strings", 2)
+    end
+    local capabilities = self:capabilities()
+    local entries = capabilities[capability]
+    local entry = entries and entries[provided_name]
+    if not entry then
+        error(
+            "Extension capability is not available: "
+                .. capability
+                .. "."
+                .. provided_name,
+            2
+        )
+    end
+    return self:invoke(entry.extension, operation, arguments)
+end
+
 ---@return string?
 function ExtensionManager:shutdown_all()
     local errors = {}
@@ -261,8 +999,10 @@ function ExtensionManager:shutdown_all()
             )
             if not ok then
                 errors[#errors + 1] = name .. ": " .. tostring(err)
+                loaded.metadata.error = tostring(err)
             end
         end
+        loaded.metadata.state = "STOPPED"
     end
 
     self.extensions = {}
@@ -273,5 +1013,15 @@ function ExtensionManager:shutdown_all()
 end
 
 Extensions.API_VERSION = API_VERSION
+---@param manifest table
+---@return boolean valid
+---@return string detail Validated entrypoint when valid, otherwise a validation error.
+function Extensions.validate_manifest(manifest)
+    local ok, entrypoint = pcall(validate_manifest, manifest)
+    if ok then
+        return true, entrypoint
+    end
+    return false, entrypoint
+end
 
 return Extensions

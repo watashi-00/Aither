@@ -5,12 +5,59 @@ local HTTPResponse = require("aither.protocols.http.response")
 local JSON = require("aither.codecs.json")
 local OllamaChat = require("aither.providers.ollama_chat")
 local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
+local Extensions = require("aither.core.extensions")
 
 local function assert_error(callback, expected_message)
     local ok, err = pcall(callback)
     assert(not ok, "expected an error")
     assert(tostring(err):find(expected_message, 1, true), tostring(err))
 end
+
+local valid_manifest, validated_entrypoint = Extensions.validate_manifest({
+    name = "example.manifest-v2",
+    version = "1.0.0",
+    aither_api = ">=1, <2",
+    entrypoint = "init",
+    requires = { "com.acme.base >= 1.0" },
+    provides = {
+        chat_provider = { "ollama" },
+        embedding_provider = { "ollama" }
+    }
+})
+assert(valid_manifest)
+assert(validated_entrypoint == "init")
+
+local invalid_api_manifest = {
+    name = "example.incompatible",
+    version = "1.0.0",
+    aither_api = ">=2, <3",
+    entrypoint = "init"
+}
+local compatible_api, api_error = Extensions.validate_manifest(invalid_api_manifest)
+assert(not compatible_api)
+assert(api_error:find("unsupported Aither extension API version", 1, true))
+
+local legacy_api_manifest = {
+    name = "example.legacy-api",
+    version = "1.0.0",
+    aither_api = 1,
+    entrypoint = "init"
+}
+local legacy_api_accepted, legacy_api_error =
+    Extensions.validate_manifest(legacy_api_manifest)
+assert(not legacy_api_accepted)
+assert(legacy_api_error:find("unsupported Aither extension API version", 1, true))
+
+local invalid_requires_manifest = {
+    name = "example.invalid-requires",
+    version = "1.0.0",
+    aither_api = ">=1, <2",
+    entrypoint = "init",
+    requires = "com.acme.base >= 1.0"
+}
+local valid_requires, requires_error = Extensions.validate_manifest(invalid_requires_manifest)
+assert(not valid_requires)
+assert(requires_error:find("requires", 1, true))
 
 local default_host_runtime = HostBootstrap({})
 assert(default_host_runtime.aitherons == nil)
@@ -621,6 +668,11 @@ assert_error(function()
     extension_runtime:load_extension("examples/extensions/missing/manifest.lua")
 end, "Could not load extension manifest")
 assert_error(function()
+    extension_runtime:load_extension(
+        "src/tests/fixtures/extensions-restricted/manifest.lua"
+    )
+end, "Error while loading extension manifest")
+assert_error(function()
     extension_runtime:load_extension(extension_manifest_path, { prefix = 42 })
 end, "prefix must be a string")
 assert_error(function()
@@ -632,7 +684,7 @@ local extension_info = extension_runtime:load_extension(
 )
 assert(extension_info.name == "example.echo")
 assert(extension_info.version == "1.0.0")
-assert(extension_info.state == "ACTIVE")
+assert(extension_info.state == "STARTED")
 local extension_result = extension_runtime:invoke_extension(
     "example.echo",
     "echo",
@@ -650,8 +702,10 @@ assert_error(function()
     extension_runtime:invoke_extension("example.echo", "echo", {})
 end, "Extension call failed")
 local extension_instance = extension_runtime.extensions.extensions["example.echo"].instance
+assert(extension_instance.started)
 extension_runtime:stop()
 assert(extension_instance.closed)
+assert(extension_info.state == "STOPPED")
 assert_error(function()
     extension_runtime:invoke_extension("example.echo", "echo", { message = "stopped" })
 end, "RUNNING")
@@ -662,9 +716,17 @@ local discovered_runtime = Aither.new({
     timeout = 1
 })
 discovered_runtime:start()
-local discovered_extensions = discovered_runtime:load_extensions(
-    "src/tests/fixtures/extensions"
-)
+assert_error(function()
+    discovered_runtime:load_extensions("src/tests/fixtures/extensions")
+end, "Extension loading options must be a table")
+assert_error(function()
+    discovered_runtime:load_extensions()
+end, "Extension loading options must be a table")
+local discovered_extensions = discovered_runtime:load_extensions({
+    sources = {
+        { type = "local", path = "src/tests/fixtures/extensions" }
+    }
+})
 assert(#discovered_extensions == 2)
 assert(discovered_extensions[1].name == "example.test-first")
 assert(discovered_extensions[2].name == "example.test-second")
@@ -680,7 +742,192 @@ local second_extension_result = discovered_runtime:invoke_extension(
     {}
 )
 assert(second_extension_result.name == "example.test-second")
+local extension_capabilities = discovered_runtime:extension_capabilities()
+assert(
+    extension_capabilities.test_capability["example.test-second"].extension
+        == "example.test-second"
+)
+assert(
+    extension_capabilities.test_capability["example.test-second"].operations[1]
+        == "identify"
+)
+assert(
+    discovered_runtime:invoke_extension_capability(
+        "test_capability",
+        "example.test-second",
+        "identify",
+        {}
+    ).name == "example.test-second"
+)
 discovered_runtime:stop()
+
+local options_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 1
+})
+options_runtime:start()
+local option_extensions = options_runtime:load_extensions({
+    sources = {
+        { type = "local", path = "src/tests/fixtures/extensions" },
+        { type = "local", path = "examples/extensions" }
+    },
+    enabled = { "example.test-first", "example.echo" },
+    config = {
+        ["example.echo"] = { prefix = "options:" }
+    }
+})
+assert(#option_extensions == 2)
+assert(option_extensions[1].name == "example.test-first")
+assert(option_extensions[2].name == "example.echo")
+assert(options_runtime:invoke_extension("example.echo", "echo", {
+    message = "configured"
+}).message == "options:configured")
+assert_error(function()
+    options_runtime:invoke_extension("example.test-second", "identify", {})
+end, "not loaded")
+assert_error(function()
+    options_runtime:load_extensions({
+        sources = {
+            { type = "unsupported" }
+        }
+    })
+end, "Unsupported extension source type")
+options_runtime:stop()
+
+local luarocks_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 1
+})
+luarocks_runtime:start()
+assert_error(function()
+    luarocks_runtime:load_extensions({
+        sources = {
+            {
+                type = "luarocks",
+                tree = "src/tests/fixtures/luarocks-tree"
+            }
+        }
+    })
+end, "require enabled names or load_all")
+local rock_extensions = luarocks_runtime:load_extensions({
+    sources = {
+        {
+            type = "luarocks",
+            tree = "src/tests/fixtures/luarocks-tree"
+        }
+    },
+    enabled = { "example.rock-echo" },
+    config = {
+        ["example.rock-echo"] = { prefix = "rock:" }
+    }
+})
+assert(#rock_extensions == 1)
+assert(rock_extensions[1].name == "example.rock-echo")
+assert(luarocks_runtime:invoke_extension("example.rock-echo", "echo", {
+    message = "loaded"
+}).message == "rock:loaded")
+luarocks_runtime:stop()
+
+local local_precedence_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 1
+})
+local_precedence_runtime:start()
+local local_precedence_extensions = local_precedence_runtime:load_extensions({
+    sources = {
+        {
+            type = "luarocks",
+            tree = "src/tests/fixtures/luarocks-tree"
+        },
+        {
+            type = "local",
+            path = "src/tests/fixtures/extensions-priority"
+        }
+    },
+    enabled = { "example.rock-echo" }
+})
+assert(#local_precedence_extensions == 1)
+assert(local_precedence_extensions[1].source == "local")
+assert(local_precedence_runtime:invoke_extension("example.rock-echo", "echo", {
+    message = "loaded"
+}).message == "local:loaded")
+local_precedence_runtime:stop()
+
+local precedence_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 1
+})
+precedence_runtime:start()
+local precedence_extensions = precedence_runtime:load_extensions({
+    sources = {
+        {
+            type = "luarocks",
+            tree = "src/tests/fixtures/luarocks-tree"
+        },
+        {
+            type = "local",
+            path = "src/tests/fixtures/extensions-priority"
+        }
+    },
+    enabled = { "example.rock-echo" },
+    source_precedence = { "luarocks", "local" },
+    config = {
+        ["example.rock-echo"] = { prefix = "rock:" }
+    }
+})
+assert(#precedence_extensions == 1)
+assert(precedence_extensions[1].source == "luarocks", tostring(precedence_extensions[1].source))
+assert(precedence_runtime:invoke_extension("example.rock-echo", "echo", {
+    message = "loaded"
+}).message == "rock:loaded")
+precedence_runtime:stop()
+
+local dependency_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 1
+})
+dependency_runtime:start()
+local dependency_extensions = dependency_runtime:load_extensions({
+    sources = {
+        { type = "local", path = "src/tests/fixtures/extensions-dependencies" }
+    }
+})
+assert(#dependency_extensions == 2)
+assert(dependency_extensions[1].name == "example.dependency-base")
+assert(dependency_extensions[2].name == "example.dependency-dependent")
+dependency_runtime:stop()
+
+local isolation_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 1
+})
+isolation_runtime:start()
+local isolated_extensions = isolation_runtime:load_extensions({
+    sources = {
+        { type = "local", path = "src/tests/fixtures/extensions-isolation" }
+    }
+})
+local isolated_by_name = {}
+for _, extension in ipairs(isolated_extensions) do
+    isolated_by_name[extension.name] = extension
+end
+assert(isolated_by_name["example.failure-isolated"].state == "FAILED")
+assert(isolated_by_name["example.failure-isolated"].error:find("not enabled or discovered"))
+assert(isolated_by_name["example.failure-incompatible"].state == "FAILED")
+assert(isolated_by_name["example.failure-incompatible"].error:find("version is incompatible"))
+assert(isolated_by_name["example.cycle-a"].state == "FAILED")
+assert(isolated_by_name["example.cycle-a"].error:find("cycle"))
+assert(isolated_by_name["example.cycle-b"].state == "FAILED")
+assert(isolated_by_name["example.cycle-b"].error:find("cycle"))
+assert(isolated_by_name["example.isolated-good"].state == "STARTED")
+assert(isolation_runtime:invoke_extension("example.isolated-good", "ping", {}).ok)
+isolation_runtime:stop()
 
 local observed_previous_content
 local mutating_agent_runtime = Aither.new({
