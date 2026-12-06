@@ -113,6 +113,12 @@ try {
         Invoke-External $lua.Source @($test)
     }
 
+    Write-Host "Running native worker-pool integration tests against a local fake provider..."
+    $env:PYTHONDONTWRITEBYTECODE = "1"
+    Invoke-External $python.Source @(
+        "-m", "unittest", "src.tests.worker_pool_integration_test"
+    )
+
     Write-Host "Building benchmark host executables..."
     Invoke-External $cmake.Source @(
         "-S", "benchmarks",

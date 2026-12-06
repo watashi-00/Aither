@@ -370,17 +370,18 @@ bash ./scripts/test-all.sh
 ```
 
 Both scripts build the native runtime and Java/JNI libraries, build the
-benchmark host executables, run all four Lua runtime tests, package the Java
-SDK, and execute its JNI smoke test. The PowerShell script also runs the
-GPU-free benchmark integration tests against their local fake Ollama endpoint.
-The Bash script reports that integration test as skipped because its current
-native-host helper expects Windows DLL outputs. Neither script runs
-GPU-backed benchmark workloads. The Lua tests require Lua 5.5.1 or later;
-both scripts require CMake, Ninja, a C compiler, a JDK, Maven, and Lua 5.5.1
-or later. The PowerShell script also requires Python and pip; it installs the
-benchmark test dependencies into a temporary virtual environment. On a clean
-checkout, Lua development setup may require the platform-specific tools used
-by `native/scripts/setup_lua_dev.ps1` or `native/scripts/setup_lua_linux.sh`.
+benchmark host executables, run the Lua runtime tests and native worker-pool
+integration test against a local fake Ollama endpoint, package the Java SDK,
+and execute its JNI smoke test. The PowerShell script also runs the GPU-free
+benchmark integration tests. The Bash script skips those benchmark tests
+because their current native-host helper expects Windows DLL outputs. Neither
+script runs GPU-backed benchmark workloads. Both scripts require Lua 5.5.1 or
+later, CMake, Ninja, a C compiler, a JDK, Maven, and Python 3 for the local
+fake-provider integration test. The PowerShell script also requires pip; it
+installs benchmark test dependencies into a temporary virtual environment. On
+a clean checkout, Lua development setup may require the platform-specific
+tools used by `native/scripts/setup_lua_dev.ps1` or
+`native/scripts/setup_lua_linux.sh`.
 
 ### Requirements
 

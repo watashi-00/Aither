@@ -108,4 +108,17 @@ assert_error(function()
     })
 end, "concurrency.max_in_flight")
 
+assert_error(function()
+    Aither.new({
+        max_agents = 1,
+        debug = false,
+        timeout = 1,
+        concurrency = {
+            max_in_flight = 2,
+            max_queued = 0,
+            worker_count = 3
+        }
+    })
+end, "worker_count")
+
 print("runtime concurrency tests passed")

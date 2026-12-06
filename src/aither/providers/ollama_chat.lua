@@ -40,6 +40,7 @@ end
 ---@return AitherChatProvider
 function OllamaChat.new(options)
     local config = Ollama.configure(options, "Ollama chat provider")
+    config.supports_worker_transport = true
     return setmetatable(config, OllamaChat)
 end
 

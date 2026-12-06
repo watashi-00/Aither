@@ -17,7 +17,7 @@ require_command() {
     fi
 }
 
-for command_name in cmake ninja java javac mvn lua ctest; do
+for command_name in cmake ninja java javac mvn lua ctest python3; do
     require_command "${command_name}"
 done
 
@@ -84,6 +84,10 @@ for test in "${lua_tests[@]}"; do
     echo "Running ${test}..."
     lua "${test}"
 done
+
+echo "Running native worker-pool integration tests against a local fake provider..."
+export PYTHONDONTWRITEBYTECODE=1
+python3 -m unittest src.tests.worker_pool_integration_test
 
 echo "Building benchmark host executables..."
 cmake -S benchmarks -B build/embedding-benchmark -G Ninja \

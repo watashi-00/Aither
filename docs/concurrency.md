@@ -26,7 +26,7 @@ provider rate limits determine that ceiling.
 
 ## Current implementation
 
-The current Runtime is synchronous:
+The synchronous APIs remain available:
 
 - Java serializes calls on an `AitherRuntime` instance with synchronized
   methods.
@@ -37,9 +37,11 @@ The current Runtime is synchronous:
 - Each Agent can have one active chat stream, but this does not provide
   concurrent provider I/O within one Runtime.
 
-Cancellation can interrupt a native stream read, but it does not make the
-Runtime concurrent. The current implementation is therefore a useful
-single-operation baseline, not the target architecture for high concurrency.
+The Lua Runtime also has an active worker-pool path for Ollama Agent chat
+streams. It uses a fixed native worker pool and resumes Lua coroutines only
+when the owner thread calls `poll_executions()`. Workers perform TCP I/O only;
+they never access Lua state or Agent history. The synchronous APIs and Java
+SDK do not use this path.
 
 ## Recommended execution model
 
@@ -79,10 +81,12 @@ semantics for these modes. A blocking transport may remain as a compatibility
 adapter, but it must not be used by the high-concurrency path because it stalls
 the owner thread.
 
-The active transport backend is an implementation choice to validate. Compare
-a portable native reactor with an established multi-connection HTTP backend,
-including TLS support, packaging cost, cancellation, and behavior on Windows
-and Linux. Keep transport-specific details out of the Lua scheduler.
+The first active backend is a portable fixed-size native worker pool. It is
+bounded by `worker_count` and `max_in_flight`; it does not create one thread per
+Agent. Its event ring is bounded by `max_pending_events`. When the ring is full,
+a worker stops reading its socket and waits until the Runtime drains events.
+This initial backend supports plain TCP/HTTP only; TLS, Java wrappers, and
+cross-thread Runtime calls are not implemented.
 
 ### Execution lifecycle and overload
 
@@ -161,9 +165,32 @@ HTTP provider into concurrent I/O. `Runtime:stop()` rejects shutdown while
 executions or undrained events remain. Agents with scheduled work cannot be
 chatted with, cleared, or destroyed until that work reaches a terminal state.
 
+The Runtime also exposes an active stream API for providers that explicitly
+support the worker transport. The current implementation enables it for
+`OllamaChat` over plain HTTP:
+
+```lua
+local execution_id, error_code = runtime:submit_agent_chat_stream(
+    agent_id,
+    { role = "user", content = "hello" }
+)
+local events = runtime:poll_executions()
+-- events.stream_events contains { id, agent_id, event } deltas/completions
+runtime:cancel_execution(execution_id)
+```
+
+Configure `concurrency.worker_count` to choose the number of native workers; it
+defaults to `min(4, max_in_flight)` and must not exceed 64 or
+`max_in_flight`. `max_in_flight` is also the maximum number of tasks submitted
+to the native pool; `max_queued` remains the scheduler's additional waiting
+capacity. The sum of those two limits and `max_pending_events` are each capped
+at 65,536. The pool is created on the first active stream and released by
+`Runtime:stop()`. Active Agent chat streams use the scheduler provider key
+`"chat"` for `provider_limits`. The active transport enforces a 16 MiB maximum
+request size and the provider's `max_response_bytes` limit (16 MiB by default).
+
 The Lua API must only be called on the Runtime's owner thread. Cross-thread
-submission and cancellation queues, Java wrappers, and an asynchronous provider
-driver are not implemented yet.
+submission and cancellation queues, Java wrappers, and TLS are not implemented.
 
 The first prototype should exercise a single owner thread and an asynchronous
 command/completion queue. Calls from other host threads may enqueue commands
@@ -298,8 +325,8 @@ than guessing them.
 3. Prototype the scheduler with a deterministic asynchronous fake transport.
 4. Integrate the passive scheduler control plane with the Lua Runtime and
    explicit runtime/provider/queue limits.
-5. Implement and compare active and passive transport drivers for the same
-   state machine; include TLS and DNS behavior in the evaluation.
+5. Validate the active fixed worker-pool backend, including backpressure,
+   cancellation, deadlines, and Windows/Linux socket behavior; add TLS support.
 6. Add Java wrappers and cross-thread command/completion queues while retaining
    blocking facades.
 7. Add resource limits and validate them under load before raising defaults.

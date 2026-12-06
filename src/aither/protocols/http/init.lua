@@ -433,7 +433,8 @@ function HTTP.open_stream(transport, url, method, headers, body, options)
         target.port,
         timeout_ms,
         total_timeout_ms,
-        options.cancel_token
+        options.cancel_token,
+        max_response_bytes
     )
     local success, response = pcall(function()
         channel:send(

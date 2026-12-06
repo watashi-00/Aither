@@ -36,6 +36,9 @@ function AgentChatStream.new(manager, id, agent, user_message, source, copy_mess
         local ok, event = pcall(function()
             return self.source:next()
         end)
+        if self.closed then
+            return nil
+        end
         if not ok then
             local close_ok, close_error = pcall(function()
                 self:close()

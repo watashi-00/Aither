@@ -21,6 +21,9 @@ local function validate_concurrency(config)
     if not is_positive_integer(config.max_in_flight) then
         return false, "concurrency.max_in_flight must be a positive integer"
     end
+    if config.max_in_flight > 65536 then
+        return false, "concurrency.max_in_flight must not exceed 65536"
+    end
     if type(config.max_queued) ~= "number"
         or config.max_queued ~= config.max_queued
         or config.max_queued == math.huge
@@ -29,9 +32,21 @@ local function validate_concurrency(config)
         or config.max_queued < 0 then
         return false, "concurrency.max_queued must be a non-negative integer"
     end
+    if config.max_queued > 65536 - config.max_in_flight then
+        return false, "concurrency.max_in_flight + max_queued must not exceed 65536"
+    end
+    if config.worker_count ~= nil
+        and (not is_positive_integer(config.worker_count)
+            or config.worker_count > 64
+            or config.worker_count > config.max_in_flight) then
+        return false, "concurrency.worker_count must be a positive integer no greater than 64 and max_in_flight"
+    end
     if config.max_pending_events ~= nil
         and not is_positive_integer(config.max_pending_events) then
         return false, "concurrency.max_pending_events must be a positive integer"
+    end
+    if config.max_pending_events ~= nil and config.max_pending_events > 65536 then
+        return false, "concurrency.max_pending_events must not exceed 65536"
     end
     if config.provider_limits ~= nil then
         if type(config.provider_limits) ~= "table" then
@@ -141,6 +156,7 @@ end
 ---@field max_in_flight integer
 ---@field max_queued integer
 ---@field max_pending_events integer?
+---@field worker_count integer? Defaults to min(4, max_in_flight).
 ---@field provider_limits table<string, integer>?
 
 ---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
@@ -153,6 +169,7 @@ end
 ---@field model string
 
 ---@class AitherChatProvider
+---@field supports_worker_transport? boolean
 ---@field chat fun(self: AitherChatProvider, messages: AitherChatMessage[], options: table): AitherChatProviderResponse
 ---@field chat_stream? fun(self: AitherChatProvider, messages: AitherChatMessage[], options: table): AitherChatProviderStream
 

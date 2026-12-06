@@ -173,7 +173,7 @@ function Ollama.post_json_stream(config, path, payload, options, provider_name)
     end
 
     local response = HTTP.open_stream(
-        config.transport,
+        options._aither_transport or config.transport,
         config.base_url .. path,
         "POST",
         headers,

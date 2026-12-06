@@ -1,4 +1,5 @@
 #include "aither/transport.h"
+#include "aither/transport_pool.h"
 
 #include <lauxlib.h>
 #include <lua.h>
@@ -10,13 +11,19 @@
 #include <inttypes.h>
 
 #define CHANNEL_METATABLE "aither.transport.channel"
+#define POOL_METATABLE "aither.transport.pool"
 #define DEFAULT_TIMEOUT_MS 5000
 #define DEFAULT_RECEIVE_CAPACITY 8192
+#define DEFAULT_POLL_EVENT_LIMIT 256
 
 typedef struct {
     aither_transport_channel *channel;
     uint32_t timeout_ms;
 } lua_transport_channel;
+
+typedef struct {
+    aither_transport_pool *pool;
+} lua_transport_pool;
 
 static lua_transport_channel *check_channel(lua_State *state, int index)
 {
@@ -226,6 +233,220 @@ static int transport_monotonic_ms(lua_State *state)
     return 1;
 }
 
+static lua_transport_pool *check_pool(lua_State *state, int index)
+{
+    lua_transport_pool *pool = (lua_transport_pool *)luaL_checkudata(
+        state,
+        index,
+        POOL_METATABLE
+    );
+    if (pool->pool == NULL) {
+        luaL_argerror(state, index, "transport worker pool is closed");
+    }
+    return pool;
+}
+
+static int transport_pool_new(lua_State *state)
+{
+    lua_Integer worker_count = luaL_checkinteger(state, 1);
+    lua_Integer max_tasks = luaL_checkinteger(state, 2);
+    lua_Integer max_pending_events = luaL_checkinteger(state, 3);
+    if (worker_count <= 0 || worker_count > 64) {
+        return luaL_argerror(state, 1, "worker_count must be between 1 and 64");
+    }
+    if (max_tasks <= 0) {
+        return luaL_argerror(state, 2, "max_tasks must be positive");
+    }
+    if (max_pending_events <= 0) {
+        return luaL_argerror(state, 3, "max_pending_events must be positive");
+    }
+
+    lua_transport_pool *pool = (lua_transport_pool *)lua_newuserdatauv(
+        state,
+        sizeof(*pool),
+        0
+    );
+    pool->pool = NULL;
+    luaL_getmetatable(state, POOL_METATABLE);
+    lua_setmetatable(state, -2);
+    pool->pool = aither_transport_pool_create(
+        (size_t)worker_count,
+        (size_t)max_tasks,
+        (size_t)max_pending_events
+    );
+    if (pool->pool == NULL) {
+        return luaL_error(state, "could not create transport worker pool");
+    }
+    return 1;
+}
+
+static int transport_pool_submit(lua_State *state)
+{
+    lua_transport_pool *pool = check_pool(state, 1);
+    size_t host_size = 0;
+    const char *host = luaL_checklstring(state, 2, &host_size);
+    lua_Integer port = luaL_checkinteger(state, 3);
+    size_t request_size = 0;
+    const char *request = luaL_checklstring(state, 4, &request_size);
+    lua_Integer timeout_ms = luaL_checkinteger(state, 5);
+    lua_Integer total_timeout_ms = luaL_checkinteger(state, 6);
+    lua_Integer max_response_bytes = luaL_checkinteger(state, 7);
+
+    if (host_size == 0 || memchr(host, '\0', host_size) != NULL) {
+        return luaL_argerror(state, 2, "host must be a non-empty string without null bytes");
+    }
+    if (port <= 0 || port > UINT16_MAX) {
+        return luaL_argerror(state, 3, "port must be between 1 and 65535");
+    }
+    if (request_size == 0) {
+        return luaL_argerror(state, 4, "request must not be empty");
+    }
+    if (timeout_ms <= 0 || (uintmax_t)timeout_ms > UINT32_MAX) {
+        return luaL_argerror(state, 5, "timeout must be a positive 32-bit integer");
+    }
+    if (total_timeout_ms <= 0 || (uintmax_t)total_timeout_ms > UINT32_MAX) {
+        return luaL_argerror(state, 6, "total timeout must be a positive 32-bit integer");
+    }
+    if (max_response_bytes <= 0
+        || (uintmax_t)max_response_bytes > (uintmax_t)SIZE_MAX) {
+        return luaL_argerror(state, 7, "max_response_bytes must be a positive size");
+    }
+
+    uint64_t id = 0;
+    aither_transport_pool_status status = aither_transport_pool_submit(
+        pool->pool,
+        host,
+        (uint16_t)port,
+        (const uint8_t *)request,
+        request_size,
+        (uint32_t)timeout_ms,
+        (uint32_t)total_timeout_ms,
+        (size_t)max_response_bytes,
+        &id
+    );
+    if (status == AITHER_POOL_QUEUE_FULL) {
+        lua_pushnil(state);
+        lua_pushliteral(state, "QUEUE_FULL");
+        return 2;
+    }
+    if (status == AITHER_POOL_OUT_OF_MEMORY) {
+        return luaL_error(state, "could not allocate transport task");
+    }
+    if (status != AITHER_POOL_OK) {
+        return luaL_error(state, "transport task submission failed");
+    }
+    if (id > (uint64_t)LUA_MAXINTEGER) {
+        (void)aither_transport_pool_cancel(pool->pool, id);
+        return luaL_error(state, "transport task identifier exceeds Lua integer range");
+    }
+    lua_pushinteger(state, (lua_Integer)id);
+    return 1;
+}
+
+static int transport_pool_cancel(lua_State *state)
+{
+    lua_transport_pool *pool = check_pool(state, 1);
+    lua_Integer id = luaL_checkinteger(state, 2);
+    if (id <= 0) {
+        return luaL_argerror(state, 2, "task identifier must be positive");
+    }
+
+    aither_transport_pool_status status = aither_transport_pool_cancel(
+        pool->pool,
+        (uint64_t)id
+    );
+    if (status == AITHER_POOL_OK) {
+        lua_pushboolean(state, 1);
+        return 1;
+    }
+    lua_pushboolean(state, 0);
+    lua_pushstring(state, status == AITHER_POOL_NOT_FOUND ? "NOT_FOUND" : "CLOSED");
+    return 2;
+}
+
+static const char *pool_event_type_name(aither_transport_pool_event_type type)
+{
+    switch (type) {
+    case AITHER_POOL_EVENT_DATA:
+        return "data";
+    case AITHER_POOL_EVENT_COMPLETED:
+        return "completed";
+    case AITHER_POOL_EVENT_FAILED:
+        return "failed";
+    case AITHER_POOL_EVENT_CANCELLED:
+        return "cancelled";
+    default:
+        return "unknown";
+    }
+}
+
+static int transport_pool_poll(lua_State *state)
+{
+    lua_transport_pool *pool = check_pool(state, 1);
+    lua_Integer event_limit = luaL_optinteger(
+        state,
+        2,
+        DEFAULT_POLL_EVENT_LIMIT
+    );
+    if (event_limit <= 0 || event_limit > 65536) {
+        return luaL_argerror(state, 2, "event_limit must be between 1 and 65536");
+    }
+
+    lua_createtable(state, (int)event_limit, 0);
+    int result_index = lua_gettop(state);
+    for (lua_Integer index = 1; index <= event_limit; index++) {
+        aither_transport_pool_event event;
+        memset(&event, 0, sizeof(event));
+        if (!aither_transport_pool_poll(pool->pool, &event)) {
+            break;
+        }
+        if (event.id > (uint64_t)LUA_MAXINTEGER) {
+            aither_transport_pool_event_dispose(&event);
+            return luaL_error(state, "transport task identifier exceeds Lua integer range");
+        }
+
+        lua_createtable(state, 0, 4);
+        lua_pushinteger(state, (lua_Integer)event.id);
+        lua_setfield(state, -2, "id");
+        lua_pushstring(state, pool_event_type_name(event.type));
+        lua_setfield(state, -2, "type");
+        if (event.type == AITHER_POOL_EVENT_DATA) {
+            lua_pushlstring(state, (const char *)event.data, event.data_size);
+            lua_setfield(state, -2, "data");
+        } else if (event.type == AITHER_POOL_EVENT_FAILED) {
+            lua_pushstring(state, aither_transport_status_name(event.status));
+            lua_setfield(state, -2, "error");
+        }
+        lua_rawseti(state, result_index, (lua_Integer)index);
+        aither_transport_pool_event_dispose(&event);
+    }
+    return 1;
+}
+
+static int transport_pool_close(lua_State *state)
+{
+    lua_transport_pool *pool = (lua_transport_pool *)luaL_checkudata(
+        state,
+        1,
+        POOL_METATABLE
+    );
+    if (pool->pool != NULL) {
+        aither_transport_pool_destroy(pool->pool);
+        pool->pool = NULL;
+    }
+    return 0;
+}
+
+static int transport_pool_gc(lua_State *state)
+{
+    lua_transport_pool *pool = (lua_transport_pool *)lua_touserdata(state, 1);
+    if (pool != NULL && pool->pool != NULL) {
+        aither_transport_pool_destroy(pool->pool);
+        pool->pool = NULL;
+    }
+    return 0;
+}
+
 static const luaL_Reg channel_methods[] = {
     { "send", transport_channel_send },
     { "receive", transport_channel_receive },
@@ -233,8 +454,17 @@ static const luaL_Reg channel_methods[] = {
     { NULL, NULL }
 };
 
+static const luaL_Reg pool_methods[] = {
+    { "submit", transport_pool_submit },
+    { "cancel", transport_pool_cancel },
+    { "poll", transport_pool_poll },
+    { "close", transport_pool_close },
+    { NULL, NULL }
+};
+
 static const luaL_Reg native_functions[] = {
     { "open_tcp", transport_open_tcp },
+    { "new_worker_pool", transport_pool_new },
     { "monotonic_ms", transport_monotonic_ms },
     { NULL, NULL }
 };
@@ -251,6 +481,14 @@ int luaopen_aither_transport__native(lua_State *state)
     lua_pushvalue(state, -1);
     lua_setfield(state, -2, "__index");
     lua_pushcfunction(state, transport_channel_gc);
+    lua_setfield(state, -2, "__gc");
+    lua_pop(state, 1);
+
+    luaL_newmetatable(state, POOL_METATABLE);
+    luaL_setfuncs(state, pool_methods, 0);
+    lua_pushvalue(state, -1);
+    lua_setfield(state, -2, "__index");
+    lua_pushcfunction(state, transport_pool_gc);
     lua_setfield(state, -2, "__gc");
     lua_pop(state, 1);
 
