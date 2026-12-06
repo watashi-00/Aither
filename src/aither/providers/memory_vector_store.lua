@@ -1,4 +1,14 @@
 local MemoryVectorStore = {}
+local DEFAULT_MAX_DOCUMENTS = 10000
+
+local function is_positive_integer(value)
+    return type(value) == "number"
+        and value == value
+        and value ~= math.huge
+        and value ~= -math.huge
+        and value % 1 == 0
+        and value > 0
+end
 
 local function vector_dimensions(vector)
     if type(vector) ~= "table" then
@@ -40,9 +50,24 @@ local function dot_product(left, right)
     return score
 end
 
-function MemoryVectorStore.new()
+function MemoryVectorStore.new(options)
+    if options == nil then
+        options = {}
+    end
+    if type(options) ~= "table" then
+        error("In-memory VectorStore options must be a table", 2)
+    end
+    local max_documents = options.max_documents
+    if max_documents == nil then
+        max_documents = DEFAULT_MAX_DOCUMENTS
+    end
+    if not is_positive_integer(max_documents) then
+        error("In-memory VectorStore max_documents must be a positive integer", 2)
+    end
+
     local entries_by_id = {}
     local dimensions
+    local entry_count = 0
 
     return {
         upsert = function(_, entries)
@@ -61,10 +86,26 @@ function MemoryVectorStore.new()
                 return false, "VECTOR_STORE_DIMENSION_MISMATCH"
             end
 
+            local new_ids = {}
+            local new_count = 0
+            for _, entry in ipairs(entries) do
+                local id = entry.document.id
+                if entries_by_id[id] == nil and not new_ids[id] then
+                    new_ids[id] = true
+                    new_count = new_count + 1
+                end
+            end
+            if entry_count + new_count > max_documents then
+                return false, "VECTOR_STORE_CAPACITY_EXCEEDED"
+            end
+
             if not dimensions then
                 dimensions = batch_dimensions
             end
             for _, entry in ipairs(entries) do
+                if entries_by_id[entry.document.id] == nil then
+                    entry_count = entry_count + 1
+                end
                 entries_by_id[entry.document.id] = entry
             end
         end,

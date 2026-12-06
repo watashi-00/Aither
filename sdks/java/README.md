@@ -147,7 +147,7 @@ try (AitherClient client = AitherClient.builder()
     .serviceUri("http://127.0.0.1:8080")
     .embeddedRuntime(() -> AitherRuntime.builder()
         .embeddingProvider("ollama", "nomic-embed-text:latest")
-        .vectorStore("memory", Map.of())
+        .vectorStore("memory", Map.of("max_documents", 10_000))
         .build())
     .build()) {
     // The Shim is preferred; HTTP is selected only if it cannot be loaded.
@@ -162,6 +162,12 @@ operations before closing the embedded Runtime. The HTTP client supports the
 local-only M2 API; it does not provide chat, TLS, or authentication.
 See [docs/service.md](../../docs/service.md) for routes, limits, and the
 declarative Docker/Compose deployment.
+
+The built-in in-memory VectorStore retains up to 10,000 unique documents by
+default. Configure `max_documents` in its provider options to change the limit;
+when full, it rejects new IDs atomically but still permits updates to existing
+IDs. Search scores are dot products, not cosine similarity, unless vectors are
+normalized by the provider.
 
 The built-in registry is not required for custom providers. Pass the path to a
 trusted Lua adapter module in the provider options; the module must return a
@@ -196,6 +202,7 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     .chatProvider("ollama", "llama3.2:latest")
     .enableAitherons()
     .maxResidentAitherons(10)
+    .maxAitheronHistoryTurns(20)
     .build()
     .start();
      AitherRuntime.Aitheron aitheron = runtime.createAitheron(
@@ -214,6 +221,11 @@ Closing the Runtime stops it and releases native resources. Closing an Aitheron
 removes it and frees one `maxResidentAitherons` slot. The limit counts resident
 logical Aitherons, not threads or loaded models. Provider selection and model
 behavior remain in Lua.
+
+Each Aitheron retains the latest 100 complete chat turns by default. When the
+limit is reached, the oldest turn is removed only after a successful response;
+incomplete or failed streams do not enter history. Configure the per-Aitheron
+limit with `maxAitheronHistoryTurns(...)`.
 
 The provider capabilities are independent: chat requires `chat` and may
 implement `chat_stream`; embeddings require `embed` and may implement native

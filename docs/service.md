@@ -52,8 +52,16 @@ accessed concurrently from worker threads.
 
 The default VectorStore is in memory. Indexed documents are lost when the
 service process or container restarts. A persistent store is not included.
-The in-memory store pins its vector dimension on the first successful upsert;
-changing to a model with a different dimension requires rebuilding the store.
+It retains up to 10,000 unique documents by default. At capacity, new document
+IDs are rejected atomically; upserting an existing ID remains allowed. Set
+`runtime.vector_store.max_documents` in the trusted service config module to
+change the limit. The in-memory store pins its vector dimension on the first
+successful upsert; changing to a model with a different dimension requires
+rebuilding the store.
+
+The in-memory store ranks by dot product and does not normalize vectors.
+Returned scores are dot products, not cosine similarity, unless the embedding
+provider returns normalized vectors.
 
 ## HTTP contract
 
@@ -159,8 +167,9 @@ Errors use this JSON shape:
 The service responds with `400` for malformed JSON, invalid fields, or an
 untrusted `Host`; `404` for unknown routes; `405` for unsupported methods;
 `408` when reading a request times out; `409` when indexed embeddings do not
-match the VectorStore's existing dimensions; `413` when the request body
-exceeds 1 MiB; `415` for a non-JSON content type; `431` when request headers
+match the VectorStore's existing dimensions or the in-memory store has reached
+its document capacity; `413` when the request body exceeds 1 MiB; `415` for a
+non-JSON content type; `431` when request headers
 exceed 16 KiB; `502` for embedding-provider errors; `503` when the provider is
 unavailable, readiness fails, or the active request limit is reached; and
 `500` for Runtime or VectorStore failures. Internal error responses contain a
@@ -168,6 +177,10 @@ generic message and a `request_id`; detailed errors are written to the service
 log. Responses include the same `X-Request-ID` header for correlation. The
 default per-request timeout is 30 seconds. Oversized batches and result limits
 are rejected as `400`.
+
+An in-memory capacity rejection uses the error code
+`vector_store_capacity_exceeded`; the rejected batch does not partially update
+the store.
 
 ## Configuration and lifecycle
 
@@ -195,7 +208,9 @@ limit). A trusted Lua configuration module can be selected with
 and Runtime settings. Nested settings override the defaults while preserving
 unspecified Runtime/provider values. This allows the host to configure a
 custom embedding provider and VectorStore. If no VectorStore is provided, the
-service uses the built-in in-memory implementation.
+service uses the built-in in-memory implementation. Its `max_documents` option
+sets the number of unique document IDs it retains; existing IDs can still be
+updated when the store is full.
 
 Embedding providers used by the standalone service must set
 `supports_worker_transport = true` and implement `embed_async`; they may also

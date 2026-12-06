@@ -42,6 +42,7 @@ end
 
 ---@class AitheronManager
 ---@field max_resident_aitherons integer
+---@field max_history_turns integer
 ---@field chat_provider AitherChatModel?
 ---@field timeout number
 ---@field total_timeout number
@@ -53,6 +54,7 @@ end
 ---@field chat fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
 ---@field chat_stream fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field chat_stream_deferred fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
+---@field append_history_turn fun(self: AitheronManager, id: integer, user_message: AitherChatMessage, assistant_message: AitherChatMessage)
 ---@field clear_history fun(self: AitheronManager, id: integer)
 ---@field destroy fun(self: AitheronManager, id: integer)
 ---@field destroy_all fun(self: AitheronManager)
@@ -66,10 +68,18 @@ end
 ---@param chat_provider AitherChatModel?
 ---@param timeout number
 ---@param total_timeout number
+---@param max_history_turns integer
 ---@return AitheronManager
-function Agents.new(max_resident_aitherons, chat_provider, timeout, total_timeout)
+function Agents.new(
+    max_resident_aitherons,
+    chat_provider,
+    timeout,
+    total_timeout,
+    max_history_turns
+)
     return setmetatable({
         max_resident_aitherons = max_resident_aitherons,
+        max_history_turns = max_history_turns,
         chat_provider = chat_provider,
         timeout = timeout,
         total_timeout = total_timeout,
@@ -130,6 +140,28 @@ local function prepare_messages(agent, message)
     return messages, user_message
 end
 
+local function append_history_turn(aitheron, user_message, assistant_message, max_turns)
+    aitheron.history[#aitheron.history + 1] = copy_message(user_message)
+    aitheron.history[#aitheron.history + 1] = copy_message(assistant_message)
+    while #aitheron.history > max_turns * 2 do
+        table.remove(aitheron.history, 1)
+        table.remove(aitheron.history, 1)
+    end
+end
+
+function AgentManager:append_history_turn(id, user_message, assistant_message)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        error("Aitheron is not active", 2)
+    end
+    append_history_turn(
+        aitheron,
+        user_message,
+        assistant_message,
+        self.max_history_turns
+    )
+end
+
 ---@param id integer
 ---@param message AitherChatMessage
 ---@param options table?
@@ -150,8 +182,7 @@ function AgentManager:chat(id, message, options)
         timeout = self.timeout,
         total_timeout = self.total_timeout
     }, messages, options)
-    aitheron.history[#aitheron.history + 1] = user_message
-    aitheron.history[#aitheron.history + 1] = copy_message(response.message)
+    self:append_history_turn(id, user_message, response.message)
     return response
 end
 
@@ -173,10 +204,8 @@ local function create_chat_stream(self, id, message, options, defer_history_comm
     local stream = AgentChatStream.new(
         self,
         id,
-        aitheron,
         user_message,
         source,
-        copy_message,
         defer_history_commit
     )
     self.active_streams[id] = stream

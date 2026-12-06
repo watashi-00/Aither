@@ -79,6 +79,7 @@ function Config.new(config)
     self.max_resident_aitherons = config.max_resident_aitherons
         or config.max_resident_agents
         or config.max_agents
+    self.max_aitheron_history_turns = config.max_aitheron_history_turns or 100
     self.aitherons_enabled = config.aitherons_enabled == true or config.agentic == true
     self.debug      = config.debug
     self.timeout    = config.timeout
@@ -129,6 +130,10 @@ function Config.validate(config)
             or max_resident_aitherons % 1 ~= 0
             or max_resident_aitherons <= 0) then
         return false, "max_resident_aitherons must be a positive integer"
+    end
+    if config.max_aitheron_history_turns ~= nil
+        and not is_positive_integer(config.max_aitheron_history_turns) then
+        return false, "max_aitheron_history_turns must be a positive integer"
     end
 
     if type(config.debug) ~= "boolean" then
@@ -219,6 +224,7 @@ end
 ---@field max_resident_aitherons integer?
 ---@field max_resident_agents integer? Deprecated alias for max_resident_aitherons.
 ---@field max_agents integer? Deprecated alias for max_resident_aitherons.
+---@field max_aitheron_history_turns integer? Defaults to 100 retained turns per Aitheron.
 ---@field aitherons_enabled boolean? Enables logical Aitheron management; disabled by default.
 ---@field agentic boolean? Deprecated alias for aitherons_enabled.
 ---@field debug boolean

@@ -18,6 +18,14 @@ assert(default_host_runtime.config.chat_provider == nil)
 assert(default_host_runtime.config.embedding_provider == nil)
 assert(default_host_runtime.config.vector_store == nil)
 assert(not default_host_runtime.config.aitherons_enabled)
+assert(default_host_runtime.config.max_aitheron_history_turns == 100)
+assert_error(function()
+    Aither.new({
+        debug = false,
+        timeout = 3,
+        max_aitheron_history_turns = 0
+    })
+end, "max_aitheron_history_turns must be a positive integer")
 
 local custom_provider_module_path = assert(package.searchpath(
     "tests.fixtures.custom_chat_provider",
@@ -511,6 +519,7 @@ end, "invalid role")
 local agent_runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
+    max_aitheron_history_turns = 2,
     debug = false,
     timeout = 9,
     chat_provider = {
@@ -567,6 +576,20 @@ local reset_agent_response = agent_runtime:aitheron_chat(
     { role = "user", content = "after reset" }
 )
 assert(reset_agent_response.message.content == "1:after reset")
+local third_agent_response = agent_runtime:aitheron_chat(
+    agent_id,
+    { role = "user", content = "third" }
+)
+assert(third_agent_response.message.content == "2:third")
+local fourth_agent_response = agent_runtime:aitheron_chat(
+    agent_id,
+    { role = "user", content = "fourth" }
+)
+assert(fourth_agent_response.message.content == "3:fourth")
+local retained_history = agent_runtime.aitherons.aitherons[agent_id].history
+assert(#retained_history == 4)
+assert(retained_history[1].content == "third")
+assert(retained_history[3].content == "fourth")
 
 agent_runtime:destroy_aitheron(agent_id)
 local replacement_agent_id = agent_runtime:create_aitheron({ name = "replacement" })

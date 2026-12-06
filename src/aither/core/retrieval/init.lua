@@ -103,7 +103,8 @@ local function upsert_embeddings(config, normalized_documents, embeddings)
         timeout = config.timeout
     })
     if success == false then
-        if failure == "VECTOR_STORE_DIMENSION_MISMATCH" then
+        if failure == "VECTOR_STORE_DIMENSION_MISMATCH"
+            or failure == "VECTOR_STORE_CAPACITY_EXCEEDED" then
             error(failure, 2)
         end
         error("VectorStore upsert failed" .. (

@@ -108,7 +108,8 @@ function Runtime.new(config)
             self.config.max_resident_aitherons or 1,
             self.config.chat_provider,
             self.config.timeout,
-            self.config.total_timeout
+            self.config.total_timeout,
+            self.config.max_aitheron_history_turns
         )
     end
     self.chat_streams = ChatStreams.new()

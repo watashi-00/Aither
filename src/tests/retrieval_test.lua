@@ -238,7 +238,11 @@ end, "embedding unavailable")
 assert(failed_embedding_store_calls == 0)
 failed_embedding_runtime:stop()
 
-local memory_store = MemoryVectorStore.new()
+assert_error(function()
+    MemoryVectorStore.new({ max_documents = 0 })
+end, "max_documents must be a positive integer")
+
+local memory_store = MemoryVectorStore.new({ max_documents = 2 })
 memory_store:upsert({
     { document = documents[1], vector = { 1, 0 } },
     { document = documents[2], vector = { 0, 1 } }
@@ -257,6 +261,20 @@ assert(#memory_results == 2)
 assert(memory_results[1].document.id == "first")
 assert(memory_results[1].document.metadata.source == "one")
 
+local capacity_upserted, capacity_error = memory_store:upsert({
+    { document = documents[1], vector = { 1, 0 } },
+    { document = { id = "third", text = "third document" }, vector = { 0, 1 } }
+})
+assert(capacity_upserted == false)
+assert(capacity_error == "VECTOR_STORE_CAPACITY_EXCEEDED")
+memory_results = memory_store:search({ 0, 1 }, { limit = 2 })
+assert(memory_results[1].document.id == "first")
+assert(memory_results[1].score == 1)
+
+assert(memory_store:upsert({
+    { document = documents[1], vector = { 1, 0 } }
+}) ~= false)
+
 local upserted, dimension_error = memory_store:upsert({
     { document = { id = "third", text = "third document" }, vector = { 1, 2, 3 } }
 })
@@ -267,5 +285,27 @@ assert(#memory_results == 2)
 assert_error(function()
     memory_store:search({ 1, 2, 3 }, { limit = 1 })
 end, "different dimensions")
+
+local default_capacity_store = MemoryVectorStore.new()
+local capacity_entries = {}
+for index = 1, 10000 do
+    capacity_entries[index] = {
+        document = {
+            id = "default-capacity-" .. index,
+            text = "document " .. index
+        },
+        vector = { 1 }
+    }
+end
+assert(default_capacity_store:upsert(capacity_entries) ~= false)
+local exceeds_default_capacity, default_capacity_error =
+    default_capacity_store:upsert({
+        {
+            document = { id = "default-capacity-overflow", text = "overflow" },
+            vector = { 1 }
+        }
+    })
+assert(exceeds_default_capacity == false)
+assert(default_capacity_error == "VECTOR_STORE_CAPACITY_EXCEEDED")
 
 print("retrieval tests passed")

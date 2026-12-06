@@ -665,6 +665,20 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         /**
+         * Sets the number of most recent complete chat turns retained per Aitheron.
+         *
+         * @param maxTurns positive history capacity in turns
+         * @return this builder
+         */
+        public Builder maxAitheronHistoryTurns(int maxTurns) {
+            if (maxTurns <= 0) {
+                throw new IllegalArgumentException("maxAitheronHistoryTurns must be positive");
+            }
+            hostConfiguration.put("max_aitheron_history_turns", maxTurns);
+            return this;
+        }
+
+        /**
          * Configures the Runtime's bounded execution queue and worker pool.
          *
          * @param maxInFlight maximum active executions and worker concurrency ceiling

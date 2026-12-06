@@ -117,6 +117,7 @@ public final class JniBoundarySmokeTest {
         try (AitherRuntime runtime = AitherRuntime.builder()
             .enableAitherons()
             .maxResidentAitherons(1)
+            .maxAitheronHistoryTurns(2)
             .runtimeBootstrap("sdks/test-fixtures/lua/echo_bootstrap.lua")
             .hostConfiguration(Map.of(
                 "model", "host-selected-echo-model",
@@ -219,6 +220,14 @@ public final class JniBoundarySmokeTest {
             );
             if (!"3:after stream".equals(afterStream.message().content())) {
                 throw new AssertionError("Aitheron history did not include the streamed response");
+            }
+            AitherRuntime.ChatResponse boundedHistory = aitheron.chat(
+                AitherRuntime.ChatMessage.user("after history limit")
+            );
+            if (!"3:after history limit".equals(boundedHistory.message().content())) {
+                throw new AssertionError(
+                    "Aitheron history limit returned " + boundedHistory.message().content()
+                );
             }
             StringBuilder directStreamContent = new StringBuilder();
             try (ChatStream stream = runtime.chatStream(List.of(

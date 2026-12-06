@@ -98,7 +98,7 @@ local function embed(input)
     }
 end
 
-local vector_store = MemoryVectorStore.new()
+local vector_store = MemoryVectorStore.new({ max_documents = 2 })
 local runtime = Aither.new({
     debug = false,
     timeout = 1,
@@ -348,6 +348,13 @@ status, response = post("/v1/documents/index", {
     })
 })
 assert(status == 200 and response.indexed == 2)
+
+status, response = post("/v1/documents/index", {
+    documents = JSON.array({
+        { id = "third", text = "third document" }
+    })
+})
+assert(status == 409 and response.error.code == "vector_store_capacity_exceeded")
 
 status, response = post("/v1/documents/index", {
     documents = JSON.array({

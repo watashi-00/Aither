@@ -175,6 +175,13 @@ function Routes.new(runtime, options)
                     "Document embeddings do not match the VectorStore dimensions"
                 )
             end
+            if tostring(indexed):find("VECTOR_STORE_CAPACITY_EXCEEDED", 1, true) then
+                return error_response(
+                    409,
+                    "vector_store_capacity_exceeded",
+                    "The VectorStore has reached its document capacity"
+                )
+            end
             error(indexed, 0)
         end
         return 200, { indexed = indexed }
