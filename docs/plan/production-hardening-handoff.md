@@ -1,6 +1,6 @@
 # Production Hardening Plan and Handoff
 
-Updated: 2026-12-06
+Updated: 2026-12-07
 
 This file is the durable handoff for the two code reviews shared in this session.
 Update the checkboxes and current branch/commit after each completed stage so
@@ -36,7 +36,7 @@ do not merge anything into `main` or push without explicit approval.
 
 - The work started at `1217af5` (M2 merge) on `refactor/m2-design-cleanup`.
   The service foundation is committed as `3424147`.
-- Active branch: `fix/storage-and-history-bounds`, stacked on
+- The stack continues through `fix/storage-and-history-bounds`, based on
   `refactor/java-client-modules`, then `fix/service-readiness-and-errors` and
   `fix/runtime-deadline-and-lifecycle`,
   `feat/native-tls`, `fix/http-transport-reliability`, and the refactor branch.
@@ -44,17 +44,19 @@ do not merge anything into `main` or push without explicit approval.
   and `926dd1a`, and service commits `57c5d28` and `7d38d68`. The Java branch
   contains alias removal `a0ec9db`, lifecycle synchronization `6db7fd8`,
   optional HTTP module split `55181f5`, and the docs checkpoint `88aa7d7`.
-- Storage/history fixes are committed on the active branch as `47f1641`.
-  The full Lua test suite, worker-pool integration, service-process test,
-  Maven reactor build, Java HTTP-client smoke, and JNI smoke passed. The
-  configured history limit is exercised through Java/JNI.
-- Java verification passes: `mvn -B -f sdks/java/reactor/pom.xml clean install`,
-  `JniBoundarySmokeTest`, and `AitherClientSmokeTest`. The core dependency tree
-  has no Jackson dependency; `aither-service-client` depends on the core plus
-  Jackson. Core JAR contents exclude `AitherClient`; the optional JAR contains
-  it. PowerShell/Bash scripts and both modified workflows parse successfully.
-- Lua, worker-pool, and service-process tests passed earlier. Docker build/run,
-  CTest/sanitizers, pinned manylinux packaging, and full CI remain pending.
+- Storage/history fixes are committed on `fix/storage-and-history-bounds` as
+  `47f1641`, with handoff checkpoint `09ecf7a`. The full Lua test suite,
+  worker-pool integration, service-process test, Maven reactor build, Java
+  HTTP-client smoke, and JNI smoke passed.
+- Active branch: `hardening/docker-and-native-ci`, based on
+  `fix/storage-and-history-bounds`. This branch contains native CTest coverage
+  (`1c0e78e`), hardened Docker runtime and Compose configuration (`238424f`),
+  and Linux sanitizer/Docker CI (`576d390`).
+- Current-branch validation: Windows native build and CTest passed (2/2);
+  Compose `config --quiet`, workflow YAML parsing, embedded Docker smoke-test
+  Bash syntax, and `git diff --check` passed. Docker build/run could not start:
+  Docker Desktop's Linux engine named pipe is unavailable. Linux sanitizers,
+  pinned manylinux packaging, and full CI remain pending.
 - The local `main` branch is stale; do not switch to or modify it. No push or
   merge has been performed.
 
@@ -146,8 +148,9 @@ HTTP tests intentionally log simulated provider/VectorStore failures to stderr.
   CI artifact. A later local package-manager attempt was blocked by CentOS
   Vault returning HTTP 403, so Linux CI and Java JAR validation remain pending.
 
-Not yet run for the full hardening task: Docker build/run, Linux CI,
-CTest/sanitizers, and the complete CI workflow.
+Still pending for the full hardening task: Docker image build/run against an
+available Linux engine, Linux ASan/UBSan and TSan jobs, pinned manylinux
+packaging, and the complete CI workflow.
 
 ## Audit findings and current evidence
 
@@ -175,8 +178,8 @@ CTest/sanitizers, and the complete CI workflow.
 | `/healthz` is only a liveness check | Route only checked `runtime:status() == "RUNNING"`; it did not check provider readiness. | Fixed in `57c5d28`: `/healthz` remains liveness; `/readyz` uses a bounded async provider readiness probe. Ollama checks `/api/version`; custom providers implement optional `ready_async`. Docker healthcheck uses `/readyz`. |
 | Store/history can grow without bound | Memory VectorStore had no entry limit; Aitheron histories appended every user/assistant turn indefinitely. | Implemented on the active branch: configurable 10,000-document and 100-turn defaults; memory-store batches reject atomically when they exceed capacity while updates remain allowed; Aitherons retain the newest complete turns after successful responses. Lua, service HTTP, and Java/JNI regressions pass. |
 | Memory VectorStore scores by dot product | `memory_vector_store.lua` uses `dot_product`; it does not normalize or calculate cosine similarity. | Documented in `docs/service.md` and the Java SDK README: scores are dot products unless the provider returns normalized vectors. |
-| Docker image runs as root and has mutable/unpinned inputs | Dockerfile uses `debian:bookworm-slim`, downloads Lua during build, and defines no non-root user. Compose has no read-only filesystem policy. | Pin base/build inputs, use non-root runtime, harden filesystem/capabilities where compatible, and validate Compose behavior. |
-| No native CTest/sanitizer coverage | `native/CMakeLists.txt` currently has no CTest registration; test script reports zero native tests. | Add focused transport/pool C tests and Linux sanitizer jobs (ASan/TSan where supported). |
+| Docker image runs as root and has mutable/unpinned inputs | Dockerfile now pins a Debian image digest and APT snapshot, runs as UID/GID 10001, and installs only runtime OpenSSL in the final stage. Compose is read-only with tmpfs, no capabilities, and `no-new-privileges`. | Implemented; Compose config validation passes. Docker image build and service smoke test are covered by CI but could not run locally because Docker Desktop's Linux engine is unavailable. |
+| No native CTest/sanitizer coverage | Two focused transport/pool C tests are registered with CTest and passed on Windows. Linux CI now runs CTest plus ASan/UBSan and TSan matrix jobs. | Implemented; local CTest passes 2/2. Linux sanitizer execution remains pending CI. |
 | Java client makes Jackson mandatory for embedded-only consumers | Jackson was a compile dependency of the only Java artifact. | Split implemented on `refactor/java-client-modules`: core `aither-sdk` has no Jackson or HTTP client; `aither-service-client` contains the HTTP client and declares core/Jackson dependencies. Reactor build, smoke tests, dependency trees, docs, scripts, and workflows updated. Maven Central release itself remains unverified. |
 | Deprecated Java aliases remain in 0.1.0 | `AitherRuntime` exposed deprecated `AgentConfig`, `Agent`, and `agent_*` compatibility APIs. | Removed in `a0ec9db`; the implementation now resides directly on `Aitheron`. JNI smoke tests and SDK docs use only Aitheron names. |
 | `AUTO` documentation and behavior may diverge | `AitherClient` selects a transport during construction and falls back only on `LinkageError` while starting the embedded Runtime. | Verified and documented as implemented: fallback is only for Shim initialization/linkage; provider/model/VectorStore failures propagate without HTTP retry. `AitherClientSmokeTest` covers this. |
@@ -191,8 +194,8 @@ CTest/sanitizers, and the complete CI workflow.
   native paths; the external service itself remains unverified.
 - The error/status mapping and readiness contract are covered for built-in
   Ollama and custom providers. Real Ollama/network behavior is still unverified.
-- Docker build/run behavior and sanitizer findings still need focused
-  validation; Java client concurrency is covered by the smoke test and passes.
+- Docker build/run and Linux sanitizer behavior still need CI validation;
+  Java client concurrency is covered by the smoke test and passes.
 - Check the versioned `.vscode/settings.json` concern and whether removing it
   is appropriate; do not remove user/editor configuration without confirming
   it is repository-specific and not required.
@@ -250,7 +253,17 @@ into `main` during this task.
      behavior; score docs and regression tests. Implemented and validated in
      `47f1641`.
 8. **Current branch `hardening/docker-and-native-ci`**, based on the storage branch
-   - Docker hardening, CTest, sanitizer CI, final docs and full verification.
+   - Dockerfile pins the Debian base digest and package snapshot, uses a
+     non-root runtime, and includes only runtime OpenSSL libraries.
+   - Compose enables read-only rootfs, bounded `/tmp`, dropped capabilities,
+     `no-new-privileges`, and a longer graceful-shutdown window.
+   - Added native transport and pool CTest coverage; Windows CTest passes 2/2.
+   - CI now runs Linux CTest, ASan/UBSan and TSan, Compose validation, and a
+     read-only/non-root Docker service smoke test.
+   - Compose validation, workflow YAML, embedded Bash syntax, and whitespace
+     checks pass locally. Docker build/run is blocked by the unavailable local
+     Docker Desktop Linux engine; Linux sanitizer and full workflow results
+     await CI. Changes are not yet committed; do not push or merge.
 
 Branch names may be adjusted to match repository naming conventions, but preserve
 the stacked dependency chain. Create conventional commits per cohesive change;
