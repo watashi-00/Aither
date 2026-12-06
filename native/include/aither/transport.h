@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 typedef struct aither_transport_channel aither_transport_channel;
+typedef struct aither_transport_listener aither_transport_listener;
 typedef struct aither_transport_cancel_token aither_transport_cancel_token;
 
 typedef enum {
@@ -45,6 +46,31 @@ aither_transport_status aither_transport_tcp_open_with_options(
     aither_transport_cancel_token *cancel_token,
     aither_transport_channel **out_channel
 );
+
+/* Opens a TCP listener on the given host and port. Port zero selects an ephemeral port. */
+aither_transport_status aither_transport_tcp_listen(
+    const char *host,
+    uint16_t port,
+    int backlog,
+    aither_transport_listener **out_listener
+);
+
+/* Accepts one connection; timeout is returned as AITHER_TRANSPORT_TIMEOUT. */
+aither_transport_status aither_transport_listener_accept(
+    aither_transport_listener *listener,
+    uint32_t wait_timeout_ms,
+    uint32_t channel_timeout_ms,
+    aither_transport_channel **out_channel
+);
+
+/* Returns the listener's bound port, including an OS-selected ephemeral port. */
+aither_transport_status aither_transport_listener_port(
+    aither_transport_listener *listener,
+    uint16_t *out_port
+);
+
+/* Closes the listener and releases its resources. */
+void aither_transport_listener_close(aither_transport_listener *listener);
 
 /* Sends all bytes or returns an error. */
 aither_transport_status aither_transport_channel_send(

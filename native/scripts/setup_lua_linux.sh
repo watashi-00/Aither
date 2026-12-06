@@ -19,6 +19,7 @@ echo "${archive_sha256}  ${archive_path}" | sha256sum --check
 tar --extract --gzip --file "${archive_path}" --directory "${build_root}"
 
 make --directory "${source_directory}" linux MYCFLAGS="-fPIC"
+cp "${source_directory}/src/lua" "${dependency_root}/lua"
 
 mkdir -p "${shared_object_directory}"
 (

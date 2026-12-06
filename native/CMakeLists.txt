@@ -3,7 +3,46 @@ project(AitherNative C)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(Lua 5.5 REQUIRED)
+if(LUA_INCLUDE_DIR AND (LUA_LIBRARIES OR LUA_LIBRARY))
+    if(NOT EXISTS "${LUA_INCLUDE_DIR}/lua.h")
+        message(FATAL_ERROR "LUA_INCLUDE_DIR does not contain lua.h: ${LUA_INCLUDE_DIR}")
+    endif()
+
+    file(STRINGS "${LUA_INCLUDE_DIR}/lua.h" _lua_major_line
+        REGEX "^#define[ \t]+LUA_VERSION_MAJOR_N[ \t]+[0-9]+$")
+    file(STRINGS "${LUA_INCLUDE_DIR}/lua.h" _lua_minor_line
+        REGEX "^#define[ \t]+LUA_VERSION_MINOR_N[ \t]+[0-9]+$")
+    if(_lua_major_line AND _lua_minor_line)
+        string(REGEX REPLACE ".*LUA_VERSION_MAJOR_N[ \t]+([0-9]+).*" "\\1"
+            _lua_major "${_lua_major_line}")
+        string(REGEX REPLACE ".*LUA_VERSION_MINOR_N[ \t]+([0-9]+).*" "\\1"
+            _lua_minor "${_lua_minor_line}")
+    else()
+        file(STRINGS "${LUA_INCLUDE_DIR}/lua.h" _lua_major_line
+            REGEX "^#define[ \t]+LUA_VERSION_MAJOR[ \t]+\"[0-9]+\"$")
+        file(STRINGS "${LUA_INCLUDE_DIR}/lua.h" _lua_minor_line
+            REGEX "^#define[ \t]+LUA_VERSION_MINOR[ \t]+\"[0-9]+\"$")
+        if(_lua_major_line AND _lua_minor_line)
+            string(REGEX REPLACE ".*LUA_VERSION_MAJOR[ \t]+\"([0-9]+)\".*" "\\1"
+                _lua_major "${_lua_major_line}")
+            string(REGEX REPLACE ".*LUA_VERSION_MINOR[ \t]+\"([0-9]+)\".*" "\\1"
+                _lua_minor "${_lua_minor_line}")
+        endif()
+    endif()
+
+    if(NOT _lua_major OR NOT _lua_minor
+        OR "${_lua_major}.${_lua_minor}" VERSION_LESS "5.5")
+        message(FATAL_ERROR "Lua 5.5 or newer is required in ${LUA_INCLUDE_DIR}")
+    endif()
+    if(NOT LUA_LIBRARIES)
+        set(LUA_LIBRARIES "${LUA_LIBRARY}")
+    endif()
+    set(LUA_VERSION_STRING "${_lua_major}.${_lua_minor}")
+    set(LUA_FOUND TRUE)
+    message(STATUS "Using configured Lua ${LUA_VERSION_STRING} from ${LUA_INCLUDE_DIR}")
+else()
+    find_package(Lua 5.5 REQUIRED)
+endif()
 find_package(Threads REQUIRED)
 
 add_library(aither_transport STATIC

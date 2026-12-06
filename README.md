@@ -13,6 +13,8 @@ chat and embeddings. Logical agents add independent, in-memory chat histories.
 - Chat and logical agents with independent, in-memory conversation histories.
 - Pull-based chat streaming through the Lua Runtime and Java SDK.
 - An embedding API with normalized provider results.
+- A local-only standalone HTTP service for embeddings, indexing, and retrieval.
+- A Java client that can select the embedded Runtime or that HTTP service.
 - Ollama adapters for embeddings and chat.
 - Trusted Lua extensions that can be loaded at runtime without extension-specific
   native or SDK changes.
@@ -34,10 +36,10 @@ C / Java application ── C Shim / SDK ──────────┴─> A
                                              Model provider
 ```
 
-**Project status:** Aither is in early development. The current work is focused
-on completing the embeddable runtime; a standalone HTTP service that reuses the
-same runtime is planned, but is not available yet. Aither does not bundle model
-weights or provide vector storage.
+**Project status:** Aither is in early development. The standalone service
+reuses the embeddable Runtime and exposes embeddings, indexing, and retrieval
+over local HTTP. The default service VectorStore is in memory and loses data
+when the process restarts. Aither does not bundle model weights.
 
 ## Embeddings
 
@@ -81,8 +83,9 @@ propagated to the host.
 for any input fails the whole operation rather than returning partial results.
 
 The example uses an illustrative vector, not a real semantic embedding. A real
-provider can call an API or a local model. The standalone service and vector
-storage are not part of the current MVP.
+provider can call an API or a local model. See
+[docs/service.md](docs/service.md) for the standalone HTTP service and its
+local-only networking and storage limits.
 
 ## Chat models
 
@@ -317,19 +320,29 @@ are available in Lua through `runtime:index_documents(...)` and
 `runtime:retrieve(...)`, and in Java through `indexDocuments(...)` and
 `retrieve(...)`.
 
+## Standalone HTTP service
+
+The local-only service reuses the same Runtime for single and batch embeddings,
+document indexing, and retrieval. The VM process is the default deployment;
+optional Docker/Compose files are declarative and must be run by the user. The
+Java `AitherClient` selects `SERVICE_ONLY`, `EMBEDDED_ONLY`, or `AUTO`
+independently of deployment target. See [docs/service.md](docs/service.md) for
+the HTTP contract, local-only network restrictions, startup configuration, and
+volatile in-memory store behavior.
+
 ## Native byte transport
 
 The native transport API is protocol-agnostic: Lua supplies connection
-parameters and byte buffers; the native layer only opens a TCP channel and
-provides `send`, `receive`, and `close` operations. It does not interpret
-models, providers, HTTP, or gRPC. The HTTP protocol and JSON codec are Lua
-modules, so their behavior can change without recompiling the native module.
-The initial driver supports plain TCP; TLS is not implemented yet.
+parameters and byte buffers; the native layer opens outbound TCP channels and
+provides a TCP listener for the standalone service. It does not interpret
+models, providers, HTTP, or gRPC. HTTP parsing and routing and the JSON codec
+remain in Lua. The initial driver supports plain TCP; TLS is not implemented
+yet.
 
-The C module is exposed to Lua as `aither.transport.native`. `receive` returns
-one byte chunk or `nil` at EOF. The model remains host configuration: the
-Ollama provider requires a model name and Lua puts it in the protocol payload;
-the native transport never selects or embeds a model.
+The C module is exposed to Lua as `aither.transport.native`. Channel
+`receive` returns one byte chunk or `nil` at EOF. The model remains host
+configuration: the Ollama provider requires a model name and Lua puts it in
+the protocol payload; the native transport never selects or embeds a model.
 
 Building requires CMake, Ninja, a C compiler, Lua 5.5.1, and LLVM's
 `llvm-readobj` and `llvm-dlltool` utilities. On Windows, prepare the Lua
@@ -396,8 +409,9 @@ bootstrap Lua file, provider names, models, and both Lua module search paths
 are configured in the example host.
 
 Language bindings that adapt host values to this same generic C ABI live under
-[`sdks/`](sdks/). The Java/JNI binding exposes generic `invoke` calls rather
-than reproducing Runtime operations; see [sdks/java/README.md](sdks/java/README.md).
+[`sdks/`](sdks/). The Java `AitherRuntime` exposes the embedded Runtime, and
+`AitherClient` can route embeddings and retrieval to the Shim or the standalone
+HTTP service; see [sdks/java/README.md](sdks/java/README.md).
 
 ## Development environment
 
@@ -440,9 +454,9 @@ bash ./scripts/test-all.sh
 ```
 
 Both scripts build the native runtime and Java/JNI libraries, build the
-benchmark host executables, run the Lua runtime tests and native worker-pool
-integration test against a local fake Ollama endpoint, package the Java SDK,
-and execute its JNI smoke test. The PowerShell script also runs the GPU-free
+benchmark host executables, run the Lua runtime tests, native worker-pool and
+standalone service process integration tests, package the Java SDK, and execute
+its JNI and HTTP client smoke tests. The PowerShell script also runs the GPU-free
 benchmark integration tests. The Bash script skips those benchmark tests
 because their current native-host helper expects Windows DLL outputs. Neither
 script runs GPU-backed benchmark workloads. Both scripts require Lua 5.5.1 or

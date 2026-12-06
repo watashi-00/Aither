@@ -16,6 +16,12 @@ function JSON.array(values)
     return setmetatable(values or {}, ARRAY_METATABLE)
 end
 
+---@param value any
+---@return boolean
+function JSON.is_array(value)
+    return type(value) == "table" and getmetatable(value) == ARRAY_METATABLE
+end
+
 local function utf8_from_codepoint(codepoint)
     if codepoint <= 0x7f then
         return string.char(codepoint)

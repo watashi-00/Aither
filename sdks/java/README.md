@@ -1,9 +1,11 @@
 # Java SDK
 
-The Java SDK manages the embedded Runtime lifecycle and provides independent
-typed APIs for stateless chat, embeddings, and opt-in resident Aitherons.
-Applications configure only the providers and capabilities they use; native
-loading and Lua bootstrap paths are internal SDK details.
+`AitherRuntime` manages the embedded Runtime lifecycle and provides typed APIs
+for chat, embeddings, and opt-in resident Aitherons. `AitherClient` provides
+typed embedding and retrieval operations over either the embedded Runtime or
+the standalone HTTP service. Applications configure only the providers and
+capabilities they use; native loading and Lua bootstrap paths are internal SDK
+details.
 
 ## Maven dependency
 
@@ -62,6 +64,91 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 the provider's native batch operation when available, otherwise it falls back
 to sequential single-text embeddings. A failed input fails the whole batch;
 an empty input list returns an empty list.
+
+## Standalone service client
+
+The standalone service exposes embeddings, indexing, and retrieval over local
+HTTP. It must already be running; `AitherClient` never starts or stops the
+service and does not invoke Docker.
+
+```java
+import io.aither.sdk.AitherClient;
+import io.aither.sdk.AitherRuntime;
+
+try (AitherClient client = AitherClient.builder()
+    .mode(AitherClient.Mode.SERVICE_ONLY)
+    .serviceUri("http://127.0.0.1:8080")
+    .build()) {
+    AitherRuntime.Embedding embedding = client.embed("Text to embed");
+    System.out.println(embedding.model() + ": " + embedding.dimensions());
+    client.indexDocuments(List.of(
+        new AitherRuntime.Document("doc-1", "Text to index")
+    ));
+    List<AitherRuntime.VectorSearchResult> matches = client.retrieve("Text", 5);
+}
+```
+
+The client modes are independent of whether the service is deployed directly
+on a VM or in Docker:
+
+- `SERVICE_ONLY` uses the configured HTTP endpoint and does not initialize the
+  native Shim.
+- `EMBEDDED_ONLY` requires an embedded Runtime factory and never uses HTTP.
+- `AUTO` starts the embedded Runtime when a factory is provided and prefers
+  it. If the Shim cannot load, it uses HTTP when a service URI is configured.
+  Without an embedded factory, `AUTO` uses the configured service directly.
+
+Hosts that own deployment decisions can use the data-only
+`AitherServiceDeployment` builder. It defaults to disabled, `VM`, and port
+`8080`; it reports configuration but never launches a process or invokes
+Docker:
+
+```java
+import io.aither.sdk.AitherServiceDeployment;
+import java.util.Map;
+
+AitherServiceDeployment deployment = AitherServiceDeployment.builder()
+    .enabled(true)
+    .target(AitherServiceDeployment.Target.DOCKER)
+    .port(8080)
+    .build();
+if (deployment.enabled()) {
+    // The host chooses how to apply the deployment settings.
+    Map<String, String> environment = deployment.serviceEnvironment();
+}
+```
+
+For `DOCKER`, use the supplied
+[`compose.yaml`](../../deploy/docker/compose.yaml); the host port is published
+on loopback by default. `serviceEnvironment()` only returns values for the
+host to apply.
+
+Pass the Runtime factory lazily so `AUTO` can fall back if native loading is
+unavailable:
+
+```java
+import io.aither.sdk.AitherClient;
+import io.aither.sdk.AitherRuntime;
+import java.util.Map;
+
+try (AitherClient client = AitherClient.builder()
+    .mode(AitherClient.Mode.AUTO)
+    .serviceUri("http://127.0.0.1:8080")
+    .embeddedRuntime(() -> AitherRuntime.builder()
+        .embeddingProvider("ollama", "nomic-embed-text:latest")
+        .vectorStore("memory", Map.of())
+        .build())
+    .build()) {
+    // The Shim is preferred; HTTP is selected only if it cannot be loaded.
+}
+```
+
+`AUTO` does not retry through HTTP when an embedding provider, model, or
+VectorStore operation fails. `AitherClient.close()` closes an embedded Runtime
+that it started, but never stops a standalone service. The HTTP client supports
+the local-only M2 API; it does not provide chat, TLS, or authentication.
+See [docs/service.md](../../docs/service.md) for routes, limits, and the
+declarative Docker/Compose deployment.
 
 The built-in registry is not required for custom providers. Pass the path to a
 trusted Lua adapter module in the provider options; the module must return a
@@ -308,6 +395,18 @@ java --enable-native-access=ALL-UNNAMED `
 java --enable-native-access=ALL-UNNAMED `
   -cp ".\sdks\java\target\classes;.\sdks\java\target\test-classes" `
   io.aither.sdk.JniBoundarySmokeTest
+```
+
+The HTTP client smoke test uses Jackson, which Maven supplies transitively:
+
+```powershell
+mvn -f .\sdks\java\pom.xml dependency:build-classpath `
+  "-Dmdep.includeScope=test" `
+  "-Dmdep.outputFile=target/test-classpath.txt"
+$dependencies = Get-Content .\sdks\java\target\test-classpath.txt -Raw
+java --enable-native-access=ALL-UNNAMED `
+  -cp ".\sdks\java\target\classes;.\sdks\java\target\test-classes;$dependencies" `
+  io.aither.sdk.AitherClientSmokeTest
 ```
 
 On JDK 24 and newer, pass `--enable-native-access=ALL-UNNAMED` when launching

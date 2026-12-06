@@ -22,6 +22,7 @@ typedef SOCKET aither_socket;
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -40,6 +41,13 @@ struct aither_transport_channel {
     uint32_t timeout_ms;
     uint64_t deadline_ms;
     aither_transport_cancel_token *cancel_token;
+};
+
+struct aither_transport_listener {
+    aither_socket socket;
+#ifdef _WIN32
+    int winsock_started;
+#endif
 };
 
 uint64_t aither_transport_monotonic_ms(void)
@@ -322,6 +330,238 @@ aither_transport_status aither_transport_tcp_open(
         NULL,
         out_channel
     );
+}
+
+aither_transport_status aither_transport_tcp_listen(
+    const char *host,
+    uint16_t port,
+    int backlog,
+    aither_transport_listener **out_listener
+)
+{
+    if (host == NULL || host[0] == '\0'
+        || backlog <= 0
+        || out_listener == NULL) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    *out_listener = NULL;
+
+#ifdef _WIN32
+    WSADATA winsock_data;
+    if (WSAStartup(MAKEWORD(2, 2), &winsock_data) != 0) {
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+#endif
+
+    char port_text[6];
+    snprintf(port_text, sizeof(port_text), "%u", (unsigned int)port);
+
+    struct addrinfo hints;
+    struct addrinfo *addresses = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+
+    if (getaddrinfo(host, port_text, &hints, &addresses) != 0) {
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        return AITHER_TRANSPORT_RESOLVE_ERROR;
+    }
+
+    aither_socket listening_socket = AITHER_INVALID_SOCKET;
+    for (struct addrinfo *address = addresses;
+         address != NULL;
+         address = address->ai_next) {
+        aither_socket socket_handle = socket(
+            address->ai_family,
+            address->ai_socktype,
+            address->ai_protocol
+        );
+        if (socket_handle == AITHER_INVALID_SOCKET) {
+            continue;
+        }
+
+        int option = 1;
+#ifdef _WIN32
+        int option_result = setsockopt(
+            socket_handle,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (const char *)&option,
+            sizeof(option)
+        );
+#else
+        int option_result = setsockopt(
+            socket_handle,
+            SOL_SOCKET,
+            SO_REUSEADDR,
+            &option,
+            sizeof(option)
+        );
+#endif
+        if (option_result != 0
+            || bind(socket_handle, address->ai_addr,
+                (int)address->ai_addrlen) != 0
+            || listen(socket_handle, backlog) != 0) {
+            aither_close_socket(socket_handle);
+            continue;
+        }
+        listening_socket = socket_handle;
+        break;
+    }
+    freeaddrinfo(addresses);
+
+    if (listening_socket == AITHER_INVALID_SOCKET) {
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+
+    aither_transport_listener *listener =
+        (aither_transport_listener *)malloc(sizeof(*listener));
+    if (listener == NULL) {
+        aither_close_socket(listening_socket);
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        return AITHER_TRANSPORT_OUT_OF_MEMORY;
+    }
+    listener->socket = listening_socket;
+#ifdef _WIN32
+    listener->winsock_started = 1;
+#endif
+    *out_listener = listener;
+    return AITHER_TRANSPORT_OK;
+}
+
+aither_transport_status aither_transport_listener_accept(
+    aither_transport_listener *listener,
+    uint32_t wait_timeout_ms,
+    uint32_t channel_timeout_ms,
+    aither_transport_channel **out_channel
+)
+{
+    if (listener == NULL || channel_timeout_ms == 0 || out_channel == NULL) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    *out_channel = NULL;
+
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(listener->socket, &readable);
+    struct timeval timeout;
+    timeout.tv_sec = (long)(wait_timeout_ms / 1000);
+    timeout.tv_usec = (long)((wait_timeout_ms % 1000) * 1000);
+#ifdef _WIN32
+    int select_result = select(0, &readable, NULL, NULL, &timeout);
+    if (select_result == SOCKET_ERROR) {
+        if (WSAGetLastError() == WSAEINTR) {
+            return AITHER_TRANSPORT_TIMEOUT;
+        }
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+#else
+    int select_result = select(listener->socket + 1, &readable, NULL, NULL, &timeout);
+    if (select_result < 0) {
+        if (errno == EINTR) {
+            return AITHER_TRANSPORT_TIMEOUT;
+        }
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+#endif
+    if (select_result == 0) {
+        return AITHER_TRANSPORT_TIMEOUT;
+    }
+
+    aither_socket accepted_socket = accept(listener->socket, NULL, NULL);
+    if (accepted_socket == AITHER_INVALID_SOCKET) {
+#ifdef _WIN32
+        int error = WSAGetLastError();
+        return error == WSAEINTR || error == WSAEWOULDBLOCK
+            ? AITHER_TRANSPORT_TIMEOUT
+            : AITHER_TRANSPORT_IO_ERROR;
+#else
+        return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK
+            ? AITHER_TRANSPORT_TIMEOUT
+            : AITHER_TRANSPORT_IO_ERROR;
+#endif
+    }
+
+#ifdef _WIN32
+    WSADATA winsock_data;
+    if (WSAStartup(MAKEWORD(2, 2), &winsock_data) != 0) {
+        aither_close_socket(accepted_socket);
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+#endif
+
+    aither_transport_channel *channel =
+        (aither_transport_channel *)malloc(sizeof(*channel));
+    if (channel == NULL) {
+        aither_close_socket(accepted_socket);
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        return AITHER_TRANSPORT_OUT_OF_MEMORY;
+    }
+    channel->socket = accepted_socket;
+    channel->timeout_ms = channel_timeout_ms;
+    channel->deadline_ms = 0;
+    channel->cancel_token = NULL;
+#ifdef _WIN32
+    channel->winsock_started = 1;
+#endif
+    *out_channel = channel;
+    return AITHER_TRANSPORT_OK;
+}
+
+aither_transport_status aither_transport_listener_port(
+    aither_transport_listener *listener,
+    uint16_t *out_port
+)
+{
+    if (listener == NULL || out_port == NULL) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    struct sockaddr_storage address;
+#ifdef _WIN32
+    int address_size = (int)sizeof(address);
+    if (getsockname(listener->socket, (struct sockaddr *)&address,
+            &address_size) != 0) {
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+#else
+    socklen_t address_size = (socklen_t)sizeof(address);
+    if (getsockname(listener->socket, (struct sockaddr *)&address,
+            &address_size) != 0) {
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+#endif
+    if (address.ss_family == AF_INET) {
+        *out_port = ntohs(((struct sockaddr_in *)&address)->sin_port);
+    } else if (address.ss_family == AF_INET6) {
+        *out_port = ntohs(((struct sockaddr_in6 *)&address)->sin6_port);
+    } else {
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+    return AITHER_TRANSPORT_OK;
+}
+
+void aither_transport_listener_close(aither_transport_listener *listener)
+{
+    if (listener == NULL) {
+        return;
+    }
+    aither_close_socket(listener->socket);
+#ifdef _WIN32
+    if (listener->winsock_started) {
+        WSACleanup();
+    }
+#endif
+    free(listener);
 }
 
 aither_transport_status aither_transport_tcp_open_with_options(

@@ -133,6 +133,13 @@ jobs:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
         run: bash scripts/run-lua-tests.sh
 
+      - name: Run standalone service process test
+        env:
+          LUA_PATH: ./src/?.lua;./src/?/init.lua;;
+          LUA_CPATH: ./build/native/lua/?.so;;
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
+        run: python3 -m unittest src.tests.service_process_test
+
   java-compatibility:
     needs: [changes, linux-native]
     if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
@@ -161,3 +168,9 @@ jobs:
         run: |
           java -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
             io.aither.sdk.JniBoundarySmokeTest
+          mvn -B -f sdks/java/pom.xml dependency:build-classpath \
+            -Dmdep.includeScope=test \
+            -Dmdep.outputFile=target/test-classpath.txt
+          java --enable-native-access=ALL-UNNAMED \
+            -cp "sdks/java/target/classes:sdks/java/target/test-classes:$(<sdks/java/target/test-classpath.txt)" \
+            io.aither.sdk.AitherClientSmokeTest

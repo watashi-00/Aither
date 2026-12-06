@@ -79,8 +79,10 @@ configures provider-specific generation settings, while `Document.builder()`
 adds metadata without constructing a map. Existing map-based overloads remain
 available for compatibility and advanced integration.
 
-The in-memory adapter is for tests and examples only; persistent backends
-remain host-provided and are outside this milestone.
+The built-in in-memory adapter is used by service tests and is the standalone
+service's default VectorStore. It is also available to embedded hosts as
+`provider = "memory"`. Data is volatile and is lost when the service or Runtime
+restarts. Persistent backends remain host-provided.
 
 ## Runtime operations
 

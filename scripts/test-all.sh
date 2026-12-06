@@ -79,6 +79,8 @@ bash scripts/run-lua-tests.sh
 echo "Running native worker-pool integration tests against a local fake provider..."
 export PYTHONDONTWRITEBYTECODE=1
 python3 -m unittest src.tests.worker_pool_integration_test
+echo "Running standalone service process integration test..."
+python3 -m unittest src.tests.service_process_test
 
 echo "Building benchmark host executables..."
 cmake -S benchmarks -B build/embedding-benchmark -G Ninja \
@@ -98,6 +100,12 @@ javac -cp sdks/java/target/classes \
 java --enable-native-access=ALL-UNNAMED \
     -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
     io.aither.sdk.JniBoundarySmokeTest
+mvn -B -f sdks/java/pom.xml dependency:build-classpath \
+    -Dmdep.includeScope=test \
+    -Dmdep.outputFile=target/test-classpath.txt
+java --enable-native-access=ALL-UNNAMED \
+    -cp "sdks/java/target/classes:sdks/java/target/test-classes:$(<sdks/java/target/test-classpath.txt)" \
+    io.aither.sdk.AitherClientSmokeTest
 
 echo "Skipping Python benchmark integration tests: their native-host helper currently expects Windows DLL outputs."
 echo "No GPU-backed benchmark workloads are run by this test script."

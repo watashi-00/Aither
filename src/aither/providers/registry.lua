@@ -9,7 +9,11 @@ local PROVIDERS = {
             return require("aither.providers.ollama_embeddings")
         end
     },
-    vector_store = {}
+    vector_store = {
+        memory = function()
+            return require("aither.providers.memory_vector_store")
+        end
+    }
 }
 
 return function(config, capability)

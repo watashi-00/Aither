@@ -120,6 +120,10 @@ try {
     Invoke-External $python.Source @(
         "-m", "unittest", "src.tests.worker_pool_integration_test"
     )
+    Write-Host "Running standalone service process integration test..."
+    Invoke-External $python.Source @(
+        "-m", "unittest", "src.tests.service_process_test"
+    )
 
     Write-Host "Building benchmark host executables..."
     Invoke-External $cmake.Source @(
@@ -151,6 +155,18 @@ try {
     Invoke-External $java.Source @(
         "--enable-native-access=ALL-UNNAMED",
         "-cp", $javaClasspath, "io.aither.sdk.JniBoundarySmokeTest"
+    )
+    $dependencyClasspathFile = Join-Path $javaTarget "test-classpath.txt"
+    Invoke-External $maven.Source @(
+        "-B", "-f", "sdks/java/pom.xml", "dependency:build-classpath",
+        "-Dmdep.includeScope=test",
+        "-Dmdep.outputFile=target/test-classpath.txt"
+    )
+    $dependencyClasspath = Get-Content -LiteralPath $dependencyClasspathFile -Raw
+    $javaClasspathWithDependencies = "$javaClasspath;$dependencyClasspath"
+    Invoke-External $java.Source @(
+        "--enable-native-access=ALL-UNNAMED",
+        "-cp", $javaClasspathWithDependencies, "io.aither.sdk.AitherClientSmokeTest"
     )
 
     $pythonEnvironment = Join-Path $env:TEMP (
