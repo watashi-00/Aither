@@ -139,8 +139,9 @@ do not merge anything into `main` or push without explicit approval.
 
   Indexing the 12 passages after warmup took 320/323/286 ms respectively.
   Sampled vectors were finite and had L2 norm 1.0. EmbeddingGemma led this
-  small curated set; it is not sufficient evidence to select a production
-  default. Rebuild the index when changing models, even when dimensions match.
+  small curated set. These are evaluation results only: hosts and standalone
+  service configuration explicitly select models; Aither has no model default.
+  Rebuild the index when changing models, even when dimensions match.
 - The Aither Ollama provider sends raw text and has no separate query/document
   prefixes. Official [Nomic](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5)
   and [EmbeddingGemma](https://gemma.ai/models/embeddinggemma/model-card-v1/)

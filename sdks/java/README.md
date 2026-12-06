@@ -64,6 +64,8 @@ standalone HTTP client, also add:
 Chat and embeddings are independent capabilities: configure only the provider
 the host intends to call. Neither provider loads or contacts a model until its
 corresponding operation is invoked.
+The host explicitly supplies the provider and model; model names shown in
+examples are illustrative, not SDK defaults.
 
 ```java
 import io.aither.sdk.chat.ChatMessage;

@@ -197,9 +197,12 @@ the store.
 `DOCKER` and binds to `0.0.0.0` only inside the container; Compose publishes
 the host port on loopback.
 
-Configure the default Ollama embedding provider with `AITHER_EMBEDDING_MODEL`; optionally set
-`AITHER_EMBEDDING_BASE_URL` (default `http://127.0.0.1:11434`) and
-`AITHER_EMBEDDING_PROVIDER` (default `ollama`). Set
+The standalone service does not select an embedding model. Set
+`AITHER_EMBEDDING_MODEL` explicitly to the model chosen by the host/operator.
+When using the bundled Ollama provider, `AITHER_EMBEDDING_PROVIDER` defaults
+to `ollama` and `AITHER_EMBEDDING_BASE_URL` defaults to
+`http://127.0.0.1:11434`. These select the provider implementation and endpoint,
+not a model. Set
 `AITHER_SERVICE_OPERATION_TIMEOUT_SECONDS` (default `30`) to configure
 Runtime operations.
 
@@ -233,8 +236,8 @@ admitting new work, drains active requests for up to the configured request
 timeout, and then stops the Runtime. A startup failure is reported to standard
 error and the process exits without reporting readiness.
 
-After building the native runtime, start the default VM process from the
-repository root:
+After configuring a model and building the native runtime, start the VM service
+from the repository root. This example model name is illustrative:
 
 ```powershell
 $env:AITHER_EMBEDDING_MODEL = "nomic-embed-text:latest"
