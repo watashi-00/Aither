@@ -67,6 +67,30 @@ try (var stream = agent.chatStream(AitherRuntime.ChatMessage.user("What is Aithe
 }
 ```
 
+For non-blocking Agent calls, `chatAsync(...)` returns a
+`CompletableFuture<ChatResponse>`. Async calls use the Runtime's bounded worker
+pool; configure it with `concurrency(maxInFlight, maxQueued)` and optionally
+provide a worker count and event limit. Cancelling the future requests
+cancellation of the native execution. Async chat currently requires a provider
+that supports the native worker transport, such as the built-in Ollama chat
+provider. The future completes with the final response; use `chatStream(...)`
+when the caller needs incremental deltas.
+
+```java
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", "llama3.2:latest")
+    .maxAgents(8)
+    .concurrency(4, 8, 4)
+    .build()
+    .start()) {
+    AitherRuntime.Agent agent = runtime.createAgent(
+        AitherRuntime.AgentConfig.builder().name("assistant").build()
+    );
+    var response = agent.chatAsync(AitherRuntime.ChatMessage.user("What is Aither?"));
+    response.thenAccept(result -> System.out.println(result.message().content()));
+}
+```
+
 `hasNext()` blocks until provider output arrives, an operation times out, or the
 overall stream deadline expires. `close()` interrupts an in-progress native TCP
 read instead of waiting for its socket timeout. The overall deadline defaults
