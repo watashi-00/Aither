@@ -288,8 +288,11 @@ assert(status == 200)
 assert(response.stores.vector_store.pending == 2)
 assert(response.stores.vector_store.failed == 1)
 assert(response.stores.vector_store.last_error == nil)
-status, response = send_request("POST", "/v1/persistence", "{}", "application/json")
+local method_headers
+status, response, method_headers =
+    send_request("POST", "/v1/persistence", "{}", "application/json")
 assert(status == 405 and response.error.code == "method_not_allowed")
+assert(method_headers:find("Allow: GET", 1, true))
 runtime.persistence_status = original_persistence_status
 
 local response_headers
@@ -315,6 +318,14 @@ assert(response_headers:find(
     true
 ))
 readiness_failure = false
+
+status, response, method_headers =
+    send_request("POST", "/readyz", "{}", "application/json")
+assert(status == 405 and response.error.code == "method_not_allowed")
+assert(method_headers:find("Allow: GET", 1, true))
+status, response, method_headers = send_request("GET", "/v1/retrieve")
+assert(status == 405 and response.error.code == "method_not_allowed")
+assert(method_headers:find("Allow: POST", 1, true))
 
 status, response = exchange(
     "GET /healthz HTTP/1.1\r\n"

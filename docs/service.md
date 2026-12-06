@@ -5,6 +5,11 @@ Its request handling and routes are implemented in Lua. The existing native
 transport provides the small TCP listen/accept primitive required by Lua; no
 additional Lua socket package is required.
 
+The route dispatcher maps each path to method-specific handler functions.
+Health, embeddings, document indexing, retrieval, and persistence status have
+separate handlers under `src/aither/service/handlers`; shared request and value
+validation helpers live in `src/aither/service/utils.lua`.
+
 ## Deployment and client modes
 
 Service deployment and SDK transport are independent choices:

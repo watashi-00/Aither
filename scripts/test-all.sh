@@ -17,7 +17,7 @@ require_command() {
     fi
 }
 
-for command_name in cmake ninja java javac mvn lua ctest python3; do
+for command_name in cmake ninja java javac mvn lua ctest python3 git; do
     require_command "${command_name}"
 done
 
@@ -34,6 +34,33 @@ if [[ ! -f "${lua_include}/lua.h" || ! -f "${lua_runtime}" ]]; then
     bash native/scripts/setup_lua_linux.sh
 fi
 
+vcpkg_revision="0e54c56a29db185d784a3afeb864b8ca822c1866"
+vcpkg_root="${repo_root}/native/.deps/vcpkg"
+if [[ ! -d "${vcpkg_root}/.git" ]]; then
+    if [[ -e "${vcpkg_root}" ]]; then
+        echo "The vcpkg cache exists but is not a Git checkout: ${vcpkg_root}" >&2
+        exit 1
+    fi
+    echo "Cloning the pinned vcpkg checkout..."
+    git clone https://github.com/microsoft/vcpkg.git "${vcpkg_root}"
+fi
+git -C "${vcpkg_root}" checkout "${vcpkg_revision}"
+if [[ ! -x "${vcpkg_root}/vcpkg" ]]; then
+    echo "Bootstrapping vcpkg..."
+    "${vcpkg_root}/bootstrap-vcpkg.sh" -disableMetrics
+fi
+echo "Preparing pinned OpenSSL development files..."
+"${vcpkg_root}/vcpkg" install "openssl[tools]:x64-linux"
+export VCPKG_ROOT="${vcpkg_root}"
+openssl_tools="${vcpkg_root}/installed/x64-linux/tools/openssl"
+export OPENSSL_EXECUTABLE="${openssl_tools}/openssl"
+export OPENSSL_BIN_DIR="${openssl_tools}"
+if [[ ! -x "${OPENSSL_EXECUTABLE}" ]]; then
+    echo "vcpkg did not install the OpenSSL test executable: ${OPENSSL_EXECUTABLE}" >&2
+    exit 1
+fi
+export PATH="${openssl_tools}:${PATH}"
+
 native_build="${repo_root}/build/native"
 benchmark_build="${repo_root}/build/embedding-benchmark"
 java_target="${repo_root}/sdks/java/target"
@@ -42,6 +69,8 @@ rm -rf -- "${native_build}" "${benchmark_build}" "${java_target}"
 echo "Configuring and building native runtime and Java/JNI libraries..."
 cmake -S native -B build/native -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="${vcpkg_root}/scripts/buildsystems/vcpkg.cmake" \
+    -DVCPKG_TARGET_TRIPLET=x64-linux \
     -DAITHER_BUILD_JAVA_SDK=ON \
     -DLUA_INCLUDE_DIR:PATH="${lua_include}" \
     -DLUA_LIBRARY:FILEPATH="${lua_runtime}" \
@@ -64,7 +93,7 @@ done
 
 export LUA_PATH="${repo_root}/src/?.lua;${repo_root}/src/?/init.lua;;"
 export LUA_CPATH="${native_build}/lua/?.so;;"
-export LD_LIBRARY_PATH="${native_build}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+export LD_LIBRARY_PATH="${native_build}:${vcpkg_root}/installed/x64-linux/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 
 ctest_listing="$(ctest --test-dir "${native_build}" -N)"
 printf '%s\n' "${ctest_listing}"
