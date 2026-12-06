@@ -1,35 +1,28 @@
 package io.aither.sdk;
 
+import io.aither.sdk.internal.chat.AsyncAgentChatCoordinator;
+import io.aither.sdk.internal.runtime.RuntimeValueMapper;
+import io.aither.sdk.internal.stream.StreamCancellationRegistry;
+
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 
 public final class AitherRuntime implements AutoCloseable {
     private static final NativeRuntimeLoader.RuntimeFiles RUNTIME_FILES =
         NativeRuntimeLoader.load();
-    private static final long EXECUTION_POLL_INTERVAL_MILLIS = 10;
-    private static final System.Logger LOGGER =
-        System.getLogger(AitherRuntime.class.getName());
 
     public record ChatMessage(String role, Object content) {
         public ChatMessage {
@@ -53,7 +46,7 @@ public final class AitherRuntime implements AutoCloseable {
             return new ChatMessage("tool", content);
         }
 
-        private Map<String, Object> toMap() {
+        Map<String, Object> toMap() {
             return Map.of("role", role, "content", content);
         }
     }
@@ -456,11 +449,8 @@ public final class AitherRuntime implements AutoCloseable {
     private final Object lifecycleLock = new Object();
     private final ScheduledExecutorService ownerExecutor;
     private final AtomicReference<Thread> ownerThread;
-    private final Object streamTokenLock = new Object();
-    private final Map<Long, Long> streamCancellationTokens = new LinkedHashMap<>();
-    private final Set<Long> closingAgents = new HashSet<>();
-    private final Map<Long, PendingAgentChat> pendingAgentChats = new LinkedHashMap<>();
-    private ScheduledFuture<?> executionPoll;
+    private final StreamCancellationRegistry streamCancellation;
+    private final AsyncAgentChatCoordinator asyncAgentChats;
     private Future<?> closeOperation;
 
     private AitherRuntime(
@@ -471,6 +461,44 @@ public final class AitherRuntime implements AutoCloseable {
         this.handle = handle;
         this.ownerExecutor = ownerExecutor;
         this.ownerThread = ownerThread;
+        this.streamCancellation = new StreamCancellationRegistry(
+            AitherRuntime::nativeCreateStreamCancelToken,
+            AitherRuntime::nativeCancelStream,
+            AitherRuntime::nativeDestroyStreamCancelToken
+        );
+        this.asyncAgentChats = new AsyncAgentChatCoordinator(
+            new AsyncAgentChatCoordinator.RuntimeAccess() {
+                @Override
+                public boolean enqueue(boolean requireStarted, LongConsumer operation) {
+                    return enqueueOnOwner(requireStarted, operation);
+                }
+
+                @Override
+                public boolean run(boolean requireStarted, LongConsumer operation) {
+                    return runOnOwner(requireStarted, operation);
+                }
+
+                @Override
+                public Object invoke(
+                    long currentHandle,
+                    String method,
+                    Object[] arguments,
+                    boolean captureResult
+                ) {
+                    return invokeOnOwner(currentHandle, method, arguments, captureResult);
+                }
+
+                @Override
+                public java.util.concurrent.ScheduledFuture<?> schedulePoll(Runnable poll) {
+                    return ownerExecutor.scheduleWithFixedDelay(
+                        poll,
+                        0,
+                        10,
+                        TimeUnit.MILLISECONDS
+                    );
+                }
+            }
+        );
     }
 
     public static Builder builder() {
@@ -524,7 +552,11 @@ public final class AitherRuntime implements AutoCloseable {
             },
             true
         );
-        return new Agent(this, requirePositiveLong(result, "agent identifier"), configuration);
+        return new Agent(
+            this,
+            RuntimeValueMapper.requirePositiveLong(result, "agent identifier"),
+            configuration
+        );
     }
 
     @Deprecated
@@ -545,7 +577,7 @@ public final class AitherRuntime implements AutoCloseable {
             request.add(Objects.requireNonNull(message, "message").toMap());
         }
 
-        return readChatResponse(
+        return RuntimeValueMapper.readChatResponse(
             invokeInternal("chat", new Object[] { request, options }, true)
         );
     }
@@ -585,7 +617,10 @@ public final class AitherRuntime implements AutoCloseable {
                 new Object[] { request, withCancellationToken(options, cancelToken) },
                 true
             );
-            long streamId = requirePositiveLong(result, "chat stream identifier");
+            long streamId = RuntimeValueMapper.requirePositiveLong(
+                result,
+                "chat stream identifier"
+            );
             return new ChatStream(this, streamId, cancelToken);
         } catch (RuntimeException | Error error) {
             releaseStreamCancellationToken(cancelToken);
@@ -596,25 +631,8 @@ public final class AitherRuntime implements AutoCloseable {
     public Embedding embed(String input) {
         ensureStarted();
         Objects.requireNonNull(input, "input");
-        Map<?, ?> response = requireMap(
-            invokeInternal("embed", new Object[] { input }, true),
-            "embedding response"
-        );
-        Object rawVector = response.get("vector");
-        if (!(rawVector instanceof List<?> values)) {
-            throw new IllegalStateException("Embedding response is missing its vector");
-        }
-
-        List<Double> vector = new ArrayList<>(values.size());
-        for (Object value : values) {
-            if (!(value instanceof Number number)) {
-                throw new IllegalStateException("Embedding vector contains a non-number value");
-            }
-            vector.add(number.doubleValue());
-        }
-        return new Embedding(
-            requireString(response.get("model"), "embedding model"),
-            vector
+        return RuntimeValueMapper.readEmbedding(
+            invokeInternal("embed", new Object[] { input }, true)
         );
     }
 
@@ -646,12 +664,11 @@ public final class AitherRuntime implements AutoCloseable {
                 starting = false;
                 closeOperation = ownerExecutor.submit(() -> {
                     try {
-                        closeAsyncChatsOnOwner(currentHandle);
+                        asyncAgentChats.cancelAllOnOwner(currentHandle);
                         if (stopRuntime) {
                             nativeInvoke(currentHandle, "stop", new Object[0], false);
                         }
                     } finally {
-                        stopExecutionPolling();
                         nativeDestroy(currentHandle);
                     }
                 });
@@ -674,7 +691,7 @@ public final class AitherRuntime implements AutoCloseable {
         ensureStarted();
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
-        return readChatResponse(
+        return RuntimeValueMapper.readChatResponse(
             invokeInternal(
                 "agent_chat",
                 new Object[] { id, message.toMap(), options },
@@ -688,232 +705,7 @@ public final class AitherRuntime implements AutoCloseable {
         ChatMessage message,
         Map<String, ?> options
     ) {
-        CompletableFuture<ChatResponse> future = new CompletableFuture<>();
-        PendingAgentChat pending = new PendingAgentChat(id, future);
-        Map<String, Object> messageSnapshot = message.toMap();
-        Map<String, Object> optionsSnapshot = new LinkedHashMap<>();
-        optionsSnapshot.putAll(options);
-        future.whenComplete((response, failure) -> {
-            if (future.isCancelled()) {
-                requestAgentChatCancellation(pending);
-            }
-        });
-
-        synchronized (lifecycleLock) {
-            try {
-                ensureStarted();
-                long currentHandle = handle;
-                ownerExecutor.execute(() -> submitAgentChatOnOwner(
-                    currentHandle,
-                    pending,
-                    messageSnapshot,
-                    optionsSnapshot
-                ));
-            } catch (RuntimeException | Error error) {
-                completeFutureExceptionally(future, error);
-            }
-        }
-        return future;
-    }
-
-    private void submitAgentChatOnOwner(
-        long currentHandle,
-        PendingAgentChat pending,
-        Map<String, Object> message,
-        Map<String, Object> options
-    ) {
-        if (pending.future.isCancelled() || currentHandle == 0) {
-            return;
-        }
-        try {
-            Object result = nativeInvoke(
-                currentHandle,
-                "submit_agent_chat_stream",
-                new Object[] { pending.agentId, message, options },
-                true
-            );
-            if (result == null) {
-                throw new RejectedExecutionException(
-                    "Runtime did not accept the Agent chat execution"
-                );
-            }
-            long executionId = requirePositiveLong(result, "Agent execution identifier");
-            pending.executionId = executionId;
-            pendingAgentChats.put(executionId, pending);
-            startExecutionPolling(currentHandle);
-            if (pending.cancelRequested.get()) {
-                cancelAgentChatOnOwner(currentHandle, pending);
-            }
-        } catch (RuntimeException | Error error) {
-            completeFutureExceptionally(pending.future, error);
-        }
-    }
-
-    private void startExecutionPolling(long currentHandle) {
-        if (executionPoll != null && !executionPoll.isDone()) {
-            return;
-        }
-        executionPoll = ownerExecutor.scheduleWithFixedDelay(() -> {
-            if (currentHandle == 0 || pendingAgentChats.isEmpty()) {
-                stopExecutionPolling();
-                return;
-            }
-            try {
-                pollAgentExecutionsOnOwner(currentHandle);
-            } catch (RuntimeException | Error error) {
-                failPendingAgentChats(error);
-                stopExecutionPolling();
-            }
-        }, 0, EXECUTION_POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
-    }
-
-    private void pollAgentExecutionsOnOwner(long currentHandle) {
-        Object result = nativeInvoke(
-            currentHandle,
-            "poll_executions",
-            new Object[0],
-            true
-        );
-        Map<?, ?> output = requireMap(result, "execution poll result");
-        Object rawCompletions = output.get("completions");
-        List<?> completions;
-        if (rawCompletions instanceof List<?> values) {
-            completions = values;
-        } else if (rawCompletions instanceof Map<?, ?> empty && empty.isEmpty()) {
-            completions = List.of();
-        } else {
-            throw new IllegalStateException("Execution poll result is missing completions");
-        }
-        for (Object rawCompletion : completions) {
-            Map<?, ?> completion = requireMap(rawCompletion, "execution completion");
-            long executionId = requirePositiveLong(
-                completion.get("id"),
-                "execution completion identifier"
-            );
-            PendingAgentChat pending = pendingAgentChats.remove(executionId);
-            if (pending == null) {
-                continue;
-            }
-            completeAgentChat(pending, completion);
-        }
-        if (pendingAgentChats.isEmpty()) {
-            stopExecutionPolling();
-        }
-    }
-
-    private static void completeAgentChat(
-        PendingAgentChat pending,
-        Map<?, ?> completion
-    ) {
-        String state = requireString(completion.get("state"), "execution state");
-        switch (state) {
-            case "SUCCEEDED" -> completeFuture(
-                pending.future,
-                readChatResponse(completion.get("result"))
-            );
-            case "CANCELLED" -> completeFutureExceptionally(
-                pending.future,
-                new CancellationException("Agent chat execution was cancelled")
-            );
-            case "TIMED_OUT" -> completeFutureExceptionally(
-                pending.future,
-                new TimeoutException("Agent chat execution timed out")
-            );
-            default -> {
-                Object rawError = completion.get("error");
-                String message = rawError instanceof String error && !error.isBlank()
-                    ? error
-                    : "Agent chat execution failed with state " + state;
-                completeFutureExceptionally(
-                    pending.future,
-                    new IllegalStateException(message)
-                );
-            }
-        }
-    }
-
-    private void failPendingAgentChats(Throwable failure) {
-        for (PendingAgentChat pending : pendingAgentChats.values()) {
-            completeFutureExceptionally(pending.future, failure);
-        }
-        pendingAgentChats.clear();
-    }
-
-    private void requestAgentChatCancellation(PendingAgentChat pending) {
-        if (!pending.cancelRequested.compareAndSet(false, true)) {
-            return;
-        }
-        synchronized (lifecycleLock) {
-            if (handle == 0 || closeRequested) {
-                return;
-            }
-            long currentHandle = handle;
-            try {
-                ownerExecutor.execute(() -> {
-                    try {
-                        cancelAgentChatOnOwner(currentHandle, pending);
-                    } catch (RuntimeException | Error error) {
-                        LOGGER.log(
-                            System.Logger.Level.WARNING,
-                            "Could not cancel Agent chat execution " + pending.executionId,
-                            error
-                        );
-                    }
-                });
-            } catch (RejectedExecutionException error) {
-                LOGGER.log(
-                    System.Logger.Level.WARNING,
-                    "Could not schedule Agent chat cancellation",
-                    error
-                );
-            }
-        }
-    }
-
-    private void cancelAgentChatOnOwner(long currentHandle, PendingAgentChat pending) {
-        long executionId = pending.executionId;
-        if (executionId == 0 || pendingAgentChats.get(executionId) != pending) {
-            return;
-        }
-        nativeInvoke(
-            currentHandle,
-            "cancel_execution",
-            new Object[] { executionId },
-            true
-        );
-    }
-
-    private void closeAsyncChatsOnOwner(long currentHandle) {
-        for (PendingAgentChat pending : pendingAgentChats.values()) {
-            pending.cancelRequested.set(true);
-            pending.future.cancel(false);
-            cancelAgentChatOnOwner(currentHandle, pending);
-        }
-        while (!pendingAgentChats.isEmpty()) {
-            try {
-                pollAgentExecutionsOnOwner(currentHandle);
-                if (!pendingAgentChats.isEmpty()) {
-                    Thread.sleep(EXECUTION_POLL_INTERVAL_MILLIS);
-                }
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                failPendingAgentChats(error);
-                throw new IllegalStateException(
-                    "Interrupted while cancelling Agent chat executions",
-                    error
-                );
-            } catch (RuntimeException | Error error) {
-                failPendingAgentChats(error);
-                throw error;
-            }
-        }
-    }
-
-    private void stopExecutionPolling() {
-        if (executionPoll != null) {
-            executionPoll.cancel(false);
-            executionPoll = null;
-        }
+        return asyncAgentChats.submit(id, message.toMap(), options);
     }
 
     private ChatStream openAgentChatStream(
@@ -935,7 +727,10 @@ public final class AitherRuntime implements AutoCloseable {
                 },
                 true
             );
-            long streamId = requirePositiveLong(result, "Agent chat stream identifier");
+            long streamId = RuntimeValueMapper.requirePositiveLong(
+                result,
+                "Agent chat stream identifier"
+            );
             return new ChatStream(this, streamId, cancelToken);
         } catch (RuntimeException | Error error) {
             releaseStreamCancellationToken(cancelToken);
@@ -949,7 +744,7 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     void closeChatStream(long id, long cancelToken) {
-        if (handle == 0 || closeRequested || !hasStreamCancellationToken(cancelToken)) {
+        if (handle == 0 || closeRequested || !streamCancellation.contains(cancelToken)) {
             return;
         }
         ensureStarted();
@@ -961,23 +756,7 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     static ChatStreamEvent readChatStreamEvent(Object value) {
-        Map<?, ?> event = requireMap(value, "chat stream event");
-        String type = requireString(event.get("type"), "chat stream event type");
-        if (type.equals("delta")) {
-            return new ChatStreamEvent(
-                type,
-                requireString(event.get("content"), "chat stream delta"),
-                null
-            );
-        }
-        if (type.equals("completed")) {
-            return new ChatStreamEvent(
-                type,
-                null,
-                readChatResponse(event.get("response"))
-            );
-        }
-        throw new IllegalStateException("Unsupported chat stream event type: " + type);
+        return RuntimeValueMapper.readChatStreamEvent(value);
     }
 
     private void clearAgentHistory(long id) {
@@ -994,17 +773,7 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     private long createStreamCancellationToken(long agentId) {
-        long token = nativeCreateStreamCancelToken();
-        synchronized (streamTokenLock) {
-            if (closeRequested || (agentId != 0 && closingAgents.contains(agentId))) {
-                nativeDestroyStreamCancelToken(token);
-                throw new IllegalStateException(
-                    closeRequested ? "Runtime is closing" : "Agent is closing"
-                );
-            }
-            streamCancellationTokens.put(token, agentId);
-        }
-        return token;
+        return streamCancellation.create(agentId);
     }
 
     private static Map<String, Object> withCancellationToken(
@@ -1018,146 +787,89 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     void cancelStream(long token) {
-        synchronized (streamTokenLock) {
-            if (streamCancellationTokens.containsKey(token)) {
-                nativeCancelStream(token);
-            }
-        }
+        streamCancellation.cancel(token);
     }
 
     void finishStream(long token) {
         releaseStreamCancellationToken(token);
     }
 
-    private boolean hasStreamCancellationToken(long token) {
-        synchronized (streamTokenLock) {
-            return streamCancellationTokens.containsKey(token);
-        }
-    }
-
     private void releaseStreamCancellationToken(long token) {
-        synchronized (streamTokenLock) {
-            if (closeRequested) {
-                return;
-            }
-            if (streamCancellationTokens.remove(token) != null) {
-                nativeDestroyStreamCancelToken(token);
-            }
-        }
+        streamCancellation.finish(token);
     }
 
     private void cancelAllStreamTokens() {
-        synchronized (streamTokenLock) {
-            closeRequested = true;
-            for (long token : streamCancellationTokens.keySet()) {
-                nativeCancelStream(token);
-            }
-        }
+        streamCancellation.cancelAll(() -> closeRequested = true);
     }
 
     private void releaseAllStreamCancellationTokens() {
-        synchronized (streamTokenLock) {
-            for (long token : streamCancellationTokens.keySet()) {
-                nativeDestroyStreamCancelToken(token);
-            }
-            streamCancellationTokens.clear();
-            closingAgents.clear();
-        }
+        streamCancellation.releaseAll();
     }
 
     private void cancelAgentStreams(long agentId) {
-        synchronized (streamTokenLock) {
-            closingAgents.add(agentId);
-            for (Map.Entry<Long, Long> entry : streamCancellationTokens.entrySet()) {
-                if (entry.getValue() == agentId) {
-                    nativeCancelStream(entry.getKey());
-                }
-            }
-        }
-        if (handle == 0 || closeRequested) {
-            return;
-        }
-
-        Future<?> operation;
-        synchronized (lifecycleLock) {
-            if (handle == 0 || closeRequested) {
-                return;
-            }
-            long currentHandle = handle;
-            operation = ownerExecutor.submit(
-                () -> cancelAgentChatsOnOwner(currentHandle, agentId)
-            );
-        }
-        awaitOperation(operation, "Could not cancel Agent chat executions");
-    }
-
-    private void cancelAgentChatsOnOwner(long currentHandle, long agentId) {
-        for (PendingAgentChat pending : pendingAgentChats.values()) {
-            if (pending.agentId == agentId) {
-                pending.cancelRequested.set(true);
-                pending.future.cancel(false);
-                cancelAgentChatOnOwner(currentHandle, pending);
-            }
-        }
-        while (hasPendingAgentChat(agentId)) {
-            try {
-                pollAgentExecutionsOnOwner(currentHandle);
-                if (hasPendingAgentChat(agentId)) {
-                    Thread.sleep(EXECUTION_POLL_INTERVAL_MILLIS);
-                }
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(
-                    "Interrupted while cancelling Agent chat executions",
-                    error
-                );
-            }
-        }
-    }
-
-    private boolean hasPendingAgentChat(long agentId) {
-        for (PendingAgentChat pending : pendingAgentChats.values()) {
-            if (pending.agentId == agentId) {
-                return true;
-            }
-        }
-        return false;
+        streamCancellation.cancelAgent(agentId);
+        asyncAgentChats.cancelAgent(agentId);
     }
 
     private void releaseAgentStreamTokens(long agentId) {
-        synchronized (streamTokenLock) {
-            if (!closeRequested) {
-                Iterator<Map.Entry<Long, Long>> tokens =
-                    streamCancellationTokens.entrySet().iterator();
-                while (tokens.hasNext()) {
-                    Map.Entry<Long, Long> entry = tokens.next();
-                    if (entry.getValue() == agentId) {
-                        nativeDestroyStreamCancelToken(entry.getKey());
-                        tokens.remove();
-                    }
-                }
-            }
-            closingAgents.remove(agentId);
-        }
+        streamCancellation.releaseAgent(agentId);
     }
 
-    private static ChatResponse readChatResponse(Object result) {
-        Map<?, ?> response = requireMap(result, "chat response");
-        Map<?, ?> message = requireMap(response.get("message"), "chat message");
-        String role = requireString(message.get("role"), "chat message role");
-        Object content = message.get("content");
-        if (content == null) {
-            throw new IllegalStateException("Chat response is missing message content");
+    private boolean enqueueOnOwner(boolean requireStarted, LongConsumer operation) {
+        long currentHandle;
+        boolean runDirectly;
+        synchronized (lifecycleLock) {
+            if (requireStarted) {
+                ensureStarted();
+            } else if (handle == 0 || closeRequested) {
+                return false;
+            }
+            currentHandle = handle;
+            runDirectly = Thread.currentThread() == ownerThread.get();
+            if (!runDirectly) {
+                ownerExecutor.execute(() -> operation.accept(currentHandle));
+            }
         }
+        if (runDirectly) {
+            operation.accept(currentHandle);
+        }
+        return true;
+    }
 
-        Object rawUsage = response.get("usage");
-        ChatUsage usage = rawUsage == null ? null : readUsage(rawUsage);
-        return new ChatResponse(
-            new ChatMessage(role, content),
-            requireString(response.get("model"), "chat model"),
-            optionalString(response.get("finish_reason"), "finish reason"),
-            usage
-        );
+    private boolean runOnOwner(boolean requireStarted, LongConsumer operation) {
+        Future<?> queuedOperation = null;
+        long currentHandle;
+        synchronized (lifecycleLock) {
+            if (requireStarted) {
+                ensureStarted();
+            } else if (handle == 0 || closeRequested) {
+                return false;
+            }
+            currentHandle = handle;
+            if (Thread.currentThread() != ownerThread.get()) {
+                queuedOperation = ownerExecutor.submit(
+                    () -> operation.accept(currentHandle)
+                );
+            }
+        }
+        if (queuedOperation == null) {
+            operation.accept(currentHandle);
+        } else {
+            awaitOperation(queuedOperation, "Could not run on the Lua owner thread");
+        }
+        return true;
+    }
+
+    private Object invokeOnOwner(
+        long currentHandle,
+        String method,
+        Object[] arguments,
+        boolean captureResult
+    ) {
+        if (Thread.currentThread() != ownerThread.get()) {
+            throw new IllegalStateException("Runtime invocation must run on its owner thread");
+        }
+        return nativeInvoke(currentHandle, method, arguments, captureResult);
     }
 
     private Object invokeInternal(String method, Object[] arguments, boolean captureResult) {
@@ -1226,79 +938,6 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
-    private static <T> void completeFuture(CompletableFuture<T> future, T value) {
-        ForkJoinPool.commonPool().execute(() -> future.complete(value));
-    }
-
-    private static void completeFutureExceptionally(
-        CompletableFuture<?> future,
-        Throwable failure
-    ) {
-        ForkJoinPool.commonPool().execute(() -> future.completeExceptionally(failure));
-    }
-
-    private static long requirePositiveLong(Object value, String description) {
-        if (value instanceof Number number) {
-            double numericValue = number.doubleValue();
-            if (Double.isFinite(numericValue)
-                && numericValue > 0
-                && numericValue <= Long.MAX_VALUE
-                && numericValue == Math.rint(numericValue)) {
-                return (long)numericValue;
-            }
-        }
-        throw new IllegalStateException("Expected a positive integer for " + description);
-    }
-
-    private static Map<?, ?> requireMap(Object value, String description) {
-        if (value instanceof Map<?, ?> map) {
-            return map;
-        }
-        throw new IllegalStateException("Expected a map for " + description);
-    }
-
-    private static String requireString(Object value, String description) {
-        if (value instanceof String string && !string.isBlank()) {
-            return string;
-        }
-        throw new IllegalStateException("Expected a non-empty string for " + description);
-    }
-
-    private static String optionalString(Object value, String description) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof String string) {
-            return string;
-        }
-        throw new IllegalStateException("Expected a string for " + description);
-    }
-
-    private static ChatUsage readUsage(Object value) {
-        Map<?, ?> usage = requireMap(value, "chat usage");
-        return new ChatUsage(
-            optionalLong(usage.get("prompt_tokens"), "prompt token count"),
-            optionalLong(usage.get("completion_tokens"), "completion token count"),
-            optionalLong(usage.get("total_tokens"), "total token count")
-        );
-    }
-
-    private static Long optionalLong(Object value, String description) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number number) {
-            double numericValue = number.doubleValue();
-            if (Double.isFinite(numericValue)
-                && numericValue >= 0
-                && numericValue <= Long.MAX_VALUE
-                && numericValue == Math.rint(numericValue)) {
-                return (long)numericValue;
-            }
-        }
-        throw new IllegalStateException("Expected a non-negative integer for " + description);
-    }
-
     private static native long nativeCreate(
         String bootstrapPath,
         String luaPath,
@@ -1320,16 +959,4 @@ public final class AitherRuntime implements AutoCloseable {
         Object[] arguments,
         boolean captureResult
     );
-
-    private static final class PendingAgentChat {
-        private final long agentId;
-        private final CompletableFuture<ChatResponse> future;
-        private final AtomicBoolean cancelRequested = new AtomicBoolean();
-        private volatile long executionId;
-
-        private PendingAgentChat(long agentId, CompletableFuture<ChatResponse> future) {
-            this.agentId = agentId;
-            this.future = future;
-        }
-    }
 }
