@@ -33,13 +33,22 @@ do not merge anything into `main` or push without explicit approval.
 
 - The work started at `1217af5` (M2 merge) on `refactor/m2-design-cleanup`.
   The service foundation is committed as `3424147`.
-- Active branch: `fix/service-readiness-and-errors`, stacked on
-  `fix/runtime-deadline-and-lifecycle`, then `feat/native-tls`,
-  `fix/http-transport-reliability`, and the refactor branch. Runtime lifecycle
-  changes are committed as `b34ee5f`, `42ca031`, and `926dd1a`; service
-  readiness/error handling and nested config merge are committed as `57c5d28`
-  and `7d38d68`. Lua, worker-pool, service-process, Java packaging, and JNI
-  smoke tests pass. Pinned manylinux packaging is still pending.
+- Active branch: `refactor/java-client-modules`, stacked on
+  `fix/service-readiness-and-errors`, then `fix/runtime-deadline-and-lifecycle`,
+  `feat/native-tls`, `fix/http-transport-reliability`, and the refactor branch.
+  The service branch contains runtime lifecycle commits `b34ee5f`, `42ca031`,
+  and `926dd1a`, and service commits `57c5d28` and `7d38d68`. On the active
+  branch, deprecated Java aliases were removed in `a0ec9db`, and client
+  lifecycle synchronization was committed as `6db7fd8`. The optional HTTP
+  module split is implemented and locally verified; its changes are currently
+  uncommitted.
+- Java verification passes: `mvn -B -f sdks/java/reactor/pom.xml clean install`,
+  `JniBoundarySmokeTest`, and `AitherClientSmokeTest`. The core dependency tree
+  has no Jackson dependency; `aither-service-client` depends on the core plus
+  Jackson. Core JAR contents exclude `AitherClient`; the optional JAR contains
+  it. PowerShell/Bash scripts and both modified workflows parse successfully.
+- Lua, worker-pool, and service-process tests passed earlier. Docker build/run,
+  CTest/sanitizers, pinned manylinux packaging, and full CI remain pending.
 - The local `main` branch is stale; do not switch to or modify it. No push or
   merge has been performed.
 
@@ -145,7 +154,7 @@ CTest/sanitizers, and the complete CI workflow.
 | Mixed vector dimensions poison the in-memory store | Atomic dimension validation exists with regression tests. |
 | `select`/`FD_SET` crashes or corrupts memory for high descriptors | `tcp.c` uses `poll`/`WSAPoll`; high-descriptor listener test passes in this environment. |
 
-### Confirmed by source inspection; implementation and focused regression tests remain
+### Findings confirmed by inspection; current implementation status
 
 | Finding | Current evidence | Planned action |
 | --- | --- | --- |
@@ -154,7 +163,7 @@ CTest/sanitizers, and the complete CI workflow.
 | Scheduler success/deadline race | A fake provider advanced the injected clock to the deadline while returning a successful stream event; the runtime emitted `completed` instead of `timed_out` and had already written history. | Fixed in `b34ee5f`: scheduled Agent streams defer history writes until `scheduler:complete` returns `SUCCEEDED`; timeout/cancel states are emitted as terminal events. Deterministic timeout and success-path history tests pass. |
 | Temporary Java extraction directory persists | Loader previously created `aither-java-sdk-*` with no ownership marker or cleanup policy. | Fixed in `926dd1a`: extraction directories record their owner PID; next startup recursively removes only directories with a dead owner and a valid marker. Active/unmarked directories are preserved because native libraries remain loaded for the JVM lifetime. Cleanup policy test and JNI smoke test pass. |
 | JNI cancellation mutates token internals | `nativeCancelStream` previously locked the token, wrote `cancelled`, read `socket_handle`, and called `shutdown` directly rather than using the public transport cancellation function. | Fixed in `42ca031`: JNI calls `aither_transport_cancel_token_request`; JNI target links the native transport library. Native build and Java cancellation smoke test pass. |
-| Java service client `closed` is not thread-safe | `AitherClient.closed` is a plain boolean; the client makes no documented thread-safety guarantee. | Make lifecycle/thread-safety semantics explicit and safe under concurrent close/use; add a concurrency test. |
+| Java service client `closed` is not thread-safe | `AitherClient.closed` was a plain boolean; the client made no documented thread-safety guarantee. | Fixed in `6db7fd8`: concurrent calls use shared lifecycle locks; `close()` waits for active operations and rejects later calls. The service-client smoke test verifies overlapping operations and close behavior. |
 | Errors expose internal details to HTTP callers | Handler failures logged raw details and returned them in HTTP 500 messages. | Fixed in `57c5d28`: generic error bodies, request IDs in the body/header and logs, provider failures mapped to 502/503, VectorStore failures remain 500, and tests assert details are not exposed. |
 | Custom service config shallow-merges nested Runtime config | `load_config()` overwrote top-level keys only; a custom `runtime` table replaced defaults. | Fixed in `7d38d68`: recursively merge custom config into defaults; process test proves environment-derived embedding settings survive partial nested overrides. |
 | `/healthz` is only a liveness check | Route only checked `runtime:status() == "RUNNING"`; it did not check provider readiness. | Fixed in `57c5d28`: `/healthz` remains liveness; `/readyz` uses a bounded async provider readiness probe. Ollama checks `/api/version`; custom providers implement optional `ready_async`. Docker healthcheck uses `/readyz`. |
@@ -162,9 +171,9 @@ CTest/sanitizers, and the complete CI workflow.
 | Memory VectorStore scores by dot product | `memory_vector_store.lua` uses `dot_product`; it does not normalize or calculate cosine similarity. | Document the score contract clearly; do not silently change ranking semantics unless separate evidence justifies it. |
 | Docker image runs as root and has mutable/unpinned inputs | Dockerfile uses `debian:bookworm-slim`, downloads Lua during build, and defines no non-root user. Compose has no read-only filesystem policy. | Pin base/build inputs, use non-root runtime, harden filesystem/capabilities where compatible, and validate Compose behavior. |
 | No native CTest/sanitizer coverage | `native/CMakeLists.txt` currently has no CTest registration; test script reports zero native tests. | Add focused transport/pool C tests and Linux sanitizer jobs (ASan/TSan where supported). |
-| Java client makes Jackson mandatory for embedded-only consumers | `sdks/java/pom.xml` puts `jackson-databind` on the only SDK artifact. | Separate HTTP client/Jackson into an optional artifact/module while keeping core embedded SDK dependency-light. |
-| Deprecated Java aliases remain in 0.1.0 | `AitherRuntime` still has deprecated `AgentConfig` and `createAgent` compatibility APIs. | Remove deprecated `Agent`/`agent_*` names, update examples/docs/tests, and ensure the new Aitheron API is consistent. |
-| `AUTO` documentation and behavior may diverge | Docs promise fallback when Shim lacks a requested capability; `AitherClient` constructor currently catches only `LinkageError` during initial Runtime creation. | Verify the actual capability surface/tests; implement only legitimate capability fallback, never retry provider/model failures, or narrow docs to actual behavior. |
+| Java client makes Jackson mandatory for embedded-only consumers | Jackson was a compile dependency of the only Java artifact. | Split implemented on `refactor/java-client-modules`: core `aither-sdk` has no Jackson or HTTP client; `aither-service-client` contains the HTTP client and declares core/Jackson dependencies. Reactor build, smoke tests, dependency trees, docs, scripts, and workflows updated. Maven Central release itself remains unverified. |
+| Deprecated Java aliases remain in 0.1.0 | `AitherRuntime` exposed deprecated `AgentConfig`, `Agent`, and `agent_*` compatibility APIs. | Removed in `a0ec9db`; the implementation now resides directly on `Aitheron`. JNI smoke tests and SDK docs use only Aitheron names. |
+| `AUTO` documentation and behavior may diverge | `AitherClient` selects a transport during construction and falls back only on `LinkageError` while starting the embedded Runtime. | Verified and documented as implemented: fallback is only for Shim initialization/linkage; provider/model/VectorStore failures propagate without HTTP retry. `AitherClientSmokeTest` covers this. |
 
 ### Reported findings that need reproduction/classification before action
 
@@ -176,8 +185,8 @@ CTest/sanitizers, and the complete CI workflow.
   native paths; the external service itself remains unverified.
 - The error/status mapping and readiness contract are covered for built-in
   Ollama and custom providers. Real Ollama/network behavior is still unverified.
-- Validate Java client concurrency, Docker build/run behavior, and sanitizer
-  findings with focused tests/builds; these have not been run in this session.
+- Docker build/run behavior and sanitizer findings still need focused
+  validation; Java client concurrency is covered by the smoke test and passes.
 - Check the versioned `.vscode/settings.json` concern and whether removing it
   is appropriate; do not remove user/editor configuration without confirming
   it is repository-specific and not required.
@@ -221,9 +230,14 @@ into `main` during this task.
      regression is committed as `7d38d68`.
    - All Lua tests, worker-pool Python integration, and service process test
      pass on Windows. Docker build/run validation remains pending.
-6. **`refactor/java-client-modules`**, based on the service branch
-   - Optional HTTP/Jackson artifact, `AUTO` contract, thread-safety semantics,
-     removal of deprecated aliases, Java docs/examples/tests.
+6. **Current branch `refactor/java-client-modules`**, based on the service
+   branch
+   - Deprecated Agent aliases removed as `a0ec9db`.
+   - Client close/use synchronization and concurrent-operation tests committed
+     as `6db7fd8`.
+   - Optional HTTP/Jackson split is implemented and locally validated, but its
+     module/POM/workflow/docs changes are not yet committed. Next, inspect the
+     final diff and commit this cohesive change.
 7. **`fix/storage-and-history-bounds`**, based on the Java branch
    - Configurable VectorStore/history limits, eviction/rejection policy, score
      documentation and focused tests.
@@ -260,8 +274,10 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       recovery.
 - [ ] Add configurable VectorStore/history bounds and document dot-product
       semantics.
-- [ ] Split optional Java HTTP/Jackson artifact; resolve `AUTO` contract,
-      thread-safety, and deprecated aliases.
+- [x] Resolve Java `AUTO` contract, synchronize `AitherClient` lifecycle, and
+      remove deprecated `Agent` aliases.
+- [ ] Commit and verify the optional Java HTTP/Jackson artifact split; local
+      reactor and smoke tests pass, Maven Central publication remains pending.
 - [ ] Harden Docker image/Compose and add native CTest/sanitizer CI.
 - [ ] Run Lua/native/Java/Docker/platform/CI-equivalent validation; record exact
       commands and results.
@@ -274,10 +290,11 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 2. Preserve all existing changes; do not reset, discard, or amend commits.
 3. Continue the audit checklist and update this file after each commit/branch.
 4. The service foundation is committed as `3424147`; HTTP deadlines and
-   incremental parsing as `4a4d8a3`; native TLS as `3b98332`; the current
-   branch `fix/service-readiness-and-errors` contains the lifecycle commits
-   `b34ee5f`, `42ca031`, `926dd1a`, plus `57c5d28` and `7d38d68`. Windows and
-   Ubuntu Linux TLS tests pass, but pinned manylinux and Docker validation are
-   pending.
+   incremental parsing as `4a4d8a3`; native TLS as `3b98332`; service and
+   lifecycle fixes are on the stacked service branch. The current branch is
+   `refactor/java-client-modules`, with commits `a0ec9db` and `6db7fd8`; its
+   optional HTTP/Jackson module split is currently uncommitted. Windows Java
+   packaging and both smoke tests pass. Pinned manylinux and Docker validation
+   are pending.
 5. Keep all follow-up work stacked. Do not merge to `main` or push without the
    user's explicit approval.

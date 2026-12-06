@@ -1,4 +1,4 @@
-name: Publish Java SDK
+name: Publish Java SDK and service client
 
 on:
   release:
@@ -119,12 +119,21 @@ jobs:
             throw "Windows native TLS integration tests failed."
           }
 
-      - name: Package and smoke-test Windows SDK
+      - name: Package and smoke-test Java modules on Windows
         shell: pwsh
         run: |
-          mvn -B -f sdks/java/pom.xml clean package
+          mvn -B -f sdks/java/reactor/pom.xml clean install
           java -cp "sdks\java\target\classes;sdks\java\target\test-classes" `
             io.aither.sdk.JniBoundarySmokeTest
+          mvn -B -f sdks/java/http/pom.xml dependency:build-classpath `
+            "-Dmdep.includeScope=test" `
+            "-Dmdep.outputFile=target/test-classpath.txt"
+          $dependencies = Get-Content `
+            "sdks\java\http\target\test-classpath.txt" -Raw
+          $clientClasspath = "sdks\java\http\target\classes;sdks\java\http\target\test-classes;sdks\java\target\classes;$dependencies"
+          java --enable-native-access=ALL-UNNAMED `
+            -cp $clientClasspath `
+            io.aither.sdk.AitherClientSmokeTest
 
       - uses: actions/upload-artifact@v7
         with:
@@ -250,17 +259,27 @@ jobs:
 
       - name: Set Maven version
         if: github.event_name == 'release'
-        run: >
-          mvn -B -f sdks/java/pom.xml
-          org.codehaus.mojo:versions-maven-plugin:2.19.1:set
-          -DnewVersion=${{ steps.release.outputs.version }}
-          -DgenerateBackupPoms=false
-
-      - name: Package and run JNI smoke test
         run: |
-          mvn -B -f sdks/java/pom.xml clean package
+          mvn -B -f sdks/java/pom.xml \
+            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+            -DnewVersion=${{ steps.release.outputs.version }} \
+            -DgenerateBackupPoms=false
+          mvn -B -f sdks/java/http/pom.xml \
+            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+            -DnewVersion=${{ steps.release.outputs.version }} \
+            -DgenerateBackupPoms=false
+
+      - name: Package and run Java smoke tests
+        run: |
+          mvn -B -f sdks/java/reactor/pom.xml clean install
           java -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
             io.aither.sdk.JniBoundarySmokeTest
+          mvn -B -f sdks/java/http/pom.xml dependency:build-classpath \
+            -Dmdep.includeScope=test \
+            -Dmdep.outputFile=target/test-classpath.txt
+          java --enable-native-access=ALL-UNNAMED \
+            -cp "sdks/java/http/target/classes:sdks/java/http/target/test-classes:sdks/java/target/classes:$(<sdks/java/http/target/test-classpath.txt)" \
+            io.aither.sdk.AitherClientSmokeTest
           jar_path="sdks/java/target/aither-sdk-${{ steps.release.outputs.version }}.jar"
           jar tf "$jar_path" > sdks/java/target/jar-entries.txt
           for resource in \
@@ -329,6 +348,12 @@ jobs:
             org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
             "-DnewVersion=$version" \
             -DgenerateBackupPoms=false
+          mvn -B -f sdks/java/http/pom.xml \
+            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+            "-DnewVersion=$version" \
+            -DgenerateBackupPoms=false
 
       - name: Publish to Maven Central
-        run: mvn -B -f sdks/java/pom.xml -Prelease deploy
+        run: |
+          mvn -B -f sdks/java/pom.xml -Prelease deploy
+          mvn -B -f sdks/java/http/pom.xml -Prelease deploy

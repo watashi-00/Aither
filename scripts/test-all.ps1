@@ -143,7 +143,7 @@ try {
 
     Write-Host "Packaging Java SDK and running JNI smoke test..."
     Invoke-External $maven.Source @(
-        "-B", "-f", "sdks/java/pom.xml", "clean", "package"
+        "-B", "-f", "sdks/java/reactor/pom.xml", "clean", "install"
     )
     $exampleClasses = Join-Path $javaTarget "example-classes"
     New-Item -ItemType Directory -Force -Path $exampleClasses | Out-Null
@@ -160,14 +160,15 @@ try {
         "--enable-native-access=ALL-UNNAMED",
         "-cp", $javaClasspath, "io.aither.sdk.JniBoundarySmokeTest"
     )
-    $dependencyClasspathFile = Join-Path $javaTarget "test-classpath.txt"
+    $httpJavaTarget = "sdks\java\http\target"
+    $dependencyClasspathFile = Join-Path $httpJavaTarget "test-classpath.txt"
     Invoke-External $maven.Source @(
-        "-B", "-f", "sdks/java/pom.xml", "dependency:build-classpath",
+        "-B", "-f", "sdks/java/http/pom.xml", "dependency:build-classpath",
         "-Dmdep.includeScope=test",
         "-Dmdep.outputFile=target/test-classpath.txt"
     )
     $dependencyClasspath = Get-Content -LiteralPath $dependencyClasspathFile -Raw
-    $javaClasspathWithDependencies = "$javaClasspath;$dependencyClasspath"
+    $javaClasspathWithDependencies = "$httpJavaTarget\classes;$httpJavaTarget\test-classes;$javaClasspath;$dependencyClasspath"
     Invoke-External $java.Source @(
         "--enable-native-access=ALL-UNNAMED",
         "-cp", $javaClasspathWithDependencies, "io.aither.sdk.AitherClientSmokeTest"

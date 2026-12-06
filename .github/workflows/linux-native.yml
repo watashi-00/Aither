@@ -39,9 +39,7 @@ jobs:
               - 'examples/**/*.c'
               - 'sdks/java/src/main/c/**'
             java:
-              - 'sdks/java/pom.xml'
-              - 'sdks/java/src/**'
-              - 'sdks/java/examples/**'
+              - 'sdks/java/**'
               - 'sdks/test-fixtures/**'
             workflow:
               - '.github/workflows/**'
@@ -184,16 +182,16 @@ jobs:
           distribution: temurin
           java-version: ${{ matrix.java-version }}
 
-      - name: Package Java SDK
-        run: mvn -B -f sdks/java/pom.xml clean package
+      - name: Package Java SDK modules
+        run: mvn -B -f sdks/java/reactor/pom.xml clean install
 
-      - name: Run Java/JNI smoke test
+      - name: Run Java SDK smoke tests
         run: |
           java -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
             io.aither.sdk.JniBoundarySmokeTest
-          mvn -B -f sdks/java/pom.xml dependency:build-classpath \
+          mvn -B -f sdks/java/http/pom.xml dependency:build-classpath \
             -Dmdep.includeScope=test \
             -Dmdep.outputFile=target/test-classpath.txt
           java --enable-native-access=ALL-UNNAMED \
-            -cp "sdks/java/target/classes:sdks/java/target/test-classes:$(<sdks/java/target/test-classpath.txt)" \
+            -cp "sdks/java/http/target/classes:sdks/java/http/target/test-classes:sdks/java/target/classes:$(<sdks/java/http/target/test-classpath.txt)" \
             io.aither.sdk.AitherClientSmokeTest

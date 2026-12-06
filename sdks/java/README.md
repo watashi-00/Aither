@@ -1,11 +1,10 @@
 # Java SDK
 
 `AitherRuntime` manages the embedded Runtime lifecycle and provides typed APIs
-for chat, embeddings, and opt-in resident Aitherons. `AitherClient` provides
-typed embedding and retrieval operations over either the embedded Runtime or
-the standalone HTTP service. Applications configure only the providers and
-capabilities they use; native loading and Lua bootstrap paths are internal SDK
-details.
+for chat, embeddings, and opt-in resident Aitherons. The optional
+`aither-service-client` artifact adds `AitherClient` for typed embedding and
+retrieval operations over either the embedded Runtime or standalone HTTP
+service. Applications that only use the embedded Runtime do not need Jackson.
 
 ## Maven dependency
 
@@ -21,9 +20,20 @@ to a Maven project:
 ```
 
 Maven Central is enabled by default; no additional repository declaration is
-needed. Chat and embeddings are independent capabilities: configure only the
-provider the host intends to call. Neither provider loads or contacts a model
-until its corresponding operation is invoked.
+needed. This core artifact does not depend on Jackson. To use the optional
+standalone HTTP client, also add:
+
+```xml
+<dependency>
+    <groupId>io.github.watashi-00</groupId>
+    <artifactId>aither-service-client</artifactId>
+    <version>0.1.0</version>
+</dependency>
+```
+
+Chat and embeddings are independent capabilities: configure only the provider
+the host intends to call. Neither provider loads or contacts a model until its
+corresponding operation is invoked.
 
 ```java
 import io.aither.sdk.AitherRuntime;
@@ -68,8 +78,9 @@ an empty input list returns an empty list.
 ## Standalone service client
 
 The standalone service exposes embeddings, indexing, and retrieval over local
-HTTP. It must already be running; `AitherClient` never starts or stops the
-service and does not invoke Docker.
+HTTP. It must already be running; `AitherClient` from the optional
+`aither-service-client` artifact never starts or stops the service and does not
+invoke Docker.
 
 ```java
 import io.aither.sdk.AitherClient;
@@ -349,7 +360,7 @@ cmake -S .\native -B .\build\native -G Ninja `
   -DLUA_INCLUDE_DIR="$PWD\native\.deps\lua-5.5.1\include" `
   -DLUA_LIBRARIES="$PWD\native\.deps\lua-5.5.1\lua55.lib"
 cmake --build .\build\native
-mvn -f .\sdks\java\pom.xml package
+mvn -f .\sdks\java\reactor\pom.xml clean install
 ```
 
 If CMake cannot locate the DLL beside `lua.exe`, add
@@ -357,9 +368,10 @@ If CMake cannot locate the DLL beside `lua.exe`, add
 command.
 
 The local Windows build produces `aither-sdk-0.1.0.jar` with its Windows DLLs
-and Lua Runtime assets. The release workflow combines the Windows and Linux
-native bundles in the published JAR. Examples and test fixtures stay outside
-the JAR.
+and Lua Runtime assets, plus `aither-service-client-0.1.0.jar`. The client
+artifact depends on the core SDK and Jackson but contains no native runtime
+assets. The release workflow combines the Windows and Linux native bundles in
+the core JAR. Examples and test fixtures stay outside both JARs.
 
 ## Build and package on Linux
 
@@ -374,7 +386,7 @@ cmake -S native -B build/native -G Ninja \
   -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
   -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
 cmake --build build/native
-mvn -f sdks/java/pom.xml clean package
+mvn -f sdks/java/reactor/pom.xml clean install
 ```
 
 The resulting JAR includes the Linux `.so` files under
@@ -400,15 +412,16 @@ java --enable-native-access=ALL-UNNAMED `
   io.aither.sdk.JniBoundarySmokeTest
 ```
 
-The HTTP client smoke test uses Jackson, which Maven supplies transitively:
+The optional HTTP client smoke test uses Jackson, which Maven supplies
+transitively from the `aither-service-client` module:
 
 ```powershell
-mvn -f .\sdks\java\pom.xml dependency:build-classpath `
+mvn -f .\sdks\java\http\pom.xml dependency:build-classpath `
   "-Dmdep.includeScope=test" `
   "-Dmdep.outputFile=target/test-classpath.txt"
-$dependencies = Get-Content .\sdks\java\target\test-classpath.txt -Raw
+$dependencies = Get-Content .\sdks\java\http\target\test-classpath.txt -Raw
 java --enable-native-access=ALL-UNNAMED `
-  -cp ".\sdks\java\target\classes;.\sdks\java\target\test-classes;$dependencies" `
+  -cp ".\sdks\java\http\target\classes;.\sdks\java\http\target\test-classes;.\sdks\java\target\classes;$dependencies" `
   io.aither.sdk.AitherClientSmokeTest
 ```
 
