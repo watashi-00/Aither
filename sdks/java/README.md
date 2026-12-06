@@ -283,9 +283,7 @@ Chat generation options can be passed as a map to either the stateless
 `runtime.chat(messages, options)` API or `aitheron.chat(message, options)`. Use
 the Aitheron API only when the host needs retained conversation history. The
 generic `invoke(method, arguments...)` method remains available for custom Lua
-Runtime extensions. The old `Agent` / `AgentConfig` types,
-`createAgent(...)`, `enableAgents()`, `maxResidentAgents()`, and `maxAgents()`
-remain as deprecated compatibility aliases for their Aitheron equivalents.
+Runtime extensions.
 
 The separate [`ChatExample`](examples/io/aither/sdk/ChatExample.java),
 [`EmbeddingExample`](examples/io/aither/sdk/EmbeddingExample.java), and
