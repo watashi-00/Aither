@@ -217,6 +217,21 @@ cleared explicitly with `clearHistory()`, when the Aitheron is destroyed, or
 when the Runtime stops. Task scheduling, cancellation, and persistent memory
 remain future capabilities.
 
+## Implemented provider capabilities
+
+| Capability | Core contract | Bundled Ollama adapter |
+| --- | --- | --- |
+| Chat | `chat` is required; `chat_stream` is optional. | Supports completion, pull-based streaming, and native worker transport for asynchronous execution. |
+| Embeddings | `embed` is required; `embed_many` is optional. The Runtime falls back to ordered sequential calls when native batching is absent. | Supports single and native batch embeddings. |
+| Aitherons | Opt-in Runtime feature built on a chat provider; it is not a separate provider or model. | Uses the same chat and streaming capabilities as the configured chat adapter. |
+
+Streaming callers can close a request and configure operation and total
+deadlines. Prompt cancellation depends on the active transport honoring the
+cancellation token. Asynchronous worker execution is available only for chat
+providers that advertise native worker transport support. Custom adapters
+implement only the capabilities they support; unsupported optional operations
+fail explicitly.
+
 ## Ollama provider
 
 Aither includes adapters for Ollama's `POST /api/embed` and `POST /api/chat`

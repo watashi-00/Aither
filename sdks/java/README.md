@@ -113,7 +113,19 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 Closing the Runtime stops it and releases native resources. Closing an Aitheron
 removes it and frees one `maxResidentAitherons` slot. The limit counts resident
 logical Aitherons, not threads or loaded models. Provider selection and model
-behavior remain in Lua. Consume stateless chat incrementally with:
+behavior remain in Lua.
+
+The provider capabilities are independent: chat requires `chat` and may
+implement `chat_stream`; embeddings require `embed` and may implement native
+`embed_many`.
+Ollama supports chat completion and streaming, plus single and native batch
+embeddings. Providers without batch support use the Runtime's sequential
+fallback. Aitherons reuse the configured chat provider and add only in-memory
+conversation history; they do not load a separate model. Async chat requires
+native worker transport support, while prompt cancellation depends on the
+provider transport.
+
+Consume stateless chat incrementally with:
 
 ```java
 try (AitherRuntime runtime = AitherRuntime.builder()
