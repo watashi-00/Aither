@@ -242,6 +242,21 @@ lua .\scripts\aither-service.lua
 ```
 
 The host can stop the VM process with `Ctrl+C` or `SIGTERM`. To use the
-optional Docker deployment, set `AITHER_EMBEDDING_MODEL` and run
-`docker compose -f deploy/docker/compose.yaml up --build`. Compose publishes
+published Docker image, set `AITHER_EMBEDDING_MODEL` and run:
+
+```powershell
+docker compose -f deploy/docker/compose.yaml pull
+docker compose -f deploy/docker/compose.yaml up
+```
+
+The Compose file defaults to `watashi00/aither:latest`; override it with
+`AITHER_SERVICE_IMAGE` to select a version, for example
+`watashi00/aither:0.1.0`. To build the image from the checked-out source instead,
+run `docker compose -f deploy/docker/compose.yaml up --build`. Compose publishes
 the host port only on `127.0.0.1`; Docker is not invoked by the SDK.
+
+Git tags matching `v*.*.*` publish the `watashi00/aither` image with semantic
+version tags (for example `0.1.0`, `0.1`, `0`) and `latest` for stable
+releases. The GitHub repository must define the Actions secrets
+`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; use a Docker Hub access token with
+permission to push to the repository.

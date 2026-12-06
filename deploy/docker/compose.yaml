@@ -1,5 +1,6 @@
 services:
   aither-service:
+    image: ${AITHER_SERVICE_IMAGE:-watashi00/aither:latest}
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
