@@ -8,7 +8,8 @@ local provider = OllamaChat.new({
     base_url = "http://127.0.0.1:" .. port
 })
 local runtime = Aither.new({
-    max_agents = 3,
+    aitherons_enabled = true,
+    max_resident_aitherons = 3,
     debug = false,
     timeout = 1,
     total_timeout = 4,
@@ -22,9 +23,9 @@ local runtime = Aither.new({
 })
 
 runtime:start()
-local first_agent = runtime:create_agent({ name = "first" })
-local second_agent = runtime:create_agent({ name = "second" })
-local third_agent = runtime:create_agent({ name = "third" })
+local first_agent = runtime:create_aitheron({ name = "first" })
+local second_agent = runtime:create_aitheron({ name = "second" })
+local third_agent = runtime:create_aitheron({ name = "third" })
 
 local function collect_events(events, results)
     for _, item in ipairs(events.stream_events) do
@@ -61,11 +62,11 @@ local function wait_for(ids, expected_state, timeout_ms)
     error("timed out waiting for Runtime execution events")
 end
 
-local first_id = assert(runtime:submit_agent_chat_stream(first_agent, {
+local first_id = assert(runtime:submit_aitheron_chat_stream(first_agent, {
     role = "user",
     content = "concurrent-first"
 }))
-local second_id = assert(runtime:submit_agent_chat_stream(second_agent, {
+local second_id = assert(runtime:submit_aitheron_chat_stream(second_agent, {
     role = "user",
     content = "concurrent-second"
 }))
@@ -73,13 +74,13 @@ local initial = wait_for({ first_id, second_id }, "SUCCEEDED", 3000)
 assert(initial[first_id] == "hello world")
 assert(initial[second_id] == "hello world")
 
-local history_id = assert(runtime:submit_agent_chat_stream(first_agent, {
+local history_id = assert(runtime:submit_aitheron_chat_stream(first_agent, {
     role = "user",
     content = "history-check"
 }))
 wait_for({ history_id }, "SUCCEEDED", 3000)
 
-local large_id = assert(runtime:submit_agent_chat_stream(second_agent, {
+local large_id = assert(runtime:submit_aitheron_chat_stream(second_agent, {
     role = "user",
     content = "large-stream"
 }))
@@ -90,7 +91,7 @@ end
 local large = wait_for({ large_id }, "SUCCEEDED", 3000)
 assert(large[large_id] == string.rep("x", 512), "stream data was lost under backpressure")
 
-local cancel_id = assert(runtime:submit_agent_chat_stream(third_agent, {
+local cancel_id = assert(runtime:submit_aitheron_chat_stream(third_agent, {
     role = "user",
     content = "cancel-this"
 }))
@@ -99,7 +100,7 @@ assert(runtime:cancel_execution(cancel_id))
 local cancelled = wait_for({ cancel_id }, "CANCELLED", 2000)
 assert(cancelled.completions[cancel_id] == "CANCELLED")
 
-local failure_id = assert(runtime:submit_agent_chat_stream(third_agent, {
+local failure_id = assert(runtime:submit_aitheron_chat_stream(third_agent, {
     role = "user",
     content = "fail-request"
 }))
@@ -122,7 +123,7 @@ end
 assert(failed.completions[failure_id] == "FAILED")
 assert(failed.error and failed.error:find("HTTP 500", 1, true))
 
-local timeout_id = assert(runtime:submit_agent_chat_stream(third_agent, {
+local timeout_id = assert(runtime:submit_aitheron_chat_stream(third_agent, {
     role = "user",
     content = "timeout-this"
 }, { timeout = 1, total_timeout = 0.1 }))

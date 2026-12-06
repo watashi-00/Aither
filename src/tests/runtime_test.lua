@@ -1,4 +1,5 @@
 local Aither = require("aither")
+local HostBootstrap = require("aither.host.bootstrap")
 local HTTP = require("aither.protocols.http")
 local JSON = require("aither.codecs.json")
 local OllamaChat = require("aither.providers.ollama_chat")
@@ -9,6 +10,12 @@ local function assert_error(callback, expected_message)
     assert(not ok, "expected an error")
     assert(tostring(err):find(expected_message, 1, true), tostring(err))
 end
+
+local default_host_runtime = HostBootstrap({})
+assert(default_host_runtime.aitherons == nil)
+assert(default_host_runtime.config.chat_provider == nil)
+assert(default_host_runtime.config.embedding_provider == nil)
+assert(not default_host_runtime.config.aitherons_enabled)
 
 local provider = {
     embed = function(_, input, options)
@@ -22,17 +29,21 @@ local provider = {
 }
 
 local runtime = Aither.new({
-    max_agents = 10,
+    max_resident_aitherons = 10,
     debug = false,
     timeout = 3,
     embedding_provider = provider
 })
 
+assert(runtime.aitherons == nil)
 assert(runtime:status() == "CREATED")
 assert_error(function() runtime:embed("hello") end, "RUNNING")
 
 runtime:start()
 assert(runtime:status() == "RUNNING")
+assert_error(function()
+    runtime:create_aitheron({ name = "not-enabled" })
+end, "Aitheron management is not enabled")
 assert_error(function() runtime:chat({ { role = "user", content = "hello" } }) end, "No chat provider")
 
 local result = runtime:embed("hello")
@@ -50,7 +61,7 @@ assert_error(function()
 end, "RUNNING")
 
 local no_provider = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 1
 })
@@ -58,11 +69,36 @@ no_provider:start()
 assert_error(function() no_provider:embed("hello") end, "No embedding provider")
 
 assert_error(function()
-    Aither.new({ max_agents = 0, debug = false, timeout = 1 })
-end, "max_agents")
+    Aither.new({ max_resident_aitherons = 0, debug = false, timeout = 1 })
+end, "max_resident_aitherons")
+local legacy_capacity_runtime = Aither.new({
+    max_agents = 1,
+    debug = false,
+    timeout = 1
+})
+assert(legacy_capacity_runtime.config.max_resident_aitherons == 1)
+local legacy_agentic_runtime = Aither.new({
+    agentic = true,
+    max_resident_agents = 1,
+    debug = false,
+    timeout = 1
+})
+assert(legacy_agentic_runtime.config.aitherons_enabled)
+assert(legacy_agentic_runtime.aitherons ~= nil)
 assert_error(function()
     Aither.new({
+        max_resident_aitherons = 1,
         max_agents = 1,
+        debug = false,
+        timeout = 1
+    })
+end, "configure only max_resident_aitherons")
+assert_error(function()
+    Aither.new({ aitherons_enabled = "yes", debug = false, timeout = 1 })
+end, "aitherons_enabled")
+assert_error(function()
+    Aither.new({
+        max_resident_aitherons = 1,
         debug = false,
         timeout = 1,
         total_timeout = 0
@@ -78,7 +114,7 @@ local invalid_provider = {
     end
 }
 local invalid_runtime = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 1,
     embedding_provider = invalid_provider
@@ -152,7 +188,7 @@ local ollama_provider = OllamaEmbeddings.new({
     transport = ollama_transport
 })
 local ollama_runtime = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 8,
     embedding_provider = ollama_provider
@@ -192,7 +228,7 @@ local chat_provider = OllamaChat.new({
     transport = chat_transport
 })
 local chat_runtime = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 9,
     chat_provider = chat_provider
@@ -247,7 +283,8 @@ assert_error(function()
 end, "invalid role")
 
 local agent_runtime = Aither.new({
-    max_agents = 1,
+    aitherons_enabled = true,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 9,
     chat_provider = {
@@ -275,38 +312,49 @@ local agent_config = {
     instructions = "Be concise and remember the conversation."
 }
 assert_error(function()
-    agent_runtime:create_agent(agent_config)
+    agent_runtime:create_aitheron(agent_config)
 end, "RUNNING")
 agent_runtime:start()
-local agent_id = agent_runtime:create_agent(agent_config)
+local agent_id = agent_runtime:create_aitheron(agent_config)
 assert_error(function()
-    agent_runtime:create_agent({ name = "another" })
-end, "Maximum number of active agents")
+    agent_runtime:create_aitheron({ name = "another" })
+end, "Maximum number of resident Aitherons")
 
-local first_agent_response = agent_runtime:agent_chat(
+local first_agent_response = agent_runtime:aitheron_chat(
     agent_id,
     { role = "user", content = "first" }
 )
 assert(first_agent_response.message.content == "1:first")
-local second_agent_response = agent_runtime:agent_chat(
+local second_agent_response = agent_runtime:aitheron_chat(
     agent_id,
     { role = "user", content = "second" }
 )
 assert(second_agent_response.message.content == "2:second")
-agent_runtime:clear_agent_history(agent_id)
-local reset_agent_response = agent_runtime:agent_chat(
+agent_runtime:clear_aitheron_history(agent_id)
+local reset_agent_response = agent_runtime:aitheron_chat(
     agent_id,
     { role = "user", content = "after reset" }
 )
 assert(reset_agent_response.message.content == "1:after reset")
 
-agent_runtime:destroy_agent(agent_id)
-local replacement_agent_id = agent_runtime:create_agent({ name = "replacement" })
+agent_runtime:destroy_aitheron(agent_id)
+local replacement_agent_id = agent_runtime:create_aitheron({ name = "replacement" })
 assert(replacement_agent_id ~= agent_id)
+agent_runtime:destroy_aitheron(replacement_agent_id)
+local legacy_agent_id = agent_runtime:create_agent({
+    name = "legacy",
+    instructions = "Be concise and remember the conversation."
+})
+assert(agent_runtime:agent_chat(legacy_agent_id, {
+    role = "user",
+    content = "legacy api"
+}).message.content == "1:legacy api")
+agent_runtime:clear_agent_history(legacy_agent_id)
+agent_runtime:destroy_agent(legacy_agent_id)
 agent_runtime:stop()
 
 local extension_runtime = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 1
 })
@@ -355,7 +403,7 @@ assert_error(function()
 end, "RUNNING")
 
 local discovered_runtime = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 1
 })
@@ -382,7 +430,8 @@ discovered_runtime:stop()
 
 local observed_previous_content
 local mutating_agent_runtime = Aither.new({
-    max_agents = 1,
+    aitherons_enabled = true,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 9,
     chat_provider = {
@@ -407,7 +456,7 @@ local mutating_agent_runtime = Aither.new({
     }
 })
 mutating_agent_runtime:start()
-local mutating_agent_id = mutating_agent_runtime:create_agent({ name = "mutating" })
+local mutating_agent_id = mutating_agent_runtime:create_aitheron({ name = "mutating" })
 local structured_message = {
     role = "user",
     content = {
@@ -416,10 +465,10 @@ local structured_message = {
         nullable = JSON.null
     }
 }
-mutating_agent_runtime:agent_chat(mutating_agent_id, structured_message)
+mutating_agent_runtime:aitheron_chat(mutating_agent_id, structured_message)
 assert(structured_message.content.parts[1] == "original")
 assert(structured_message.content.metadata.key == "original")
-mutating_agent_runtime:agent_chat(mutating_agent_id, {
+mutating_agent_runtime:aitheron_chat(mutating_agent_id, {
     role = "user",
     content = "next turn"
 })
@@ -496,7 +545,7 @@ local unavailable_ollama = OllamaEmbeddings.new({
     transport = unavailable_transport
 })
 local unavailable_runtime = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 1,
     embedding_provider = unavailable_ollama

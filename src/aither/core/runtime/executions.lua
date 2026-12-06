@@ -99,8 +99,11 @@ function Executions.submit(self, request, provider, deadline_ms, agent_id)
         if not is_positive_integer(agent_id) then
             return self.scheduler:submit(request, provider, deadline_ms, agent_id)
         end
-        if not self.agents.agents[agent_id] then
-            error("Agent is not active", 3)
+        if not self.aitherons then
+            error("Aitheron management is not enabled; configure aitherons_enabled = true", 3)
+        end
+        if not self.aitherons.aitherons[agent_id] then
+            error("Aitheron is not active", 3)
         end
     end
     return self.scheduler:submit(request, provider, deadline_ms, agent_id)
@@ -113,11 +116,14 @@ end
 ---@return string? error_code
 function Executions.submit_agent_chat_stream(self, id, message, options)
     ensure_scheduler(self)
+    if not self.aitherons then
+        error("Aitheron management is not enabled; configure aitherons_enabled = true", 3)
+    end
     if type(id) ~= "number" or id % 1 ~= 0 or id < 1 then
         error("Agent identifier must be a positive integer", 3)
     end
-    if not self.agents.agents[id] then
-        error("Agent is not active", 3)
+    if not self.aitherons.aitherons[id] then
+        error("Aitheron is not active", 3)
     end
     local provider = self.config.chat_provider
     if not provider
@@ -199,6 +205,7 @@ function Executions.poll(self)
             local event_type = complete_failed_task(task)
             local stream_event = {
                 id = task.id,
+                aitheron_id = task.agent_id,
                 agent_id = task.agent_id,
                 type = event_type
             }
@@ -217,6 +224,7 @@ function Executions.poll(self)
             if task.pending_event then
                 output.stream_events[#output.stream_events + 1] = {
                     id = task.id,
+                    aitheron_id = task.agent_id,
                     agent_id = task.agent_id,
                     event = task.pending_event
                 }
@@ -224,6 +232,7 @@ function Executions.poll(self)
             elseif task.cancel_requested then
                 output.stream_events[#output.stream_events + 1] = {
                     id = task.id,
+                    aitheron_id = task.agent_id,
                     agent_id = task.agent_id,
                     type = task.cancel_reason == "TIMED_OUT" and "timed_out" or "cancelled"
                 }
@@ -234,6 +243,7 @@ function Executions.poll(self)
             task.state = "ready"
             output.stream_events[#output.stream_events + 1] = {
                 id = task.id,
+                aitheron_id = task.agent_id,
                 agent_id = task.agent_id,
                 event = value
             }
@@ -255,6 +265,7 @@ function Executions.poll(self)
             local event_type = complete_failed_task(task)
             local stream_event = {
                 id = task.id,
+                aitheron_id = task.agent_id,
                 agent_id = task.agent_id,
                 type = event_type
             }
@@ -295,7 +306,7 @@ function Executions.poll(self)
         options.total_timeout = math.min(requested_total_timeout_ms, remaining_ms) / 1000
         options._aither_transport = async_transport
         task.coroutine = coroutine.create(function()
-            task.stream = self.agents:chat_stream(
+            task.stream = self.aitherons:chat_stream(
                 task.agent_id,
                 request.message,
                 options

@@ -97,6 +97,12 @@ cmake --build build/embedding-benchmark --parallel
 
 echo "Packaging Java SDK and running JNI smoke test..."
 mvn -B -f sdks/java/pom.xml clean package
+mkdir -p sdks/java/target/example-classes
+javac -cp sdks/java/target/classes \
+    -d sdks/java/target/example-classes \
+    sdks/java/examples/io/aither/sdk/ChatExample.java \
+    sdks/java/examples/io/aither/sdk/EmbeddingExample.java \
+    sdks/java/examples/io/aither/sdk/AitheronExample.java
 java -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
     io.aither.sdk.JniBoundarySmokeTest
 

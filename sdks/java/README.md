@@ -1,8 +1,8 @@
 # Java SDK
 
-The Java SDK manages the embedded Runtime lifecycle and provides typed chat
-and embedding APIs. The Runtime owns logical agents, while applications
-configure providers and work with Java messages and response types; native
+The Java SDK manages the embedded Runtime lifecycle and provides independent
+typed APIs for stateless chat, embeddings, and opt-in resident Aitherons.
+Applications configure only the providers and capabilities they use; native
 loading and Lua bootstrap paths are internal SDK details.
 
 ## Maven dependency
@@ -19,55 +19,91 @@ to a Maven project:
 ```
 
 Maven Central is enabled by default; no additional repository declaration is
-needed.
+needed. Chat and embeddings are independent capabilities: configure only the
+provider the host intends to call. Neither provider loads or contacts a model
+until its corresponding operation is invoked.
 
 ```java
 import io.aither.sdk.AitherRuntime;
+import java.util.List;
 
 try (AitherRuntime runtime = AitherRuntime.builder()
     .chatProvider("ollama", "llama3.2:latest")
-    .embeddingProvider("ollama", "nomic-embed-text:latest")
-    .maxAgents(10_000)
     .timeoutSeconds(90)
     .build()
     .start()) {
-    AitherRuntime.Agent agent = runtime.createAgent(
-        AitherRuntime.AgentConfig.builder()
-            .name("assistant")
-            .instructions("You are a helpful assistant.")
-            .build()
-    );
-    AitherRuntime.ChatResponse response = agent.chat(
-        AitherRuntime.ChatMessage.user("What is Aither?")
+    AitherRuntime.ChatResponse response = runtime.chat(
+        List.of(AitherRuntime.ChatMessage.user("What is Aither?"))
     );
     System.out.println(response.message().content());
+}
+```
 
+`runtime.chat(...)` is stateless: the host supplies any conversation history
+and no Aitheron is created. `runtime.chatStream(...)` offers the same stateless
+contract with incremental response events. To use embeddings without chat,
+configure only the embedding provider:
+
+```java
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .embeddingProvider("ollama", "nomic-embed-text:latest")
+    .build()
+    .start()) {
     AitherRuntime.Embedding embedding = runtime.embed("Text to embed");
     System.out.println(embedding.model() + ": " + embedding.dimensions());
 }
 ```
 
-`build()` creates the Runtime and `start()` starts it. Closing it stops the
-Runtime and releases native resources. Each Agent keeps its chat history in
-memory and applies its instructions to each request; `clearHistory()` resets
-that history, and `close()` removes the Agent and frees one `maxAgents` slot.
-The limit counts active logical Agents, not threads. Embeddings remain
-Runtime-level. Provider selection and model behavior remain in Lua. To consume
-chat incrementally, use the pull-based `ChatStream` API:
+Aitherons are a third, opt-in capability. Call `enableAitherons()` before
+`build()`; this enables management but does not instantiate one. The host
+creates each Aitheron explicitly with `createAitheron()`. Aitherons retain
+their own in-memory chat history, while stateless chat and embeddings do not
+depend on them:
 
 ```java
-try (var stream = agent.chatStream(AitherRuntime.ChatMessage.user("What is Aither?"))) {
-    for (AitherRuntime.ChatStreamEvent event : stream) {
-        if (event.type().equals("delta")) {
-            System.out.print(event.content());
-        } else if (event.type().equals("completed")) {
-            System.out.println("\nModel: " + event.response().model());
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", "llama3.2:latest")
+    .enableAitherons()
+    .maxResidentAitherons(10)
+    .build()
+    .start();
+     AitherRuntime.Aitheron aitheron = runtime.createAitheron(
+        AitherRuntime.AitheronConfig.builder()
+            .name("assistant")
+            .instructions("You are a helpful assistant.")
+            .build()
+    )) {
+    System.out.println(aitheron.chat(
+        AitherRuntime.ChatMessage.user("What is Aither?")
+    ).message().content());
+}
+```
+
+Closing the Runtime stops it and releases native resources. Closing an Aitheron
+removes it and frees one `maxResidentAitherons` slot. The limit counts resident
+logical Aitherons, not threads or loaded models. Provider selection and model
+behavior remain in Lua. Consume stateless chat incrementally with:
+
+```java
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", "llama3.2:latest")
+    .build()
+    .start()) {
+    try (var stream = runtime.chatStream(
+        List.of(AitherRuntime.ChatMessage.user("What is Aither?"))
+    )) {
+        for (AitherRuntime.ChatStreamEvent event : stream) {
+            if (event.type().equals("delta")) {
+                System.out.print(event.content());
+            } else if (event.type().equals("completed")) {
+                System.out.println("\nModel: " + event.response().model());
+            }
         }
     }
 }
 ```
 
-For non-blocking Agent calls, `chatAsync(...)` returns a
+For non-blocking Aitheron calls, `chatAsync(...)` returns a
 `CompletableFuture<ChatResponse>`. Async calls use the Runtime's bounded worker
 pool; configure it with `concurrency(maxInFlight, maxQueued)` and optionally
 provide a worker count and event limit. Cancelling the future requests
@@ -79,14 +115,15 @@ when the caller needs incremental deltas.
 ```java
 try (AitherRuntime runtime = AitherRuntime.builder()
     .chatProvider("ollama", "llama3.2:latest")
-    .maxAgents(8)
+    .enableAitherons()
+    .maxResidentAitherons(8)
     .concurrency(4, 8, 4)
     .build()
     .start()) {
-    AitherRuntime.Agent agent = runtime.createAgent(
-        AitherRuntime.AgentConfig.builder().name("assistant").build()
+    AitherRuntime.Aitheron aitheron = runtime.createAitheron(
+        AitherRuntime.AitheronConfig.builder().name("assistant").build()
     );
-    var response = agent.chatAsync(AitherRuntime.ChatMessage.user("What is Aither?"));
+    var response = aitheron.chatAsync(AitherRuntime.ChatMessage.user("What is Aither?"));
     response.thenAccept(result -> System.out.println(result.message().content()));
 }
 ```
@@ -96,7 +133,7 @@ overall stream deadline expires. `close()` interrupts an in-progress native TCP
 read instead of waiting for its socket timeout. The overall deadline defaults
 to `timeoutSeconds`; use `totalTimeoutSeconds(...)` to configure it separately.
 Use try-with-resources when ending iteration early so the transport is released.
-An Agent's history includes the streamed turn only after successful completion.
+An Aitheron's history includes the streamed turn only after successful completion.
 The built-in Ollama provider supports streaming; custom providers must implement
 the Lua `chat_stream(messages, options)` contract. To pass provider-specific
 options, use the map overload:
@@ -112,11 +149,20 @@ AitherRuntime.builder()
     ));
 ```
 
-Chat generation options can be passed as a map to `agent.chat(message, options)`.
-The former `runtime.chat(messages)` API remains temporarily available but is
-deprecated; new code should create an Agent. The generic
-`invoke(method, arguments...)` method remains available for custom Lua Runtime
-extensions.
+Chat generation options can be passed as a map to either the stateless
+`runtime.chat(messages, options)` API or `aitheron.chat(message, options)`. Use
+the Aitheron API only when the host needs retained conversation history. The
+generic `invoke(method, arguments...)` method remains available for custom Lua
+Runtime extensions. The old `Agent` / `AgentConfig` types,
+`createAgent(...)`, `enableAgents()`, `maxResidentAgents()`, and `maxAgents()`
+remain as deprecated compatibility aliases for their Aitheron equivalents.
+
+The separate [`ChatExample`](examples/io/aither/sdk/ChatExample.java),
+[`EmbeddingExample`](examples/io/aither/sdk/EmbeddingExample.java), and
+[`AitheronExample`](examples/io/aither/sdk/AitheronExample.java) demonstrate the
+independent capabilities. `scripts/test-all.ps1` and `scripts/test-all.sh`
+compile all three examples as part of validation. The examples require a local
+Ollama instance and their corresponding models to run.
 
 Load one Lua extension by passing its `manifest.lua` path to the generic
 Runtime API:

@@ -41,10 +41,6 @@ static const aither_shim_value embedding_config = {
         3
     } }
 };
-static const aither_shim_value max_agents = {
-    AITHER_SHIM_VALUE_NUMBER,
-    { .number = 1 }
-};
 static const aither_shim_value debug_mode = {
     AITHER_SHIM_VALUE_BOOLEAN,
     { .boolean = 0 }
@@ -59,11 +55,10 @@ static const aither_shim_value host_config = {
         (const aither_shim_entry[]) {
             { "chat", &chat_config },
             { "embedding", &embedding_config },
-            { "max_agents", &max_agents },
             { "debug", &debug_mode },
             { "timeout", &timeout }
         },
-        5
+        4
     } }
 };
 

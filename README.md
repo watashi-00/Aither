@@ -51,7 +51,6 @@ separate core module.
 local Aither = require("aither")
 
 local runtime = Aither.new({
-    max_agents = 10,
     debug = false,
     timeout = 5,
     embedding_provider = {
@@ -89,7 +88,7 @@ communicates with its model service over the provider's wire protocol.
 
 The low-level `runtime:chat(messages, options)` API is stateless and
 non-streaming: the host supplies conversation history on each call. The
-Runtime's logical Agent API can keep an in-memory history per agent, without
+Runtime's logical Aitheron API can keep an in-memory history per Aitheron, without
 persisting messages across Runtime lifecycles. The chat contract and provider
 are separate from the Runtime facade, so providers can evolve independently.
 
@@ -98,7 +97,6 @@ local Aither = require("aither")
 local OllamaChat = require("aither.providers.ollama_chat")
 
 local runtime = Aither.new({
-    max_agents = 10,
     debug = false,
     timeout = 30,
     chat_provider = OllamaChat.new({
@@ -149,11 +147,11 @@ end
 ```
 
 `next()` blocks while waiting for provider output. Events are content `delta`s
-followed by a `completed` event containing the normalized response. Agents use
-`runtime:agent_chat_stream(agent_id, message, options)`; their history is updated
-only when the stream completes. Call `close()` when stopping early. It releases
+followed by a `completed` event containing the normalized response. Aitherons
+use `runtime:aitheron_chat_stream(aitheron_id, message, options)`; their history
+is updated only when the stream completes. Call `close()` when stopping early. It releases
 the transport, interrupts an in-progress native TCP read, and discards an
-incomplete Agent turn. `timeout` remains the limit for an individual transport
+incomplete Aitheron turn. `timeout` remains the limit for an individual transport
 operation; `total_timeout` limits the entire streaming request and defaults to
 the configured `timeout`.
 The current Ollama streaming contract is text-only; returned tool calls,
@@ -166,34 +164,53 @@ A custom chat provider enables streaming by implementing
 events, then one `{ type = "completed", response = ... }` event, and returns
 `nil` afterward. Provider failures are raised to the caller.
 
-## Logical agents
+## Aitherons (resident logical agents)
 
-The Runtime can manage multiple logical Agents with independent instructions
-and in-memory chat histories. `max_agents` limits the number of active Agents;
-it does not create a thread or load a model per Agent. In the Lua API, agent
-creation returns an opaque identifier used for chat and cleanup:
+Aitherons are long-lived logical actors with their own instructions and
+optional chat history. They are distinct from stateless chat requests and
+embedding operations. Set `aitherons_enabled = true` when constructing the
+Runtime to enable Aitheron management; without it, no manager is created and
+Aitheron APIs fail explicitly. Even when enabled, no Aitheron exists until the
+host calls `create_aitheron()`. `max_resident_aitherons` limits resident logical
+Aitherons; it does not create a thread or load model weights per Aitheron. In
+the Lua API, creation returns an opaque identifier:
 
 ```lua
-local agent_id = runtime:create_agent({
+local runtime = Aither.new({
+    aitherons_enabled = true,
+    max_resident_aitherons = 10,
+    debug = false,
+    timeout = 30,
+    chat_provider = chat_provider
+})
+runtime:start()
+
+local aitheron_id = runtime:create_aitheron({
     name = "assistant",
     instructions = "You are a helpful assistant."
 })
 
-local response = runtime:agent_chat(agent_id, {
+local response = runtime:aitheron_chat(aitheron_id, {
     role = "user",
     content = "What is Aither?"
 })
 print(response.message.content)
 
-runtime:clear_agent_history(agent_id)
-runtime:destroy_agent(agent_id)
+runtime:clear_aitheron_history(aitheron_id)
+runtime:destroy_aitheron(aitheron_id)
 ```
 
-Language SDKs wrap this identifier in an Agent object. For example, Java
-exposes `runtime.createAgent(...)` and `agent.chat(...)`. Agent history is
-cleared explicitly with `clearHistory()`, when the Agent is destroyed, or when
-the Runtime stops. Task scheduling, cancellation, and persistent memory remain
-future capabilities.
+The old Lua flag `agentic`, capacity fields `max_resident_agents` and
+`max_agents`, and Agent method names remain deprecated aliases. Java callers
+should use `enableAitherons()`, `Aitheron`, `createAitheron(...)`, and
+`maxResidentAitherons()`; former Agent names remain deprecated compatibility
+aliases.
+
+Language SDKs wrap this identifier in an Aitheron object. Stateless
+`runtime.chat(...)` does not require Aitheron management. Aitheron history is
+cleared explicitly with `clearHistory()`, when the Aitheron is destroyed, or
+when the Runtime stops. Task scheduling, cancellation, and persistent memory
+remain future capabilities.
 
 ## Ollama provider
 
@@ -206,7 +223,6 @@ local Aither = require("aither")
 local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
 
 local runtime = Aither.new({
-    max_agents = 10,
     debug = false,
     timeout = 30,
     embedding_provider = OllamaEmbeddings.new({

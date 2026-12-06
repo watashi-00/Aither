@@ -169,7 +169,7 @@ public final class AsyncAgentChatCoordinator {
         try {
             Object result = runtime.invoke(
                 handle,
-                "submit_agent_chat_stream",
+                "submit_aitheron_chat_stream",
                 new Object[] { pending.agentId, message, options },
                 true
             );

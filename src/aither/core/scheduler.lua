@@ -110,6 +110,7 @@ local function finish_task(self, task, state, result, failure)
 
     local event = {
         id = task.id,
+        aitheron_id = task.agent_id,
         agent_id = task.agent_id,
         provider = task.provider,
         state = state
@@ -141,6 +142,7 @@ local function cancel_task(self, task, reason)
     task.cancel_reason = reason
     self.cancellations[#self.cancellations + 1] = {
         id = task.id,
+        aitheron_id = task.agent_id,
         agent_id = task.agent_id,
         provider = task.provider,
         reason = reason
@@ -175,6 +177,7 @@ local function drain_requests(self)
             task.request_delivered = true
             events[#events + 1] = {
                 id = task.id,
+                aitheron_id = task.agent_id,
                 agent_id = task.agent_id,
                 provider = task.provider,
                 request = task.request,
@@ -264,7 +267,7 @@ function RuntimeScheduler:submit(request, provider, deadline_ms, agent_id)
     end
     validate_positive_integer(deadline_ms, "deadline_ms")
     if agent_id ~= nil then
-        validate_positive_integer(agent_id, "agent_id")
+        validate_positive_integer(agent_id, "aitheron_id")
         if self.agent_tasks[agent_id] then
             return nil, "AGENT_BUSY"
         end
@@ -394,6 +397,10 @@ end
 ---@return boolean
 function RuntimeScheduler:has_agent_task(agent_id)
     return self.agent_tasks[agent_id] ~= nil
+end
+
+function RuntimeScheduler:has_aitheron_task(aitheron_id)
+    return self.agent_tasks[aitheron_id] ~= nil
 end
 
 ---@return boolean

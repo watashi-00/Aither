@@ -51,13 +51,58 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
+    private static void validateAitheronConfiguration(String name, String instructions) {
+        Objects.requireNonNull(name, "name");
+        Objects.requireNonNull(instructions, "instructions");
+        if (name.isBlank()) {
+            throw new IllegalArgumentException("Aitheron name must not be blank");
+        }
+    }
+
+    /**
+     * Configuration for one resident Aitheron.
+     *
+     * @param name unique host-selected name for this Aitheron
+     * @param instructions system instructions applied to its chat turns
+     */
+    public record AitheronConfig(String name, String instructions) {
+        public AitheronConfig {
+            validateAitheronConfiguration(name, instructions);
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        public static final class Builder {
+            private String name;
+            private String instructions = "";
+
+            private Builder() {}
+
+            public Builder name(String name) {
+                this.name = name;
+                return this;
+            }
+
+            public Builder instructions(String instructions) {
+                this.instructions = instructions;
+                return this;
+            }
+
+            public AitheronConfig build() {
+                return new AitheronConfig(name, instructions);
+            }
+        }
+    }
+
+    /**
+     * @deprecated Use {@link AitheronConfig}.
+     */
+    @Deprecated
     public record AgentConfig(String name, String instructions) {
         public AgentConfig {
-            Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(instructions, "instructions");
-            if (name.isBlank()) {
-                throw new IllegalArgumentException("Agent name must not be blank");
-            }
+            validateAitheronConfiguration(name, instructions);
         }
 
         public static Builder builder() {
@@ -114,13 +159,19 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
-    public static final class Agent implements AutoCloseable {
+    /**
+     * Compatibility handle for an Aitheron.
+     *
+     * @deprecated Use {@link Aitheron}.
+     */
+    @Deprecated
+    public static class Agent implements AutoCloseable {
         private final AitherRuntime runtime;
         private final long id;
-        private final AgentConfig configuration;
+        private final AitheronConfig configuration;
         private volatile boolean closed;
 
-        private Agent(AitherRuntime runtime, long id, AgentConfig configuration) {
+        private Agent(AitherRuntime runtime, long id, AitheronConfig configuration) {
             this.runtime = runtime;
             this.id = id;
             this.configuration = configuration;
@@ -143,11 +194,11 @@ public final class AitherRuntime implements AutoCloseable {
             Map<String, ?> options
         ) {
             ensureOpen();
-            return runtime.chatAgent(id, message, options);
+            return runtime.chatAitheron(id, message, options);
         }
 
         /**
-         * Submits this Agent's next chat turn and completes with its final response.
+         * Submits this Aitheron's next chat turn and completes with its final response.
          * Cancelling the returned future requests cancellation of the native execution.
          *
          * @param message user message for the next turn
@@ -158,7 +209,7 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         /**
-         * Submits this Agent's next chat turn with provider-specific options.
+         * Submits this Aitheron's next chat turn with provider-specific options.
          *
          * @param message user message for the next turn
          * @param options provider-specific generation options
@@ -171,11 +222,11 @@ public final class AitherRuntime implements AutoCloseable {
             ensureOpen();
             Objects.requireNonNull(message, "message");
             Objects.requireNonNull(options, "options");
-            return runtime.chatAgentAsync(id, message, options);
+            return runtime.chatAitheronAsync(id, message, options);
         }
 
         /**
-         * Opens a pull-based stream for this Agent's next chat turn.
+         * Opens a pull-based stream for this Aitheron's next chat turn.
          *
          * @param message user message for the next turn
          * @return the stream of response events
@@ -196,12 +247,12 @@ public final class AitherRuntime implements AutoCloseable {
             Map<String, ?> options
         ) {
             ensureOpen();
-            return runtime.openAgentChatStream(id, message, options);
+            return runtime.openAitheronChatStream(id, message, options);
         }
 
         public synchronized void clearHistory() {
             ensureOpen();
-            runtime.clearAgentHistory(id);
+            runtime.clearAitheronHistory(id);
         }
 
         @Override
@@ -210,15 +261,27 @@ public final class AitherRuntime implements AutoCloseable {
                 return;
             }
             runtime.cancelAgentStreams(id);
-            runtime.destroyAgent(id);
+            runtime.destroyAitheron(id);
             closed = true;
             runtime.releaseAgentStreamTokens(id);
         }
 
         private void ensureOpen() {
             if (closed) {
-                throw new IllegalStateException("Agent has been closed");
+                throw new IllegalStateException("Aitheron has been closed");
             }
+        }
+    }
+
+    /** A resident logical actor with its own instructions and chat history. */
+    @SuppressWarnings("deprecation")
+    public static final class Aitheron extends Agent {
+        private Aitheron(
+            AitherRuntime runtime,
+            long id,
+            AitheronConfig configuration
+        ) {
+            super(runtime, id, configuration);
         }
     }
 
@@ -229,7 +292,6 @@ public final class AitherRuntime implements AutoCloseable {
         private String luaCPath = RUNTIME_FILES.luaCPath();
 
         private Builder() {
-            hostConfiguration.put("max_agents", 1);
             hostConfiguration.put("debug", false);
             hostConfiguration.put("timeout", 90);
         }
@@ -250,6 +312,25 @@ public final class AitherRuntime implements AutoCloseable {
         public Builder embeddingProvider(String provider, Map<String, ?> options) {
             hostConfiguration.put("embedding", providerConfiguration(provider, options));
             return this;
+        }
+
+        /**
+         * Enables resident Aitheron management. No Aitheron is created until
+         * {@link AitherRuntime#createAitheron(AitheronConfig)} is called.
+         *
+         * @return this builder
+         */
+        public Builder enableAitherons() {
+            hostConfiguration.put("aitherons_enabled", true);
+            return this;
+        }
+
+        /**
+         * @deprecated Use {@link #enableAitherons()}.
+         */
+        @Deprecated
+        public Builder enableAgents() {
+            return enableAitherons();
         }
 
         public Builder timeoutSeconds(double timeout) {
@@ -276,12 +357,35 @@ public final class AitherRuntime implements AutoCloseable {
             return this;
         }
 
-        public Builder maxAgents(int maxAgents) {
-            if (maxAgents <= 0) {
-                throw new IllegalArgumentException("maxAgents must be positive");
+        /**
+         * Sets the maximum number of resident logical Aitherons. Call
+         * {@link #enableAitherons()} to enable Aitheron management.
+         *
+         * @param maxResidentAitherons positive resident Aitheron capacity
+         * @return this builder
+         */
+        public Builder maxResidentAitherons(int maxResidentAitherons) {
+            if (maxResidentAitherons <= 0) {
+                throw new IllegalArgumentException("maxResidentAitherons must be positive");
             }
-            hostConfiguration.put("max_agents", maxAgents);
+            hostConfiguration.put("max_resident_aitherons", maxResidentAitherons);
             return this;
+        }
+
+        /**
+         * @deprecated Use {@link #maxResidentAitherons(int)}.
+         */
+        @Deprecated
+        public Builder maxResidentAgents(int maxResidentAgents) {
+            return maxResidentAitherons(maxResidentAgents);
+        }
+
+        /**
+         * @deprecated Use {@link #maxResidentAitherons(int)}.
+         */
+        @Deprecated
+        public Builder maxAgents(int maxAgents) {
+            return maxResidentAitherons(maxAgents);
         }
 
         /**
@@ -539,11 +643,11 @@ public final class AitherRuntime implements AutoCloseable {
         return this;
     }
 
-    public Agent createAgent(AgentConfig configuration) {
+    public Aitheron createAitheron(AitheronConfig configuration) {
         Objects.requireNonNull(configuration, "configuration");
         ensureStarted();
         Object result = invokeInternal(
-            "create_agent",
+            "create_aitheron",
             new Object[] {
                 Map.of(
                     "name", configuration.name(),
@@ -552,19 +656,42 @@ public final class AitherRuntime implements AutoCloseable {
             },
             true
         );
-        return new Agent(
+        return new Aitheron(
             this,
-            RuntimeValueMapper.requirePositiveLong(result, "agent identifier"),
+            RuntimeValueMapper.requirePositiveLong(result, "Aitheron identifier"),
             configuration
         );
     }
 
+    /**
+     * @deprecated Use {@link #createAitheron(AitheronConfig)}.
+     */
     @Deprecated
+    public Agent createAgent(AgentConfig configuration) {
+        Objects.requireNonNull(configuration, "configuration");
+        return createAitheron(
+            new AitheronConfig(configuration.name(), configuration.instructions())
+        );
+    }
+
+    /**
+     * Sends a stateless chat request using the conversation history supplied
+     * by the host. This does not create an Agent or retain conversation state.
+     *
+     * @param messages conversation history for this request
+     * @return the normalized chat response
+     */
     public ChatResponse chat(List<ChatMessage> messages) {
         return chat(messages, Map.of());
     }
 
-    @Deprecated
+    /**
+     * Sends a stateless chat request with provider-specific generation options.
+     *
+     * @param messages conversation history for this request
+     * @param options provider-specific generation options
+     * @return the normalized chat response
+     */
     public ChatResponse chat(
         List<ChatMessage> messages,
         Map<String, ?> options
@@ -683,7 +810,7 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
-    private ChatResponse chatAgent(
+    private ChatResponse chatAitheron(
         long id,
         ChatMessage message,
         Map<String, ?> options
@@ -693,14 +820,14 @@ public final class AitherRuntime implements AutoCloseable {
         Objects.requireNonNull(options, "options");
         return RuntimeValueMapper.readChatResponse(
             invokeInternal(
-                "agent_chat",
+                "aitheron_chat",
                 new Object[] { id, message.toMap(), options },
                 true
             )
         );
     }
 
-    private CompletableFuture<ChatResponse> chatAgentAsync(
+    private CompletableFuture<ChatResponse> chatAitheronAsync(
         long id,
         ChatMessage message,
         Map<String, ?> options
@@ -708,7 +835,7 @@ public final class AitherRuntime implements AutoCloseable {
         return asyncAgentChats.submit(id, message.toMap(), options);
     }
 
-    private ChatStream openAgentChatStream(
+    private ChatStream openAitheronChatStream(
         long id,
         ChatMessage message,
         Map<String, ?> options
@@ -719,7 +846,7 @@ public final class AitherRuntime implements AutoCloseable {
         long cancelToken = createStreamCancellationToken(id);
         try {
             Object result = invokeInternal(
-                "open_agent_chat_stream",
+                "open_aitheron_chat_stream",
                 new Object[] {
                     id,
                     message.toMap(),
@@ -729,7 +856,7 @@ public final class AitherRuntime implements AutoCloseable {
             );
             long streamId = RuntimeValueMapper.requirePositiveLong(
                 result,
-                "Agent chat stream identifier"
+                "Aitheron chat stream identifier"
             );
             return new ChatStream(this, streamId, cancelToken);
         } catch (RuntimeException | Error error) {
@@ -759,17 +886,17 @@ public final class AitherRuntime implements AutoCloseable {
         return RuntimeValueMapper.readChatStreamEvent(value);
     }
 
-    private void clearAgentHistory(long id) {
+    private void clearAitheronHistory(long id) {
         ensureStarted();
-        invokeInternal("clear_agent_history", new Object[] { id }, false);
+        invokeInternal("clear_aitheron_history", new Object[] { id }, false);
     }
 
-    private void destroyAgent(long id) {
+    private void destroyAitheron(long id) {
         if (handle == 0 || closeRequested) {
             return;
         }
         ensureStarted();
-        invokeInternal("destroy_agent", new Object[] { id }, false);
+        invokeInternal("destroy_aitheron", new Object[] { id }, false);
     }
 
     private long createStreamCancellationToken(long agentId) {

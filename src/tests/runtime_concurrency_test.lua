@@ -19,7 +19,8 @@ end
 
 local function new_runtime()
     return Aither.new({
-        max_agents = 2,
+        aitherons_enabled = true,
+        max_resident_aitherons = 2,
         debug = false,
         timeout = 3,
         chat_provider = {
@@ -40,11 +41,11 @@ end
 
 local runtime = new_runtime()
 runtime:start()
-local agent_id = runtime:create_agent({ name = "scheduled" })
+local agent_id = runtime:create_aitheron({ name = "scheduled" })
 local deadline_ms = NativeTransport.monotonic_ms() + 60000
 assert_error(function()
     runtime:submit_execution({ payload = "bad agent" }, "fake", deadline_ms, 1.5)
-end, "agent_id")
+end, "aitheron_id")
 local execution_id = assert(runtime:submit_execution(
     { payload = "request" },
     "fake",
@@ -57,10 +58,10 @@ assert(events.requests[1].id == execution_id)
 assert(events.requests[1].request.payload == "request")
 
 assert_error(function()
-    runtime:agent_chat(agent_id, { role = "user", content = "racing turn" })
+    runtime:aitheron_chat(agent_id, { role = "user", content = "racing turn" })
 end, "active scheduled execution")
-assert_error(function() runtime:clear_agent_history(agent_id) end, "active scheduled execution")
-assert_error(function() runtime:destroy_agent(agent_id) end, "active scheduled execution")
+assert_error(function() runtime:clear_aitheron_history(agent_id) end, "active scheduled execution")
+assert_error(function() runtime:destroy_aitheron(agent_id) end, "active scheduled execution")
 assert_error(function() runtime:stop() end, "scheduled executions")
 
 runtime:complete_execution(execution_id, { answer = "done" })
@@ -89,7 +90,7 @@ assert(events.completions[1].state == "CANCELLED")
 runtime:stop()
 
 local unconfigured_runtime = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 1
 })
@@ -101,7 +102,7 @@ unconfigured_runtime:stop()
 
 assert_error(function()
     Aither.new({
-        max_agents = 1,
+        max_resident_aitherons = 1,
         debug = false,
         timeout = 1,
         concurrency = { max_in_flight = 0, max_queued = 0 }
@@ -110,7 +111,7 @@ end, "concurrency.max_in_flight")
 
 assert_error(function()
     Aither.new({
-        max_agents = 1,
+        max_resident_aitherons = 1,
         debug = false,
         timeout = 1,
         concurrency = {

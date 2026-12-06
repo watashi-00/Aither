@@ -24,6 +24,20 @@ public final class JniBoundarySmokeTest {
         try (AitherRuntime ignored = AitherRuntime.builder().build()) {
         }
 
+        try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
+            try {
+                runtime.createAitheron(AitherRuntime.AitheronConfig.builder()
+                    .name("not-enabled")
+                    .build());
+                throw new AssertionError("Agent creation should require explicit opt-in");
+            } catch (RuntimeException error) {
+                if (error.getMessage() == null
+                    || !error.getMessage().contains("Aitheron management is not enabled")) {
+                    throw error;
+                }
+            }
+        }
+
         try (AitherRuntime ignored = AitherRuntime.builder()
             .chatProvider("ollama", "llama3.2:latest")
             .build()
@@ -97,6 +111,7 @@ public final class JniBoundarySmokeTest {
         }
 
         try (AitherRuntime runtime = AitherRuntime.builder()
+            .enableAgents()
             .maxAgents(1)
             .runtimeBootstrap("sdks/test-fixtures/lua/echo_bootstrap.lua")
             .hostConfiguration(Map.of(
@@ -143,7 +158,7 @@ public final class JniBoundarySmokeTest {
                 () -> runtime.createAgent(AitherRuntime.AgentConfig.builder()
                     .name("overflow")
                     .build()),
-                "Maximum number of active agents"
+                "Maximum number of resident Aitherons"
             );
 
             AitherRuntime.ChatResponse response = agent.chat(
@@ -221,9 +236,14 @@ public final class JniBoundarySmokeTest {
             agent.close();
             assertIllegalState(
                 () -> agent.chat(AitherRuntime.ChatMessage.user("closed")),
-                "Agent has been closed"
+                "Aitheron has been closed"
             );
-            try (AitherRuntime.Agent replacement = runtime.createAgent(agentConfig)) {
+            try (AitherRuntime.Aitheron replacement = runtime.createAitheron(
+                AitherRuntime.AitheronConfig.builder()
+                    .name(agentConfig.name())
+                    .instructions(agentConfig.instructions())
+                    .build()
+            )) {
                 if (!"assistant".equals(replacement.name())) {
                     throw new AssertionError("Replacement agent configuration was not retained");
                 }
@@ -277,15 +297,16 @@ public final class JniBoundarySmokeTest {
                     "model", "async-test",
                     "base_url", "http://127.0.0.1:" + server.getLocalPort()
                 ))
-                .maxAgents(2)
+                .enableAitherons()
+                .maxResidentAitherons(2)
                 .concurrency(2, 0, 2)
                 .build()
                 .start()) {
-                AitherRuntime.Agent firstAgent = runtime.createAgent(
-                    AitherRuntime.AgentConfig.builder().name("first").build()
+                AitherRuntime.Aitheron firstAgent = runtime.createAitheron(
+                    AitherRuntime.AitheronConfig.builder().name("first").build()
                 );
-                AitherRuntime.Agent secondAgent = runtime.createAgent(
-                    AitherRuntime.AgentConfig.builder().name("second").build()
+                AitherRuntime.Aitheron secondAgent = runtime.createAitheron(
+                    AitherRuntime.AitheronConfig.builder().name("second").build()
                 );
                 CompletableFuture<AitherRuntime.ChatResponse> first = firstAgent.chatAsync(
                     AitherRuntime.ChatMessage.user("first request")
@@ -344,12 +365,13 @@ public final class JniBoundarySmokeTest {
                     "model", "async-cancellation-test",
                     "base_url", "http://127.0.0.1:" + server.getLocalPort()
                 ))
+                .enableAitherons()
                 .timeoutSeconds(10)
                 .concurrency(1, 0, 1)
                 .build()
                 .start()) {
-                AitherRuntime.Agent agent = runtime.createAgent(
-                    AitherRuntime.AgentConfig.builder().name("cancellation").build()
+                AitherRuntime.Aitheron agent = runtime.createAitheron(
+                    AitherRuntime.AitheronConfig.builder().name("cancellation").build()
                 );
                 CompletableFuture<AitherRuntime.ChatResponse> response = agent.chatAsync(
                     AitherRuntime.ChatMessage.user("cancel this request")
@@ -451,12 +473,13 @@ public final class JniBoundarySmokeTest {
                     "model", "cancellation-test",
                     "base_url", "http://127.0.0.1:" + server.getLocalPort()
                 ))
+                .enableAitherons()
                 .timeoutSeconds(10)
                 .totalTimeoutSeconds(20)
                 .build()
                 .start()) {
-                AitherRuntime.Agent agent = runtime.createAgent(
-                    AitherRuntime.AgentConfig.builder()
+                AitherRuntime.Aitheron agent = runtime.createAitheron(
+                    AitherRuntime.AitheronConfig.builder()
                         .name("cancellation-test")
                         .build()
                 );
@@ -545,12 +568,13 @@ public final class JniBoundarySmokeTest {
                     "model", "deadline-test",
                     "base_url", "http://127.0.0.1:" + server.getLocalPort()
                 ))
+                .enableAitherons()
                 .timeoutSeconds(5)
                 .totalTimeoutSeconds(1.5)
                 .build()
                 .start()) {
-                AitherRuntime.Agent agent = runtime.createAgent(
-                    AitherRuntime.AgentConfig.builder()
+                AitherRuntime.Aitheron agent = runtime.createAitheron(
+                    AitherRuntime.AitheronConfig.builder()
                         .name("deadline-test")
                         .build()
                 );

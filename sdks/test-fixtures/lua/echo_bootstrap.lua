@@ -11,7 +11,8 @@ return function(config)
     end
 
     local runtime = Aither.new({
-        max_agents = 1,
+        aitherons_enabled = true,
+        max_resident_aitherons = 1,
         debug = false,
         timeout = 5,
         chat_provider = {

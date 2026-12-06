@@ -2,11 +2,11 @@
 
 ## Goal
 
-Aither should manage many logical Agents in one Runtime and allow independent
-Agent executions to make progress concurrently without creating one operating
-system thread, Lua state, model instance, or idle socket per Agent.
+Aither should manage many resident Aitherons in one Runtime and allow independent
+Aitheron executions to make progress concurrently without creating one operating
+system thread, Lua state, model instance, or idle socket per Aitheron.
 
-The scale target is **10,000-20,000 resident logical Agents**. The number of
+The scale target is **10,000-20,000 resident logical Aitherons**. The number of
 simultaneous provider requests is a separate capacity, measured and controlled
 at runtime. Aither must not claim that a provider can generate responses for
 20,000 requests at once: model throughput, connection limits, quotas, and
@@ -14,15 +14,27 @@ provider rate limits determine that ceiling.
 
 ## Terms
 
-- **Agent**: long-lived logical configuration and optional conversation state.
-- **Execution**: one unit of work performed for an Agent. An Agent may have at
+- **Chat**: stateless text generation; the host supplies conversation history
+  for each request.
+- **Embedding**: a separate provider operation that converts input text to a
+  vector.
+- **Aitheron**: opt-in, long-lived logical configuration and optional conversation
+  state; it is not a loaded model instance.
+- **Provider model**: an external resource whose loading and residency are
+  controlled by the provider, not by Aither's Aitheron limit.
+- **Execution**: one unit of work performed for an Aitheron. An Aitheron may have at
   most one active chat turn initially, preserving turn ordering.
 - **In-flight execution**: an execution waiting on provider or host I/O.
 - **Runnable execution**: an execution that can make progress without waiting
   for external I/O.
 - **Queued execution**: accepted work waiting for an active-execution slot.
-- **Resident Agent capacity** and **in-flight execution capacity** are separate
+- **Resident Aitheron capacity** and **in-flight execution capacity** are separate
   limits and must have separate configuration and metrics.
+
+The Lua option `aitherons_enabled = true` enables Aitheron management;
+`max_resident_aitherons` limits the number of logical Aitherons held by Aither.
+`concurrency.max_in_flight` limits concurrent executions. Neither setting
+reports how many model weights a provider currently has loaded.
 
 ## Current implementation
 
@@ -32,15 +44,15 @@ The synchronous APIs remain available:
   methods.
 - Opening an HTTP stream connects and reads response headers before returning.
 - Reading a stream blocks in the native socket transport.
-- Lua Agent chat calls the provider synchronously and stores conversation
+- Lua Aitheron chat calls the provider synchronously and stores conversation
   history in memory.
-- Each Agent can have one active chat stream, but this does not provide
+- Each Aitheron can have one active chat stream, but this does not provide
   concurrent provider I/O within one Runtime.
 
-The Lua Runtime also has an active worker-pool path for Ollama Agent chat
+The Lua Runtime also has an active worker-pool path for Ollama Aitheron chat
 streams. It uses a fixed native worker pool and resumes Lua coroutines only
 when the owner thread calls `poll_executions()`. Workers perform TCP I/O only;
-they never access Lua state or Agent history. The synchronous APIs and Java
+they never access Lua state or Aitheron history. The synchronous APIs and Java
 SDK do not use this path.
 
 ## Recommended execution model
@@ -60,12 +72,12 @@ independent executions:
 
 Only the owner thread may access a Lua state. Native I/O workers, if needed by
 a selected transport backend, must report completions to the owner thread and
-must never call Lua directly. Agent state, history, and extension callbacks
+must never call Lua directly. Aitheron state, history, and extension callbacks
 remain serialized on that owner thread.
 
-Do not create a thread per Agent. Coroutines represent suspended logical work;
+Do not create a thread per Aitheron. Coroutines represent suspended logical work;
 they are not operating system threads. The number of active network operations
-is bounded independently of the number of coroutines and Agents.
+is bounded independently of the number of coroutines and Aitherons.
 
 ### Transport modes
 
@@ -83,7 +95,7 @@ the owner thread.
 
 The first active backend is a portable fixed-size native worker pool. It is
 bounded by `worker_count` and `max_in_flight`; it does not create one thread per
-Agent. Its event ring is bounded by `max_pending_events`. When the ring is full,
+Aitheron. Its event ring is bounded by `max_pending_events`. When the ring is full,
 a worker stops reading its socket and waits until the Runtime drains events.
 This initial backend supports plain TCP/HTTP only; TLS, Java wrappers, and
 cross-thread Runtime calls are not implemented.
@@ -106,8 +118,8 @@ request. Provider operations retain their individual operation timeout.
 
 Initial scheduling rules:
 
-- Permit at most one accepted or running chat execution per Agent so turns do
-  not race or reorder. A second submission for that Agent returns an explicit
+- Permit at most one accepted or running chat execution per Aitheron so turns do
+  not race or reorder. A second submission for that Aitheron returns an explicit
   `AGENT_BUSY` result.
 - Enforce independent in-flight and queued limits per Runtime and per
   provider/model.
@@ -115,7 +127,7 @@ Initial scheduling rules:
   or hold unbounded work.
 - Use fair scheduling across provider/model queues so one saturated provider
   does not indefinitely block other providers.
-- Cancellation, failure, and timeout are terminal outcomes. Agent history is
+- Cancellation, failure, and timeout are terminal outcomes. Aitheron history is
   committed only after successful completion, matching current stream
   behavior.
 - Bound pending stream events per execution. If a consumer is not reading,
@@ -149,7 +161,7 @@ local execution_id, error_code = runtime:submit_execution(
     request,
     provider_key,
     deadline_ms,
-    agent_id
+    aitheron_id
 )
 local events = runtime:poll_executions()
 runtime:complete_execution(execution_id, response, error)
@@ -162,7 +174,7 @@ Enable it with a `concurrency` Runtime option containing `max_in_flight` and
 Deadlines are absolute values from the native monotonic clock, in milliseconds.
 This API only owns scheduling; it does not yet turn the existing synchronous
 HTTP provider into concurrent I/O. `Runtime:stop()` rejects shutdown while
-executions or undrained events remain. Agents with scheduled work cannot be
+executions or undrained events remain. Aitherons with scheduled work cannot be
 chatted with, cleared, or destroyed until that work reaches a terminal state.
 
 The Runtime also exposes an active stream API for providers that explicitly
@@ -170,12 +182,12 @@ support the worker transport. The current implementation enables it for
 `OllamaChat` over plain HTTP:
 
 ```lua
-local execution_id, error_code = runtime:submit_agent_chat_stream(
-    agent_id,
+local execution_id, error_code = runtime:submit_aitheron_chat_stream(
+    aitheron_id,
     { role = "user", content = "hello" }
 )
 local events = runtime:poll_executions()
--- events.stream_events contains { id, agent_id, event } deltas/completions
+-- events.stream_events contains { id, aitheron_id, event } deltas/completions
 runtime:cancel_execution(execution_id)
 ```
 
@@ -185,7 +197,7 @@ defaults to `min(4, max_in_flight)` and must not exceed 64 or
 to the native pool; `max_queued` remains the scheduler's additional waiting
 capacity. The sum of those two limits and `max_pending_events` are each capped
 at 65,536. The pool is created on the first active stream and released by
-`Runtime:stop()`. Active Agent chat streams use the scheduler provider key
+`Runtime:stop()`. Active Aitheron chat streams use the scheduler provider key
 `"chat"` for `provider_limits`. The active transport enforces a 16 MiB maximum
 request size and the provider's `max_response_bytes` limit (16 MiB by default).
 
@@ -205,7 +217,7 @@ local execution_id, error_code = scheduler:submit(
     request,
     provider_key,
     deadline_ms,
-    agent_id
+    aitheron_id
 )
 local events = scheduler:poll()
 -- events.requests are ready for an active driver or passive host
@@ -222,12 +234,12 @@ events. This is an internal prototype, not yet a stable Runtime or SDK API.
 
 Use explicit, independently enforced limits:
 
-- Maximum resident Agents per Runtime.
+- Maximum resident Aitherons per Runtime.
 - Maximum in-flight executions per Runtime.
 - Maximum in-flight requests per provider/model.
 - Maximum queued executions and a documented overload policy.
 - Maximum active streams and response bytes per stream.
-- Maximum history messages or bytes per Agent, with an explicit truncation or
+- Maximum history messages or bytes per Aitheron, with an explicit truncation or
   rejection policy.
 - Total Runtime memory budget where the host allocator can enforce it.
 - Per-execution deadlines and cancellation.
@@ -240,7 +252,7 @@ buffers. Provider-specific concurrency and rate limits must be honored.
 
 Start with the deterministic benchmark at `benchmarks/agent_scale.lua`, then
 add a fake asynchronous transport before repeating with the native transport
-and a local model. Run the initial resident-Agent matrix with:
+and a local model. Run the initial resident-Aitheron matrix with:
 
 ```powershell
 $env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
@@ -253,8 +265,8 @@ only; use process-level measurement separately to capture native allocations
 and RSS. Record:
 
 - Resident memory and Lua heap after creating 1,000, 10,000, and 20,000 idle
-  Agents.
-- Memory per Agent with empty history and with representative instructions and
+  Aitherons.
+- Memory per Aitheron with empty history and with representative instructions and
   history.
 - Maximum sustainable in-flight executions at increasing concurrency levels.
 - Throughput, queue wait, p50/p95/p99 latency, CPU, open sockets, and event-loop
@@ -273,21 +285,21 @@ It drives the scheduler with a fake transport up to 20,000 pending executions.
 This measures scheduler bookkeeping and Lua heap, not real socket, TLS, kernel,
 provider, or process-RSS costs.
 
-### Initial resident-Agent baseline
+### Initial resident-Aitheron baseline
 
 One Windows run with Lua 5.5.1 produced the following Lua-heap measurements:
 
-| Scenario | Agents | Retained Lua heap | Approx. bytes per Agent |
+| Scenario | Aitherons | Retained Lua heap | Approx. bytes per Aitheron |
 |---|---:|---:|---:|
 | Empty history and no instructions | 1,000 | 247 KiB | 253 B |
 | Empty history and no instructions | 10,000 | 2,616 KiB | 268 B |
 | Empty history and no instructions | 20,000 | 5,258 KiB | 269 B |
 | Unique instructions with 256 repeated characters | 20,000 | 11,247 KiB | 576 B |
-| One short chat turn per Agent | 20,000 | 10,429 KiB | 534 B |
+| One short chat turn per Aitheron | 20,000 | 10,429 KiB | 534 B |
 
 This is a baseline for Lua-managed state only, not a Runtime capacity guarantee:
 it excludes native allocations and process RSS, and does not include active
-network requests. The instruction scenario includes a unique Agent identifier
+network requests. The instruction scenario includes a unique Aitheron identifier
 in addition to the repeated characters. The history scenario is one short turn,
 not a representative long conversation. Re-run on both CI platforms and add
 process-level memory measurement before setting capacity defaults.
@@ -318,8 +330,8 @@ than guessing them.
 
 ## Implementation sequence
 
-1. Measure current Agent and history costs at 1,000, 10,000, and 20,000
-   resident Agents.
+1. Measure current Aitheron and history costs at 1,000, 10,000, and 20,000
+   resident Aitherons.
 2. Define execution lifecycle, queueing, overload, cancellation, and fairness
    semantics.
 3. Prototype the scheduler with a deterministic asynchronous fake transport.
@@ -333,7 +345,7 @@ than guessing them.
 
 ## Acceptance criteria
 
-- 10,000-20,000 resident Agents do not require a proportional number of OS
+- 10,000-20,000 resident Aitherons do not require a proportional number of OS
   threads, Lua states, model instances, or idle sockets.
 - Independent executions can make progress concurrently up to explicit
   runtime and provider limits.

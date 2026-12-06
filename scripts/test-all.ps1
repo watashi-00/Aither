@@ -135,6 +135,15 @@ try {
     Invoke-External $maven.Source @(
         "-B", "-f", "sdks/java/pom.xml", "clean", "package"
     )
+    $exampleClasses = Join-Path $javaTarget "example-classes"
+    New-Item -ItemType Directory -Force -Path $exampleClasses | Out-Null
+    Invoke-External $javac.Source @(
+        "-cp", (Join-Path $javaTarget "classes"),
+        "-d", $exampleClasses,
+        "sdks\java\examples\io\aither\sdk\ChatExample.java",
+        "sdks\java\examples\io\aither\sdk\EmbeddingExample.java",
+        "sdks\java\examples\io\aither\sdk\AitheronExample.java"
+    )
     $javaClasspath = "sdks\java\target\classes;sdks\java\target\test-classes"
     Invoke-External $java.Source @(
         "-cp", $javaClasspath, "io.aither.sdk.JniBoundarySmokeTest"

@@ -1,8 +1,8 @@
 local AgentChatStream = {}
 
----@param manager AitherAgentManager
+---@param manager AitheronManager
 ---@param id integer
----@param agent AitherManagedAgent
+---@param agent Aitheron
 ---@param user_message AitherChatMessage
 ---@param source AitherChatStream
 ---@param copy_message fun(message: AitherChatMessage): AitherChatMessage
@@ -45,7 +45,7 @@ function AgentChatStream.new(manager, id, agent, user_message, source, copy_mess
             end)
             if not close_ok then
                 error(
-                    tostring(event) .. "; failed to close agent chat stream: "
+                    tostring(event) .. "; failed to close Aitheron chat stream: "
                         .. tostring(close_error),
                     0
                 )
