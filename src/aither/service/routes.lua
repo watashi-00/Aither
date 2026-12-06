@@ -1,0 +1,241 @@
+local JSON = require("aither.codecs.json")
+
+local Routes = {}
+
+local function error_response(status, code, message, headers)
+    return status, {
+        error = {
+            code = code,
+            message = message
+        }
+    }, headers
+end
+
+local function is_object(value)
+    return type(value) == "table"
+        and value ~= JSON.null
+        and not JSON.is_array(value)
+end
+
+local function is_non_empty_string(value)
+    return type(value) == "string" and not value:match("^%s*$")
+end
+
+local function decode_object(request)
+    local ok, value = pcall(JSON.decode, request.body)
+    if not ok then
+        return nil, tostring(value)
+    end
+    if not is_object(value) then
+        return nil, "Request body must be a JSON object"
+    end
+    return value
+end
+
+local function map_embedding(embedding)
+    return {
+        model = embedding.model,
+        dimensions = embedding.dimensions,
+        vector = JSON.array(embedding.vector)
+    }
+end
+
+local function validate_documents(documents, max_batch_size)
+    if not JSON.is_array(documents) then
+        return nil, "documents must be a JSON array"
+    end
+    if #documents > max_batch_size then
+        return nil, "documents exceeds the maximum batch size of " .. max_batch_size
+    end
+
+    local normalized = {}
+    local seen_ids = {}
+    for index, document in ipairs(documents) do
+        if not is_object(document) then
+            return nil, "document at index " .. index .. " must be a JSON object"
+        end
+        if not is_non_empty_string(document.id) then
+            return nil, "document at index " .. index .. " requires a non-empty id"
+        end
+        if not is_non_empty_string(document.text) then
+            return nil, "document at index " .. index .. " requires non-empty text"
+        end
+        if document.metadata ~= nil and not is_object(document.metadata) then
+            return nil, "document metadata must be a JSON object"
+        end
+        if seen_ids[document.id] then
+            return nil, "documents contain duplicate id '" .. document.id .. "'"
+        end
+        seen_ids[document.id] = true
+        normalized[index] = {
+            id = document.id,
+            text = document.text,
+            metadata = document.metadata
+        }
+    end
+    return normalized
+end
+
+function Routes.new(runtime, options)
+    if type(runtime) ~= "table"
+        or type(runtime.embed) ~= "function"
+        or type(runtime.embed_many) ~= "function"
+        or type(runtime.index_documents) ~= "function"
+        or type(runtime.retrieve) ~= "function"
+        or type(runtime.status) ~= "function" then
+        error("Service routes require a Runtime with embedding and retrieval operations", 2)
+    end
+    if options ~= nil and type(options) ~= "table" then
+        error("Service route options must be a table", 2)
+    end
+    options = options or {}
+    local max_batch_size = options.max_batch_size or 64
+    local max_results = options.max_results or 100
+
+    local function handle_embedding(request)
+        local payload, decode_error = decode_object(request)
+        if not payload then
+            return error_response(400, "invalid_request", decode_error)
+        end
+
+        local has_input = payload.input ~= nil
+        local has_inputs = payload.inputs ~= nil
+        if has_input == has_inputs then
+            return error_response(
+                400,
+                "invalid_request",
+                "Provide exactly one of input or inputs"
+            )
+        end
+
+        if has_input then
+            if not is_non_empty_string(payload.input) then
+                return error_response(400, "invalid_request", "input must be a non-empty string")
+            end
+            return 200, {
+                embedding = map_embedding(runtime:embed(payload.input))
+            }
+        end
+
+        if not JSON.is_array(payload.inputs) then
+            return error_response(400, "invalid_request", "inputs must be a JSON array")
+        end
+        if #payload.inputs > max_batch_size then
+            return error_response(
+                400,
+                "invalid_request",
+                "inputs exceeds the maximum batch size of " .. max_batch_size
+            )
+        end
+        for index, input in ipairs(payload.inputs) do
+            if not is_non_empty_string(input) then
+                return error_response(
+                    400,
+                    "invalid_request",
+                    "input at index " .. index .. " must be a non-empty string"
+                )
+            end
+        end
+
+        local embeddings = runtime:embed_many(payload.inputs)
+        local results = JSON.array()
+        for index, embedding in ipairs(embeddings) do
+            results[index] = map_embedding(embedding)
+        end
+        return 200, { embeddings = results }
+    end
+
+    local function handle_index(request)
+        local payload, decode_error = decode_object(request)
+        if not payload then
+            return error_response(400, "invalid_request", decode_error)
+        end
+        local documents, validation_error =
+            validate_documents(payload.documents, max_batch_size)
+        if not documents then
+            return error_response(400, "invalid_request", validation_error)
+        end
+        return 200, {
+            indexed = runtime:index_documents(documents)
+        }
+    end
+
+    local function handle_retrieve(request)
+        local payload, decode_error = decode_object(request)
+        if not payload then
+            return error_response(400, "invalid_request", decode_error)
+        end
+        if not is_non_empty_string(payload.query) then
+            return error_response(400, "invalid_request", "query must be a non-empty string")
+        end
+        if type(payload.limit) ~= "number"
+            or payload.limit ~= payload.limit
+            or payload.limit == math.huge
+            or payload.limit == -math.huge
+            or payload.limit % 1 ~= 0
+            or payload.limit < 1
+            or payload.limit > max_results then
+            return error_response(
+                400,
+                "invalid_request",
+                "limit must be an integer between 1 and " .. max_results
+            )
+        end
+
+        local results = JSON.array()
+        for index, result in ipairs(runtime:retrieve(payload.query, {
+            limit = payload.limit
+        })) do
+            local document = {
+                id = result.document.id,
+                text = result.document.text
+            }
+            if result.document.metadata ~= nil then
+                document.metadata = result.document.metadata
+            end
+            results[index] = {
+                document = document,
+                score = result.score
+            }
+        end
+        return 200, { results = results }
+    end
+
+    return function(request)
+        if request.path == "/healthz" then
+            if request.method ~= "GET" then
+                return error_response(
+                    405,
+                    "method_not_allowed",
+                    "Use GET for /healthz",
+                    { Allow = "GET" }
+                )
+            end
+            if runtime:status() ~= "RUNNING" then
+                return error_response(503, "not_ready", "Runtime is not running")
+            end
+            return 200, { status = "ok" }
+        end
+
+        local handlers = {
+            ["/v1/embeddings"] = handle_embedding,
+            ["/v1/documents/index"] = handle_index,
+            ["/v1/retrieve"] = handle_retrieve
+        }
+        local handler = handlers[request.path]
+        if not handler then
+            return error_response(404, "not_found", "Route not found")
+        end
+        if request.method ~= "POST" then
+            return error_response(
+                405,
+                "method_not_allowed",
+                "Use POST for " .. request.path,
+                { Allow = "POST" }
+            )
+        end
+        return handler(request)
+    end
+end
+
+return Routes

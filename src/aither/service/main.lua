@@ -1,0 +1,285 @@
+local HostBootstrap = require("aither.host.bootstrap")
+local HTTPServer = require("aither.service.http_server")
+local Routes = require("aither.service.routes")
+local NativeTransport = require("aither.transport.native")
+
+local Service = {}
+
+local function environment(name, default)
+    local value = os.getenv(name)
+    if value == nil or value == "" then
+        return default
+    end
+    return value
+end
+
+local function environment_integer(name, default, minimum, maximum)
+    local value = environment(name, nil)
+    if value == nil then
+        return default
+    end
+    local number = tonumber(value)
+    if not number or number % 1 ~= 0 or number < minimum or number > maximum then
+        error(name .. " must be an integer between " .. minimum .. " and " .. maximum, 3)
+    end
+    return number
+end
+
+local function environment_positive_number(name, default)
+    local value = environment(name, nil)
+    if value == nil then
+        return default
+    end
+    local number = tonumber(value)
+    if not number
+        or number ~= number
+        or number == math.huge
+        or number == -math.huge
+        or number <= 0 then
+        error(name .. " must be a finite positive number", 3)
+    end
+    return number
+end
+
+local function running_in_container()
+    for _, path in ipairs({ "/.dockerenv", "/run/.containerenv" }) do
+        local marker = io.open(path, "r")
+        if marker then
+            marker:close()
+            return true
+        end
+    end
+    return false
+end
+
+local function default_config()
+    local deployment = environment("AITHER_SERVICE_DEPLOYMENT", "VM")
+    local host = environment(
+        "AITHER_SERVICE_HOST",
+        deployment == "DOCKER" and "0.0.0.0" or "127.0.0.1"
+    )
+    local model = environment("AITHER_EMBEDDING_MODEL", nil)
+    local embedding
+    if model and not model:match("^%s*$") then
+        embedding = {
+            provider = environment("AITHER_EMBEDDING_PROVIDER", "ollama"),
+            model = model,
+            mode = "local",
+            base_url = environment(
+                "AITHER_EMBEDDING_BASE_URL",
+                "http://127.0.0.1:11434"
+            )
+        }
+        local module_path = environment("AITHER_EMBEDDING_MODULE", nil)
+        if module_path then
+            embedding.module_path = module_path
+        end
+    end
+
+    return {
+        deployment = deployment,
+        host = host,
+        port = environment_integer("AITHER_SERVICE_PORT", 8080, 0, 65535),
+        request_timeout_ms = environment_integer(
+            "AITHER_SERVICE_REQUEST_TIMEOUT_MS",
+            30000,
+            1,
+            4294967295
+        ),
+        max_request_bytes = environment_integer(
+            "AITHER_SERVICE_MAX_REQUEST_BYTES",
+            1024 * 1024,
+            1,
+            1024 * 1024
+        ),
+        max_batch_size = environment_integer(
+            "AITHER_SERVICE_MAX_BATCH_SIZE",
+            64,
+            1,
+            64
+        ),
+        max_results = environment_integer(
+            "AITHER_SERVICE_MAX_RESULTS",
+            100,
+            1,
+            100
+        ),
+        runtime = {
+            debug = false,
+            timeout = environment_positive_number(
+                "AITHER_SERVICE_OPERATION_TIMEOUT_SECONDS",
+                30
+            ),
+            embedding = embedding,
+            vector_store = {
+                provider = "memory"
+            }
+        }
+    }
+end
+
+local function load_config()
+    local config = default_config()
+    local path = environment("AITHER_SERVICE_CONFIG", nil)
+    if path == nil then
+        return config
+    end
+
+    local chunk, load_error = loadfile(path)
+    if not chunk then
+        error("Unable to load service configuration '" .. path .. "': " .. load_error, 2)
+    end
+    local ok, custom_config = pcall(chunk)
+    if not ok then
+        error("Service configuration failed: " .. tostring(custom_config), 2)
+    end
+    if type(custom_config) ~= "table" then
+        error("Service configuration file must return a table", 2)
+    end
+    for key, value in pairs(custom_config) do
+        config[key] = value
+    end
+    return config
+end
+
+local function validate_config(config)
+    if type(config) ~= "table" then
+        error("Service configuration must be a table", 3)
+    end
+    if config.deployment ~= "VM" and config.deployment ~= "DOCKER" then
+        error("Service deployment must be VM or DOCKER", 3)
+    end
+    if config.deployment == "VM"
+        and config.host ~= "127.0.0.1"
+        and config.host ~= "::1" then
+        error("VM service must bind to 127.0.0.1 or ::1", 3)
+    end
+    if config.deployment == "DOCKER" and config.host ~= "0.0.0.0" then
+        error("Docker service must bind to 0.0.0.0 inside its container", 3)
+    end
+    if config.deployment == "DOCKER" and not running_in_container() then
+        error("DOCKER deployment is only allowed inside a container", 3)
+    end
+    if type(config.runtime) ~= "table" then
+        error("Service runtime configuration must be a table", 3)
+    end
+    if config.runtime.embedding == nil or type(config.runtime.embedding) ~= "table" then
+        error("Service runtime requires an embedding provider configuration", 3)
+    end
+    if config.runtime.vector_store == nil then
+        config.runtime.vector_store = { provider = "memory" }
+    end
+    config.port = config.port or 8080
+    config.request_timeout_ms = config.request_timeout_ms or 30000
+    config.max_request_bytes = config.max_request_bytes or 1024 * 1024
+    config.max_batch_size = config.max_batch_size or 64
+    config.max_results = config.max_results or 100
+    config.runtime.timeout = config.runtime.timeout or 30
+    config.runtime.total_timeout = config.runtime.total_timeout
+        or config.runtime.timeout
+    if config.runtime.debug == nil then
+        config.runtime.debug = false
+    elseif type(config.runtime.debug) ~= "boolean" then
+        error("Service runtime debug setting must be a boolean", 3)
+    end
+
+    local function validate_integer(value, minimum, maximum, name)
+        if type(value) ~= "number"
+            or value ~= value
+            or value == math.huge
+            or value == -math.huge
+            or value % 1 ~= 0
+            or value < minimum
+            or value > maximum then
+            error(name .. " must be an integer between " .. minimum .. " and " .. maximum, 3)
+        end
+    end
+    validate_integer(config.port, 0, 65535, "Service port")
+    validate_integer(config.request_timeout_ms, 1, 4294967295, "Service request timeout")
+    validate_integer(config.max_request_bytes, 1, 1024 * 1024, "Service request body limit")
+    validate_integer(config.max_batch_size, 1, 64, "Service batch size limit")
+    validate_integer(config.max_results, 1, 100, "Service result limit")
+
+    for _, timeout in ipairs({
+        config.runtime.timeout,
+        config.runtime.total_timeout
+    }) do
+        if type(timeout) ~= "number"
+            or timeout ~= timeout
+            or timeout == math.huge
+            or timeout == -math.huge
+            or timeout <= 0 then
+            error("Service Runtime timeouts must be finite positive numbers", 3)
+        end
+    end
+end
+
+function Service.load_config()
+    local config = load_config()
+    validate_config(config)
+    return config
+end
+
+function Service.run(config)
+    config = config or Service.load_config()
+    validate_config(config)
+
+    local runtime = HostBootstrap(config.runtime)
+    local server
+    local operation_ok, operation_error = xpcall(function()
+        runtime:start()
+        NativeTransport.install_shutdown_handlers()
+        server = HTTPServer.new(
+            Routes.new(runtime, {
+                max_batch_size = config.max_batch_size,
+                max_results = config.max_results
+            }),
+            {
+                host = config.host,
+                port = config.port,
+                request_timeout_ms = config.request_timeout_ms,
+                max_request_bytes = config.max_request_bytes
+            }
+        )
+
+        io.stdout:write(
+            "Aither service listening on ",
+            config.host,
+            ":",
+            server:port(),
+            " (",
+            config.deployment,
+            ")\n"
+        )
+        io.stdout:flush()
+
+        server:run(NativeTransport.shutdown_requested)
+    end, debug.traceback)
+
+    local cleanup_errors = {}
+    if server then
+        local close_ok, close_error = pcall(function()
+            server:close()
+        end)
+        if not close_ok then
+            cleanup_errors[#cleanup_errors + 1] = "HTTP server close failed: " .. tostring(close_error)
+        end
+    end
+    if runtime:status() == "RUNNING" then
+        local stop_ok, stop_error = pcall(function()
+            runtime:stop()
+        end)
+        if not stop_ok then
+            cleanup_errors[#cleanup_errors + 1] = "Runtime stop failed: " .. tostring(stop_error)
+        end
+    end
+
+    if not operation_ok then
+        cleanup_errors[#cleanup_errors + 1] = tostring(operation_error)
+    end
+    if #cleanup_errors > 0 then
+        error(table.concat(cleanup_errors, "\n"), 0)
+    end
+end
+
+return Service
