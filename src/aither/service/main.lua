@@ -79,10 +79,17 @@ local function default_config()
     return {
         deployment = deployment,
         host = host,
+        backlog = environment_integer("AITHER_SERVICE_BACKLOG", 512, 1, 1024),
         port = environment_integer("AITHER_SERVICE_PORT", 8080, 0, 65535),
         request_timeout_ms = environment_integer(
             "AITHER_SERVICE_REQUEST_TIMEOUT_MS",
             30000,
+            1,
+            4294967295
+        ),
+        header_timeout_ms = environment_integer(
+            "AITHER_SERVICE_HEADER_TIMEOUT_MS",
+            5000,
             1,
             4294967295
         ),
@@ -106,7 +113,7 @@ local function default_config()
         ),
         max_concurrent_requests = environment_integer(
             "AITHER_SERVICE_MAX_CONCURRENT_REQUESTS",
-            16,
+            128,
             1,
             1024
         ),
@@ -191,11 +198,13 @@ local function validate_config(config)
         config.runtime.vector_store = { provider = "memory" }
     end
     config.port = config.port or 8080
+    config.backlog = config.backlog or 512
     config.request_timeout_ms = config.request_timeout_ms or 30000
     config.max_request_bytes = config.max_request_bytes or 1024 * 1024
     config.max_batch_size = config.max_batch_size or 64
     config.max_results = config.max_results or 100
-    config.max_concurrent_requests = config.max_concurrent_requests or 16
+    config.header_timeout_ms = config.header_timeout_ms or 5000
+    config.max_concurrent_requests = config.max_concurrent_requests or 128
     config.persistence_retry_interval_ms =
         config.persistence_retry_interval_ms or 1000
     config.worker_count = config.worker_count or 4
@@ -220,7 +229,9 @@ local function validate_config(config)
         end
     end
     validate_integer(config.port, 0, 65535, "Service port")
+    validate_integer(config.backlog, 1, 1024, "Service backlog")
     validate_integer(config.request_timeout_ms, 1, 4294967295, "Service request timeout")
+    validate_integer(config.header_timeout_ms, 1, 4294967295, "Service header timeout")
     validate_integer(config.max_request_bytes, 1, 1024 * 1024, "Service request body limit")
     validate_integer(config.max_batch_size, 1, 64, "Service batch size limit")
     validate_integer(config.max_results, 1, 100, "Service result limit")
@@ -278,7 +289,9 @@ function Service.run(config)
             {
                 host = config.host,
                 port = config.port,
+                backlog = config.backlog,
                 request_timeout_ms = config.request_timeout_ms,
+                header_timeout_ms = config.header_timeout_ms,
                 max_request_bytes = config.max_request_bytes,
                 max_concurrent_requests = config.max_concurrent_requests,
                 worker_count = config.worker_count

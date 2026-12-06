@@ -200,7 +200,7 @@ Errors use this JSON shape:
 
 The service responds with `400` for malformed JSON, invalid fields, or an
 untrusted `Host`; `404` for unknown routes; `405` for unsupported methods;
-`408` when reading a request times out; `409` when indexed embeddings do not
+`408` when reading headers or a request body times out; `409` when indexed embeddings do not
 match the VectorStore's existing dimensions or the in-memory store has reached
 its document capacity; `413` when the request body exceeds 1 MiB; `415` for a
 non-JSON content type; `431` when request headers
@@ -209,8 +209,14 @@ unavailable, readiness fails, or the active request limit is reached; and
 `500` for Runtime or VectorStore failures. Internal error responses contain a
 generic message and a `request_id`; detailed errors are written to the service
 log. Responses include the same `X-Request-ID` header for correlation. The
-default per-request timeout is 30 seconds. Oversized batches and result limits
-are rejected as `400`.
+default total request timeout is 30 seconds. Headers have a separate 5-second
+timeout by default; the total timeout still bounds the complete request. The
+service admits up to 128 requests by default while keeping provider work on a
+bounded worker pool. When that limit is reached, two short-lived admission
+slots are reserved for `GET /healthz` and `GET /readyz`; other requests are
+rejected with `503`. Overload responses do not wait to drain the request body.
+The listener backlog defaults to `512` pending connections. Oversized batches
+and result limits are rejected as `400`.
 
 An in-memory capacity rejection uses the error code
 `vector_store_capacity_exceeded`; the rejected batch does not partially update
@@ -234,11 +240,13 @@ not a model. Set
 Runtime operations.
 
 The service also reads `AITHER_SERVICE_PORT`,
+`AITHER_SERVICE_BACKLOG` (default `512`, maximum `1024`),
 `AITHER_SERVICE_REQUEST_TIMEOUT_MS` (default `30000`),
+`AITHER_SERVICE_HEADER_TIMEOUT_MS` (default `5000`),
 `AITHER_SERVICE_MAX_REQUEST_BYTES` (maximum `1048576`),
 `AITHER_SERVICE_MAX_BATCH_SIZE` (maximum `64`), and
 `AITHER_SERVICE_MAX_RESULTS` (maximum `100`),
-`AITHER_SERVICE_MAX_CONCURRENT_REQUESTS` (default `16`),
+`AITHER_SERVICE_MAX_CONCURRENT_REQUESTS` (default `128`),
 `AITHER_SERVICE_WORKER_COUNT` (default `4`, no greater than the active request
 limit), and `AITHER_SERVICE_PERSISTENCE_RETRY_INTERVAL_MS` (default `1000`,
 between `100` and `60000`). A trusted Lua configuration module can be selected with

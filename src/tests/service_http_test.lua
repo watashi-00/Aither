@@ -183,6 +183,7 @@ local server = HTTPServer.new(
         port = 0,
         accept_wait_ms = 25,
         request_timeout_ms = 1000,
+        header_timeout_ms = 500,
         max_request_bytes = 1024,
         max_concurrent_requests = 3,
         worker_count = 2
@@ -505,7 +506,7 @@ status, response = exchange(
         .. "Content-Type: application/json\r\n",
     "incomplete HTTP request"
 )
-assert(status == 408 and response.error.code == "request_timeout")
+assert(status == 408 and response.error.code == "header_timeout")
 
 local parallel_pool = NativeTransport.new_worker_pool(2, 2, 32)
 local function submit_parallel_request(request)
@@ -628,9 +629,11 @@ third_idle_channel:send(
 server:serve_once()
 assert(server.active_count == 3, "request admission limit was not reached")
 local overload_id = submit_parallel_request(
-    "GET /healthz HTTP/1.1\r\n"
+    "POST /v1/embeddings HTTP/1.1\r\n"
         .. "Host: 127.0.0.1:" .. port .. "\r\n"
-        .. "Content-Length: 0\r\n\r\n"
+        .. "Content-Type: application/json\r\n"
+        .. "Content-Length: 13\r\n\r\n"
+        .. "{\"input\":\"x\"}"
 )
 local overload = { chunks = {} }
 parallel_deadline = NativeTransport.monotonic_ms() + 3000
@@ -654,6 +657,31 @@ end
 assert(overload.completed_at, "overload response was not sent")
 status, response = decode_parallel_response(overload)
 assert(status == 503 and response.error.code == "service_busy")
+
+local reserved_health_id = submit_parallel_request(
+    "GET /healthz HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n"
+)
+local reserved_health = { chunks = {} }
+parallel_deadline = NativeTransport.monotonic_ms() + 3000
+while not reserved_health.completed_at and NativeTransport.monotonic_ms() < parallel_deadline do
+    server:serve_once()
+    for _, event in ipairs(parallel_pool:poll()) do
+        if event.id == reserved_health_id then
+            if event.type == "data" then
+                reserved_health.chunks[#reserved_health.chunks + 1] = event.data
+            elseif event.type == "completed" then
+                reserved_health.completed_at = NativeTransport.monotonic_ms()
+            elseif event.type == "failed" then
+                error("reserved health request failed: " .. tostring(event.error))
+            end
+        end
+    end
+end
+assert(reserved_health.completed_at, "reserved health request was not served")
+status, response = decode_parallel_response(reserved_health)
+assert(status == 200 and response.status == "ok")
 
 for _, channel in ipairs(idle_channels) do
     channel:close()

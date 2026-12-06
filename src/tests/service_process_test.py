@@ -79,7 +79,10 @@ return {
                 '  deployment = "VM",\n'
                 '  host = "127.0.0.1",\n'
                 f"  port = {port},\n"
-                "  request_timeout_ms = 1000,\n"
+                "  backlog = 512,\n"
+                "  request_timeout_ms = 10000,\n"
+                "  header_timeout_ms = 500,\n"
+                "  max_concurrent_requests = 128,\n"
                 "  runtime = {\n"
                 '    embedding = {\n'
                 '      provider = "test-provider",\n'
@@ -140,6 +143,48 @@ return {
                     body = json.loads(response.read())
                 self.assertEqual(body["embedding"]["model"], "process-test-model")
                 self.assertEqual(body["embedding"]["dimensions"], 2)
+
+                idle_sockets = []
+                try:
+                    for index in range(300):
+                        try:
+                            idle_sockets.append(
+                                socket.create_connection(("127.0.0.1", port), timeout=5)
+                            )
+                        except OSError as error:
+                            process.terminate()
+                            stdout, stderr = process.communicate(timeout=5)
+                            self.fail(
+                                "service stopped accepting during idle-client burst at "
+                                f"client {index}: {error}\n"
+                                f"exit={process.returncode}\nstdout={stdout}\nstderr={stderr}"
+                            )
+
+                    health_started = time.monotonic()
+                    with urllib.request.urlopen(endpoint + "/healthz", timeout=10) as response:
+                        health = json.loads(response.read())
+                    health_elapsed = time.monotonic() - health_started
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(health["status"], "ok")
+                    self.assertLess(
+                        health_elapsed,
+                        0.5,
+                        f"health probe took {health_elapsed:.3f}s during idle-client burst",
+                    )
+
+                    time.sleep(0.6)
+                    request = urllib.request.Request(
+                        endpoint + "/v1/embeddings",
+                        data=json.dumps({"input": "after-timeout"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(request, timeout=2) as response:
+                        recovered = json.loads(response.read())
+                    self.assertEqual(recovered["embedding"]["model"], "process-test-model")
+                finally:
+                    for idle_socket in idle_sockets:
+                        idle_socket.close()
 
                 if os.name == "posix":
                     process.send_signal(signal.SIGTERM)
