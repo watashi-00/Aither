@@ -263,6 +263,34 @@ The native transport currently supports plain TCP only. Cloud mode requires a
 transport that implements TLS through `open_tls`; using the native transport
 with an HTTPS endpoint fails explicitly until a TLS transport is added.
 
+### Custom provider modules
+
+Lua, C, and Java hosts can select a custom trusted Lua provider module through
+`module_path`. The module is loaded from the host filesystem and must return a
+table with a `new(options)` function. The returned object implements `chat` or
+`embed`; `chat_stream` is optional. For example, a host bootstrap configuration
+can select a custom chat adapter:
+
+```lua
+local HostBootstrap = require("aither.host.bootstrap")
+
+local runtime = HostBootstrap({
+    debug = false,
+    timeout = 30,
+    chat = {
+        provider = "acme-chat",
+        module_path = "/opt/my-app/providers/acme_chat.lua",
+        model = "my-model"
+    }
+})
+```
+
+`module_path` is removed before the remaining provider options are passed to
+`new`. Relative paths are resolved from the host process's working directory.
+Provider modules execute as trusted Lua code and are not sandboxed. Built-in
+provider names such as `ollama` continue to use their bundled adapters and
+cannot be combined with `module_path`.
+
 ## Native byte transport
 
 The native transport API is protocol-agnostic: Lua supplies connection

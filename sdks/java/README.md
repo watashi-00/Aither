@@ -54,6 +54,28 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 }
 ```
 
+The built-in registry is not required for custom providers. Pass the path to a
+trusted Lua adapter module in the provider options; the module must return a
+table with a `new(options)` factory. The factory result implements `chat` or
+`embed`, and `chat_stream` is optional:
+
+```java
+import java.util.Map;
+
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("acme-chat", Map.of(
+        "module_path", "/opt/my-app/providers/acme_chat.lua",
+        "model", "my-model"
+    ))
+    .build()
+    .start()) {
+    // Use runtime.chat(...) as usual.
+}
+```
+
+Provider modules execute as trusted Lua code and are not sandboxed. Relative
+module paths resolve from the host process's working directory.
+
 Aitherons are a third, opt-in capability. Call `enableAitherons()` before
 `build()`; this enables management but does not instantiate one. The host
 creates each Aitheron explicitly with `createAitheron()`. Aitherons retain

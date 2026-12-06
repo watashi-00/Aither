@@ -17,6 +17,71 @@ assert(default_host_runtime.config.chat_provider == nil)
 assert(default_host_runtime.config.embedding_provider == nil)
 assert(not default_host_runtime.config.aitherons_enabled)
 
+local custom_provider_module_path = assert(package.searchpath(
+    "tests.fixtures.custom_chat_provider",
+    package.path
+))
+local custom_provider_runtime = HostBootstrap({
+    debug = false,
+    timeout = 3,
+    chat = {
+        provider = "custom",
+        module_path = custom_provider_module_path,
+        model = "custom-test-model"
+    }
+})
+custom_provider_runtime:start()
+local custom_provider_response = custom_provider_runtime:chat({
+    { role = "user", content = "hello" }
+})
+assert(custom_provider_response.model == "custom-test-model")
+assert(custom_provider_response.message.content == "custom:hello")
+custom_provider_runtime:stop()
+
+local custom_embedding_runtime = HostBootstrap({
+    debug = false,
+    timeout = 3,
+    embedding = {
+        provider = "custom",
+        module_path = custom_provider_module_path,
+        model = "custom-embedding-model"
+    }
+})
+custom_embedding_runtime:start()
+local custom_embedding = custom_embedding_runtime:embed("custom")
+assert(custom_embedding.model == "custom-embedding-model")
+assert(custom_embedding.vector[1] == #"custom")
+custom_embedding_runtime:stop()
+
+local missing_provider_module_path = custom_provider_module_path:gsub(
+    "custom_chat_provider%.lua$",
+    "missing_chat_provider.lua"
+)
+assert_error(function()
+    HostBootstrap({
+        debug = false,
+        timeout = 3,
+        chat = {
+            provider = "missing",
+            module_path = missing_provider_module_path
+        }
+    })
+end, "Unable to load custom chat provider module")
+
+assert_error(function()
+    HostBootstrap({
+        debug = false,
+        timeout = 3,
+        chat = {
+            provider = "invalid",
+            module_path = custom_provider_module_path:gsub(
+                "custom_chat_provider%.lua$",
+                "invalid_provider.lua"
+            )
+        }
+    })
+end, "Custom chat provider module must return a table with a new function")
+
 local provider = {
     embed = function(_, input, options)
         assert(input == "hello")
