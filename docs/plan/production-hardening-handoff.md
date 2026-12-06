@@ -33,12 +33,13 @@ do not merge anything into `main` or push without explicit approval.
 
 - The work started at `1217af5` (M2 merge) on `refactor/m2-design-cleanup`.
   The service foundation is committed as `3424147`.
-- Active branch: `fix/runtime-deadline-and-lifecycle`, stacked on
-  `feat/native-tls`, then `fix/http-transport-reliability` and the refactor
-  branch. Its scheduler, JNI cancellation, and Java extraction lifecycle
-  changes are committed as `b34ee5f`, `42ca031`, and `926dd1a`. Windows native
-  build, Lua regressions, Java packaging, and JNI smoke tests pass. Pinned
-  manylinux packaging is still pending.
+- Active branch: `fix/service-readiness-and-errors`, stacked on
+  `fix/runtime-deadline-and-lifecycle`, then `feat/native-tls`,
+  `fix/http-transport-reliability`, and the refactor branch. Runtime lifecycle
+  changes are committed as `b34ee5f`, `42ca031`, and `926dd1a`; service
+  readiness/error handling and nested config merge are committed as `57c5d28`
+  and `7d38d68`. Lua, worker-pool, service-process, Java packaging, and JNI
+  smoke tests pass. Pinned manylinux packaging is still pending.
 - The local `main` branch is stale; do not switch to or modify it. No push or
   merge has been performed.
 
@@ -154,9 +155,9 @@ CTest/sanitizers, and the complete CI workflow.
 | Temporary Java extraction directory persists | Loader previously created `aither-java-sdk-*` with no ownership marker or cleanup policy. | Fixed in `926dd1a`: extraction directories record their owner PID; next startup recursively removes only directories with a dead owner and a valid marker. Active/unmarked directories are preserved because native libraries remain loaded for the JVM lifetime. Cleanup policy test and JNI smoke test pass. |
 | JNI cancellation mutates token internals | `nativeCancelStream` previously locked the token, wrote `cancelled`, read `socket_handle`, and called `shutdown` directly rather than using the public transport cancellation function. | Fixed in `42ca031`: JNI calls `aither_transport_cancel_token_request`; JNI target links the native transport library. Native build and Java cancellation smoke test pass. |
 | Java service client `closed` is not thread-safe | `AitherClient.closed` is a plain boolean; the client makes no documented thread-safety guarantee. | Make lifecycle/thread-safety semantics explicit and safe under concurrent close/use; add a concurrency test. |
-| Errors expose internal details to HTTP callers | `HTTPServer.process_request` logs the raw handler exception and also includes it in the returned 500 message. | Keep detailed logs server-side; return a generic message and correlation identifier. Map provider availability failures to suitable 502/503 statuses. |
-| Custom service config shallow-merges nested Runtime config | `load_config()` overwrites top-level keys only; a custom `runtime` table replaces defaults. | Merge nested configuration deliberately and test partial custom Runtime overrides. |
-| `/healthz` is only a liveness check | Route only checks `runtime:status() == "RUNNING"`; it does not check provider readiness. | Add `/readyz` with an async provider readiness contract, preserve `/healthz` as liveness, update docs/healthcheck. |
+| Errors expose internal details to HTTP callers | Handler failures logged raw details and returned them in HTTP 500 messages. | Fixed in `57c5d28`: generic error bodies, request IDs in the body/header and logs, provider failures mapped to 502/503, VectorStore failures remain 500, and tests assert details are not exposed. |
+| Custom service config shallow-merges nested Runtime config | `load_config()` overwrote top-level keys only; a custom `runtime` table replaced defaults. | Fixed in `7d38d68`: recursively merge custom config into defaults; process test proves environment-derived embedding settings survive partial nested overrides. |
+| `/healthz` is only a liveness check | Route only checked `runtime:status() == "RUNNING"`; it did not check provider readiness. | Fixed in `57c5d28`: `/healthz` remains liveness; `/readyz` uses a bounded async provider readiness probe. Ollama checks `/api/version`; custom providers implement optional `ready_async`. Docker healthcheck uses `/readyz`. |
 | Store/history can grow without bound | Memory VectorStore has no entry limit; Aitheron histories append every user/assistant turn indefinitely. | Add configurable 10,000-document and 100-turn defaults, deterministic eviction/rejection semantics, tests and docs. |
 | Memory VectorStore scores by dot product | `memory_vector_store.lua` uses `dot_product`; it does not normalize or calculate cosine similarity. | Document the score contract clearly; do not silently change ranking semantics unless separate evidence justifies it. |
 | Docker image runs as root and has mutable/unpinned inputs | Dockerfile uses `debian:bookworm-slim`, downloads Lua during build, and defines no non-root user. Compose has no read-only filesystem policy. | Pin base/build inputs, use non-root runtime, harden filesystem/capabilities where compatible, and validate Compose behavior. |
@@ -167,17 +168,16 @@ CTest/sanitizers, and the complete CI workflow.
 
 ### Reported findings that need reproduction/classification before action
 
-- An `accept` error supposedly terminates the service. In current code,
-  `HTTPServer:serve_once()` wraps `listener:accept()` in `pcall`, logs failure,
-  and continues. Add/execute a test proving recovery; otherwise mark this
-  report claim as not reproduced and avoid unnecessary changes.
+- The reported `accept` failure shutdown was not reproduced: `serve_once()`
+  already catches and logs accept errors. A transient injected accept failure
+  followed by a successful health request now verifies recovery.
 - Real Ollama Cloud credentials are not available in this environment.
   Certificate-verified TLS is implemented in both synchronous and asynchronous
   native paths; the external service itself remains unverified.
-- Confirm the exact provider error/status mapping and readiness probe contract
-  for built-in and custom providers.
-- Validate Java client concurrency, Docker behavior, and sanitizer findings
-  with focused tests/builds; these have not been run in this session.
+- The error/status mapping and readiness contract are covered for built-in
+  Ollama and custom providers. Real Ollama/network behavior is still unverified.
+- Validate Java client concurrency, Docker build/run behavior, and sanitizer
+  findings with focused tests/builds; these have not been run in this session.
 - Check the versioned `.vscode/settings.json` concern and whether removing it
   is appropriate; do not remove user/editor configuration without confirming
   it is repository-specific and not required.
@@ -212,9 +212,15 @@ into `main` during this task.
      Python integration test, `mvn clean package`, and
      `JniBoundarySmokeTest` pass. The worker integration must be invoked via
      `python src/tests/worker_pool_integration_test.py`.
-5. **`fix/service-readiness-and-errors`**, based on the Runtime branch
-   - Sanitized errors/correlation IDs/status mapping, `/readyz`, accept recovery
-     evidence, nested config merge, request/connection bounds and docs.
+5. **Current branch `fix/service-readiness-and-errors`**, based on the Runtime
+   branch
+   - Provider readiness, generic error responses/correlation IDs, 502/503
+     mapping, accept recovery test, Docker readiness check, and service docs
+     are committed as `57c5d28`.
+   - Nested service config merge with an environment-derived provider
+     regression is committed as `7d38d68`.
+   - All Lua tests, worker-pool Python integration, and service process test
+     pass on Windows. Docker build/run validation remains pending.
 6. **`refactor/java-client-modules`**, based on the service branch
    - Optional HTTP/Jackson artifact, `AUTO` contract, thread-safety semantics,
      removal of deprecated aliases, Java docs/examples/tests.
@@ -250,7 +256,7 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 - [x] Use the transport cancellation API from JNI; remove unsafe internals
       manipulation.
 - [x] Define and test Java native extraction cleanup/lifecycle.
-- [ ] Harden service errors/statuses, readiness, config merge, and accept
+- [x] Harden service errors/statuses, readiness, config merge, and accept
       recovery.
 - [ ] Add configurable VectorStore/history bounds and document dot-product
       semantics.
@@ -269,8 +275,9 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 3. Continue the audit checklist and update this file after each commit/branch.
 4. The service foundation is committed as `3424147`; HTTP deadlines and
    incremental parsing as `4a4d8a3`; native TLS as `3b98332`; the current
-   branch `fix/runtime-deadline-and-lifecycle` contains `b34ee5f`, `42ca031`,
-   and `926dd1a`. Windows and Ubuntu Linux TLS tests pass, but pinned manylinux
-   packaging is pending.
+   branch `fix/service-readiness-and-errors` contains the lifecycle commits
+   `b34ee5f`, `42ca031`, `926dd1a`, plus `57c5d28` and `7d38d68`. Windows and
+   Ubuntu Linux TLS tests pass, but pinned manylinux and Docker validation are
+   pending.
 5. Keep all follow-up work stacked. Do not merge to `main` or push without the
    user's explicit approval.
