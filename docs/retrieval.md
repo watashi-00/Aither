@@ -41,6 +41,9 @@ returns a table with `new(options)`. The created store implements:
   the number actually removed. Missing IDs are ignored, making repeated
   deletion idempotent. `Runtime:delete_documents` requires this capability;
   older adapters without it remain usable for indexing and search.
+  With the durable outbox policy, a queued deletion returns zero until a
+  remote deletion count is confirmed; inspect
+  `Runtime:persistence_status()` for pending writes.
 
 `score` is a finite, adapter-defined number; its scale and direction are not
 portable across stores. Consumers rely on the returned ordering, not on
