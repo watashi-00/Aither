@@ -1,6 +1,6 @@
 # Aither
 
-### An embeddable AI runtime for applications
+## An embeddable AI runtime for applications
 
 Aither is a runtime embedded into host applications to make it easier to
 integrate AI models through a shared core. The host configures the provider and
@@ -35,6 +35,13 @@ C / Java application ── C Shim / SDK ──────────┴─> A
                                                     │
                                              Model provider
 ```
+
+The Java SDK packages this same Runtime, its Lua bootstrap, and supported
+platform-native libraries in its artifacts; Java applications do not need to
+build this repository to consume the SDK. See the
+[Java SDK guide](sdks/java/README.md) for supported platforms and dependency
+details. Building the project itself has separate native-toolchain
+requirements, listed at the end of this README.
 
 **Project status:** Aither is in early development. The standalone service
 reuses the embeddable Runtime and exposes embeddings, indexing, and retrieval
@@ -208,19 +215,13 @@ runtime:clear_aitheron_history(aitheron_id)
 runtime:destroy_aitheron(aitheron_id)
 ```
 
-The old Lua flag `agentic`, capacity fields `max_resident_agents` and
-`max_agents`, and Agent method names remain deprecated aliases. Java callers
-should use `enableAitherons()`, `Aitheron`, `createAitheron(...)`, and
-`maxResidentAitherons()`; former Agent names remain deprecated compatibility
-aliases.
-
 Language SDKs wrap this identifier in an Aitheron object. Stateless
 `runtime.chat(...)` does not require Aitheron management. Aitheron history is
 cleared explicitly with `clearHistory()`, when the Aitheron is destroyed, or
 when the Runtime stops. Task scheduling, cancellation, and persistent memory
 remain future capabilities.
 
-## Implemented provider capabilities
+## Provider capabilities
 
 | Capability | Core contract | Bundled Ollama adapter |
 | --- | --- | --- |
@@ -347,10 +348,9 @@ The C module is exposed to Lua as `aither.transport.native`. Channel
 configuration: the Ollama provider requires a model name and Lua puts it in
 the protocol payload; the native transport never selects or embeds a model.
 
-Building requires CMake, Ninja, a C compiler, Lua 5.5.1, OpenSSL 1.1.1 or
-newer, and LLVM's `llvm-readobj` and `llvm-dlltool` utilities. On Windows,
-prepare the Lua development headers and import library, then configure and
-build:
+Prepare the Lua development headers and import library, then configure and
+build. See [Build from source](#build-from-source) at the end for the complete
+dependency list:
 
 ```powershell
 .\native\scripts\setup_lua_dev.ps1
@@ -418,33 +418,75 @@ Language bindings that adapt host values to this same generic C ABI live under
 `AitherClient` can route embeddings and retrieval to the Shim or the standalone
 HTTP service; see [sdks/java/README.md](sdks/java/README.md).
 
-## Development environment
+## Build from source
 
-Configure the Lua module search path before running Aither.
+Use the language SDK when integrating Aither into an application; build this
+repository when developing the Lua Runtime, native C transport/C Shim, or SDK
+bindings. The Java SDK artifact includes the Runtime and native files for
+Windows x86_64 and Linux x86_64 (glibc 2.17+), so consuming that artifact does
+not require this source build.
 
-### Windows (PowerShell)
+### Build the native Runtime
+
+The native project requires Lua 5.5 or newer and OpenSSL 1.1.1 or newer. The
+helpers below prepare Lua 5.5.1 development files if they are not already
+available.
+
+Windows (PowerShell):
 
 ```powershell
+.\native\scripts\setup_lua_dev.ps1
+cmake -S .\native -B .\build\native -G Ninja `
+  -DCMAKE_C_COMPILER=clang-cl `
+  -DLUA_INCLUDE_DIR="$PWD\native\.deps\lua-5.5.1\include" `
+  -DLUA_LIBRARIES="$PWD\native\.deps\lua-5.5.1\lua55.lib"
+cmake --build .\build\native
+```
+
+Linux (Bash):
+
+```bash
+bash native/scripts/setup_lua_linux.sh
+export PATH="$PWD/native/.deps/lua-5.5.1:$PATH"
+cmake -S native -B build/native -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
+  -DLUA_LIBRARY:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
+  -DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+cmake --build build/native --parallel
+```
+
+For Java/JNI native libraries, add `-DAITHER_BUILD_JAVA_SDK=ON` to the CMake
+configure command, then package the SDK with
+`mvn -f sdks/java/reactor/pom.xml clean install`.
+
+### Run Lua from the source tree
+
+Configure the module paths from the repository root.
+
+Windows (PowerShell):
+
+```powershell
+$env:PATH = "$PWD\build\native;$env:PATH"
 $env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
-```
-
-### Linux (Bash)
-
-```bash
-export LUA_PATH="./src/?.lua;./src/?/init.lua;;"
-```
-
-### Load the module
-
-```bash
+$env:LUA_CPATH = ".\build\native\lua\?.dll;;"
 lua -e "local Aither = require('aither'); print('Aither loaded successfully')"
 ```
 
-### Full test suite
+Linux (Bash):
+
+```bash
+export LUA_PATH="$PWD/src/?.lua;$PWD/src/?/init.lua;;"
+export LUA_CPATH="$PWD/build/native/lua/?.so;;"
+export LD_LIBRARY_PATH="$PWD/build/native${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+lua -e "local Aither = require('aither'); print('Aither loaded successfully')"
+```
+
+### Run the full test suite
 
 The test scripts remove and recreate only `build/native`,
 `build/embedding-benchmark`, and `sdks/java/target`. They preserve benchmark
-results and the cached Lua development files in `native/.deps/`.
+results and cached Lua development files in `native/.deps/`.
 
 Windows (PowerShell):
 
@@ -458,20 +500,30 @@ Linux (Bash):
 bash ./scripts/test-all.sh
 ```
 
-Both scripts build the native runtime and Java/JNI libraries, build the
-benchmark host executables, run the Lua runtime tests, native worker-pool and
-standalone service process integration tests, package the Java SDK, and execute
-its JNI and HTTP client smoke tests. The PowerShell script also runs the GPU-free
-benchmark integration tests. The Bash script skips those benchmark tests
-because their current native-host helper expects Windows DLL outputs. Neither
-script runs GPU-backed benchmark workloads. Both scripts require Lua 5.5.1 or
-later, CMake, Ninja, a C compiler, a JDK, Maven, and Python 3 for the local
-fake-provider integration test. The PowerShell script also requires pip; it
-installs benchmark test dependencies into a temporary virtual environment. On
-a clean checkout, Lua development setup may require the platform-specific
-tools used by `native/scripts/setup_lua_dev.ps1` or
-`native/scripts/setup_lua_linux.sh`.
+Both scripts build the native runtime and Java/JNI libraries, build benchmark
+hosts, run Lua and native integration tests, package the Java SDK, and run JNI
+and HTTP-client smoke tests. The Windows script also runs GPU-free benchmark
+integration tests; the Linux script skips them because their native helper
+expects Windows DLLs. Neither script runs GPU-backed benchmark workloads.
 
-### Requirements
+### Dependencies
 
-- Lua 5.5.1 or later
+Required to build the native Runtime:
+
+- CMake 3.20 or newer and Ninja (the documented build and test commands use
+  Ninja).
+- A C99-compatible compiler (for example, MSVC/Clang on Windows or GCC/Clang
+  on Linux) and the platform thread libraries. The Windows build command uses
+  `clang-cl`.
+- Lua 5.5.1 development headers and runtime library. On Windows,
+  `setup_lua_dev.ps1` also needs `lua.exe` with `lua55.dll` and LLVM's
+  `llvm-readobj` and `llvm-dlltool`. On Linux, the Lua setup script uses
+  `curl`, `sha256sum`, `tar`, `make`, and `ar`.
+- OpenSSL 1.1.1 or newer development libraries, discoverable by CMake.
+
+To run the full repository test suite, also install JDK 17 or newer, Maven,
+Python 3, and pip (the Windows script uses pip to create a temporary
+environment for benchmark integration tests). Docker/Compose is only needed
+for container workflows and service validation. Ollama is only needed for
+live-provider examples; model selection is supplied explicitly by the host or
+standalone-service configuration.
