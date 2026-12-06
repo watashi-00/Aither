@@ -347,6 +347,63 @@ public final class AitherRuntime implements AutoCloseable {
         return invokeInternal(method, arguments, true);
     }
 
+    /**
+     * Discovers and starts extensions using typed source options.
+     *
+     * @param options extension discovery and loading options
+     * @return metadata for successful and failed extensions
+     */
+    public List<?> loadExtensions(ExtensionLoadOptions options) {
+        Objects.requireNonNull(options, "options");
+        Object result = invoke("load_extensions", options.toLuaOptions());
+        if (result instanceof List<?> extensions) {
+            return List.copyOf(extensions);
+        }
+        throw new IllegalStateException("Extension loader did not return a list");
+    }
+
+    /** Returns the capabilities declared by loaded extensions. */
+    public Object extensionCapabilities() {
+        return invoke("extension_capabilities");
+    }
+
+    /** Invokes a named operation on a loaded extension. */
+    public Object invokeExtension(
+        String extensionName,
+        String operation,
+        ExtensionArguments arguments
+    ) {
+        Objects.requireNonNull(arguments, "arguments");
+        return invoke(
+            "invoke_extension",
+            Objects.requireNonNull(extensionName, "extensionName"),
+            Objects.requireNonNull(operation, "operation"),
+            arguments.toLuaTable()
+        );
+    }
+
+    /** Invokes a named operation that takes no arguments on a loaded extension. */
+    public Object invokeExtension(String extensionName, String operation) {
+        return invokeExtension(extensionName, operation, ExtensionArguments.empty());
+    }
+
+    /** Invokes an operation declared by an extension capability. */
+    public Object invokeExtensionCapability(
+        String capability,
+        String extensionName,
+        String operation,
+        ExtensionArguments arguments
+    ) {
+        Objects.requireNonNull(arguments, "arguments");
+        return invoke(
+            "invoke_extension_capability",
+            Objects.requireNonNull(capability, "capability"),
+            Objects.requireNonNull(extensionName, "extensionName"),
+            Objects.requireNonNull(operation, "operation"),
+            arguments.toLuaTable()
+        );
+    }
+
     @Override
     public void close() {
         cancelAllStreamTokens();
