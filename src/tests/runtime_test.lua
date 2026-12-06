@@ -205,6 +205,73 @@ local invalid_runtime = Aither.new({
 invalid_runtime:start()
 assert_error(function() invalid_runtime:embed("hello") end, "invalid vector shape")
 
+local fallback_inputs = {}
+local fallback_runtime = Aither.new({
+    debug = false,
+    timeout = 2,
+    embedding_provider = {
+        embed = function(_, input)
+            fallback_inputs[#fallback_inputs + 1] = input
+            if input == "fail" then
+                error("fake embedding failure")
+            end
+            return {
+                vector = { #input },
+                model = "fallback-model"
+            }
+        end
+    }
+})
+fallback_runtime:start()
+assert(#fallback_runtime:embed_many({}) == 0)
+assert(#fallback_inputs == 0)
+local fallback_batch = fallback_runtime:embed_many({ "first", "second" })
+assert(#fallback_batch == 2)
+assert(fallback_batch[1].vector[1] == #"first")
+assert(fallback_batch[2].vector[1] == #"second")
+assert(fallback_inputs[1] == "first")
+assert(fallback_inputs[2] == "second")
+local batch_ok, batch_error = pcall(function()
+    return fallback_runtime:embed_many({ "before", "fail", "after" })
+end)
+assert(not batch_ok)
+assert(tostring(batch_error):find("fake embedding failure", 1, true))
+assert(fallback_inputs[3] == "before")
+assert(fallback_inputs[4] == "fail")
+assert(fallback_inputs[5] == nil)
+fallback_runtime:stop()
+
+local native_batch_calls = 0
+local native_batch_runtime = Aither.new({
+    debug = false,
+    timeout = 2,
+    embedding_provider = {
+        embed = function()
+            error("native embedding batch unexpectedly used single embedding")
+        end,
+        embed_many = function(_, inputs, options)
+            native_batch_calls = native_batch_calls + 1
+            assert(options.timeout == 2)
+            if #inputs == 1 then
+                return {}
+            end
+            return {
+                { vector = { #inputs[1] }, model = "native-batch-model" },
+                { vector = { #inputs[2] }, model = "native-batch-model" }
+            }
+        end
+    }
+})
+native_batch_runtime:start()
+local native_batch = native_batch_runtime:embed_many({ "third", "fourth" })
+assert(native_batch_calls == 1)
+assert(native_batch[1].vector[1] == #"third")
+assert(native_batch[2].vector[1] == #"fourth")
+assert_error(function()
+    native_batch_runtime:embed_many({ "missing second result" })
+end, "one response per input")
+native_batch_runtime:stop()
+
 local function make_http_response(status, body, headers)
     headers = headers or {}
     headers["Content-Length"] = tostring(#body)
@@ -291,6 +358,38 @@ local request_body = captured_request.request:match("\r\n\r\n(.*)$")
 local decoded_request = JSON.decode(request_body)
 assert(decoded_request.model == "nomic-embed-text:latest")
 assert(decoded_request.input == "Aither provider test")
+
+local ollama_batch_payload = {
+    model = "nomic-embed-text:latest",
+    embeddings = {
+        { 0.1, 0.2 },
+        { 0.3, 0.4 }
+    }
+}
+local ollama_batch_transport, captured_batch_request = make_fake_transport(
+    make_http_response("200", JSON.encode(ollama_batch_payload))
+)
+local ollama_batch_runtime = Aither.new({
+    debug = false,
+    timeout = 8,
+    embedding_provider = OllamaEmbeddings.new({
+        model = "nomic-embed-text:latest",
+        base_url = "http://127.0.0.1:11434/",
+        transport = ollama_batch_transport
+    })
+})
+ollama_batch_runtime:start()
+local ollama_batch = ollama_batch_runtime:embed_many({ "first text", "second text" })
+assert(#ollama_batch == 2)
+assert(ollama_batch[1].model == "nomic-embed-text:latest")
+assert(ollama_batch[1].vector[1] == 0.1)
+assert(ollama_batch[2].vector[1] == 0.3)
+local decoded_batch_request = JSON.decode(
+    captured_batch_request.request:match("\r\n\r\n(.*)$")
+)
+assert(decoded_batch_request.input[1] == "first text")
+assert(decoded_batch_request.input[2] == "second text")
+ollama_batch_runtime:stop()
 
 local chat_payload = {
     model = "qwen3:latest",

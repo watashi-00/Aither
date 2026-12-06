@@ -161,6 +161,11 @@ function Config.validate(config)
             or type(config.embedding_provider.embed) ~= "function") then
         return false, "embedding_provider must expose an embed function"
     end
+    if config.embedding_provider ~= nil
+        and config.embedding_provider.embed_many ~= nil
+        and type(config.embedding_provider.embed_many) ~= "function" then
+        return false, "embedding_provider.embed_many must be a function when provided"
+    end
 
     if config.chat_provider ~= nil
         and (type(config.chat_provider) ~= "table"
@@ -201,7 +206,7 @@ end
 ---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
 
 ---@class AitherEmbeddingModel
----@field embed fun(self: AitherEmbeddingModel, input: string, options?: table): AitherEmbeddingProviderResponse
+---@field embed fun(self: AitherEmbeddingModel, input: string, options?: table): AitherEmbeddingModelResponse
 ---@field embed_many? fun(self: AitherEmbeddingModel, inputs: string[], options?: table): AitherEmbeddingModelResponse[]
 
 ---@alias AitherEmbeddingProvider AitherEmbeddingModel

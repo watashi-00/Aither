@@ -16,6 +16,7 @@ local Executions = require("aither.core.runtime.executions")
 ---@field start fun(self: AitherRuntime): AitherRuntime
 ---@field stop fun(self: AitherRuntime)
 ---@field embed fun(self: AitherRuntime, input: string): AitherEmbeddingResponse
+---@field embed_many fun(self: AitherRuntime, inputs: string[]): AitherEmbeddingResponse[]
 ---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
 ---@field chat_stream fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatStream
 ---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
@@ -225,6 +226,16 @@ function Runtime:embed(input)
     end
 
     return Embeddings.generate(self.config, input)
+end
+
+---@param inputs string[]
+---@return AitherEmbeddingResponse[]
+function Runtime:embed_many(inputs)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to create embeddings", 2)
+    end
+
+    return Embeddings.generate_many(self.config, inputs)
 end
 
 ---@param messages AitherChatMessage[]
