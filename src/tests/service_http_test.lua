@@ -2,6 +2,7 @@ local Aither = require("aither")
 local JSON = require("aither.codecs.json")
 local HTTPServer = require("aither.service.http_server")
 local Routes = require("aither.service.routes")
+local Metrics = require("aither.service.metrics")
 local MemoryVectorStore = require("aither.providers.memory_vector_store")
 local NativeTransport = require("aither.transport.native")
 local HTTP = require("aither.protocols.http")
@@ -173,10 +174,12 @@ local runtime = Aither.new({
 })
 runtime:start()
 
+local metrics = Metrics.new()
 local server = HTTPServer.new(
     Routes.new(runtime, {
         max_batch_size = 3,
-        max_results = 5
+        max_results = 5,
+        metrics = metrics
     }),
     {
         host = "127.0.0.1",
@@ -186,11 +189,31 @@ local server = HTTPServer.new(
         header_timeout_ms = 500,
         max_request_bytes = 1024,
         max_concurrent_requests = 3,
-        worker_count = 2
+        worker_count = 2,
+        metrics = metrics
     }
 )
 local port = server:port()
 local pool = NativeTransport.new_worker_pool(1, 1, 16)
+local original_stdout = io.stdout
+local function capture_stdout()
+    local parts = {}
+    io.stdout = {
+        write = function(_, ...)
+            for index = 1, select("#", ...) do
+                parts[#parts + 1] = tostring(select(index, ...))
+            end
+            return io.stdout
+        end,
+        flush = function()
+            return true
+        end
+    }
+    return function()
+        return table.concat(parts)
+    end
+end
+local json_logs = capture_stdout()
 
 local original_listener = server.listener
 server.listener = {
@@ -201,10 +224,13 @@ server.listener = {
 assert(not server:serve_once(), "transient accept failure should not stop the server")
 server.listener = original_listener
 
-local function exchange(request, description)
-    local request_id, submit_error = pool:submit(
+local function exchange(request, description, target_server, target_pool)
+    target_server = target_server or server
+    target_pool = target_pool or pool
+    local target_port = target_server:port()
+    local request_id, submit_error = target_pool:submit(
         "127.0.0.1",
-        port,
+        target_port,
         request,
         3000,
         5000,
@@ -216,7 +242,7 @@ local function exchange(request, description)
     local served = false
     while not served
         and NativeTransport.monotonic_ms() - started_at < 3000 do
-        served = server:serve_once()
+        served = target_server:serve_once()
     end
     assert(served, "timed out serving " .. description)
 
@@ -225,7 +251,7 @@ local function exchange(request, description)
     started_at = NativeTransport.monotonic_ms()
     while not completed
         and NativeTransport.monotonic_ms() - started_at < 3000 do
-        for _, event in ipairs(pool:poll()) do
+        for _, event in ipairs(target_pool:poll()) do
             if event.id == request_id then
                 if event.type == "data" then
                     chunks[#chunks + 1] = event.data
@@ -242,8 +268,12 @@ local function exchange(request, description)
     local raw = table.concat(chunks)
     local status = tonumber(raw:match("^HTTP/1%.1 (%d+)"))
     local body_start = assert(raw:find("\r\n\r\n", 1, true))
-    local response_body = JSON.decode(raw:sub(body_start + 4))
-    return status, response_body, raw:sub(1, body_start - 1)
+    local response_headers = raw:sub(1, body_start - 1)
+    local response_body = raw:sub(body_start + 4)
+    if response_headers:lower():find("content-type: application/json", 1, true) then
+        response_body = JSON.decode(response_body)
+    end
+    return status, response_body, response_headers
 end
 
 local function send_request(method, path, body, content_type, extra_headers)
@@ -270,6 +300,27 @@ end
 
 local status, response = send_request("GET", "/healthz")
 assert(status == 200 and response.status == "ok")
+
+local metrics_headers
+status, response, metrics_headers = send_request("GET", "/metrics")
+assert(status == 200 and type(response) == "string")
+assert(metrics_headers:find(
+    "Content-Type: text/plain; version=0.0.4; charset=utf-8",
+    1,
+    true
+))
+assert(response:find(
+    'aither_http_requests_total{route="/healthz",status="200"} 1',
+    1,
+    true
+))
+assert(response:find("aither_http_in_flight 1", 1, true))
+status, response = send_request("GET", "/metrics")
+assert(status == 200 and response:find(
+    'aither_http_requests_total{route="/metrics",status="200"} 1',
+    1,
+    true
+))
 
 local original_persistence_status = runtime.persistence_status
 runtime.persistence_status = function()
@@ -687,6 +738,74 @@ for _, channel in ipairs(idle_channels) do
     channel:close()
 end
 third_idle_channel:close()
+
+local drain_deadline = NativeTransport.monotonic_ms() + 3000
+while server.active_count > 0 and NativeTransport.monotonic_ms() < drain_deadline do
+    server:serve_once()
+end
+assert(server.active_count == 0, "HTTP tasks did not drain after client close")
+status, response = send_request("GET", "/metrics")
+local rejected_busy_total = type(response) == "string"
+    and tonumber(response:match("aither_http_rejected_busy_total (%d+)"))
+assert(
+    status == 200 and rejected_busy_total and rejected_busy_total >= 1,
+    "metrics did not expose overload rejections: " .. tostring(response)
+)
+
+local captured_json_logs = json_logs()
+local has_json_health_log = false
+for line in captured_json_logs:gmatch("[^\n]+") do
+    local entry = JSON.decode(line)
+    assert(type(entry.request_id) == "string")
+    assert(type(entry.route) == "string")
+    assert(type(entry.status) == "number")
+    assert(type(entry.duration_ms) == "number")
+    if entry.route == "/healthz" and entry.status == 200 then
+        has_json_health_log = true
+    end
+end
+assert(has_json_health_log, "JSON request logs did not contain the health request")
+
+local keyvalue_logs = capture_stdout()
+local external_metrics = Metrics.new()
+local external_server = HTTPServer.new(
+    Routes.new(runtime, { metrics = external_metrics }),
+    {
+        host = "0.0.0.0",
+        port = 0,
+        accept_wait_ms = 5,
+        request_timeout_ms = 1000,
+        metrics = external_metrics,
+        log_format = "keyvalue"
+    }
+)
+local external_pool = NativeTransport.new_worker_pool(1, 1, 8)
+local external_port = external_server:port()
+status, response = exchange(
+    "GET /metrics HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. external_port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "unauthenticated external metrics",
+    external_server,
+    external_pool
+)
+assert(status == 401 and response.error.code == "unauthorized")
+status, response = exchange(
+    "GET /healthz HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. external_port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "external health check",
+    external_server,
+    external_pool
+)
+assert(status == 200 and response.status == "ok")
+external_pool:close()
+external_server:close()
+local captured_keyvalue_logs = keyvalue_logs()
+assert(captured_keyvalue_logs:find(
+    "request_id=[^ ]+ route=/metrics status=401 duration_ms=%d+"
+))
+io.stdout = original_stdout
 
 local run_checks = 0
 local tick_count = 0

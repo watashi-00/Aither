@@ -1,4 +1,5 @@
 local JSON = require("aither.codecs.json")
+local Metrics = require("aither.service.metrics")
 local NativeTransport = require("aither.transport.native")
 local ServiceUtils = require("aither.service.utils")
 local WorkerTransport = require("aither.transport.worker_pool")
@@ -16,7 +17,8 @@ local DEFAULT_OPTIONS = {
     max_request_bytes = 1024 * 1024,
     max_header_bytes = 16 * 1024,
     max_concurrent_requests = 128,
-    worker_count = 4
+    worker_count = 4,
+    log_format = "json"
 }
 
 local MAX_SERVICE_TOKEN_BYTES = 1024
@@ -211,7 +213,7 @@ local function valid_host_header(value, expected_port)
 end
 
 local function constant_time_token_match(expected, authorization)
-    if type(authorization) ~= "string" then
+    if type(expected) ~= "string" or type(authorization) ~= "string" then
         return false
     end
     local scheme, supplied = authorization:match("^([%a]+)[ \t]+(.+)$")
@@ -232,6 +234,18 @@ local function is_public_health_request(request)
     return request.method == "GET"
         and request.content_length == 0
         and (request.path == "/healthz" or request.path == "/readyz")
+end
+
+local function request_requires_auth(self, request)
+    if is_public_health_request(request) then
+        return false
+    end
+    if self.options.service_token ~= nil then
+        return true
+    end
+    return request.path == "/metrics"
+        and self.options.host ~= "127.0.0.1"
+        and self.options.host ~= "::1"
 end
 
 local function receive_request_chunk(
@@ -298,6 +312,7 @@ local function read_request_headers(
         if chunk == nil then
             return bad_request(400, "invalid_request", "Request ended before its headers were complete")
         end
+        task.request_bytes_received = true
         if health_probe then
             task.health_probe_has_data = true
         end
@@ -389,7 +404,7 @@ local function read_request_body(channel, options, request, deadline_ms)
 end
 
 local function write_response(channel, status, body, headers, timeout_ms)
-    local encoded = JSON.encode(body)
+    local encoded = type(body) == "string" and body or JSON.encode(body)
     local response_headers = {
         "HTTP/1.1 " .. status .. " " .. (STATUS_REASONS[status] or "Unknown"),
         "Content-Type: application/json; charset=utf-8",
@@ -398,7 +413,11 @@ local function write_response(channel, status, body, headers, timeout_ms)
         "X-Content-Type-Options: nosniff"
     }
     for name, value in pairs(headers or {}) do
-        response_headers[#response_headers + 1] = name .. ": " .. value
+        if name:lower() == "content-type" then
+            response_headers[2] = name .. ": " .. value
+        else
+            response_headers[#response_headers + 1] = name .. ": " .. value
+        end
     end
     channel:send(table.concat(response_headers, "\r\n") .. "\r\n\r\n" .. encoded, timeout_ms)
 end
@@ -420,6 +439,7 @@ function HTTPServer.new(handler, options)
         end
     end
     normalized.service_token = options.service_token
+    normalized.metrics = options.metrics or Metrics.new()
     if type(normalized.host) ~= "string" or normalized.host:match("^%s*$") then
         error("HTTP server host must be a non-empty string", 2)
     end
@@ -455,6 +475,16 @@ function HTTPServer.new(handler, options)
         and not ServiceUtils.is_bearer_token(normalized.service_token) then
         error("HTTP server service_token must be a non-empty bearer token of at most 1024 bytes", 2)
     end
+    if normalized.log_format ~= "json" and normalized.log_format ~= "keyvalue" then
+        error("HTTP server log_format must be 'json' or 'keyvalue'", 2)
+    end
+    if type(normalized.metrics) ~= "table"
+        or type(normalized.metrics.record_request) ~= "function"
+        or type(normalized.metrics.request_started) ~= "function"
+        or type(normalized.metrics.request_finished) ~= "function"
+        or type(normalized.metrics.record_busy_rejection) ~= "function" then
+        error("HTTP server requires a valid service metrics collector", 2)
+    end
 
     local listener = NativeTransport.listen_tcp(
         normalized.host,
@@ -475,6 +505,7 @@ function HTTPServer.new(handler, options)
     local self = setmetatable({
         handler = handler,
         options = normalized,
+        metrics = normalized.metrics,
         listener = listener,
         worker_pool = worker_pool,
         tasks = {},
@@ -486,6 +517,7 @@ function HTTPServer.new(handler, options)
         health_probe_count = 0,
         last_client_task_id = 0,
         next_task_id = 0,
+        next_request_id = 0,
         accepting = true
     }, HTTPServer)
     return self
@@ -498,7 +530,50 @@ function HTTPServer:port()
     return self.listener:port()
 end
 
+local function new_request_id(self)
+    self.next_request_id = self.next_request_id + 1
+    return tostring(os.time()) .. "-" .. tostring(self.next_request_id)
+end
+
+local function record_request(self, request_id, accepted_at_ms, request, status)
+    local route = Metrics.route_for(request)
+    local duration_ms = math.max(
+        0,
+        NativeTransport.monotonic_ms() - accepted_at_ms
+    )
+    self.metrics:record_request(route, status)
+
+    local log_entry = {
+        request_id = request_id,
+        route = route,
+        status = status,
+        duration_ms = duration_ms
+    }
+    local line
+    if self.options.log_format == "json" then
+        line = JSON.encode(log_entry)
+    else
+        line = string.format(
+            "request_id=%s route=%s status=%d duration_ms=%d",
+            request_id,
+            route,
+            status,
+            duration_ms
+        )
+    end
+    io.stdout:write(line, "\n")
+    io.stdout:flush()
+end
+
 local function close_task(self, task)
+    if task.metrics_started then
+        if not task.response_recorded
+            and (task.request or task.request_bytes_received) then
+            record_request(self, task.request_id, task.accepted_at_ms, task.request, 499)
+        end
+        self.metrics:request_finished()
+        task.metrics_started = false
+    end
     if task.native_id then
         self.native_tasks[task.native_id] = nil
     end
@@ -522,6 +597,12 @@ end
 
 local function send_task_response(self, task, status, body, headers)
     task.responded = true
+    if not task.response_recorded then
+        if task.request or task.request_bytes_received then
+            record_request(self, task.request_id, task.accepted_at_ms, task.request, status)
+        end
+        task.response_recorded = true
+    end
     local response_headers = {
         ["X-Request-ID"] = task.request_id
     }
@@ -548,14 +629,16 @@ local function process_request(self, task)
         task
     )
     if not request then
+        if status == 503 and body.error.code == "service_busy" then
+            self.metrics:record_busy_rejection()
+        end
         send_task_response(self, task, status, body)
         return
     end
     task.request = request
     request.request_id = task.request_id
 
-    if self.options.service_token
-        and not is_public_health_request(request)
+    if request_requires_auth(self, request)
         and not constant_time_token_match(
             self.options.service_token,
             request.headers.authorization
@@ -606,7 +689,8 @@ local function process_request(self, task)
         response_body.error.request_id = task.request_id
         response_headers = nil
     end
-    if not is_integer(response_status, 200, 599) or type(response_body) ~= "table" then
+    if not is_integer(response_status, 200, 599)
+        or (type(response_body) ~= "table" and type(response_body) ~= "string") then
         io.stderr:write(
             "Aither HTTP handler returned an invalid response [",
             task.request_id,
@@ -664,20 +748,30 @@ local function resume_task(self, task)
     return false
 end
 
-local function reject_overload(self, channel)
-    pcall(channel.receive, channel, 16384, 1)
+local function reject_overload(self, rejection)
+    local channel = rejection.channel
+    local receive_ok, received = pcall(channel.receive, channel, 16384, 1)
 
     local ok, failure = pcall(function()
         write_response(
             channel,
             503,
             error_body("service_busy", "The service is at its request capacity"),
-            nil,
+            { ["X-Request-ID"] = rejection.request_id },
             OVERLOAD_RESPONSE_TIMEOUT_MS
         )
     end)
     if not ok then
         io.stderr:write("Aither HTTP overload response failed: ", tostring(failure), "\n")
+    end
+    if receive_ok and type(received) == "string" and #received > 0 then
+        record_request(
+            self,
+            rejection.request_id,
+            rejection.accepted_at_ms,
+            nil,
+            503
+        )
     end
     pcall(function()
         channel:close()
@@ -685,6 +779,7 @@ local function reject_overload(self, channel)
 end
 
 local function queue_rejection(self, channel)
+    self.metrics:record_busy_rejection()
     local pending_count = self.pending_rejection_tail
         - self.pending_rejection_head + 1
     if pending_count >= self.options.max_concurrent_requests then
@@ -695,7 +790,11 @@ local function queue_rejection(self, channel)
     end
 
     self.pending_rejection_tail = self.pending_rejection_tail + 1
-    self.pending_rejections[self.pending_rejection_tail] = channel
+    self.pending_rejections[self.pending_rejection_tail] = {
+        channel = channel,
+        request_id = new_request_id(self),
+        accepted_at_ms = NativeTransport.monotonic_ms()
+    }
 end
 
 local function admit_channel(self, channel)
@@ -725,18 +824,21 @@ local function admit_channel(self, channel)
     self.next_task_id = self.next_task_id + 1
     local task = {
         id = self.next_task_id,
-        request_id = tostring(os.time()) .. "-" .. tostring(self.next_task_id),
+        request_id = nil,
         accepted_at_ms = NativeTransport.monotonic_ms(),
         inbound_channel = channel,
         state = "ready",
         health_probe = health_probe,
-        responded = false
+        responded = false,
+        metrics_started = true
     }
+    task.request_id = new_request_id(self)
     task.coroutine = coroutine.create(function()
         process_request(self, task)
     end)
     self.tasks[task.id] = task
     self.active_count = self.active_count + 1
+    self.metrics:request_started()
     if health_probe then
         self.health_probe_count = self.health_probe_count + 1
     end
@@ -834,11 +936,11 @@ function HTTPServer:serve_once()
     while rejected_count < MAX_REJECTIONS_PER_TICK
         and self.pending_rejection_head <= self.pending_rejection_tail do
         local rejection_index = self.pending_rejection_head
-        local channel = self.pending_rejections[rejection_index]
+        local rejection = self.pending_rejections[rejection_index]
         self.pending_rejections[rejection_index] = nil
         self.pending_rejection_head = rejection_index + 1
         rejected_count = rejected_count + 1
-        reject_overload(self, channel)
+        reject_overload(self, rejection)
     end
     if self.pending_rejection_head > self.pending_rejection_tail then
         self.pending_rejection_head = 1
@@ -882,9 +984,9 @@ function HTTPServer:close()
     for _, task in ipairs(tasks) do
         close_task(self, task)
     end
-    for _, channel in pairs(self.pending_rejections) do
+    for _, rejection in pairs(self.pending_rejections) do
         pcall(function()
-            channel:close()
+            rejection.channel:close()
         end)
     end
     self.pending_rejections = {}
