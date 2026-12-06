@@ -50,15 +50,26 @@ second request through another transport.
 
 The VM service binds to `127.0.0.1` by default. Docker may bind inside its
 container, but the supplied Compose configuration publishes the host port on
-bom,`127.0.0.1` only. Requests must use a `Host` value of `localhost`,
+`127.0.0.1` only. Requests must use a `Host` value of `localhost`,
 `127.0.0.1`, or `[::1]` with the exact service port. M2 does not provide TLS,
-authentication, remote exposure, or a chat endpoint; do not expose the service
-directly to an untrusted network.
+remote exposure, or a chat endpoint; do not expose the service directly to an
+untrusted network.
+
+The VM deployment accepts an optional bearer token configured through
+`AITHER_SERVICE_TOKEN` or `AITHER_SERVICE_TOKEN_FILE` (set exactly one).
+Docker deployment requires one unless `AITHER_SERVICE_ALLOW_NO_AUTH=1` is
+explicitly set. `/healthz` and `/readyz` remain public for health checks; all
+other routes require `Authorization: Bearer <token>` when a token is configured.
+The Compose file mounts a Docker secret at `/run/secrets/aither_service_token`.
+Set `AITHER_SERVICE_SECRET_FILE` on the host to the path of a file containing
+the token; ensure the file is readable by container UID `10001`. Do not put
+tokens in the repository or service config module. The Java HTTP client can
+send the token with `AitherClient.builder().bearerToken(token)`.
 
 The server keeps one Lua Runtime and VectorStore owner. It yields while reading
 slow client connections and while supported embedding providers perform
 network I/O, so health requests can progress independently. The default limit
-is 16 active requests with 4 native network workers. Requests beyond the
+is 128 active requests with 4 native network workers. Requests beyond the
 active limit receive `503 service_busy`; the in-memory VectorStore is never
 accessed concurrently from worker threads.
 
@@ -199,7 +210,8 @@ Errors use this JSON shape:
 ```
 
 The service responds with `400` for malformed JSON, invalid fields, or an
-untrusted `Host`; `404` for unknown routes; `405` for unsupported methods;
+untrusted `Host`; `401` for a missing or invalid bearer token when
+authentication is enabled; `404` for unknown routes; `405` for unsupported methods;
 `408` when reading headers or a request body times out; `409` when indexed embeddings do not
 match the VectorStore's existing dimensions or the in-memory store has reached
 its document capacity; `413` when the request body exceeds 1 MiB; `415` for a
@@ -263,6 +275,20 @@ Aitherons through Runtime APIs can use `runtime.session_store` independently.
 Connection options and credentials belong in host-managed environment
 variables or secret files read by the trusted config module, never in the
 repository or logs.
+
+For the service bearer token, set exactly one of `AITHER_SERVICE_TOKEN` or
+`AITHER_SERVICE_TOKEN_FILE`. A token file may end with a newline. In Docker,
+the token is mandatory unless `AITHER_SERVICE_ALLOW_NO_AUTH=1` is explicitly
+set; Compose uses a file-backed Docker secret:
+
+```powershell
+$env:AITHER_SERVICE_SECRET_FILE = "C:\secure\aither-service-token"
+docker compose -f deploy/docker/compose.yaml up
+```
+
+Keep the token file outside the repository and readable by UID `10001` in the
+container. Prefer the file option over putting the token value directly in an
+environment variable.
 
 For example, the service can use PostgreSQL for sessions and Qdrant for vectors:
 

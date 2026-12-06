@@ -1,5 +1,6 @@
 local JSON = require("aither.codecs.json")
 local NativeTransport = require("aither.transport.native")
+local ServiceUtils = require("aither.service.utils")
 local WorkerTransport = require("aither.transport.worker_pool")
 
 local HTTPServer = {}
@@ -18,6 +19,7 @@ local DEFAULT_OPTIONS = {
     worker_count = 4
 }
 
+local MAX_SERVICE_TOKEN_BYTES = 1024
 local HEALTH_PROBE_LIMIT = 2
 local HEALTH_PROBE_TIMEOUT_MS = 100
 local OVERLOAD_RESPONSE_TIMEOUT_MS = 10
@@ -35,6 +37,7 @@ local STATUS_REASONS = {
     [413] = "Payload Too Large",
     [415] = "Unsupported Media Type",
     [431] = "Request Header Fields Too Large",
+    [401] = "Unauthorized",
     [500] = "Internal Server Error",
     [502] = "Bad Gateway",
     [503] = "Service Unavailable"
@@ -205,6 +208,30 @@ local function valid_host_header(value, expected_port)
     end
     local port = tonumber(port_text)
     return port ~= nil and port == expected_port
+end
+
+local function constant_time_token_match(expected, authorization)
+    if type(authorization) ~= "string" then
+        return false
+    end
+    local scheme, supplied = authorization:match("^([%a]+)[ \t]+(.+)$")
+    if not scheme or scheme:lower() ~= "bearer" or #supplied > MAX_SERVICE_TOKEN_BYTES then
+        return false
+    end
+
+    local difference = #expected ~ #supplied
+    for index = 1, MAX_SERVICE_TOKEN_BYTES do
+        local expected_byte = expected:byte(index) or 0
+        local supplied_byte = supplied:byte(index) or 0
+        difference = difference | (expected_byte ~ supplied_byte)
+    end
+    return difference == 0
+end
+
+local function is_public_health_request(request)
+    return request.method == "GET"
+        and request.content_length == 0
+        and (request.path == "/healthz" or request.path == "/readyz")
 end
 
 local function receive_request_chunk(
@@ -392,6 +419,7 @@ function HTTPServer.new(handler, options)
             normalized[key] = default
         end
     end
+    normalized.service_token = options.service_token
     if type(normalized.host) ~= "string" or normalized.host:match("^%s*$") then
         error("HTTP server host must be a non-empty string", 2)
     end
@@ -422,6 +450,10 @@ function HTTPServer.new(handler, options)
     if not is_integer(normalized.worker_count, 1, 64)
         or normalized.worker_count > normalized.max_concurrent_requests then
         error("HTTP server worker_count must be between 1 and max_concurrent_requests", 2)
+    end
+    if normalized.service_token ~= nil
+        and not ServiceUtils.is_bearer_token(normalized.service_token) then
+        error("HTTP server service_token must be a non-empty bearer token of at most 1024 bytes", 2)
     end
 
     local listener = NativeTransport.listen_tcp(
@@ -521,6 +553,22 @@ local function process_request(self, task)
     end
     task.request = request
     request.request_id = task.request_id
+
+    if self.options.service_token
+        and not is_public_health_request(request)
+        and not constant_time_token_match(
+            self.options.service_token,
+            request.headers.authorization
+        ) then
+        send_task_response(
+            self,
+            task,
+            401,
+            error_body("unauthorized", "A valid bearer token is required"),
+            { ["WWW-Authenticate"] = "Bearer" }
+        )
+        return
+    end
 
     local body_request, body_status, body_error =
         read_request_body(task.inbound_channel, self.options, request, request_deadline_ms)

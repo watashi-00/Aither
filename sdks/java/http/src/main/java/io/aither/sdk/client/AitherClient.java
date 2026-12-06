@@ -73,6 +73,7 @@ public final class AitherClient implements AutoCloseable {
     private final URI serviceUri;
     private final HttpClient httpClient;
     private final Duration requestTimeout;
+    private final String bearerToken;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock(true);
     private boolean closed;
@@ -81,6 +82,7 @@ public final class AitherClient implements AutoCloseable {
         mode = builder.mode;
         serviceUri = builder.serviceUri;
         requestTimeout = builder.requestTimeout;
+        bearerToken = builder.bearerToken;
 
         if (mode == Mode.SERVICE_ONLY) {
             requireServiceUri(serviceUri);
@@ -297,10 +299,14 @@ public final class AitherClient implements AutoCloseable {
             throw new IllegalStateException("Could not encode Aither service request", error);
         }
 
-        HttpRequest request = HttpRequest.newBuilder(serviceUri.resolve(path))
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(serviceUri.resolve(path))
             .timeout(requestTimeout)
             .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
+            .header("Accept", "application/json");
+        if (bearerToken != null) {
+            requestBuilder.header("Authorization", "Bearer " + bearerToken);
+        }
+        HttpRequest request = requestBuilder
             .POST(HttpRequest.BodyPublishers.ofByteArray(requestBody))
             .build();
 
@@ -477,6 +483,7 @@ public final class AitherClient implements AutoCloseable {
         private Supplier<AitherRuntime> embeddedRuntimeFactory;
         private Duration connectTimeout = Duration.ofSeconds(2);
         private Duration requestTimeout = Duration.ofSeconds(30);
+        private String bearerToken;
 
         private Builder() {}
 
@@ -529,6 +536,24 @@ public final class AitherClient implements AutoCloseable {
 
         public Builder requestTimeout(Duration requestTimeout) {
             this.requestTimeout = requirePositiveDuration(requestTimeout, "requestTimeout");
+            return this;
+        }
+
+        /**
+         * Configures the bearer token sent with HTTP service requests.
+         *
+         * @param bearerToken the bearer token; it is not included in diagnostics
+         * @return this builder
+         */
+        public Builder bearerToken(String bearerToken) {
+            Objects.requireNonNull(bearerToken, "bearerToken");
+            if (bearerToken.length() > 1024) {
+                throw new IllegalArgumentException("bearerToken must not exceed 1024 characters");
+            }
+            if (!bearerToken.matches("[A-Za-z0-9._~+/-]+=*")) {
+                throw new IllegalArgumentException("bearerToken must use the HTTP bearer-token format");
+            }
+            this.bearerToken = bearerToken;
             return this;
         }
 

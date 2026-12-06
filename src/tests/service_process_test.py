@@ -19,12 +19,85 @@ def lua_quote(value: Path) -> str:
     return '"' + value.as_posix().replace('"', '\\"') + '"'
 
 
+def service_test_environment():
+    environment = os.environ.copy()
+    for name in tuple(environment):
+        if name.startswith("AITHER_"):
+            environment.pop(name)
+    return environment
+
+
 class ServiceProcessTest(unittest.TestCase):
+    def test_service_token_environment_and_docker_policy(self):
+        config_loader = 'require("aither.service.main").load_config()'
+        environment = service_test_environment()
+        environment["AITHER_EMBEDDING_MODEL"] = "token-policy-test-model"
+        environment["AITHER_SERVICE_TOKEN"] = "direct-service-token"
+        result = subprocess.run(
+            [
+                "lua",
+                "-e",
+                'local config = require("aither.service.main").load_config(); '
+                'assert(config.service_token == "direct-service-token")',
+            ],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        environment["AITHER_SERVICE_TOKEN"] = "invalid token"
+        result = subprocess.run(
+            ["lua", "-e", config_loader],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AITHER_SERVICE_TOKEN must be a non-empty bearer token", result.stderr)
+        self.assertNotIn("invalid token", result.stderr)
+
+        environment.pop("AITHER_SERVICE_TOKEN")
+        environment["AITHER_SERVICE_DEPLOYMENT"] = "DOCKER"
+        result = subprocess.run(
+            ["lua", "-e", config_loader],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires AITHER_SERVICE_TOKEN", result.stderr)
+
+        environment["AITHER_SERVICE_ALLOW_NO_AUTH"] = "1"
+        result = subprocess.run(
+            ["lua", "-e", config_loader],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DOCKER deployment is only allowed inside a container", result.stderr)
+        self.assertNotIn("requires AITHER_SERVICE_TOKEN", result.stderr)
+
     def test_service_starts_serves_and_shuts_down(self):
         with tempfile.TemporaryDirectory(prefix="aither-service-test-") as directory:
             temp_root = Path(directory)
             provider_path = temp_root / "provider.lua"
             config_path = temp_root / "service-config.lua"
+            token_path = temp_root / "service-token"
+            token_path.write_text("process-service-token\n", encoding="utf-8")
             provider_path.write_text(
                 """
 return {
@@ -93,8 +166,9 @@ return {
                 encoding="utf-8",
             )
 
-            environment = os.environ.copy()
+            environment = service_test_environment()
             environment["AITHER_SERVICE_CONFIG"] = str(config_path)
+            environment["AITHER_SERVICE_TOKEN_FILE"] = str(token_path)
             environment["AITHER_EMBEDDING_MODEL"] = "process-test-model"
             process = subprocess.Popen(
                 ["lua", "scripts/aither-service.lua"],
@@ -133,10 +207,34 @@ return {
                     self.assertEqual(response.status, 200)
                     self.assertEqual(readiness["status"], "ready")
 
+                for authorization in (None, "Bearer wrong-token"):
+                    headers = {"Content-Type": "application/json"}
+                    if authorization is not None:
+                        headers["Authorization"] = authorization
+                    request = urllib.request.Request(
+                        endpoint + "/v1/embeddings",
+                        data=json.dumps({"input": "unauthorized"}).encode("utf-8"),
+                        headers=headers,
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as response_error:
+                        urllib.request.urlopen(request, timeout=2)
+                    self.assertEqual(response_error.exception.code, 401)
+                    self.assertEqual(
+                        response_error.exception.headers.get("WWW-Authenticate"),
+                        "Bearer",
+                    )
+                    with response_error.exception as unauthorized_response:
+                        unauthorized = json.loads(unauthorized_response.read())
+                    self.assertEqual(unauthorized["error"]["code"], "unauthorized")
+
                 request = urllib.request.Request(
                     endpoint + "/v1/embeddings",
                     data=json.dumps({"input": "hello"}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": "Bearer process-service-token",
+                    },
                     method="POST",
                 )
                 with urllib.request.urlopen(request, timeout=2) as response:
@@ -176,7 +274,10 @@ return {
                     request = urllib.request.Request(
                         endpoint + "/v1/embeddings",
                         data=json.dumps({"input": "after-timeout"}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            "Authorization": "Bearer process-service-token",
+                        },
                         method="POST",
                     )
                     with urllib.request.urlopen(request, timeout=2) as response:
@@ -408,7 +509,7 @@ return {
                 encoding="utf-8",
             )
 
-            environment = os.environ.copy()
+            environment = service_test_environment()
             environment["AITHER_SERVICE_CONFIG"] = str(config_path)
             environment["AITHER_EMBEDDING_MODEL"] = "persistence-test-model"
             environment["AITHER_SERVICE_PERSISTENCE_RETRY_INTERVAL_MS"] = "100"
