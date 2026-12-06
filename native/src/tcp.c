@@ -593,53 +593,76 @@ aither_transport_status aither_transport_channel_receive(
     if (timeout_ms == 0) {
         timeout_ms = channel->timeout_ms;
     }
+    uint64_t operation_started_ms = aither_transport_monotonic_ms();
+    if (operation_started_ms == 0
+        || operation_started_ms > UINT64_MAX - timeout_ms) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    uint64_t operation_deadline_ms = operation_started_ms + timeout_ms;
     if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
         return AITHER_TRANSPORT_CANCELLED;
     }
-    uint32_t operation_timeout_ms =
-        aither_effective_timeout_ms(timeout_ms, channel->deadline_ms);
-    if (operation_timeout_ms == 0) {
-        return AITHER_TRANSPORT_TIMEOUT;
-    }
-
-#ifdef _WIN32
-    DWORD timeout = (DWORD)operation_timeout_ms;
-    if (setsockopt(channel->socket, SOL_SOCKET, SO_RCVTIMEO,
-            (const char *)&timeout, sizeof(timeout)) != 0) {
-        return AITHER_TRANSPORT_IO_ERROR;
-    }
-    size_t read_size = capacity > INT_MAX ? INT_MAX : capacity;
-    int result = recv(channel->socket, (char *)buffer, (int)read_size, 0);
-    if (result == SOCKET_ERROR) {
-        int error_code = WSAGetLastError();
-        if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
-            return AITHER_TRANSPORT_CANCELLED;
-        }
-        return aither_is_timeout_error(error_code)
-            ? AITHER_TRANSPORT_TIMEOUT
-            : AITHER_TRANSPORT_IO_ERROR;
-    }
-#else
-    struct timeval timeout;
-    timeout.tv_sec = (long)(operation_timeout_ms / 1000);
-    timeout.tv_usec = (long)((operation_timeout_ms % 1000) * 1000);
-    if (setsockopt(channel->socket, SOL_SOCKET, SO_RCVTIMEO,
-            &timeout, sizeof(timeout)) != 0) {
-        return AITHER_TRANSPORT_IO_ERROR;
-    }
-    ssize_t result = recv(channel->socket, buffer, capacity, 0);
-    if (result < 0) {
-        if (errno == EINTR) {
+    size_t received_size = 0;
+    for (;;) {
+        uint64_t now = aither_transport_monotonic_ms();
+        if (now == 0 || now >= operation_deadline_ms) {
             return AITHER_TRANSPORT_TIMEOUT;
         }
-        if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
-            return AITHER_TRANSPORT_CANCELLED;
+        uint32_t operation_remaining = (uint32_t)(
+            operation_deadline_ms - now > UINT32_MAX
+                ? UINT32_MAX
+                : operation_deadline_ms - now
+        );
+        uint32_t total_remaining =
+            aither_remaining_timeout_ms(channel->deadline_ms);
+        if (total_remaining == 0) {
+            return AITHER_TRANSPORT_TIMEOUT;
         }
-        return aither_is_timeout_error(errno)
-            ? AITHER_TRANSPORT_TIMEOUT
-            : AITHER_TRANSPORT_IO_ERROR;
-    }
+        uint32_t operation_timeout_ms = operation_remaining < total_remaining
+            ? operation_remaining
+            : total_remaining;
+#ifdef _WIN32
+        DWORD timeout = (DWORD)operation_timeout_ms;
+        if (setsockopt(channel->socket, SOL_SOCKET, SO_RCVTIMEO,
+                (const char *)&timeout, sizeof(timeout)) != 0) {
+            return AITHER_TRANSPORT_IO_ERROR;
+        }
+        size_t read_size = capacity > INT_MAX ? INT_MAX : capacity;
+        int result = recv(channel->socket, (char *)buffer, (int)read_size, 0);
+        if (result == SOCKET_ERROR) {
+            int error_code = WSAGetLastError();
+            if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+                return AITHER_TRANSPORT_CANCELLED;
+            }
+            if (!aither_is_timeout_error(error_code)) {
+                return AITHER_TRANSPORT_IO_ERROR;
+            }
+        } else {
+            received_size = (size_t)result;
+            break;
+        }
+#else
+        struct timeval timeout;
+        timeout.tv_sec = (long)(operation_timeout_ms / 1000);
+        timeout.tv_usec = (long)((operation_timeout_ms % 1000) * 1000);
+        if (setsockopt(channel->socket, SOL_SOCKET, SO_RCVTIMEO,
+                &timeout, sizeof(timeout)) != 0) {
+            return AITHER_TRANSPORT_IO_ERROR;
+        }
+        ssize_t result = recv(channel->socket, buffer, capacity, 0);
+        if (result < 0) {
+            if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+                return AITHER_TRANSPORT_CANCELLED;
+            }
+            if (errno != EINTR && !aither_is_timeout_error(errno)) {
+                return AITHER_TRANSPORT_IO_ERROR;
+            }
+        } else {
+            received_size = (size_t)result;
+            break;
+        }
 #endif
+    }
 
     if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
         return AITHER_TRANSPORT_CANCELLED;
@@ -647,11 +670,11 @@ aither_transport_status aither_transport_channel_receive(
     if (aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
         return AITHER_TRANSPORT_TIMEOUT;
     }
-    if (result == 0) {
+    if (received_size == 0) {
         return AITHER_TRANSPORT_EOF;
     }
 
-    *received = (size_t)result;
+    *received = received_size;
     return AITHER_TRANSPORT_OK;
 }
 

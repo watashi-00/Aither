@@ -161,6 +161,21 @@ function Executions.poll(self)
         stream_events = {}
     }
 
+    local function complete_failed_task(task)
+        local state = self.scheduler:complete(task.id, nil, task.failure)
+        if state == "TIMED_OUT" then
+            task.cancel_requested = true
+            task.cancel_reason = state
+            return "timed_out"
+        end
+        if state == "CANCELLED" then
+            task.cancel_requested = true
+            task.cancel_reason = state
+            return "cancelled"
+        end
+        return "failed"
+    end
+
     local function resume_task(task)
         local ok, yielded, value = coroutine.resume(task.coroutine)
         if task.native_id and task.channel and not task.channel.terminal then
@@ -181,15 +196,13 @@ function Executions.poll(self)
             end
             self.async_tasks[task.id] = nil
             self.async_agent_tasks[task.agent_id] = nil
-            self.scheduler:complete(task.id, nil, task.failure)
+            local event_type = complete_failed_task(task)
             local stream_event = {
                 id = task.id,
                 agent_id = task.agent_id,
-                type = task.cancel_requested
-                    and (task.cancel_reason == "TIMED_OUT" and "timed_out" or "cancelled")
-                    or "failed"
+                type = event_type
             }
-            if not task.cancel_requested then
+            if event_type == "failed" then
                 stream_event.error = task.failure
             end
             output.stream_events[#output.stream_events + 1] = stream_event
@@ -239,13 +252,16 @@ function Executions.poll(self)
             end
             self.async_tasks[task.id] = nil
             self.async_agent_tasks[task.agent_id] = nil
-            self.scheduler:complete(task.id, nil, task.failure)
-            output.stream_events[#output.stream_events + 1] = {
+            local event_type = complete_failed_task(task)
+            local stream_event = {
                 id = task.id,
                 agent_id = task.agent_id,
-                type = "failed",
-                error = task.failure
+                type = event_type
             }
+            if event_type == "failed" then
+                stream_event.error = task.failure
+            end
+            output.stream_events[#output.stream_events + 1] = stream_event
         end
     end
 

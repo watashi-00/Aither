@@ -31,7 +31,7 @@ local ProviderQueues = require("aither.core.scheduler.provider_queue")
 ---@field in_flight_count integer
 ---@field submit fun(self: AitherScheduler, request: table, provider: string, deadline_ms: integer, agent_id: integer?): integer?, string?
 ---@field poll fun(self: AitherScheduler): table
----@field complete fun(self: AitherScheduler, id: integer, result: any, failure: any?)
+---@field complete fun(self: AitherScheduler, id: integer, result: any, failure: any?): AitherSchedulerTaskState?
 ---@field cancel fun(self: AitherScheduler, id: integer): boolean, string?
 ---@field acknowledge_cancel fun(self: AitherScheduler, id: integer)
 ---@field has_agent_task fun(self: AitherScheduler, agent_id: integer): boolean
@@ -122,6 +122,7 @@ local function finish_task(self, task, state, result, failure)
     end
     self.completions[#self.completions + 1] = event
     release_idle_tables(self)
+    return state
 end
 
 ---@param self AitherScheduler
@@ -342,6 +343,7 @@ end
 ---@param id integer
 ---@param result any
 ---@param failure any?
+---@return AitherSchedulerTaskState completion_state
 function RuntimeScheduler:complete(id, result, failure)
     local task = self.tasks[id]
     if not task
@@ -351,16 +353,18 @@ function RuntimeScheduler:complete(id, result, failure)
     end
 
     local current_time = now_ms(self)
+    local completion_state
     if task.state == "CANCELLING" then
-        finish_task(self, task, task.cancel_reason)
+        completion_state = finish_task(self, task, task.cancel_reason)
     elseif task.deadline_ms <= current_time then
-        finish_task(self, task, "TIMED_OUT")
+        completion_state = finish_task(self, task, "TIMED_OUT")
     elseif failure ~= nil then
-        finish_task(self, task, "FAILED", nil, failure)
+        completion_state = finish_task(self, task, "FAILED", nil, failure)
     else
-        finish_task(self, task, "SUCCEEDED", result)
+        completion_state = finish_task(self, task, "SUCCEEDED", result)
     end
     dispatch(self, current_time)
+    return completion_state
 end
 
 ---@param id integer
