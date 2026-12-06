@@ -333,6 +333,11 @@ assert_error(function()
     agent_runtime:create_aitheron(agent_config)
 end, "RUNNING")
 agent_runtime:start()
+assert_error(function()
+    agent_runtime:chat_stream({
+        { role = "user", content = "stream unsupported" }
+    })
+end, "does not support streaming")
 local agent_id = agent_runtime:create_aitheron(agent_config)
 assert_error(function()
     agent_runtime:create_aitheron({ name = "another" })

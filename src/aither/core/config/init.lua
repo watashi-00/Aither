@@ -202,6 +202,7 @@ end
 
 ---@class AitherEmbeddingModel
 ---@field embed fun(self: AitherEmbeddingModel, input: string, options?: table): AitherEmbeddingProviderResponse
+---@field embed_many? fun(self: AitherEmbeddingModel, inputs: string[], options?: table): AitherEmbeddingModelResponse[]
 
 ---@alias AitherEmbeddingProvider AitherEmbeddingModel
 
