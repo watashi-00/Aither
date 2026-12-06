@@ -95,7 +95,8 @@ javac -cp sdks/java/target/classes \
     sdks/java/examples/io/aither/sdk/EmbeddingExample.java \
     sdks/java/examples/io/aither/sdk/AitheronExample.java \
     sdks/java/examples/io/aither/sdk/RetrievalExample.java
-java -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
+java --enable-native-access=ALL-UNNAMED \
+    -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
     io.aither.sdk.JniBoundarySmokeTest
 
 echo "Skipping Python benchmark integration tests: their native-host helper currently expects Windows DLL outputs."

@@ -301,12 +301,20 @@ New-Item -ItemType Directory -Force .\sdks\java\target\examples | Out-Null
 javac -cp .\sdks\java\target\classes `
   -d .\sdks\java\target\examples `
   .\sdks\java\examples\io\aither\sdk\ChatExample.java
-java -cp ".\sdks\java\target\classes;.\sdks\java\target\examples" `
+java --enable-native-access=ALL-UNNAMED `
+  -cp ".\sdks\java\target\classes;.\sdks\java\target\examples" `
   io.aither.sdk.ChatExample "Say hello briefly."
 
-java -cp ".\sdks\java\target\classes;.\sdks\java\target\test-classes" `
+java --enable-native-access=ALL-UNNAMED `
+  -cp ".\sdks\java\target\classes;.\sdks\java\target\test-classes" `
   io.aither.sdk.JniBoundarySmokeTest
 ```
+
+On JDK 24 and newer, pass `--enable-native-access=ALL-UNNAMED` when launching
+applications that use the SDK from the class path. The SDK loads its bundled
+JNI libraries, and this JVM option explicitly enables native access for
+unnamed modules and prevents the JDK warning. Include it in your IDE run
+configuration or deployment command.
 
 The smoke test is under `src/test/java` and uses the shared deterministic
 fixture in `sdks/test-fixtures/lua`; run it from the repository root after

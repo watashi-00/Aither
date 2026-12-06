@@ -149,6 +149,7 @@ try {
     )
     $javaClasspath = "sdks\java\target\classes;sdks\java\target\test-classes"
     Invoke-External $java.Source @(
+        "--enable-native-access=ALL-UNNAMED",
         "-cp", $javaClasspath, "io.aither.sdk.JniBoundarySmokeTest"
     )
 
