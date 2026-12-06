@@ -33,11 +33,12 @@ do not merge anything into `main` or push without explicit approval.
 
 - The work started at `1217af5` (M2 merge) on `refactor/m2-design-cleanup`.
   The service foundation is committed as `3424147`.
-- Active branch: `feat/native-tls`, stacked on
-  `fix/http-transport-reliability`, which is stacked on the clean refactor
-  branch. The HTTP deadline/parser change is committed as `4a4d8a3`; native TLS
-  is committed as `3b98332`. Windows validation and Linux POSIX source-level
-  integration tests pass; pinned manylinux packaging is still pending.
+- Active branch: `fix/runtime-deadline-and-lifecycle`, stacked on
+  `feat/native-tls`, then `fix/http-transport-reliability` and the refactor
+  branch. Its scheduler, JNI cancellation, and Java extraction lifecycle
+  changes are committed as `b34ee5f`, `42ca031`, and `926dd1a`. Windows native
+  build, Lua regressions, Java packaging, and JNI smoke tests pass. Pinned
+  manylinux packaging is still pending.
 - The local `main` branch is stale; do not switch to or modify it. No push or
   merge has been performed.
 
@@ -149,9 +150,9 @@ CTest/sanitizers, and the complete CI workflow.
 | --- | --- | --- |
 | `HTTP.request` did not enforce `total_timeout` | Regression reproduced before the fix: a slow fake response completed despite the configured deadline. | Fixed by propagating the overall timeout through connect/send/receive and bounding each receive by remaining time; regression now passes. |
 | HTTP response parsing was quadratic | `Response.read` previously concatenated all chunks and reparsed the complete response after each receive. | Fixed by parsing headers once and handing the body to the existing incremental `HTTPStream` parser; 1 MiB regression confirms one header parse. |
-| Scheduler success/deadline race | `Executions.poll` ignores the return from `scheduler:complete` on the successful coroutine path, then emits a completed stream event. `Scheduler:complete` can instead return `TIMED_OUT` or `CANCELLED`. | Emit the scheduler’s terminal state, do not persist/announce success after deadline/cancellation; add deterministic clock test. |
-| Temporary Java extraction directory persists | `NativeRuntimeLoader.load()` creates `aither-java-sdk-*` but `RuntimeFiles` has no cleanup lifecycle. | Add safe lifecycle cleanup for extracted files while respecting loaded native libraries/platform constraints; test cleanup policy. |
-| JNI cancellation mutates token internals | `nativeCancelStream` locks the token, writes `cancelled`, reads `socket_handle`, and calls `shutdown` directly rather than using the public transport cancellation function. | Route through the C cancellation API; add native/JNI cancellation coverage. |
+| Scheduler success/deadline race | A fake provider advanced the injected clock to the deadline while returning a successful stream event; the runtime emitted `completed` instead of `timed_out` and had already written history. | Fixed in `b34ee5f`: scheduled Agent streams defer history writes until `scheduler:complete` returns `SUCCEEDED`; timeout/cancel states are emitted as terminal events. Deterministic timeout and success-path history tests pass. |
+| Temporary Java extraction directory persists | Loader previously created `aither-java-sdk-*` with no ownership marker or cleanup policy. | Fixed in `926dd1a`: extraction directories record their owner PID; next startup recursively removes only directories with a dead owner and a valid marker. Active/unmarked directories are preserved because native libraries remain loaded for the JVM lifetime. Cleanup policy test and JNI smoke test pass. |
+| JNI cancellation mutates token internals | `nativeCancelStream` previously locked the token, wrote `cancelled`, read `socket_handle`, and called `shutdown` directly rather than using the public transport cancellation function. | Fixed in `42ca031`: JNI calls `aither_transport_cancel_token_request`; JNI target links the native transport library. Native build and Java cancellation smoke test pass. |
 | Java service client `closed` is not thread-safe | `AitherClient.closed` is a plain boolean; the client makes no documented thread-safety guarantee. | Make lifecycle/thread-safety semantics explicit and safe under concurrent close/use; add a concurrency test. |
 | Errors expose internal details to HTTP callers | `HTTPServer.process_request` logs the raw handler exception and also includes it in the returned 500 message. | Keep detailed logs server-side; return a generic message and correlation identifier. Map provider availability failures to suitable 502/503 statuses. |
 | Custom service config shallow-merges nested Runtime config | `load_config()` overwrites top-level keys only; a custom `runtime` table replaces defaults. | Merge nested configuration deliberately and test partial custom Runtime overrides. |
@@ -175,14 +176,14 @@ CTest/sanitizers, and the complete CI workflow.
   native paths; the external service itself remains unverified.
 - Confirm the exact provider error/status mapping and readiness probe contract
   for built-in and custom providers.
-- Validate the Java loader leak, Java client concurrency, Docker behavior, and
-  sanitizer findings with focused tests/builds; these have not been run in this
-  session.
+- Validate Java client concurrency, Docker behavior, and sanitizer findings
+  with focused tests/builds; these have not been run in this session.
 - Check the versioned `.vscode/settings.json` concern and whether removing it
   is appropriate; do not remove user/editor configuration without confirming
   it is repository-specific and not required.
-- Verify whether streaming completion/history is affected by the scheduler
-  race with deterministic tests before changing history behavior.
+- The scheduler race was reproduced and fixed with a deterministic fake-clock
+  test; successful scheduled streams still commit history, while timed-out
+  streams do not.
 
 ## Stacked branch and commit sequence
 
@@ -195,7 +196,7 @@ into `main` during this task.
 2. **`fix/http-transport-reliability`**, based on the refactor branch
    - HTTP total deadlines and incremental response parsing are verified and
      committed as `4a4d8a3`.
-3. **Current branch `feat/native-tls`**, based on the transport branch
+3. **`feat/native-tls`**, based on the transport branch
    - Native OpenSSL TLS, async worker-pool routing, Java runtime packaging,
      workflow dependencies, documentation, and regression tests are implemented.
    - Windows and Ubuntu Linux source-level tests pass; pinned manylinux and Java
@@ -203,8 +204,14 @@ into `main` during this task.
    - Committed as `3b98332`; perform any Linux CI follow-up here before starting
      the next stacked branch.
 4. **`fix/runtime-deadline-and-lifecycle`**, based on the TLS branch
-   - Scheduler terminal-state race, JNI cancellation API boundary, Java
-     extraction lifecycle cleanup.
+   - Scheduler terminal-state/history fix: `b34ee5f`.
+   - JNI cancellation through the public transport API: `42ca031`.
+   - Stale Java native extraction cleanup: `926dd1a`.
+   - Windows native build, all standalone Lua tests except the worker test
+     invoked without its required fake-server environment, the worker-pool
+     Python integration test, `mvn clean package`, and
+     `JniBoundarySmokeTest` pass. The worker integration must be invoked via
+     `python src/tests/worker_pool_integration_test.py`.
 5. **`fix/service-readiness-and-errors`**, based on the Runtime branch
    - Sanitized errors/correlation IDs/status mapping, `/readyz`, accept recovery
      evidence, nested config merge, request/connection bounds and docs.
@@ -238,10 +245,11 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       pass.
 - [ ] Validate native TLS and Java packaging in the pinned manylinux
       release-builder/CI environment.
-- [ ] Fix scheduler deadline/cancellation terminal-state propagation.
-- [ ] Use the transport cancellation API from JNI; remove unsafe internals
+- [x] Fix scheduler deadline/cancellation terminal-state propagation and defer
+      scheduled Aitheron history writes until success.
+- [x] Use the transport cancellation API from JNI; remove unsafe internals
       manipulation.
-- [ ] Define and test Java native extraction cleanup/lifecycle.
+- [x] Define and test Java native extraction cleanup/lifecycle.
 - [ ] Harden service errors/statuses, readiness, config merge, and accept
       recovery.
 - [ ] Add configurable VectorStore/history bounds and document dot-product
@@ -260,8 +268,9 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 2. Preserve all existing changes; do not reset, discard, or amend commits.
 3. Continue the audit checklist and update this file after each commit/branch.
 4. The service foundation is committed as `3424147`; HTTP deadlines and
-   incremental parsing are committed as `4a4d8a3`; native TLS is committed as
-   `3b98332`. The active stacked branch is `feat/native-tls`; Windows and
-   Ubuntu Linux TLS tests pass, but pinned manylinux packaging is pending.
+   incremental parsing as `4a4d8a3`; native TLS as `3b98332`; the current
+   branch `fix/runtime-deadline-and-lifecycle` contains `b34ee5f`, `42ca031`,
+   and `926dd1a`. Windows and Ubuntu Linux TLS tests pass, but pinned manylinux
+   packaging is pending.
 5. Keep all follow-up work stacked. Do not merge to `main` or push without the
    user's explicit approval.
