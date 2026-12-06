@@ -78,11 +78,45 @@ do not merge anything into `main` or push without explicit approval.
   `Time::Piece` and no longer depend on a dynamic OpenSSL triplet or CentOS
   mirrors for the OpenSSL runtime. A later retry only hit the old dynamic
   package-manager path; dynamic bundling was removed.
+- Docker Hub release publishing is configured in `e8bd8f8` for `watashi00/aither`.
+  The workflow is tag-triggered; no version tag or image publication has been
+  created. The user chose to wait until the release branch is ready.
 - The first `service_http_test.lua` run had a transient fake-provider
   connection-refused failure; the immediate isolated rerun and subsequent full
   Lua rerun passed. The first TLS integration invocation lacked an OpenSSL CLI;
   rerunning with the existing vcpkg OpenSSL executable passed.
 - No changes have been pushed or merged. Do not modify the stale local `main`.
+
+### Live local Ollama validation
+
+- Ollama `0.40.19` was reachable on `127.0.0.1:11434`; tested models were
+  `nomic-embed-text:latest`, `qwen3.5:4b`, and `llama3.2:latest`.
+- `nomic-embed-text` returned finite 768-dimensional vectors. Repeated identical
+  inputs had cosine similarity `1.0`; sampled vector L2 norms were `1.0`, so
+  the VectorStore's dot-product scores match cosine similarity for these
+  outputs. A four-text initial batch took 3.9 s.
+- The VM service ran on an ephemeral loopback port. `/healthz` and `/readyz`
+  returned 200. Indexing a controlled seven-document corpus took 13.36 s.
+  Five known-answer queries all ranked the expected document first (5/5).
+  An unrelated query still returned a nearest document (score `0.3607`, versus
+  `0.6162` for a relevant query); retrieval has no relevance threshold, so a
+  caller must handle low-confidence context.
+- Two independent clients each submitted a two-text embedding batch
+  simultaneously. Both returned HTTP 200 with two 768-dimensional results in
+  2.71/2.72 s; `/healthz` remained responsive and returned 200 in 47 ms.
+- Retrieved context was passed manually to Ollama chat because the standalone
+  Aither service has no chat route. `llama3.2:latest` answered the supported
+  restart question correctly and abstained on an unsupported image-digest
+  question. `qwen3.5:4b` initially used a 100-token generation budget for
+  thinking and returned empty `content`; setting Ollama's `think: false`
+  produced the correct answer and the expected abstention.
+- The local image `aither-service:dockerhub-release-check` also passed a live
+  Docker test: `/healthz`, `/readyz`, and a 768-dimensional embedding request
+  succeeded through `host.docker.internal`. The container ran as UID/GID
+  `10001:10001` with a read-only root filesystem and was stopped after testing.
+- This was a functional smoke test with a small controlled corpus, not a broad
+  retrieval-quality benchmark, saturation/soak test, or validation against
+  Ollama Cloud. No existing containers were changed.
 
 ### Files included in the service foundation commit
 
@@ -213,9 +247,10 @@ pinned manylinux packaging, and the complete CI workflow.
   followed by a successful health request now verifies recovery.
 - Real Ollama Cloud credentials are not available in this environment.
   Certificate-verified TLS is implemented in both synchronous and asynchronous
-  native paths; the external service itself remains unverified.
+  native paths; the external service itself remains unverified. Local Ollama
+  behavior is covered by the live validation above.
 - The error/status mapping and readiness contract are covered for built-in
-  Ollama and custom providers. Real Ollama/network behavior is still unverified.
+  Ollama and custom providers; local VM and Docker embeddings/readiness passed.
 - Linux sanitizer behavior still needs CI validation; Docker build/run now
   passes locally. Java client concurrency is covered by the smoke test and
   passes.
@@ -346,6 +381,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       tests pass. Maven Central publication remains pending.
 - [x] Harden Docker image/Compose and add native CTest/sanitizer CI; local
       Docker smoke and Windows CTest passed.
+- [x] Run live local Ollama embedding, retrieval, model-grounding, concurrent
+      client, VM-service, and Docker-service smoke tests; record limitations.
 - [x] Run Linux ASan/UBSan CTest; both tests pass.
 - [ ] Re-run TSan on a supported host/CI runner; the Docker host cannot start
       the TSan runtime. The GitHub TSan job is advisory until confirmed.
@@ -375,10 +412,13 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
    `fix/storage-and-history-bounds` contains storage/history fixes in
    `47f1641`; `hardening/docker-and-native-ci` is stacked on top with commits
    `1c0e78e`, `238424f`, and `576d390`. The active branch
-   `refactor/java-runtime-types` contains commits `499e4d8`, `4ff5671`, and
-   `053aec5`. Java extraction/cancellation, Windows builds, Lua tests, ASan/
-   UBSan, and local Docker validation passed. TSan and a post-fix pinned
-   manylinux build remain pending; CentOS vault returned HTTP 403 during the
-   local retry. Maven Central publication remains pending.
+   `refactor/java-runtime-types` contains commits `499e4d8`, `4ff5671`,
+   `053aec5`, `08f5bdf`, `12617ba`, and `e8bd8f8`. Java extraction/
+   cancellation, Windows builds, Lua tests, ASan/UBSan, local Docker, and
+   live Ollama VM/Docker embedding tests passed. The live Ollama retrieval
+   and two-client results are recorded above; the small corpus is not a
+   production quality benchmark. TSan and full GitHub CI remain pending;
+   the local manylinux C core build/CTest passed. Maven Central publication
+   remains pending. No tag, push, or merge was made.
 5. Keep all follow-up work stacked. Do not merge to `main` or push without the
    user's explicit approval.
