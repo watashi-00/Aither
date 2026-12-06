@@ -25,6 +25,13 @@ configuration. It defaults to disabled, `VM`, and port `8080`; selecting
 deployment target and use `serviceEnvironment()` when it chooses to launch the
 standalone process or apply the supplied Compose file.
 
+The supplied image runs as UID/GID `10001`, uses a digest-pinned Debian base
+and timestamped Debian package snapshot, and includes only the runtime OpenSSL
+libraries. Compose makes the root filesystem read-only, provides a small
+non-executable `/tmp`, drops Linux capabilities, and enables
+`no-new-privileges`. Update the base-image digest and snapshot together when
+refreshing the container's pinned build inputs.
+
 With the supplied Compose file, `AITHER_SERVICE_PORT` sets both the service's
 container listen port and the loopback-published host port; both default to
 `8080`.
