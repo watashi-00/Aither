@@ -120,7 +120,8 @@ local function upsert_embeddings(config, normalized_documents, embeddings)
     end
 
     local success, failure = require_vector_store(config):upsert(entries, {
-        timeout = config.timeout
+        timeout = config.timeout,
+        total_timeout = config.total_timeout
     })
     if success == false then
         if failure == "VECTOR_STORE_DIMENSION_MISMATCH"
@@ -168,7 +169,10 @@ end
 local function retrieve_with_embedding(config, embedding, options)
     local results = require_vector_store(config):search(embedding.vector, {
         limit = options.limit,
-        timeout = config.timeout
+        timeout = config.timeout,
+        total_timeout = config.total_timeout,
+        model = embedding.model,
+        dimensions = embedding.dimensions
     })
     return validate_search_results(results, options.limit)
 end
@@ -229,7 +233,8 @@ function Retrieval.delete_documents(config, document_ids)
     end
 
     local deleted, failure = vector_store:delete(normalized_ids, {
-        timeout = config.timeout
+        timeout = config.timeout,
+        total_timeout = config.total_timeout
     })
     if deleted == false then
         error("VectorStore delete failed" .. (

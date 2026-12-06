@@ -37,6 +37,42 @@ The SQL initialization script fails startup if any session-retention,
 idempotency, vector-ranking, or deletion assertion fails. It is safe to rerun
 by recreating the disposable container.
 
+## Exercise the Lua adapters
+
+The adapters use pgmoon with LuaSocket; LuaSec enables verified TLS and
+luaossl supplies SCRAM-SHA-256 support. Install these into the same Lua
+environment as Aither:
+
+```text
+luarocks install pgmoon 1.18.0-1
+luarocks install luasocket
+luarocks install luasec
+luarocks install luaossl
+```
+
+With the disposable database running, set the source and native module paths
+and run the adapter integration checks.
+
+PowerShell:
+
+```powershell
+$env:LUA_PATH = "$PWD\src\?.lua;$PWD\src\?\init.lua;;"
+$env:LUA_CPATH = "$PWD\build\native\lua\?.dll;;"
+lua .\examples\persistence\postgres\adapter_integration.lua
+```
+
+Bash:
+
+```bash
+export LUA_PATH="./src/?.lua;./src/?/init.lua;;"
+export LUA_CPATH="./build/native/lua/?.so;;"
+lua examples/persistence/postgres/adapter_integration.lua
+```
+
+The integration script checks that session turns survive a new provider
+instance, retries are idempotent even after clear, and vector entries survive
+a reconnect and can be searched and deleted.
+
 ## Decision
 
 PostgreSQL with pgvector is the first-party SQL target for M3. It can persist
