@@ -1,6 +1,12 @@
 package io.aither.sdk.internal.runtime;
 
-import io.aither.sdk.AitherRuntime;
+import io.aither.sdk.ChatMessage;
+import io.aither.sdk.ChatResponse;
+import io.aither.sdk.ChatStreamEvent;
+import io.aither.sdk.ChatUsage;
+import io.aither.sdk.Document;
+import io.aither.sdk.Embedding;
+import io.aither.sdk.VectorSearchResult;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -15,18 +21,18 @@ public final class RuntimeValueMapper {
      * @param value native event value
      * @return converted SDK event
      */
-    public static AitherRuntime.ChatStreamEvent readChatStreamEvent(Object value) {
+    public static ChatStreamEvent readChatStreamEvent(Object value) {
         Map<?, ?> event = requireMap(value, "chat stream event");
         String type = requireString(event.get("type"), "chat stream event type");
         if (type.equals("delta")) {
-            return new AitherRuntime.ChatStreamEvent(
+            return new ChatStreamEvent(
                 type,
                 requireString(event.get("content"), "chat stream delta"),
                 null
             );
         }
         if (type.equals("completed")) {
-            return new AitherRuntime.ChatStreamEvent(
+            return new ChatStreamEvent(
                 type,
                 null,
                 readChatResponse(event.get("response"))
@@ -41,7 +47,7 @@ public final class RuntimeValueMapper {
      * @param result native response value
      * @return converted SDK response
      */
-    public static AitherRuntime.ChatResponse readChatResponse(Object result) {
+    public static ChatResponse readChatResponse(Object result) {
         Map<?, ?> response = requireMap(result, "chat response");
         Map<?, ?> message = requireMap(response.get("message"), "chat message");
         String role = requireString(message.get("role"), "chat message role");
@@ -51,9 +57,9 @@ public final class RuntimeValueMapper {
         }
 
         Object rawUsage = response.get("usage");
-        AitherRuntime.ChatUsage usage = rawUsage == null ? null : readUsage(rawUsage);
-        return new AitherRuntime.ChatResponse(
-            new AitherRuntime.ChatMessage(role, content),
+        ChatUsage usage = rawUsage == null ? null : readUsage(rawUsage);
+        return new ChatResponse(
+            new ChatMessage(role, content),
             requireString(response.get("model"), "chat model"),
             optionalString(response.get("finish_reason"), "finish reason"),
             usage
@@ -66,7 +72,7 @@ public final class RuntimeValueMapper {
      * @param result native embedding value
      * @return converted SDK embedding
      */
-    public static AitherRuntime.Embedding readEmbedding(Object result) {
+    public static Embedding readEmbedding(Object result) {
         Map<?, ?> response = requireMap(result, "embedding response");
         Object rawVector = response.get("vector");
         if (!(rawVector instanceof List<?> values)) {
@@ -80,7 +86,7 @@ public final class RuntimeValueMapper {
             }
             vector.add(number.doubleValue());
         }
-        return new AitherRuntime.Embedding(
+        return new Embedding(
             requireString(response.get("model"), "embedding model"),
             vector
         );
@@ -92,12 +98,12 @@ public final class RuntimeValueMapper {
      * @param result native embedding batch value
      * @return converted embeddings in provider order
      */
-    public static List<AitherRuntime.Embedding> readEmbeddings(Object result) {
+    public static List<Embedding> readEmbeddings(Object result) {
         if (!(result instanceof List<?> values)) {
             throw new IllegalStateException("Embedding batch response must be a list");
         }
 
-        List<AitherRuntime.Embedding> embeddings = new ArrayList<>(values.size());
+        List<Embedding> embeddings = new ArrayList<>(values.size());
         for (Object value : values) {
             embeddings.add(readEmbedding(value));
         }
@@ -110,22 +116,22 @@ public final class RuntimeValueMapper {
      * @param result native ordered search results
      * @return immutable search results in adapter order
      */
-    public static List<AitherRuntime.VectorSearchResult> readVectorSearchResults(
+    public static List<VectorSearchResult> readVectorSearchResults(
         Object result
     ) {
         if (!(result instanceof List<?> values)) {
             throw new IllegalStateException("VectorStore search response must be a list");
         }
 
-        List<AitherRuntime.VectorSearchResult> results = new ArrayList<>(values.size());
+        List<VectorSearchResult> results = new ArrayList<>(values.size());
         for (Object value : values) {
             Map<?, ?> entry = requireMap(value, "VectorStore search result");
-            AitherRuntime.Document document = readDocument(entry.get("document"));
+            Document document = readDocument(entry.get("document"));
             Object rawScore = entry.get("score");
             if (!(rawScore instanceof Number number) || !Double.isFinite(number.doubleValue())) {
                 throw new IllegalStateException("VectorStore search score must be finite");
             }
-            results.add(new AitherRuntime.VectorSearchResult(document, number.doubleValue()));
+            results.add(new VectorSearchResult(document, number.doubleValue()));
         }
         return List.copyOf(results);
     }
@@ -170,7 +176,7 @@ public final class RuntimeValueMapper {
         throw new IllegalStateException("Expected a non-negative integer for " + description);
     }
 
-    private static AitherRuntime.Document readDocument(Object value) {
+    private static Document readDocument(Object value) {
         Map<?, ?> document = requireMap(value, "document");
         Object rawMetadata = document.get("metadata");
         Map<String, Object> metadata = null;
@@ -186,7 +192,7 @@ public final class RuntimeValueMapper {
                 metadata.put(key, entry.getValue());
             }
         }
-        return new AitherRuntime.Document(
+        return new Document(
             requireString(document.get("id"), "document id"),
             requireString(document.get("text"), "document text"),
             metadata
@@ -217,9 +223,9 @@ public final class RuntimeValueMapper {
         throw new IllegalStateException("Expected a string for " + description);
     }
 
-    private static AitherRuntime.ChatUsage readUsage(Object value) {
+    private static ChatUsage readUsage(Object value) {
         Map<?, ?> usage = requireMap(value, "chat usage");
-        return new AitherRuntime.ChatUsage(
+        return new ChatUsage(
             optionalLong(usage.get("prompt_tokens"), "prompt token count"),
             optionalLong(usage.get("completion_tokens"), "completion token count"),
             optionalLong(usage.get("total_tokens"), "total token count")

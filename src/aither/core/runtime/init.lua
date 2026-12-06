@@ -26,6 +26,8 @@ local Executions = require("aither.core.runtime.executions")
 ---@field retrieve_async fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions, transport: AitherTransport): AitherVectorSearchResult[]
 ---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
 ---@field chat_stream fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatStream
+---@field register_stream_cancel_token fun(self: AitherRuntime, token_id: integer, token: userdata)
+---@field unregister_stream_cancel_token fun(self: AitherRuntime, token_id: integer)
 ---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
 ---@field load_extensions fun(self: AitherRuntime, root_path: string?): table[]
 ---@field invoke_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
@@ -80,6 +82,23 @@ local function require_aitherons(self, level)
         error("Aitheron management is not enabled; configure aitherons_enabled = true", level or 3)
     end
     return self.aitherons
+end
+
+---@param token_id integer
+---@param token userdata
+function Runtime:register_stream_cancel_token(token_id, token)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to register a stream cancellation token", 2)
+    end
+    require("aither.transport.native").register_cancel_token(token_id, token)
+end
+
+---@param token_id integer
+function Runtime:unregister_stream_cancel_token(token_id)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to unregister a stream cancellation token", 2)
+    end
+    require("aither.transport.native").unregister_cancel_token(token_id)
 end
 
 ---@class AitherExecutionEvents

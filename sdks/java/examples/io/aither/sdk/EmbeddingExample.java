@@ -9,7 +9,7 @@ public final class EmbeddingExample {
             .timeoutSeconds(90)
             .build()
             .start()) {
-            AitherRuntime.Embedding embedding = runtime.embed(input);
+            Embedding embedding = runtime.embed(input);
             System.out.printf(
                 "Embedding model: %s (%d dimensions)%n",
                 embedding.model(),

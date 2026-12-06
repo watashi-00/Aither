@@ -1,6 +1,6 @@
 package io.aither.sdk.internal.chat;
 
-import io.aither.sdk.AitherRuntime;
+import io.aither.sdk.ChatResponse;
 import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -81,12 +81,12 @@ public final class AsyncAgentChatCoordinator {
      * @param options provider-specific options
      * @return future completed with the chat response
      */
-    public CompletableFuture<AitherRuntime.ChatResponse> submit(
+    public CompletableFuture<ChatResponse> submit(
         long agentId,
         Map<String, Object> message,
         Map<String, ?> options
     ) {
-        CompletableFuture<AitherRuntime.ChatResponse> future = new CompletableFuture<>();
+        CompletableFuture<ChatResponse> future = new CompletableFuture<>();
         PendingChat pending = new PendingChat(agentId, future);
         Map<String, Object> messageSnapshot = new LinkedHashMap<>(message);
         Map<String, Object> optionsSnapshot = new LinkedHashMap<>();
@@ -350,8 +350,8 @@ public final class AsyncAgentChatCoordinator {
     }
 
     private static void complete(
-        CompletableFuture<AitherRuntime.ChatResponse> future,
-        AitherRuntime.ChatResponse response
+        CompletableFuture<ChatResponse> future,
+        ChatResponse response
     ) {
         ForkJoinPool.commonPool().execute(() -> future.complete(response));
     }
@@ -379,13 +379,13 @@ public final class AsyncAgentChatCoordinator {
 
     private static final class PendingChat {
         private final long agentId;
-        private final CompletableFuture<AitherRuntime.ChatResponse> future;
+        private final CompletableFuture<ChatResponse> future;
         private final AtomicBoolean cancelRequested = new AtomicBoolean();
         private volatile long executionId;
 
         private PendingChat(
             long agentId,
-            CompletableFuture<AitherRuntime.ChatResponse> future
+            CompletableFuture<ChatResponse> future
         ) {
             this.agentId = agentId;
             this.future = future;

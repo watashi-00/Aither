@@ -58,13 +58,13 @@ The Java builder maps a host-supplied adapter to the same `vector_store`
 capability:
 
 ```java
-import io.aither.sdk.AitherRuntime;
+import io.aither.sdk.*;
 
 try (AitherRuntime runtime = AitherRuntime.builder()
-    .embeddingProvider(AitherRuntime.EmbeddingProviderConfig.builder("ollama")
+    .embeddingProvider(EmbeddingProviderConfig.builder("ollama")
         .model("nomic-embed-text:latest")
         .build())
-    .vectorStore(AitherRuntime.VectorStoreConfig.builder("acme-store")
+    .vectorStore(VectorStoreConfig.builder("acme-store")
         .modulePath("/path/to/acme_vector_store.lua")
         .option("collection", "documents")
         .build())
@@ -107,8 +107,8 @@ local indexed = runtime:index_documents({
 local matches = runtime:retrieve("How does retrieval work?", { limit = 3 })
 ```
 
-The Java API uses immutable `AitherRuntime.Document` and
-`AitherRuntime.VectorSearchResult` values. `indexDocuments(documents)` returns
+The Java API uses immutable `Document` and
+`VectorSearchResult` values. `indexDocuments(documents)` returns
 the number accepted by the store; `retrieve(query, limit)` returns results in
 the adapter's ranking order. See
 [`RetrievalExample.java`](../sdks/java/examples/io/aither/sdk/RetrievalExample.java)

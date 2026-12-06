@@ -19,6 +19,8 @@
 #define CHANNEL_METATABLE "aither.transport.channel"
 #define LISTENER_METATABLE "aither.transport.listener"
 #define POOL_METATABLE "aither.transport.pool"
+
+static const char cancellation_tokens_registry_key;
 #define DEFAULT_TIMEOUT_MS 5000
 #define DEFAULT_ACCEPT_WAIT_MS 200
 #define DEFAULT_LISTEN_BACKLOG 128
@@ -178,6 +180,58 @@ static int transport_channel_gc(lua_State *state)
     return 0;
 }
 
+static int transport_register_cancel_token(lua_State *state)
+{
+    lua_Integer token_id = luaL_checkinteger(state, 1);
+    if (token_id <= 0) {
+        return luaL_argerror(state, 1, "cancellation token id must be positive");
+    }
+    if (!lua_islightuserdata(state, 2)) {
+        return luaL_argerror(state, 2, "cancellation token must be native userdata");
+    }
+    void *token = lua_touserdata(state, 2);
+    if (token == NULL) {
+        return luaL_argerror(state, 2, "cancellation token must not be null");
+    }
+
+    lua_rawgetp(state, LUA_REGISTRYINDEX, &cancellation_tokens_registry_key);
+    lua_pushinteger(state, token_id);
+    lua_pushlightuserdata(state, token);
+    lua_rawset(state, -3);
+    lua_pop(state, 1);
+    return 0;
+}
+
+static int transport_unregister_cancel_token(lua_State *state)
+{
+    lua_Integer token_id = luaL_checkinteger(state, 1);
+    if (token_id <= 0) {
+        return luaL_argerror(state, 1, "cancellation token id must be positive");
+    }
+
+    lua_rawgetp(state, LUA_REGISTRYINDEX, &cancellation_tokens_registry_key);
+    lua_pushinteger(state, token_id);
+    lua_pushnil(state);
+    lua_rawset(state, -3);
+    lua_pop(state, 1);
+    return 0;
+}
+
+static aither_transport_cancel_token *get_cancel_token(
+    lua_State *state,
+    lua_Integer token_id
+)
+{
+    lua_rawgetp(state, LUA_REGISTRYINDEX, &cancellation_tokens_registry_key);
+    lua_pushinteger(state, token_id);
+    lua_rawget(state, -2);
+    aither_transport_cancel_token *token = lua_islightuserdata(state, -1)
+        ? (aither_transport_cancel_token *)lua_touserdata(state, -1)
+        : NULL;
+    lua_pop(state, 2);
+    return token;
+}
+
 static int transport_open_channel(lua_State *state, int use_tls)
 {
     size_t host_size = 0;
@@ -205,29 +259,14 @@ static int transport_open_channel(lua_State *state, int use_tls)
 
     aither_transport_cancel_token *cancel_token = NULL;
     if (!lua_isnoneornil(state, 5)) {
-        size_t token_size = 0;
-        const char *encoded_token = luaL_checklstring(state, 5, &token_size);
-        if (token_size == 0 || token_size > sizeof(uintptr_t) * 2) {
-            return luaL_argerror(state, 5, "invalid cancellation token");
+        lua_Integer token_id = luaL_checkinteger(state, 5);
+        if (token_id <= 0) {
+            return luaL_argerror(state, 5, "invalid cancellation token id");
         }
-        for (size_t index = 0; index < token_size; index++) {
-            char character = encoded_token[index];
-            if (!((character >= '0' && character <= '9')
-                || (character >= 'a' && character <= 'f')
-                || (character >= 'A' && character <= 'F'))) {
-                return luaL_argerror(state, 5, "invalid cancellation token");
-            }
+        cancel_token = get_cancel_token(state, token_id);
+        if (cancel_token == NULL) {
+            return luaL_argerror(state, 5, "unknown cancellation token id");
         }
-        errno = 0;
-        char *end = NULL;
-        uintmax_t token_value = strtoumax(encoded_token, &end, 16);
-        if (errno != 0
-            || end != encoded_token + token_size
-            || token_value == 0
-            || token_value > UINTPTR_MAX) {
-            return luaL_argerror(state, 5, "invalid cancellation token");
-        }
-        cancel_token = (aither_transport_cancel_token *)(uintptr_t)token_value;
     }
 
     lua_transport_channel *channel = (lua_transport_channel *)lua_newuserdatauv(
@@ -720,6 +759,8 @@ static const luaL_Reg pool_methods[] = {
 static const luaL_Reg native_functions[] = {
     { "open_tcp", transport_open_tcp },
     { "open_tls", transport_open_tls },
+    { "register_cancel_token", transport_register_cancel_token },
+    { "unregister_cancel_token", transport_unregister_cancel_token },
     { "listen_tcp", transport_listen_tcp },
     { "new_worker_pool", transport_pool_new },
     { "monotonic_ms", transport_monotonic_ms },
@@ -728,12 +769,25 @@ static const luaL_Reg native_functions[] = {
     { NULL, NULL }
 };
 
+static void ensure_cancel_token_registry(lua_State *state)
+{
+    lua_rawgetp(state, LUA_REGISTRYINDEX, &cancellation_tokens_registry_key);
+    if (!lua_istable(state, -1)) {
+        lua_pop(state, 1);
+        lua_newtable(state);
+        lua_rawsetp(state, LUA_REGISTRYINDEX, &cancellation_tokens_registry_key);
+    } else {
+        lua_pop(state, 1);
+    }
+}
+
 #ifdef _WIN32
 __declspec(dllexport)
 #endif
 int luaopen_aither_transport__native(lua_State *state)
 {
     luaL_checkversion(state);
+    ensure_cancel_token_registry(state);
 
     luaL_newmetatable(state, CHANNEL_METATABLE);
     luaL_setfuncs(state, channel_methods, 0);

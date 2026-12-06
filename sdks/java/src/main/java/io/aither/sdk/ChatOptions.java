@@ -1,0 +1,43 @@
+package io.aither.sdk;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+/** Provider-specific generation settings with a fluent Java builder. */
+public final class ChatOptions {
+    private final Map<String, Object> values;
+
+    private ChatOptions(Map<String, Object> values) {
+        this.values = Map.copyOf(values);
+    }
+
+    /** Returns a builder for provider-specific generation options. */
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    Map<String, Object> toMap() {
+        return values;
+    }
+
+    public static final class Builder {
+        private final Map<String, Object> values = new LinkedHashMap<>();
+
+        private Builder() {}
+
+        /** Adds one provider-specific generation option. */
+        public Builder option(String name, Object value) {
+            if (name == null || name.isBlank()) {
+                throw new IllegalArgumentException("Option name must not be blank");
+            }
+            values.put(name, Objects.requireNonNull(value, "value"));
+            return this;
+        }
+
+        /** Creates an immutable options value. */
+        public ChatOptions build() {
+            return new ChatOptions(values);
+        }
+    }
+}

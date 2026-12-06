@@ -10,22 +10,22 @@ public final class RetrievalExample {
             : Path.of(args[0]);
 
         try (AitherRuntime runtime = AitherRuntime.builder()
-            .embeddingProvider(AitherRuntime.EmbeddingProviderConfig.builder("custom")
+            .embeddingProvider(EmbeddingProviderConfig.builder("custom")
                 .modulePath(fixtureRoot.resolve("custom_chat_provider.lua"))
                 .model("example-embedding")
                 .build())
-            .vectorStore(AitherRuntime.VectorStoreConfig.builder("memory")
+            .vectorStore(VectorStoreConfig.builder("memory")
                 .modulePath(fixtureRoot.resolve("memory_vector_store.lua"))
                 .build())
             .build()
             .start()) {
             int indexed = runtime.indexDocuments(List.of(
-                AitherRuntime.Document.builder()
+                Document.builder()
                     .id("runtime")
                     .text("Aither connects embeddings to a pluggable VectorStore.")
                     .metadata("topic", "runtime")
                     .build(),
-                AitherRuntime.Document.builder()
+                Document.builder()
                     .id("retrieval")
                     .text("Retrieval ranks documents by vector similarity.")
                     .metadata("topic", "retrieval")
@@ -33,7 +33,7 @@ public final class RetrievalExample {
             ));
 
             System.out.printf("Indexed %d documents.%n", indexed);
-            for (AitherRuntime.VectorSearchResult result :
+            for (VectorSearchResult result :
                 runtime.retrieve("How does retrieval work?", 2)) {
                 System.out.printf(
                     "%s (score %.2f): %s%n",

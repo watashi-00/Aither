@@ -9,14 +9,14 @@ public final class AitheronExample {
             .enableAitherons()
             .build()
             .start()) {
-            try (AitherRuntime.Aitheron aitheron = runtime.createAitheron(
-                AitherRuntime.AitheronConfig.builder()
+            try (Aitheron aitheron = runtime.createAitheron(
+                AitheronConfig.builder()
                     .name("assistant")
                     .instructions("You are a helpful assistant.")
                     .build()
             )) {
-                AitherRuntime.ChatResponse response = aitheron.chat(
-                    AitherRuntime.ChatMessage.user(input)
+                ChatResponse response = aitheron.chat(
+                    ChatMessage.user(input)
                 );
                 System.out.println(response.message().content());
             }

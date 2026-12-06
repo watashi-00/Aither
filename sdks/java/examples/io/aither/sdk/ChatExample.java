@@ -12,9 +12,9 @@ public final class ChatExample {
             .build()
             .start()) {
             try (ChatStream stream = runtime.chatStream(
-                List.of(AitherRuntime.ChatMessage.user(input))
+                List.of(ChatMessage.user(input))
             )) {
-                for (AitherRuntime.ChatStreamEvent event : stream) {
+                for (ChatStreamEvent event : stream) {
                     if (event.type().equals("delta")) {
                         System.out.print(event.content());
                     } else if (event.type().equals("completed")) {

@@ -6,6 +6,31 @@ for chat, embeddings, and opt-in resident Aitherons. The optional
 retrieval operations over either the embedded Runtime or standalone HTTP
 service. Applications that only use the embedded Runtime do not need Jackson.
 
+## Java API type names
+
+The Java SDK exposes Runtime values, configuration objects, and Aitheron handles
+as top-level types in `io.aither.sdk`, rather than nested types on
+`AitherRuntime`. This is an intentional source-breaking refactor:
+
+| Previous type | Current type |
+| --- | --- |
+| `AitherRuntime.Builder` | `AitherRuntimeBuilder` |
+| `AitherRuntime.Aitheron` | `Aitheron` |
+| `AitherRuntime.AitheronConfig` | `AitheronConfig` |
+| `AitherRuntime.ChatMessage` | `ChatMessage` |
+| `AitherRuntime.ChatResponse` | `ChatResponse` |
+| `AitherRuntime.ChatStreamEvent` | `ChatStreamEvent` |
+| `AitherRuntime.ChatUsage` | `ChatUsage` |
+| `AitherRuntime.ChatOptions` | `ChatOptions` |
+| `AitherRuntime.ChatProviderConfig` | `ChatProviderConfig` |
+| `AitherRuntime.EmbeddingProviderConfig` | `EmbeddingProviderConfig` |
+| `AitherRuntime.VectorStoreConfig` | `VectorStoreConfig` |
+| `AitherRuntime.Embedding` | `Embedding` |
+| `AitherRuntime.Document` | `Document` |
+| `AitherRuntime.VectorSearchResult` | `VectorSearchResult` |
+
+Import the new types directly from `io.aither.sdk`.
+
 ## Maven dependency
 
 After the first release has been published to Maven Central, add this dependency
@@ -36,7 +61,7 @@ the host intends to call. Neither provider loads or contacts a model until its
 corresponding operation is invoked.
 
 ```java
-import io.aither.sdk.AitherRuntime;
+import io.aither.sdk.*;
 import java.util.List;
 
 try (AitherRuntime runtime = AitherRuntime.builder()
@@ -44,8 +69,8 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     .timeoutSeconds(90)
     .build()
     .start()) {
-    AitherRuntime.ChatResponse response = runtime.chat(
-        List.of(AitherRuntime.ChatMessage.user("What is Aither?"))
+    ChatResponse response = runtime.chat(
+        List.of(ChatMessage.user("What is Aither?"))
     );
     System.out.println(response.message().content());
 }
@@ -61,9 +86,9 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     .embeddingProvider("ollama", "nomic-embed-text:latest")
     .build()
     .start()) {
-    AitherRuntime.Embedding embedding = runtime.embed("Text to embed");
+    Embedding embedding = runtime.embed("Text to embed");
     System.out.println(embedding.model() + ": " + embedding.dimensions());
-    List<AitherRuntime.Embedding> batch = runtime.embedMany(
+    List<Embedding> batch = runtime.embedMany(
         List.of("First text", "Second text")
     );
     System.out.println(batch.size());
@@ -83,19 +108,18 @@ HTTP. It must already be running; `AitherClient` from the optional
 invoke Docker.
 
 ```java
-import io.aither.sdk.AitherClient;
-import io.aither.sdk.AitherRuntime;
+import io.aither.sdk.*;
 
 try (AitherClient client = AitherClient.builder()
     .mode(AitherClient.Mode.SERVICE_ONLY)
     .serviceUri("http://127.0.0.1:8080")
     .build()) {
-    AitherRuntime.Embedding embedding = client.embed("Text to embed");
+    Embedding embedding = client.embed("Text to embed");
     System.out.println(embedding.model() + ": " + embedding.dimensions());
     client.indexDocuments(List.of(
-        new AitherRuntime.Document("doc-1", "Text to index")
+        new Document("doc-1", "Text to index")
     ));
-    List<AitherRuntime.VectorSearchResult> matches = client.retrieve("Text", 5);
+    List<VectorSearchResult> matches = client.retrieve("Text", 5);
 }
 ```
 
@@ -138,8 +162,7 @@ Pass the Runtime factory lazily so `AUTO` can fall back if native loading is
 unavailable:
 
 ```java
-import io.aither.sdk.AitherClient;
-import io.aither.sdk.AitherRuntime;
+import io.aither.sdk.*;
 import java.util.Map;
 
 try (AitherClient client = AitherClient.builder()
@@ -205,14 +228,14 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     .maxAitheronHistoryTurns(20)
     .build()
     .start();
-     AitherRuntime.Aitheron aitheron = runtime.createAitheron(
-        AitherRuntime.AitheronConfig.builder()
+     Aitheron aitheron = runtime.createAitheron(
+        AitheronConfig.builder()
             .name("assistant")
             .instructions("You are a helpful assistant.")
             .build()
     )) {
     System.out.println(aitheron.chat(
-        AitherRuntime.ChatMessage.user("What is Aither?")
+        ChatMessage.user("What is Aither?")
     ).message().content());
 }
 ```
@@ -245,9 +268,9 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     .build()
     .start()) {
     try (var stream = runtime.chatStream(
-        List.of(AitherRuntime.ChatMessage.user("What is Aither?"))
+        List.of(ChatMessage.user("What is Aither?"))
     )) {
-        for (AitherRuntime.ChatStreamEvent event : stream) {
+        for (ChatStreamEvent event : stream) {
             if (event.type().equals("delta")) {
                 System.out.print(event.content());
             } else if (event.type().equals("completed")) {
@@ -275,10 +298,10 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     .concurrency(4, 8, 4)
     .build()
     .start()) {
-    AitherRuntime.Aitheron aitheron = runtime.createAitheron(
-        AitherRuntime.AitheronConfig.builder().name("assistant").build()
+    Aitheron aitheron = runtime.createAitheron(
+        AitheronConfig.builder().name("assistant").build()
     );
-    var response = aitheron.chatAsync(AitherRuntime.ChatMessage.user("What is Aither?"));
+    var response = aitheron.chatAsync(ChatMessage.user("What is Aither?"));
     response.thenAccept(result -> System.out.println(result.message().content()));
 }
 ```

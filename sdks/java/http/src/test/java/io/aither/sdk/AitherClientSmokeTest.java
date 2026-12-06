@@ -148,19 +148,19 @@ public final class AitherClientSmokeTest {
             .build()) {
             check(client.transport() == AitherClient.Transport.SERVICE, "service transport");
 
-            AitherRuntime.Embedding embedding = client.embed("hello");
+            Embedding embedding = client.embed("hello");
             check(embedding.model().equals("service-model"), "embedding model");
             check(embedding.dimensions() == 2, "embedding dimensions");
 
-            List<AitherRuntime.Embedding> batch =
+            List<Embedding> batch =
                 client.embedMany(List.of("first", "second"));
             check(batch.size() == 2, "batch size");
             check(batch.get(0).vector().get(0) == 5.0, "batch ordering");
             check(client.indexDocuments(List.of(
-                new AitherRuntime.Document("doc-1", "indexed text", Map.of("source", "test"))
+                new Document("doc-1", "indexed text", Map.of("source", "test"))
             )) == 1, "indexed document count");
 
-            List<AitherRuntime.VectorSearchResult> results = client.retrieve("query", 5);
+            List<VectorSearchResult> results = client.retrieve("query", 5);
             check(results.size() == 1, "retrieval result count");
             check(results.get(0).document().id().equals("doc-1"), "retrieved document id");
             check(results.get(0).document().metadata().get("source").equals("test"),
@@ -307,9 +307,9 @@ public final class AitherClientSmokeTest {
             ))
             .build();
         try {
-            Future<AitherRuntime.Embedding> operation =
+            Future<Embedding> operation =
                 clientExecutor.submit(() -> client.embed("in-flight"));
-            Future<AitherRuntime.Embedding> secondOperation =
+            Future<Embedding> secondOperation =
                 clientExecutor.submit(() -> client.embed("second in-flight"));
             check(requestsStarted.await(3, TimeUnit.SECONDS),
                 "concurrent requests reached the server");
