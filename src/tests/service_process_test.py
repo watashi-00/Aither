@@ -2,6 +2,7 @@ import concurrent.futures
 import json
 import os
 import random
+import shutil
 import signal
 import socket
 import subprocess
@@ -28,6 +29,176 @@ def service_test_environment():
         if name.startswith("AITHER_"):
             environment.pop(name)
     return environment
+
+
+class ExtensionCliTest(unittest.TestCase):
+    def test_scaffolds_extension_without_overwriting_files(self):
+        with tempfile.TemporaryDirectory(prefix="aither-extension-cli-test-") as directory:
+            result = subprocess.run(
+                [
+                    "lua",
+                    "aither",
+                    "--extension",
+                    directory,
+                    "--name",
+                    "sample-search",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                {path.name for path in Path(directory).iterdir()},
+                {
+                    "manifest.lua",
+                    "init.lua",
+                    "aither-sample-search-1.0.0-1.rockspec",
+                    "test_extension.lua",
+                },
+            )
+
+            rockspec = Path(directory) / "aither-sample-search-1.0.0-1.rockspec"
+            rockspec_contents = rockspec.read_text(encoding="utf-8")
+            self.assertIn("aither.extensions.sample_search", rockspec_contents)
+            rockspec_check = subprocess.run(
+                ["lua", "-e", f"assert(loadfile({lua_quote(rockspec)}))"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(rockspec_check.returncode, 0, rockspec_check.stderr)
+
+            smoke_test = subprocess.run(
+                ["lua", "test_extension.lua"],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(smoke_test.returncode, 0, smoke_test.stderr)
+
+            repeated = subprocess.run(
+                [
+                    "lua",
+                    "aither",
+                    "--extension",
+                    directory,
+                    "--name",
+                    "sample-search",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertNotEqual(repeated.returncode, 0)
+            self.assertIn("Refusing to overwrite", repeated.stderr)
+
+    def test_luarocks_tree_loads_generated_extension(self):
+        if shutil.which("luarocks") is None:
+            self.skipTest("LuaRocks is not installed")
+
+        with tempfile.TemporaryDirectory(prefix="aither-luarocks-test-") as directory:
+            project = Path(directory) / "extension"
+            tree = Path(directory) / "tree"
+            project.mkdir()
+            generated = subprocess.run(
+                [
+                    "lua",
+                    "aither",
+                    "--extension",
+                    str(project),
+                    "--name",
+                    "sample-search",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(generated.returncode, 0, generated.stderr)
+
+            lua_version = subprocess.run(
+                [
+                    "lua",
+                    "-e",
+                    'io.write(_VERSION:match("Lua (%d+%.%d+)"))',
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(lua_version.returncode, 0, lua_version.stderr)
+
+            rockspec = project / "aither-sample-search-1.0.0-1.rockspec"
+            installation = subprocess.run(
+                [
+                    "luarocks",
+                    "--lua-version",
+                    lua_version.stdout,
+                    "--tree",
+                    str(tree),
+                    "make",
+                    str(rockspec),
+                ],
+                cwd=project,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(installation.returncode, 0, installation.stderr)
+
+            installed_manifest = (
+                tree
+                / "share"
+                / "lua"
+                / lua_version.stdout
+                / "aither"
+                / "extensions"
+                / "sample_search"
+                / "manifest.lua"
+            )
+            self.assertTrue(installed_manifest.is_file())
+
+            load_extension = (
+                "local runtime = require('aither').new({debug = false, timeout = 1})\n"
+                "runtime:start()\n"
+                "local loaded = runtime:load_extensions({\n"
+                f"  sources = {{{{type = 'luarocks', tree = {lua_quote(tree)}}}}},\n"
+                "  enabled = {'com.example.sample-search'}\n"
+                "})\n"
+                "assert(#loaded == 1 and loaded[1].state == 'STARTED')\n"
+                "local result = runtime:invoke_extension('com.example.sample-search', 'run', {})\n"
+                "assert(result.message == 'Hello from sample-search')\n"
+                "runtime:stop()\n"
+            )
+            loaded = subprocess.run(
+                ["lua", "-e", load_extension],
+                cwd=ROOT,
+                env={
+                    **os.environ,
+                    "LUA_PATH": (
+                        f"{ROOT / 'src' / '?.lua'};"
+                        f"{ROOT / 'src' / '?' / 'init.lua'};;"
+                    ),
+                },
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(loaded.returncode, 0, loaded.stderr)
 
 
 class ServiceProcessTest(unittest.TestCase):
@@ -116,6 +287,134 @@ class ServiceProcessTest(unittest.TestCase):
                 "Unknown service configuration key: unexpected_service_key",
                 result.stderr,
             )
+
+    def test_service_config_accepts_extension_sources(self):
+        with tempfile.TemporaryDirectory(prefix="aither-service-config-test-") as directory:
+            config_path = Path(directory) / "service-config.lua"
+            config_path.write_text(
+                "return {\n"
+                "  extensions = {\n"
+                "    sources = {{ type = \"luarocks\", tree = \".luarocks\" }},\n"
+                "    enabled = { \"com.acme.search\" }\n"
+                "  },\n"
+                "  runtime = {\n"
+                "    embedding = { provider = \"ollama\", model = \"config-test-model\" }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            environment = service_test_environment()
+            environment["AITHER_SERVICE_CONFIG"] = str(config_path)
+            result = subprocess.run(
+                [
+                    "lua",
+                    "-e",
+                    'local config = require("aither.service.main").load_config(); '
+                    'assert(config.extensions.enabled[1] == "com.acme.search"); '
+                    'assert(config.extensions.sources[1].type == "luarocks")',
+                ],
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_service_starts_configured_extension(self):
+        with tempfile.TemporaryDirectory(prefix="aither-service-extension-test-") as directory:
+            temp_root = Path(directory)
+            config_path = temp_root / "service-config.lua"
+            marker_path = temp_root / "extension-started"
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+
+            config_path.write_text(
+                "return {\n"
+                f"  port = {port},\n"
+                "  extensions = {\n"
+                "    sources = {\n"
+                "      { type = \"local\", path = "
+                + lua_quote(ROOT / "src/tests/fixtures/extensions-service")
+                + " },\n"
+                "    },\n"
+                "    enabled = { \"example.service-startup\" },\n"
+                "    config = {\n"
+                "      [\"example.service-startup\"] = { marker_path = "
+                + lua_quote(marker_path)
+                + " },\n"
+                "    },\n"
+                "  },\n"
+                "  runtime = {\n"
+                "    embedding = {\n"
+                "      provider = \"ollama\",\n"
+                "      model = \"service-extension-test-model\",\n"
+                "    },\n"
+                "  },\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            environment = service_test_environment()
+            environment["AITHER_SERVICE_CONFIG"] = str(config_path)
+            environment["AITHER_EMBEDDING_MODEL"] = "service-extension-test-model"
+            config_check = subprocess.run(
+                [
+                    "lua",
+                    "-e",
+                    'local config = require("aither.service.main").load_config(); '
+                    'assert(config.extensions.enabled[1] == "example.service-startup"); '
+                    'assert(config.extensions.config["example.service-startup"].marker_path)',
+                ],
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(config_check.returncode, 0, config_check.stderr)
+            process = subprocess.Popen(
+                ["lua", "scripts/aither-service.lua"],
+                cwd=ROOT,
+                env=environment,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and not marker_path.exists():
+                    if process.poll() is not None:
+                        stdout, stderr = process.communicate()
+                        self.fail(
+                            "service exited before extension startup: "
+                            f"exit={process.returncode}\nstdout={stdout}\nstderr={stderr}"
+                        )
+                    time.sleep(0.05)
+                if not marker_path.exists():
+                    process.terminate()
+                    stdout, stderr = process.communicate(timeout=5)
+                    self.fail(
+                        "extension start hook did not run\n"
+                        f"stdout={stdout}\nstderr={stderr}"
+                    )
+
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/healthz",
+                    timeout=5,
+                ) as response:
+                    self.assertEqual(response.status, 200)
+
+                process.terminate()
+                stdout, stderr = process.communicate(timeout=5)
+                self.assertIn("Aither service listening on", stdout)
+                self.assertEqual(stderr, "")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate(timeout=5)
 
     def assert_parser_requests_are_safe(self, port):
         host_header = f"Host: 127.0.0.1:{port}\r\n".encode("ascii")
