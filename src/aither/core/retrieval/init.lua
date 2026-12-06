@@ -1,0 +1,179 @@
+local Embeddings = require("aither.core.embeddings")
+
+local Retrieval = {}
+
+local function is_positive_integer(value)
+    return type(value) == "number"
+        and value == value
+        and value ~= math.huge
+        and value ~= -math.huge
+        and value % 1 == 0
+        and value > 0
+end
+
+local function validate_dense_array(values, name)
+    if type(values) ~= "table" then
+        error(name .. " must be an array", 3)
+    end
+
+    local count = 0
+    local maximum_index = 0
+    for index in pairs(values) do
+        if type(index) ~= "number"
+            or index % 1 ~= 0
+            or index < 1 then
+            error(name .. " must be a dense array", 3)
+        end
+        count = count + 1
+        maximum_index = math.max(maximum_index, index)
+    end
+
+    if count ~= maximum_index then
+        error(name .. " must be a dense array", 3)
+    end
+
+    return count
+end
+
+local function validate_document(document, index)
+    local label = "Document"
+    if index then
+        label = label .. " at index " .. index
+    end
+    if type(document) ~= "table" then
+        error(label .. " must be a table", 3)
+    end
+    if type(document.id) ~= "string" or document.id:match("^%s*$") then
+        error(label .. " id must be a non-empty string", 3)
+    end
+    if type(document.text) ~= "string" or document.text:match("^%s*$") then
+        error(label .. " text must be a non-empty string", 3)
+    end
+    if document.metadata ~= nil and type(document.metadata) ~= "table" then
+        error(label .. " metadata must be a table when provided", 3)
+    end
+
+    return {
+        id = document.id,
+        text = document.text,
+        metadata = document.metadata
+    }
+end
+
+local function validate_documents(documents)
+    local count = validate_dense_array(documents, "Documents")
+    local normalized = {}
+    local seen_ids = {}
+
+    for index = 1, count do
+        local document = validate_document(documents[index], index)
+        if seen_ids[document.id] then
+            error("Documents contain duplicate id '" .. document.id .. "'", 3)
+        end
+        seen_ids[document.id] = true
+        normalized[index] = document
+    end
+
+    return normalized
+end
+
+local function require_vector_store(config)
+    if not config.vector_store then
+        error("No VectorStore is configured", 3)
+    end
+    return config.vector_store
+end
+
+local function validate_search_results(results, limit)
+    local count = validate_dense_array(results, "VectorStore search results")
+    if count > limit then
+        error("VectorStore returned more results than the requested limit", 3)
+    end
+
+    local normalized = {}
+    for index = 1, count do
+        local result = results[index]
+        if type(result) ~= "table" then
+            error("VectorStore result at index " .. index .. " must be a table", 3)
+        end
+
+        local document = validate_document(result.document, index)
+        local score = result.score
+        if type(score) ~= "number"
+            or score ~= score
+            or score == math.huge
+            or score == -math.huge then
+            error("VectorStore result score at index " .. index .. " must be finite", 3)
+        end
+
+        normalized[index] = {
+            document = document,
+            score = score
+        }
+    end
+
+    return normalized
+end
+
+---@param config AitherConfig
+---@param documents AitherDocument[]
+---@return integer
+function Retrieval.index_documents(config, documents)
+    local normalized_documents = validate_documents(documents)
+    local count = #normalized_documents
+    if count == 0 then
+        return 0
+    end
+
+    local vector_store = require_vector_store(config)
+    local inputs = {}
+    for index, document in ipairs(normalized_documents) do
+        inputs[index] = document.text
+    end
+
+    local embeddings = Embeddings.generate_many(config, inputs)
+    local expected_dimensions = embeddings[1].dimensions
+    local entries = {}
+    for index = 1, count do
+        local embedding = embeddings[index]
+        if embedding.dimensions ~= expected_dimensions then
+            error("Embedding provider returned inconsistent dimensions in batch", 2)
+        end
+        entries[index] = {
+            document = normalized_documents[index],
+            vector = embedding.vector
+        }
+    end
+
+    local success, failure = vector_store:upsert(entries, {
+        timeout = config.timeout
+    })
+    if success == false then
+        error("VectorStore upsert failed" .. (
+            type(failure) == "string" and ": " .. failure or ""
+        ), 2)
+    end
+
+    return count
+end
+
+---@param config AitherConfig
+---@param query string
+---@param options AitherVectorStoreSearchOptions
+---@return AitherVectorSearchResult[]
+function Retrieval.retrieve(config, query, options)
+    if type(options) ~= "table" or not is_positive_integer(options.limit) then
+        error("Retrieval options.limit must be a positive integer", 2)
+    end
+
+    local vector_store = require_vector_store(config)
+    local embedding = Embeddings.generate(config, query)
+    local results = vector_store:search(embedding.vector, {
+        limit = options.limit,
+        timeout = config.timeout
+    })
+
+    return validate_search_results(results, options.limit)
+end
+
+return Retrieval
