@@ -75,6 +75,11 @@ The provider must implement `embed(text, options)` and return a table with a
 `options.timeout` contains the configured timeout. Provider errors are
 propagated to the host.
 
+`runtime:embed_many(inputs)` preserves input order. Providers may implement
+`embed_many(inputs, options)` for native batching; otherwise the Runtime calls
+`embed` sequentially. An empty input list returns an empty list, and a failure
+for any input fails the whole operation rather than returning partial results.
+
 The example uses an illustrative vector, not a real semantic embedding. A real
 provider can call an API or a local model. The standalone service and vector
 storage are not part of the current MVP.
@@ -212,6 +217,21 @@ cleared explicitly with `clearHistory()`, when the Aitheron is destroyed, or
 when the Runtime stops. Task scheduling, cancellation, and persistent memory
 remain future capabilities.
 
+## Implemented provider capabilities
+
+| Capability | Core contract | Bundled Ollama adapter |
+| --- | --- | --- |
+| Chat | `chat` is required; `chat_stream` is optional. | Supports completion, pull-based streaming, and native worker transport for asynchronous execution. |
+| Embeddings | `embed` is required; `embed_many` is optional. The Runtime falls back to ordered sequential calls when native batching is absent. | Supports single and native batch embeddings. |
+| Aitherons | Opt-in Runtime feature built on a chat provider; it is not a separate provider or model. | Uses the same chat and streaming capabilities as the configured chat adapter. |
+
+Streaming callers can close a request and configure operation and total
+deadlines. Prompt cancellation depends on the active transport honoring the
+cancellation token. Asynchronous worker execution is available only for chat
+providers that advertise native worker transport support. Custom adapters
+implement only the capabilities they support; unsupported optional operations
+fail explicitly.
+
 ## Ollama provider
 
 Aither includes adapters for Ollama's `POST /api/embed` and `POST /api/chat`
@@ -262,6 +282,34 @@ For Cloud, load the key from the environment, for example with
 The native transport currently supports plain TCP only. Cloud mode requires a
 transport that implements TLS through `open_tls`; using the native transport
 with an HTTPS endpoint fails explicitly until a TLS transport is added.
+
+### Custom provider modules
+
+Lua, C, and Java hosts can select a custom trusted Lua provider module through
+`module_path`. The module is loaded from the host filesystem and must return a
+table with a `new(options)` function. The returned object implements `chat` or
+`embed`; `chat_stream` is optional. For example, a host bootstrap configuration
+can select a custom chat adapter:
+
+```lua
+local HostBootstrap = require("aither.host.bootstrap")
+
+local runtime = HostBootstrap({
+    debug = false,
+    timeout = 30,
+    chat = {
+        provider = "acme-chat",
+        module_path = "/opt/my-app/providers/acme_chat.lua",
+        model = "my-model"
+    }
+})
+```
+
+`module_path` is removed before the remaining provider options are passed to
+`new`. Relative paths are resolved from the host process's working directory.
+Provider modules execute as trusted Lua code and are not sandboxed. Built-in
+provider names such as `ollama` continue to use their bundled adapters and
+cannot be combined with `module_path`.
 
 ## Native byte transport
 

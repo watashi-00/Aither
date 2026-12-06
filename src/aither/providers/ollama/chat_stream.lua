@@ -118,7 +118,7 @@ end
 
 ---@param response table
 ---@param model string
----@return AitherChatProviderStream
+---@return AitherChatModelStream
 function ChatStream.new(response, model)
     return setmetatable({
         response = response,

@@ -74,16 +74,7 @@ else
     ctest --test-dir "${native_build}" --output-on-failure
 fi
 
-lua_tests=(
-    "src/tests/runtime_test.lua"
-    "src/tests/chat_stream_test.lua"
-    "src/tests/scheduler_test.lua"
-    "src/tests/runtime_concurrency_test.lua"
-)
-for test in "${lua_tests[@]}"; do
-    echo "Running ${test}..."
-    lua "${test}"
-done
+bash scripts/run-lua-tests.sh
 
 echo "Running native worker-pool integration tests against a local fake provider..."
 export PYTHONDONTWRITEBYTECODE=1

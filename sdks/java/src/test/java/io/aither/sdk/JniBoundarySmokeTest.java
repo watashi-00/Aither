@@ -44,6 +44,8 @@ public final class JniBoundarySmokeTest {
             .start()) {
         }
 
+        verifyCustomProviderModulePath();
+
         Path extensionRoot = Files.createTempDirectory("aither-test-extension-root-");
         Path firstExtension = extensionRoot.resolve("first");
         Path secondExtension = extensionRoot.resolve("second");
@@ -256,6 +258,18 @@ public final class JniBoundarySmokeTest {
                 || embedding.vector().get(1) != 0.5) {
                 throw new AssertionError("Embedding response was not converted to its Java type");
             }
+            List<AitherRuntime.Embedding> embeddingBatch = runtime.embedMany(
+                List.of("first", "second")
+            );
+            if (embeddingBatch.size() != 2
+                || embeddingBatch.get(0).vector().get(0) != "first".length()
+                || embeddingBatch.get(1).vector().get(0) != "second".length()
+                || !embeddingBatch.get(0).model().equals(embedding.model())) {
+                throw new AssertionError("Embedding batch fallback lost input order");
+            }
+            if (!runtime.embedMany(List.of()).isEmpty()) {
+                throw new AssertionError("Empty embedding batch should return an empty list");
+            }
         }
 
         verifyBlockedChatStreamCancellation();
@@ -266,6 +280,42 @@ public final class JniBoundarySmokeTest {
         System.out.println(
             "Java/JNI lifecycle, synchronous and asynchronous chat, and UTF-8 smoke tests passed."
         );
+    }
+
+    private static void verifyCustomProviderModulePath() throws IOException {
+        String modulePath = Path.of(
+            "src",
+            "tests",
+            "fixtures",
+            "custom_chat_provider.lua"
+        ).toAbsolutePath().toString();
+
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .chatProvider("custom", Map.of(
+                "module_path", modulePath,
+                "model", "custom-java-chat"
+            ))
+            .embeddingProvider("custom", Map.of(
+                "module_path", modulePath,
+                "model", "custom-java-embedding"
+            ))
+            .build()
+            .start()) {
+            AitherRuntime.ChatResponse response = runtime.chat(List.of(
+                AitherRuntime.ChatMessage.user("hello from Java")
+            ));
+            if (!"custom-java-chat".equals(response.model())
+                || !"custom:hello from Java".equals(response.message().content())) {
+                throw new AssertionError("Custom chat provider module was not loaded");
+            }
+
+            AitherRuntime.Embedding embedding = runtime.embed("custom");
+            if (!"custom-java-embedding".equals(embedding.model())
+                || embedding.dimensions() != 1
+                || embedding.vector().get(0) != 6) {
+                throw new AssertionError("Custom embedding provider module was not loaded");
+            }
+        }
     }
 
     private static void verifyAsyncChatConcurrency() throws IOException {

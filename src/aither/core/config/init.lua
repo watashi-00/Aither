@@ -161,18 +161,28 @@ function Config.validate(config)
             or type(config.embedding_provider.embed) ~= "function") then
         return false, "embedding_provider must expose an embed function"
     end
+    if config.embedding_provider ~= nil
+        and config.embedding_provider.embed_many ~= nil
+        and type(config.embedding_provider.embed_many) ~= "function" then
+        return false, "embedding_provider.embed_many must be a function when provided"
+    end
 
     if config.chat_provider ~= nil
         and (type(config.chat_provider) ~= "table"
             or type(config.chat_provider.chat) ~= "function") then
         return false, "chat_provider must expose a chat function"
     end
+    if config.chat_provider ~= nil
+        and config.chat_provider.chat_stream ~= nil
+        and type(config.chat_provider.chat_stream) ~= "function" then
+        return false, "chat_provider.chat_stream must be a function when provided"
+    end
 
     return true
 end
 
 ---@class AitherChatConfig
----@field chat_provider AitherChatProvider?
+---@field chat_provider AitherChatModel?
 ---@field timeout number
 ---@field total_timeout number?
 
@@ -184,7 +194,7 @@ end
 ---@field agentic boolean? Deprecated alias for aitherons_enabled.
 ---@field debug boolean
 ---@field concurrency AitherConcurrencyOptions?
----@field embedding_provider AitherEmbeddingProvider?
+---@field embedding_provider AitherEmbeddingModel?
 
 ---@class AitherConcurrencyOptions
 ---@field max_in_flight integer
@@ -195,45 +205,56 @@ end
 
 ---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
 
----@class AitherEmbeddingProvider
----@field embed fun(self: AitherEmbeddingProvider, input: string, options?: table): AitherEmbeddingProviderResponse
+---@class AitherEmbeddingModel
+---@field embed fun(self: AitherEmbeddingModel, input: string, options?: table): AitherEmbeddingModelResponse
+---@field embed_many? fun(self: AitherEmbeddingModel, inputs: string[], options?: table): AitherEmbeddingModelResponse[]
 
----@class AitherEmbeddingProviderResponse
+---@alias AitherEmbeddingProvider AitherEmbeddingModel
+
+---@class AitherEmbeddingModelResponse
 ---@field vector number[]
 ---@field model string
 
----@class AitherChatProvider
+---@alias AitherEmbeddingProviderResponse AitherEmbeddingModelResponse
+
+---@class AitherChatModel
 ---@field supports_worker_transport? boolean
----@field chat fun(self: AitherChatProvider, messages: AitherChatMessage[], options: table): AitherChatProviderResponse
----@field chat_stream? fun(self: AitherChatProvider, messages: AitherChatMessage[], options: table): AitherChatProviderStream
+---@field chat fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelResponse
+---@field chat_stream? fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelStream
 
----@class AitherChatMessage
----@field role AitherChatMessageRole
----@field content string|table
+---@alias AitherChatProvider AitherChatModel
 
----@class AitherChatProviderResponse
+---@class AitherChatModelResponse
 ---@field message AitherChatMessage
 ---@field model string
 ---@field finish_reason string?
 ---@field usage AitherChatUsage?
+
+---@alias AitherChatProviderResponse AitherChatModelResponse
+
+---@class AitherChatMessage
+---@field role AitherChatMessageRole
+---@field content string|table
 
 ---@class AitherChatUsage
 ---@field prompt_tokens number?
 ---@field completion_tokens number?
 ---@field total_tokens number?
 
----@class AitherChatResponse : AitherChatProviderResponse
+---@class AitherChatResponse : AitherChatModelResponse
 
 ---@class AitherChatStreamEvent
 ---@field type "delta"|"completed"
 ---@field content string?
 ---@field response AitherChatResponse?
 
----@class AitherChatProviderStream
----@field next fun(self: AitherChatProviderStream): AitherChatStreamEvent?
----@field close fun(self: AitherChatProviderStream)
+---@class AitherChatModelStream
+---@field next fun(self: AitherChatModelStream): AitherChatStreamEvent?
+---@field close fun(self: AitherChatModelStream)
 
----@class AitherChatStream : AitherChatProviderStream
+---@alias AitherChatProviderStream AitherChatModelStream
+
+---@class AitherChatStream : AitherChatModelStream
 
 ---@class AitherEmbeddingResponse
 ---@field vector number[]

@@ -102,15 +102,17 @@ try {
         Invoke-External $ctest.Source @("--test-dir", $nativeBuild, "--output-on-failure")
     }
 
-    $luaTests = @(
-        "src\tests\runtime_test.lua",
-        "src\tests\chat_stream_test.lua",
-        "src\tests\scheduler_test.lua",
-        "src\tests\runtime_concurrency_test.lua"
-    )
+    $luaTestDirectory = Join-Path $repoRoot "src\tests"
+    # This test is launched by the Python worker-pool integration harness.
+    $luaTests = Get-ChildItem -LiteralPath $luaTestDirectory -Filter "*_test.lua" -File |
+        Where-Object { $_.Name -ne "worker_pool_integration_test.lua" } |
+        Sort-Object Name
+    if (-not $luaTests) {
+        throw "No Lua test files found in $luaTestDirectory"
+    }
     foreach ($test in $luaTests) {
-        Write-Host "Running $test..."
-        Invoke-External $lua.Source @($test)
+        Write-Host "Running $($test.Name)..."
+        Invoke-External $lua.Source @($test.FullName)
     }
 
     Write-Host "Running native worker-pool integration tests against a local fake provider..."

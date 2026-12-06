@@ -51,8 +51,39 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     .start()) {
     AitherRuntime.Embedding embedding = runtime.embed("Text to embed");
     System.out.println(embedding.model() + ": " + embedding.dimensions());
+    List<AitherRuntime.Embedding> batch = runtime.embedMany(
+        List.of("First text", "Second text")
+    );
+    System.out.println(batch.size());
 }
 ```
+
+`embedMany(...)` preserves input order and returns an immutable list. It uses
+the provider's native batch operation when available, otherwise it falls back
+to sequential single-text embeddings. A failed input fails the whole batch;
+an empty input list returns an empty list.
+
+The built-in registry is not required for custom providers. Pass the path to a
+trusted Lua adapter module in the provider options; the module must return a
+table with a `new(options)` factory. The factory result implements `chat` or
+`embed`, and `chat_stream` is optional:
+
+```java
+import java.util.Map;
+
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("acme-chat", Map.of(
+        "module_path", "/opt/my-app/providers/acme_chat.lua",
+        "model", "my-model"
+    ))
+    .build()
+    .start()) {
+    // Use runtime.chat(...) as usual.
+}
+```
+
+Provider modules execute as trusted Lua code and are not sandboxed. Relative
+module paths resolve from the host process's working directory.
 
 Aitherons are a third, opt-in capability. Call `enableAitherons()` before
 `build()`; this enables management but does not instantiate one. The host
@@ -82,7 +113,19 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 Closing the Runtime stops it and releases native resources. Closing an Aitheron
 removes it and frees one `maxResidentAitherons` slot. The limit counts resident
 logical Aitherons, not threads or loaded models. Provider selection and model
-behavior remain in Lua. Consume stateless chat incrementally with:
+behavior remain in Lua.
+
+The provider capabilities are independent: chat requires `chat` and may
+implement `chat_stream`; embeddings require `embed` and may implement native
+`embed_many`.
+Ollama supports chat completion and streaming, plus single and native batch
+embeddings. Providers without batch support use the Runtime's sequential
+fallback. Aitherons reuse the configured chat provider and add only in-memory
+conversation history; they do not load a separate model. Async chat requires
+native worker transport support, while prompt cancellation depends on the
+provider transport.
+
+Consume stateless chat incrementally with:
 
 ```java
 try (AitherRuntime runtime = AitherRuntime.builder()
