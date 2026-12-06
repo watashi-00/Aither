@@ -33,17 +33,15 @@ do not merge anything into `main` or push without explicit approval.
 
 - Current branch: `refactor/m2-design-cleanup`
 - This work started at `1217af5` (M2 merge); the current branch tracks
-  `origin/main`. A documentation-only handoff commit has been created; use
-  `git log --oneline` for the current HEAD. The local `main` branch is stale;
-  do not switch to or modify it.
-- The working tree has **17 modified, uncommitted implementation files**. No
-  implementation commits or new topic branches have been created yet.
-- No push or merge has been performed.
-- Current pending changes are the service-concurrency foundation described
-  below. Review/stage/commit these as the first coherent commit on the current
-  branch after the planned audit checks.
+  `origin/main`. The service foundation is committed as `3424147`; documentation
+  commits maintain this handoff. The working tree is clean.
+  The local `main` branch is stale; do not switch to or modify it.
+- The current branch has local commits ahead of `origin/main`. No push or merge
+  has been performed, and no follow-up topic branches have been created yet.
+- The next step is to finish classifying the remaining audit findings and then
+  create the first stacked child branch from this clean branch.
 
-### Existing uncommitted files
+### Files included in the service foundation commit
 
 - `docs/service.md`
 - `native/src/tcp.c`
@@ -63,7 +61,7 @@ do not merge anything into `main` or push without explicit approval.
 - `src/tests/service_process_test.py`
 - `src/tests/transport_listener_test.lua`
 
-### Work already implemented and verified, but not committed
+### Service foundation implemented, verified, and committed as `3424147`
 
 - The standalone service multiplexes client connections cooperatively instead
   of blocking the accept loop while a request or embedding provider is slow.
@@ -79,7 +77,7 @@ do not merge anything into `main` or push without explicit approval.
   socket descriptors.
 - Shutdown drains active requests for a bounded interval.
 
-### Validation already run for the uncommitted foundation
+### Validation already run for the service foundation
 
 Command sequence: native build, Lua tests (`chat_stream`, provider conformance,
 retrieval, Runtime, scheduler, service HTTP, transport listener), then Python
@@ -95,7 +93,7 @@ CTest/sanitizers, and the complete CI workflow.
 
 ## Audit findings and current evidence
 
-### Already addressed in the uncommitted foundation
+### Already addressed in the service foundation commit
 
 | Finding | Evidence/status |
 | --- | --- |
@@ -185,8 +183,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 ## Execution checklist
 
 - [ ] Complete the audit/reproduction matrix and record environment limitations.
-- [ ] Review and commit the existing service foundation on
-      `refactor/m2-design-cleanup`.
+- [x] Review and commit the service foundation on `refactor/m2-design-cleanup`
+      as `3424147`.
 - [ ] Implement total deadlines and linear HTTP response parsing with regression
       tests.
 - [ ] Implement and cross-platform validate native TLS/OpenSSL, including
@@ -212,7 +210,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 1. Read this file and inspect `git status --short --branch`.
 2. Preserve all existing changes; do not reset, discard, or amend commits.
 3. Continue the audit checklist and update this file after each commit/branch.
-4. The first implementation commit is the currently uncommitted service
-   foundation; its focused Lua/Python tests already passed as listed above.
-5. Keep all follow-up work stacked on the current topic branch. Do not merge to
-   `main` or push without the user's explicit approval.
+4. The service foundation is already committed as `3424147`; its focused
+   Lua/Python tests passed as listed above. Create follow-up work on a child
+   branch based on the current clean branch.
+5. Keep all follow-up work stacked. Do not merge to `main` or push without the
+   user's explicit approval.
