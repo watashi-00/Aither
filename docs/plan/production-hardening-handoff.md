@@ -263,7 +263,8 @@ into `main` during this task.
    - Compose validation, workflow YAML, embedded Bash syntax, and whitespace
      checks pass locally. Docker build/run is blocked by the unavailable local
      Docker Desktop Linux engine; Linux sanitizer and full workflow results
-     await CI. Changes are not yet committed; do not push or merge.
+     await CI. Implementation and CI commits are recorded in the current
+     checkpoint above; do not push or merge.
 
 Branch names may be adjusted to match repository naming conventions, but preserve
 the stacked dependency chain. Create conventional commits per cohesive change;
