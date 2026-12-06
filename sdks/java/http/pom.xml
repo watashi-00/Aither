@@ -4,7 +4,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
     <name>Aither Java Service Client</name>
     <description>Optional HTTP client for the standalone Aither service.</description>
     <url>https://github.com/watashi-00/Aither</url>

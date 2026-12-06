@@ -38,14 +38,14 @@ provider output.
 
 ## Maven dependency
 
-After the first release has been published to Maven Central, add this dependency
-to a Maven project:
+After version `0.2.0` is available on Maven Central, add this dependency to a
+Maven project:
 
 ```xml
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
@@ -57,7 +57,7 @@ standalone HTTP client, also add:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
@@ -442,8 +442,8 @@ If CMake cannot locate the DLL beside `lua.exe`, add
 `-DAITHER_LUA_RUNTIME_LIBRARY="C:\Path\To\Lua\lua55.dll"` to the configure
 command.
 
-The local Windows build produces `aither-sdk-0.1.0.jar` with its Windows DLLs
-and Lua Runtime assets, plus `aither-service-client-0.1.0.jar`. The client
+The local Windows build produces `aither-sdk-0.2.0.jar` with its Windows DLLs
+and Lua Runtime assets, plus `aither-service-client-0.2.0.jar`. The client
 artifact depends on the core SDK and Jackson but contains no native runtime
 assets. The release workflow combines the Windows and Linux native bundles in
 the core JAR. Examples and test fixtures stay outside both JARs.
