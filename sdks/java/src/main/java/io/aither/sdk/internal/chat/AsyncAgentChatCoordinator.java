@@ -1,6 +1,6 @@
 package io.aither.sdk.internal.chat;
 
-import io.aither.sdk.ChatResponse;
+import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import java.util.LinkedHashMap;
 import java.util.List;

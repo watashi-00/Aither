@@ -1,0 +1,145 @@
+package io.aither.sdk.runtime;
+
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatOptions;
+import io.aither.sdk.chat.ChatResponse;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * A resident logical actor with its own instructions and chat history.
+ *
+ * <p>Chat calls are synchronous unless their method name ends in {@code Async}.
+ * Streams are pull-based and may block while waiting for provider output.</p>
+ */
+public final class Aitheron implements AutoCloseable {
+    private final AitherRuntime runtime;
+    private final long id;
+    private final AitheronConfig configuration;
+    private volatile boolean closed;
+
+    Aitheron(AitherRuntime runtime, long id, AitheronConfig configuration) {
+        this.runtime = runtime;
+        this.id = id;
+        this.configuration = configuration;
+    }
+
+    /** Returns the host-selected Aitheron name. */
+    public String name() {
+        return configuration.name();
+    }
+
+    /** Returns the system instructions applied to this Aitheron's turns. */
+    public String instructions() {
+        return configuration.instructions();
+    }
+
+    /** Sends a user message and returns the completed response. */
+    public synchronized ChatResponse chat(ChatMessage message) {
+        return chat(message, Map.of());
+    }
+
+    /** Sends a user message with provider-specific options. */
+    public synchronized ChatResponse chat(ChatMessage message, Map<String, ?> options) {
+        ensureOpen();
+        return runtime.chatAitheron(id, message, options);
+    }
+
+    /** Sends a user message with typed provider-specific options. */
+    public synchronized ChatResponse chatWithOptions(
+        ChatMessage message,
+        ChatOptions options
+    ) {
+        return chat(message, Objects.requireNonNull(options, "options").asMap());
+    }
+
+    /**
+     * Submits this Aitheron's next chat turn and completes with its final response.
+     * Cancelling the returned future requests cancellation of the native execution.
+     *
+     * @param message user message for the next turn
+     * @return a future completed with the normalized chat response
+     */
+    public synchronized CompletableFuture<ChatResponse> chatAsync(ChatMessage message) {
+        return chatAsync(message, Map.of());
+    }
+
+    /**
+     * Submits this Aitheron's next chat turn with provider-specific options.
+     *
+     * @param message user message for the next turn
+     * @param options provider-specific generation options
+     * @return a future completed with the normalized chat response
+     */
+    public synchronized CompletableFuture<ChatResponse> chatAsync(
+        ChatMessage message,
+        Map<String, ?> options
+    ) {
+        ensureOpen();
+        Objects.requireNonNull(message, "message");
+        Objects.requireNonNull(options, "options");
+        return runtime.chatAitheronAsync(id, message, options);
+    }
+
+    /** Submits the next chat turn asynchronously with provider-specific options. */
+    public synchronized CompletableFuture<ChatResponse> chatWithOptionsAsync(
+        ChatMessage message,
+        ChatOptions options
+    ) {
+        return chatAsync(message, Objects.requireNonNull(options, "options").asMap());
+    }
+
+    /**
+     * Opens a pull-based stream for this Aitheron's next chat turn.
+     *
+     * @param message user message for the next turn
+     * @return the stream of response events
+     */
+    public ChatStream chatStream(ChatMessage message) {
+        return chatStream(message, Map.of());
+    }
+
+    /**
+     * Opens a pull-based stream with provider-specific generation options.
+     *
+     * @param message user message for the next turn
+     * @param options provider-specific generation options
+     * @return the stream of response events
+     */
+    public ChatStream chatStream(ChatMessage message, Map<String, ?> options) {
+        ensureOpen();
+        return runtime.openAitheronChatStream(id, message, options);
+    }
+
+    /**
+     * Opens a pull-based stream with typed provider-specific options.
+     * Reading from the returned stream may block.
+     */
+    public ChatStream chatStreamWithOptions(ChatMessage message, ChatOptions options) {
+        return chatStream(message, Objects.requireNonNull(options, "options").asMap());
+    }
+
+    /** Clears this Aitheron's retained conversation history. */
+    public synchronized void clearHistory() {
+        ensureOpen();
+        runtime.clearAitheronHistory(id);
+    }
+
+    @Override
+    public synchronized void close() {
+        if (closed) {
+            return;
+        }
+        runtime.cancelAitheronStreams(id);
+        runtime.destroyAitheron(id);
+        closed = true;
+        runtime.releaseAitheronStreamTokens(id);
+    }
+
+    private void ensureOpen() {
+        if (closed) {
+            throw new IllegalStateException("Aitheron has been closed");
+        }
+    }
+}

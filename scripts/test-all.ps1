@@ -150,15 +150,15 @@ try {
     Invoke-External $javac.Source @(
         "-cp", (Join-Path $javaTarget "classes"),
         "-d", $exampleClasses,
-        "sdks\java\examples\io\aither\sdk\ChatExample.java",
-        "sdks\java\examples\io\aither\sdk\EmbeddingExample.java",
-        "sdks\java\examples\io\aither\sdk\AitheronExample.java",
-        "sdks\java\examples\io\aither\sdk\RetrievalExample.java"
+        "sdks\java\examples\io\aither\sdk\examples\ChatExample.java",
+        "sdks\java\examples\io\aither\sdk\examples\EmbeddingExample.java",
+        "sdks\java\examples\io\aither\sdk\examples\AitheronExample.java",
+        "sdks\java\examples\io\aither\sdk\examples\RetrievalExample.java"
     )
     $javaClasspath = "sdks\java\target\classes;sdks\java\target\test-classes"
     Invoke-External $java.Source @(
         "--enable-native-access=ALL-UNNAMED",
-        "-cp", $javaClasspath, "io.aither.sdk.JniBoundarySmokeTest"
+        "-cp", $javaClasspath, "io.aither.sdk.runtime.JniBoundarySmokeTest"
     )
     $httpJavaTarget = "sdks\java\http\target"
     $dependencyClasspathFile = Join-Path $httpJavaTarget "test-classpath.txt"
@@ -171,7 +171,7 @@ try {
     $javaClasspathWithDependencies = "$httpJavaTarget\classes;$httpJavaTarget\test-classes;$javaClasspath;$dependencyClasspath"
     Invoke-External $java.Source @(
         "--enable-native-access=ALL-UNNAMED",
-        "-cp", $javaClasspathWithDependencies, "io.aither.sdk.AitherClientSmokeTest"
+        "-cp", $javaClasspathWithDependencies, "io.aither.sdk.client.AitherClientSmokeTest"
     )
 
     $pythonEnvironment = Join-Path $env:TEMP (

@@ -341,10 +341,10 @@ jobs:
       - name: Run Java SDK smoke tests
         run: |
           java -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
-            io.aither.sdk.JniBoundarySmokeTest
+            io.aither.sdk.runtime.JniBoundarySmokeTest
           mvn -B -f sdks/java/http/pom.xml dependency:build-classpath \
             -Dmdep.includeScope=test \
             -Dmdep.outputFile=target/test-classpath.txt
           java --enable-native-access=ALL-UNNAMED \
             -cp "sdks/java/http/target/classes:sdks/java/http/target/test-classes:sdks/java/target/classes:$(<sdks/java/http/target/test-classpath.txt)" \
-            io.aither.sdk.AitherClientSmokeTest
+            io.aither.sdk.client.AitherClientSmokeTest

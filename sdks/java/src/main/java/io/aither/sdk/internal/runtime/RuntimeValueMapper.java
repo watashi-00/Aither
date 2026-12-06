@@ -1,12 +1,12 @@
 package io.aither.sdk.internal.runtime;
 
-import io.aither.sdk.ChatMessage;
-import io.aither.sdk.ChatResponse;
-import io.aither.sdk.ChatStreamEvent;
-import io.aither.sdk.ChatUsage;
-import io.aither.sdk.Document;
-import io.aither.sdk.Embedding;
-import io.aither.sdk.VectorSearchResult;
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.chat.ChatUsage;
+import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.VectorSearchResult;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;

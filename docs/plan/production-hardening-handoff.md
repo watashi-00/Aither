@@ -70,10 +70,10 @@ do not merge anything into `main` or push without explicit approval.
 - GitHub Actions run [47672562022](https://github.com/watashi-00/Aither/actions/runs/47672562022)
   completed successfully: pinned manylinux2014 native build/CTest, Lua runtime
   and TLS integration, Docker image/runtime smoke, ASan/UBSan, TSan, and Java
-  compatibility/smoke tests on JDK 17, 21, and 25 all passed. The TSan job is
-  still advisory in that run; because its tests passed on Ubuntu, the follow-up
-  makes TSan blocking and reruns CI. Local TSan remains unable to start in this
-  Docker host (`unexpected memory mapping`).
+  compatibility/smoke tests on JDK 17, 21, and 25 all passed. Follow-up run
+  [47673256458](https://github.com/watashi-00/Aither/actions/runs/47673256458)
+  also completed successfully after TSan became blocking. Local TSan remains
+  unable to start in this Docker host (`unexpected memory mapping`).
 - The pinned manylinux2014 C core compiled against glibc 2.17 and CTest passed
   (2/2) with the static OpenSSL triplet. Static linking avoids runtime
   `libssl.so`/`libcrypto.so` files in the Java JAR. The workflows install Perl
@@ -403,8 +403,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       client, VM-service, and Docker-service smoke tests; record limitations.
 - [x] Run Linux ASan/UBSan CTest; both tests pass.
 - [x] Run TSan on a supported GitHub runner; tests passed in run `47672562022`.
-- [ ] Make TSan blocking after the successful supported-runner test and verify
-      it in a follow-up CI run.
+- [x] Make TSan blocking after the successful supported-runner test and verify
+      it in follow-up run `47673256458`.
 - [x] Validate pinned manylinux packaging and verify full CI in run
       `47672562022`.
 - [x] Commit Java top-level type extraction and migration docs as `499e4d8`.

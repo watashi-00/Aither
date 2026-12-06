@@ -16,7 +16,7 @@ static aither_shim *get_shim(JNIEnv *env, jlong handle)
     return (aither_shim *)(intptr_t)handle;
 }
 
-JNIEXPORT jlong JNICALL Java_io_aither_sdk_AitherRuntime_nativeCreate(
+JNIEXPORT jlong JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeCreate(
     JNIEnv *env,
     jclass type,
     jstring bootstrap_path,
@@ -70,7 +70,7 @@ JNIEXPORT jlong JNICALL Java_io_aither_sdk_AitherRuntime_nativeCreate(
     return (jlong)(intptr_t)shim;
 }
 
-JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeDestroy(
+JNIEXPORT void JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeDestroy(
     JNIEnv *env,
     jclass type,
     jlong handle
@@ -81,7 +81,7 @@ JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeDestroy(
     aither_shim_destroy((aither_shim *)(intptr_t)handle);
 }
 
-JNIEXPORT jlong JNICALL Java_io_aither_sdk_AitherRuntime_nativeCreateStreamCancelToken(
+JNIEXPORT jlong JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeCreateStreamCancelToken(
     JNIEnv *env,
     jclass type
 )
@@ -100,7 +100,7 @@ JNIEXPORT jlong JNICALL Java_io_aither_sdk_AitherRuntime_nativeCreateStreamCance
     return (jlong)(intptr_t)token;
 }
 
-JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeCancelStream(
+JNIEXPORT void JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeCancelStream(
     JNIEnv *env,
     jclass type,
     jlong handle
@@ -113,7 +113,7 @@ JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeCancelStream(
     aither_transport_cancel_token_request(token);
 }
 
-JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeDestroyStreamCancelToken(
+JNIEXPORT void JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeDestroyStreamCancelToken(
     JNIEnv *env,
     jclass type,
     jlong handle
@@ -178,7 +178,7 @@ static void invoke_stream_cancel_token_method(
     aither_shim_error_clear(&error);
 }
 
-JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeRegisterStreamCancelToken(
+JNIEXPORT void JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeRegisterStreamCancelToken(
     JNIEnv *env,
     jclass type,
     jlong runtime_handle,
@@ -196,7 +196,7 @@ JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeRegisterStreamCanc
     );
 }
 
-JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeUnregisterStreamCancelToken(
+JNIEXPORT void JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeUnregisterStreamCancelToken(
     JNIEnv *env,
     jclass type,
     jlong runtime_handle,
@@ -213,7 +213,7 @@ JNIEXPORT void JNICALL Java_io_aither_sdk_AitherRuntime_nativeUnregisterStreamCa
     );
 }
 
-JNIEXPORT jobject JNICALL Java_io_aither_sdk_AitherRuntime_nativeInvoke(
+JNIEXPORT jobject JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeInvoke(
     JNIEnv *env,
     jclass type,
     jlong handle,

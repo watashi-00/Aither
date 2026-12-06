@@ -95,19 +95,19 @@ mvn -B -f sdks/java/reactor/pom.xml clean install
 mkdir -p sdks/java/target/example-classes
 javac -cp sdks/java/target/classes \
     -d sdks/java/target/example-classes \
-    sdks/java/examples/io/aither/sdk/ChatExample.java \
-    sdks/java/examples/io/aither/sdk/EmbeddingExample.java \
-    sdks/java/examples/io/aither/sdk/AitheronExample.java \
-    sdks/java/examples/io/aither/sdk/RetrievalExample.java
+    sdks/java/examples/io/aither/sdk/examples/ChatExample.java \
+    sdks/java/examples/io/aither/sdk/examples/EmbeddingExample.java \
+    sdks/java/examples/io/aither/sdk/examples/AitheronExample.java \
+    sdks/java/examples/io/aither/sdk/examples/RetrievalExample.java
 java --enable-native-access=ALL-UNNAMED \
     -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
-    io.aither.sdk.JniBoundarySmokeTest
+    io.aither.sdk.runtime.JniBoundarySmokeTest
 mvn -B -f sdks/java/http/pom.xml dependency:build-classpath \
     -Dmdep.includeScope=test \
     -Dmdep.outputFile=target/test-classpath.txt
 java --enable-native-access=ALL-UNNAMED \
     -cp "sdks/java/http/target/classes:sdks/java/http/target/test-classes:sdks/java/target/classes:$(<sdks/java/http/target/test-classpath.txt)" \
-    io.aither.sdk.AitherClientSmokeTest
+    io.aither.sdk.client.AitherClientSmokeTest
 
 echo "Skipping Python benchmark integration tests: their native-host helper currently expects Windows DLL outputs."
 echo "No GPU-backed benchmark workloads are run by this test script."
