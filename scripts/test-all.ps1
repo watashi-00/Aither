@@ -124,6 +124,10 @@ try {
     Invoke-External $python.Source @(
         "-m", "unittest", "src.tests.service_process_test"
     )
+    Write-Host "Running native TLS integration test..."
+    Invoke-External $python.Source @(
+        "-m", "unittest", "src.tests.native_tls_integration_test"
+    )
 
     Write-Host "Building benchmark host executables..."
     Invoke-External $cmake.Source @(

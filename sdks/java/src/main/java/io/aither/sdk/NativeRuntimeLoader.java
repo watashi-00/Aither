@@ -6,6 +6,7 @@ import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.jar.JarEntry;
@@ -34,6 +35,7 @@ final class NativeRuntimeLoader {
             );
 
             Path nativeRoot = root.resolve("native").resolve(platform);
+            loadWindowsOpenSslLibraries(nativeRoot, platform);
             loadLibrary(nativeRoot.resolve(luaLibraryName(platform)));
             loadLibrary(nativeRoot.resolve(shimLibraryName(platform)));
             loadLibrary(nativeRoot.resolve(javaLibraryName(platform)));
@@ -158,6 +160,30 @@ final class NativeRuntimeLoader {
             throw new UnsatisfiedLinkError("Missing bundled native library: " + library);
         }
         System.load(library.toAbsolutePath().toString());
+    }
+
+    private static void loadWindowsOpenSslLibraries(Path nativeRoot, String platform)
+        throws IOException {
+        if (!platform.equals("windows-x86_64")) {
+            return;
+        }
+        try (Stream<Path> paths = Files.list(nativeRoot)) {
+            List<Path> libraries = paths
+                .filter(Files::isRegularFile)
+                .filter(path -> {
+                    String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
+                    return name.endsWith(".dll")
+                        && (name.startsWith("libcrypto") || name.startsWith("libssl"));
+                })
+                .sorted(Comparator.comparingInt(path ->
+                    path.getFileName().toString().toLowerCase(Locale.ROOT)
+                        .startsWith("libcrypto") ? 0 : 1
+                ))
+                .toList();
+            for (Path library : libraries) {
+                System.load(library.toAbsolutePath().toString());
+            }
+        }
     }
 
     record RuntimeFiles(Path root, String platform) {

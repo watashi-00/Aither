@@ -33,9 +33,11 @@ do not merge anything into `main` or push without explicit approval.
 
 - The work started at `1217af5` (M2 merge) on `refactor/m2-design-cleanup`.
   The service foundation is committed as `3424147`.
-- Active branch: `fix/http-transport-reliability`, stacked on the clean
-  refactor branch. The current change set fixes non-stream request deadlines
-  and response parsing; inspect `git status`/`git log` for its commit state.
+- Active branch: `feat/native-tls`, stacked on
+  `fix/http-transport-reliability`, which is stacked on the clean refactor
+  branch. The HTTP deadline/parser change is committed as `4a4d8a3`; native TLS
+  is implemented and validated on Windows, with Linux POSIX source-level
+  integration tests passing; the changes are currently uncommitted.
 - The local `main` branch is stale; do not switch to or modify it. No push or
   merge has been performed.
 
@@ -99,9 +101,35 @@ HTTP tests intentionally log simulated provider/VectorStore failures to stderr.
   `HTTPStream` body parser, with a 64 KiB response-header limit.
 - A 1 MiB response regression asserts headers are parsed exactly once.
 - All Lua tests under `src/tests` passed after these changes.
-- Native TLS/OpenSSL is still pending on this branch or a stacked TLS child.
+- Native TLS opens verified TLS channels through `open_tls`; handshake,
+  send/receive, and close paths use deadlines, cancellation, graceful shutdown,
+  and POSIX thread-local `SIGPIPE` protection. The asynchronous worker pool
+  supports TLS per request, so standalone async requests can use HTTPS too.
+  The Java runtime bundle packages and preloads OpenSSL DLLs on Windows and
+  bundles OpenSSL shared objects and the license on Linux.
+- CMake requires OpenSSL 1.1.1 or newer. Windows validation used an isolated
+  vcpkg installation of OpenSSL 3.5.10 in the session files; no system package
+  was installed. Native CMake build, the complete Lua suite, worker-pool and
+  service-process integration tests, the TLS integration tests, Java compile,
+  Maven package, and JNI smoke test passed.
+- The TLS integration test verifies a trusted local certificate, rejects a
+  hostname mismatch, enforces a stalled-handshake deadline, checks asynchronous
+  worker-pool TLS, and verifies a reset peer cannot terminate a POSIX process
+  with `SIGPIPE`.
+- Windows native build, all Lua tests, worker-pool and service-process
+  integration tests, and TLS integration tests pass after the worker-pool TLS
+  changes.
+- Linux POSIX sources compiled with GCC `-Wall -Wextra -Werror` against
+  OpenSSL 3 and Lua 5.4 in an Ubuntu 22.04 container; both TLS integration
+  tests passed. This does not replace pinned manylinux release-builder
+  verification.
+- The pinned manylinux/vcpkg build could not be completed locally. Initial
+  attempts exposed missing `zip`, kernel headers, and Perl `IPC::Cmd`; workflows
+  now install these prerequisites and include OpenSSL libraries/license in the
+  CI artifact. A later local package-manager attempt was blocked by CentOS
+  Vault returning HTTP 403, so Linux CI and Java JAR validation remain pending.
 
-Not yet run: Maven/Java build and smoke tests, Docker build/run, Linux CI,
+Not yet run for the full hardening task: Docker build/run, Linux CI,
 CTest/sanitizers, and the complete CI workflow.
 
 ## Audit findings and current evidence
@@ -142,9 +170,9 @@ CTest/sanitizers, and the complete CI workflow.
   `HTTPServer:serve_once()` wraps `listener:accept()` in `pcall`, logs failure,
   and continues. Add/execute a test proving recovery; otherwise mark this
   report claim as not reproduced and avoid unnecessary changes.
-- Confirm Ollama Cloud currently fails on native transport. The transport
-  contract has optional `open_tls`, but the built-in native transport does not
-  implement it; the user approved adding native TLS regardless.
+- Real Ollama Cloud credentials are not available in this environment.
+  Certificate-verified TLS is implemented in both synchronous and asynchronous
+  native paths; the external service itself remains unverified.
 - Confirm the exact provider error/status mapping and readiness probe contract
   for built-in and custom providers.
 - Validate the Java loader leak, Java client concurrency, Docker behavior, and
@@ -162,27 +190,30 @@ Keep all branches local unless publication is separately approved. Each branch
 must start from the preceding hardening branch (stacked), and none is merged
 into `main` during this task.
 
-1. **Current branch `refactor/m2-design-cleanup`**
-   - Reconfirm the service foundation tests and inspect the complete diff.
-   - Commit the current 17-file foundation as a coherent conventional commit.
-2. **`fix/http-transport-reliability`**, based on the current branch
-   - Total deadlines, linear HTTP response parsing, native TLS, listener/error
-     behavior, focused C/HTTP regression tests.
-   - Keep TLS-related code/tests in a separate commit if the diff is cohesive
-     enough; OpenSSL/platform build work may merit its own stacked branch.
-3. **`fix/runtime-deadline-and-lifecycle`**, based on the transport branch
+1. **`refactor/m2-design-cleanup`**
+   - Service foundation is verified and committed as `3424147`.
+2. **`fix/http-transport-reliability`**, based on the refactor branch
+   - HTTP total deadlines and incremental response parsing are verified and
+     committed as `4a4d8a3`.
+3. **Current branch `feat/native-tls`**, based on the transport branch
+   - Native OpenSSL TLS, async worker-pool routing, Java runtime packaging,
+     workflow dependencies, documentation, and regression tests are implemented.
+   - Windows and Ubuntu Linux source-level tests pass; pinned manylinux and Java
+     Linux package validation remain pending.
+   - Review and commit these cohesive changes before starting the next branch.
+4. **`fix/runtime-deadline-and-lifecycle`**, based on the TLS branch
    - Scheduler terminal-state race, JNI cancellation API boundary, Java
      extraction lifecycle cleanup.
-4. **`fix/service-readiness-and-errors`**, based on the Runtime branch
+5. **`fix/service-readiness-and-errors`**, based on the Runtime branch
    - Sanitized errors/correlation IDs/status mapping, `/readyz`, accept recovery
      evidence, nested config merge, request/connection bounds and docs.
-5. **`refactor/java-client-modules`**, based on the service branch
+6. **`refactor/java-client-modules`**, based on the service branch
    - Optional HTTP/Jackson artifact, `AUTO` contract, thread-safety semantics,
      removal of deprecated aliases, Java docs/examples/tests.
-6. **`fix/storage-and-history-bounds`**, based on the Java branch
+7. **`fix/storage-and-history-bounds`**, based on the Java branch
    - Configurable VectorStore/history limits, eviction/rejection policy, score
      documentation and focused tests.
-7. **`hardening/docker-and-native-ci`**, based on the storage branch
+8. **`hardening/docker-and-native-ci`**, based on the storage branch
    - Docker hardening, CTest, sanitizer CI, final docs and full verification.
 
 Branch names may be adjusted to match repository naming conventions, but preserve
@@ -200,8 +231,12 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       as `3424147`.
 - [x] Implement total deadlines and linear HTTP response parsing with regression
       tests.
-- [ ] Implement and cross-platform validate native TLS/OpenSSL, including
-      hostname/certificate verification and timeout/cancellation behavior.
+- [x] Implement native TLS/OpenSSL with hostname/certificate verification,
+      timeout/cancellation, async worker-pool routing, graceful close, and
+      POSIX `SIGPIPE` protection; Windows and Ubuntu Linux source-level tests
+      pass.
+- [ ] Validate native TLS and Java packaging in the pinned manylinux
+      release-builder/CI environment.
 - [ ] Fix scheduler deadline/cancellation terminal-state propagation.
 - [ ] Use the transport cancellation API from JNI; remove unsafe internals
       manipulation.
@@ -223,8 +258,9 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 1. Read this file and inspect `git status --short --branch`.
 2. Preserve all existing changes; do not reset, discard, or amend commits.
 3. Continue the audit checklist and update this file after each commit/branch.
-4. The service foundation is committed as `3424147`; the active stacked branch
-   is `fix/http-transport-reliability`. Its total-timeout/parser regression and
-   the full Lua test set pass.
+4. The service foundation is committed as `3424147`; HTTP deadlines and
+   incremental parsing are committed as `4a4d8a3`. The active stacked branch is
+   `feat/native-tls`; Windows and Ubuntu Linux TLS tests pass, but pinned
+   manylinux packaging is still pending.
 5. Keep all follow-up work stacked. Do not merge to `main` or push without the
    user's explicit approval.

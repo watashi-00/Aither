@@ -2,12 +2,22 @@ local WorkerTransport = {}
 
 local DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
-local function new_channel(pool, execution, host, port, timeout_ms, total_timeout_ms, max_response_bytes)
+local function new_channel(
+    pool,
+    execution,
+    host,
+    port,
+    timeout_ms,
+    total_timeout_ms,
+    max_response_bytes,
+    use_tls
+)
     local channel = {
         pool = pool,
         execution = execution,
         host = host,
         port = port,
+        use_tls = use_tls,
         timeout_ms = timeout_ms,
         total_timeout_ms = total_timeout_ms,
         max_response_bytes = max_response_bytes or DEFAULT_MAX_RESPONSE_BYTES,
@@ -34,7 +44,8 @@ local function new_channel(pool, execution, host, port, timeout_ms, total_timeou
             request,
             self.timeout_ms,
             self.total_timeout_ms,
-            self.max_response_bytes
+            self.max_response_bytes,
+            self.use_tls
         )
         if not id then
             error("Could not submit transport request: " .. tostring(error_code), 2)
@@ -132,7 +143,30 @@ function WorkerTransport.new(pool, execution)
                 port,
                 timeout_ms,
                 total_timeout_ms,
-                max_response_bytes
+                max_response_bytes,
+                false
+            )
+        end,
+        open_tls = function(
+            host,
+            port,
+            timeout_ms,
+            total_timeout_ms,
+            cancel_token,
+            max_response_bytes
+        )
+            if cancel_token ~= nil then
+                error("Worker transport manages cancellation through the Runtime", 2)
+            end
+            return new_channel(
+                pool,
+                execution,
+                host,
+                port,
+                timeout_ms,
+                total_timeout_ms,
+                max_response_bytes,
+                true
             )
         end
     }

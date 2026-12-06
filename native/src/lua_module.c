@@ -178,7 +178,7 @@ static int transport_channel_gc(lua_State *state)
     return 0;
 }
 
-static int transport_open_tcp(lua_State *state)
+static int transport_open_channel(lua_State *state, int use_tls)
 {
     size_t host_size = 0;
     const char *host = luaL_checklstring(state, 1, &host_size);
@@ -241,14 +241,23 @@ static int transport_open_tcp(lua_State *state)
     luaL_getmetatable(state, CHANNEL_METATABLE);
     lua_setmetatable(state, -2);
 
-    aither_transport_status status = aither_transport_tcp_open_with_options(
-        host,
-        (uint16_t)port,
-        (uint32_t)timeout_ms,
-        (uint32_t)total_timeout_ms,
-        cancel_token,
-        &channel->channel
-    );
+    aither_transport_status status = use_tls
+        ? aither_transport_tls_open_with_options(
+            host,
+            (uint16_t)port,
+            (uint32_t)timeout_ms,
+            (uint32_t)total_timeout_ms,
+            cancel_token,
+            &channel->channel
+        )
+        : aither_transport_tcp_open_with_options(
+            host,
+            (uint16_t)port,
+            (uint32_t)timeout_ms,
+            (uint32_t)total_timeout_ms,
+            cancel_token,
+            &channel->channel
+        );
     if (status != AITHER_TRANSPORT_OK) {
         lua_pop(state, 1);
         return luaL_error(state, "transport open failed: %s",
@@ -256,6 +265,16 @@ static int transport_open_tcp(lua_State *state)
     }
 
     return 1;
+}
+
+static int transport_open_tcp(lua_State *state)
+{
+    return transport_open_channel(state, 0);
+}
+
+static int transport_open_tls(lua_State *state)
+{
+    return transport_open_channel(state, 1);
 }
 
 static lua_transport_listener *check_listener(lua_State *state, int index)
@@ -511,6 +530,13 @@ static int transport_pool_submit(lua_State *state)
     lua_Integer timeout_ms = luaL_checkinteger(state, 5);
     lua_Integer total_timeout_ms = luaL_checkinteger(state, 6);
     lua_Integer max_response_bytes = luaL_checkinteger(state, 7);
+    int use_tls = 0;
+    if (lua_gettop(state) >= 8) {
+        if (lua_type(state, 8) != LUA_TBOOLEAN) {
+            return luaL_argerror(state, 8, "use_tls must be a boolean");
+        }
+        use_tls = lua_toboolean(state, 8);
+    }
 
     if (host_size == 0 || memchr(host, '\0', host_size) != NULL) {
         return luaL_argerror(state, 2, "host must be a non-empty string without null bytes");
@@ -533,7 +559,8 @@ static int transport_pool_submit(lua_State *state)
     }
 
     uint64_t id = 0;
-    aither_transport_pool_status status = aither_transport_pool_submit(
+    aither_transport_pool_status status =
+        aither_transport_pool_submit_with_options(
         pool->pool,
         host,
         (uint16_t)port,
@@ -542,6 +569,7 @@ static int transport_pool_submit(lua_State *state)
         (uint32_t)timeout_ms,
         (uint32_t)total_timeout_ms,
         (size_t)max_response_bytes,
+        use_tls,
         &id
     );
     if (status == AITHER_POOL_QUEUE_FULL) {
@@ -691,6 +719,7 @@ static const luaL_Reg pool_methods[] = {
 
 static const luaL_Reg native_functions[] = {
     { "open_tcp", transport_open_tcp },
+    { "open_tls", transport_open_tls },
     { "listen_tcp", transport_listen_tcp },
     { "new_worker_pool", transport_pool_new },
     { "monotonic_ms", transport_monotonic_ms },

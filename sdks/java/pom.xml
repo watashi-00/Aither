@@ -70,6 +70,9 @@
                     <include>lua55.dll</include>
                     <include>lua/aither/transport/_native.dll</include>
                     <include>lua/aither/fs/_native.dll</include>
+                    <include>libssl*.dll</include>
+                    <include>libcrypto*.dll</include>
+                    <include>OPENSSL-LICENSE.txt</include>
                 </includes>
             </resource>
             <resource>
@@ -82,6 +85,9 @@
                     <include>liblua5.5.so.0</include>
                     <include>lua/aither/transport/_native.so</include>
                     <include>lua/aither/fs/_native.so</include>
+                    <include>libssl.so*</include>
+                    <include>libcrypto.so*</include>
+                    <include>OPENSSL-LICENSE.txt</include>
                 </includes>
             </resource>
         </resources>

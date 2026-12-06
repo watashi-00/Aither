@@ -32,6 +32,7 @@ typedef struct pool_task {
     uint16_t port;
     uint8_t *request;
     size_t request_size;
+    int use_tls;
     uint32_t timeout_ms;
     uint64_t deadline_ms;
     size_t max_response_bytes;
@@ -250,14 +251,23 @@ static aither_transport_status run_task(
         : (uint32_t)remaining;
 
     aither_transport_channel *channel = NULL;
-    aither_transport_status status = aither_transport_tcp_open_with_options(
-        task->host,
-        task->port,
-        task->timeout_ms,
-        total_timeout_ms,
-        task->cancel_token,
-        &channel
-    );
+    aither_transport_status status = task->use_tls
+        ? aither_transport_tls_open_with_options(
+            task->host,
+            task->port,
+            task->timeout_ms,
+            total_timeout_ms,
+            task->cancel_token,
+            &channel
+        )
+        : aither_transport_tcp_open_with_options(
+            task->host,
+            task->port,
+            task->timeout_ms,
+            total_timeout_ms,
+            task->cancel_token,
+            &channel
+        );
     if (status != AITHER_TRANSPORT_OK) {
         return status;
     }
@@ -497,7 +507,7 @@ void aither_transport_pool_destroy(aither_transport_pool *pool)
     free(pool);
 }
 
-aither_transport_pool_status aither_transport_pool_submit(
+aither_transport_pool_status aither_transport_pool_submit_with_options(
     aither_transport_pool *pool,
     const char *host,
     uint16_t port,
@@ -506,6 +516,7 @@ aither_transport_pool_status aither_transport_pool_submit(
     uint32_t timeout_ms,
     uint32_t total_timeout_ms,
     size_t max_response_bytes,
+    int use_tls,
     uint64_t *out_id
 )
 {
@@ -513,7 +524,9 @@ aither_transport_pool_status aither_transport_pool_submit(
         || request == NULL || request_size == 0
         || request_size > MAX_REQUEST_BYTES
         || timeout_ms == 0 || total_timeout_ms == 0
-        || max_response_bytes == 0 || out_id == NULL) {
+        || max_response_bytes == 0
+        || (use_tls != 0 && use_tls != 1)
+        || out_id == NULL) {
         return AITHER_POOL_INVALID_ARGUMENT;
     }
 
@@ -532,6 +545,7 @@ aither_transport_pool_status aither_transport_pool_submit(
     memcpy(task->request, request, request_size);
     task->port = port;
     task->request_size = request_size;
+    task->use_tls = use_tls;
     task->timeout_ms = timeout_ms;
     task->max_response_bytes = max_response_bytes;
     task->deadline_ms = aither_transport_monotonic_ms() + total_timeout_ms;
@@ -572,6 +586,32 @@ aither_transport_pool_status aither_transport_pool_submit(
     pool_wake_one(&pool->work_available);
     pool_unlock(&pool->mutex);
     return AITHER_POOL_OK;
+}
+
+aither_transport_pool_status aither_transport_pool_submit(
+    aither_transport_pool *pool,
+    const char *host,
+    uint16_t port,
+    const uint8_t *request,
+    size_t request_size,
+    uint32_t timeout_ms,
+    uint32_t total_timeout_ms,
+    size_t max_response_bytes,
+    uint64_t *out_id
+)
+{
+    return aither_transport_pool_submit_with_options(
+        pool,
+        host,
+        port,
+        request,
+        request_size,
+        timeout_ms,
+        total_timeout_ms,
+        max_response_bytes,
+        0,
+        out_id
+    );
 }
 
 aither_transport_pool_status aither_transport_pool_cancel(

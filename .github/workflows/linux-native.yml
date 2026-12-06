@@ -71,16 +71,28 @@ jobs:
             quay.io/pypa/manylinux2014_x86_64 \
             bash -lc '
               set -euo pipefail
+              yum install -y zip kernel-headers perl-IPC-Cmd
               export PATH="/opt/python/cp311-cp311/bin:$PATH"
               python -m pip install --disable-pip-version-check cmake ninja
+              export VCPKG_ROOT=/tmp/aither-vcpkg
+              git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+              git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
+              "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+              "$VCPKG_ROOT/vcpkg" install openssl:x64-linux
               bash native/scripts/setup_lua_linux.sh
               cmake -S native -B build/native -G Ninja \
                 -DCMAKE_C_COMPILER=gcc \
+                -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+                -DVCPKG_TARGET_TRIPLET=x64-linux \
                 -DAITHER_BUILD_JAVA_SDK=ON \
                 -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
                 -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
                 -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
               cmake --build build/native
+              cp -L "$VCPKG_ROOT"/installed/x64-linux/lib/libssl.so* build/native/
+              cp -L "$VCPKG_ROOT"/installed/x64-linux/lib/libcrypto.so* build/native/
+              cp "$VCPKG_ROOT/installed/x64-linux/share/openssl/copyright" \
+                build/native/OPENSSL-LICENSE.txt
             '
 
       - name: Verify native library outputs
@@ -105,6 +117,9 @@ jobs:
             build/native/libaither_java.so
             build/native/libaither_shim.so
             build/native/liblua5.5.so.0
+            build/native/libssl.so*
+            build/native/libcrypto.so*
+            build/native/OPENSSL-LICENSE.txt
             build/native/lua/aither/transport/_native.so
             build/native/lua/aither/fs/_native.so
           if-no-files-found: error
@@ -139,6 +154,14 @@ jobs:
           LUA_CPATH: ./build/native/lua/?.so;;
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
         run: python3 -m unittest src.tests.service_process_test
+
+      - name: Run native TLS integration test
+        env:
+          LUA_PATH: ./src/?.lua;./src/?/init.lua;;
+          LUA_CPATH: ./build/native/lua/?.so;;
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
+          OPENSSL_EXECUTABLE: openssl
+        run: python3 -m unittest src.tests.native_tls_integration_test
 
   java-compatibility:
     needs: [changes, linux-native]

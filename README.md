@@ -283,9 +283,11 @@ loopback URL; remote endpoints must use HTTPS. Keep keys out of source control.
 For Cloud, load the key from the environment, for example with
 `os.getenv("OLLAMA_API_KEY")`.
 
-The native transport currently supports plain TCP only. Cloud mode requires a
-transport that implements TLS through `open_tls`; using the native transport
-with an HTTPS endpoint fails explicitly until a TLS transport is added.
+The native transport implements HTTPS through `open_tls`, with certificate and
+hostname verification. The asynchronous worker pool supports TLS too, so both
+embedded streaming and the standalone service can use Ollama Cloud. Native
+builds require OpenSSL 1.1.1 or newer. If the OpenSSL default trust paths are
+unavailable, set `SSL_CERT_FILE` to a PEM CA bundle.
 
 ### Custom provider modules
 
@@ -334,20 +336,21 @@ volatile in-memory store behavior.
 ## Native byte transport
 
 The native transport API is protocol-agnostic: Lua supplies connection
-parameters and byte buffers; the native layer opens outbound TCP channels and
-provides a TCP listener for the standalone service. It does not interpret
+parameters and byte buffers; the native layer opens outbound TCP/TLS channels
+and provides a TCP listener for the standalone service. It does not interpret
 models, providers, HTTP, or gRPC. HTTP parsing and routing and the JSON codec
-remain in Lua. The initial driver supports plain TCP; TLS is not implemented
-yet.
+remain in Lua. TLS verifies the peer certificate and the requested hostname
+against the OpenSSL default trust paths or the configured `SSL_CERT_FILE`.
 
 The C module is exposed to Lua as `aither.transport.native`. Channel
 `receive` returns one byte chunk or `nil` at EOF. The model remains host
 configuration: the Ollama provider requires a model name and Lua puts it in
 the protocol payload; the native transport never selects or embeds a model.
 
-Building requires CMake, Ninja, a C compiler, Lua 5.5.1, and LLVM's
-`llvm-readobj` and `llvm-dlltool` utilities. On Windows, prepare the Lua
-development headers and import library, then configure and build:
+Building requires CMake, Ninja, a C compiler, Lua 5.5.1, OpenSSL 1.1.1 or
+newer, and LLVM's `llvm-readobj` and `llvm-dlltool` utilities. On Windows,
+prepare the Lua development headers and import library, then configure and
+build:
 
 ```powershell
 .\native\scripts\setup_lua_dev.ps1
@@ -356,6 +359,7 @@ cmake -S .\native -B .\build\native -G Ninja `
   -DLUA_INCLUDE_DIR="$PWD\native\.deps\lua-5.5.1\include" `
   -DLUA_LIBRARIES="$PWD\native\.deps\lua-5.5.1\lua55.lib"
 cmake --build .\build\native
+$env:PATH = ".\build\native;$env:PATH"
 $env:LUA_CPATH = ".\build\native\lua\?.dll;;"
 $env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
 lua .\examples\native_transport_ollama.lua nomic-embed-text:latest

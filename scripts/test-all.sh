@@ -81,6 +81,8 @@ export PYTHONDONTWRITEBYTECODE=1
 python3 -m unittest src.tests.worker_pool_integration_test
 echo "Running standalone service process integration test..."
 python3 -m unittest src.tests.service_process_test
+echo "Running native TLS integration test..."
+python3 -m unittest src.tests.native_tls_integration_test
 
 echo "Building benchmark host executables..."
 cmake -S benchmarks -B build/embedding-benchmark -G Ninja \
