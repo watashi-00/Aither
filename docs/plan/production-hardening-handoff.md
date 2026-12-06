@@ -40,8 +40,7 @@ do not merge anything into `main` or push without explicit approval.
   and `926dd1a`, and service commits `57c5d28` and `7d38d68`. On the active
   branch, deprecated Java aliases were removed in `a0ec9db`, and client
   lifecycle synchronization was committed as `6db7fd8`. The optional HTTP
-  module split is implemented and locally verified; its changes are currently
-  uncommitted.
+  module split is committed as `55181f5`.
 - Java verification passes: `mvn -B -f sdks/java/reactor/pom.xml clean install`,
   `JniBoundarySmokeTest`, and `AitherClientSmokeTest`. The core dependency tree
   has no Jackson dependency; `aither-service-client` depends on the core plus
@@ -235,9 +234,8 @@ into `main` during this task.
    - Deprecated Agent aliases removed as `a0ec9db`.
    - Client close/use synchronization and concurrent-operation tests committed
      as `6db7fd8`.
-   - Optional HTTP/Jackson split is implemented and locally validated, but its
-     module/POM/workflow/docs changes are not yet committed. Next, inspect the
-     final diff and commit this cohesive change.
+   - Optional HTTP/Jackson split, reactor build, docs, scripts, and release
+     workflow changes are committed as `55181f5`.
 7. **`fix/storage-and-history-bounds`**, based on the Java branch
    - Configurable VectorStore/history limits, eviction/rejection policy, score
      documentation and focused tests.
@@ -276,8 +274,8 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
       semantics.
 - [x] Resolve Java `AUTO` contract, synchronize `AitherClient` lifecycle, and
       remove deprecated `Agent` aliases.
-- [ ] Commit and verify the optional Java HTTP/Jackson artifact split; local
-      reactor and smoke tests pass, Maven Central publication remains pending.
+- [x] Split the optional Java HTTP/Jackson artifact; reactor build and smoke
+      tests pass. Maven Central publication remains pending.
 - [ ] Harden Docker image/Compose and add native CTest/sanitizer CI.
 - [ ] Run Lua/native/Java/Docker/platform/CI-equivalent validation; record exact
       commands and results.
@@ -292,9 +290,9 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 4. The service foundation is committed as `3424147`; HTTP deadlines and
    incremental parsing as `4a4d8a3`; native TLS as `3b98332`; service and
    lifecycle fixes are on the stacked service branch. The current branch is
-   `refactor/java-client-modules`, with commits `a0ec9db` and `6db7fd8`; its
-   optional HTTP/Jackson module split is currently uncommitted. Windows Java
-   packaging and both smoke tests pass. Pinned manylinux and Docker validation
-   are pending.
+   `refactor/java-client-modules`, with commits `a0ec9db`, `6db7fd8`, and
+   `55181f5`. Windows Java packaging and both smoke tests pass; the core
+   artifact has no Jackson dependency. Pinned manylinux, Maven Central
+   publication, and Docker validation are pending.
 5. Keep all follow-up work stacked. Do not merge to `main` or push without the
    user's explicit approval.
