@@ -26,6 +26,8 @@ Records such as `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, and
 `ChatStream`, and `AitherClient` are live handles. Types under
 `io.aither.sdk.internal` support the SDK implementation and are not stable
 application APIs.
+The cross-language API inventory and compatibility policy is in the
+[public API and SDK contract](../../docs/sdk-contract.md).
 
 The responsibility-based package layout is intentionally source-breaking; old
 `io.aither.sdk` imports are not retained as compatibility facades.

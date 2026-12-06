@@ -255,11 +255,8 @@ local ROOT_CONFIG_KEYS = {
 
 local RUNTIME_CONFIG_KEYS = {
     aitherons_enabled = true,
-    agentic = true,
     max_resident_aitherons = true,
     max_aitheron_history_turns = true,
-    max_resident_agents = true,
-    max_agents = true,
     debug = true,
     timeout = true,
     total_timeout = true,

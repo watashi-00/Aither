@@ -111,7 +111,6 @@ local function finish_task(self, task, state, result, failure)
     local event = {
         id = task.id,
         aitheron_id = task.agent_id,
-        agent_id = task.agent_id,
         provider = task.provider,
         state = state
     }
@@ -143,7 +142,6 @@ local function cancel_task(self, task, reason)
     self.cancellations[#self.cancellations + 1] = {
         id = task.id,
         aitheron_id = task.agent_id,
-        agent_id = task.agent_id,
         provider = task.provider,
         reason = reason
     }
@@ -178,7 +176,6 @@ local function drain_requests(self)
             events[#events + 1] = {
                 id = task.id,
                 aitheron_id = task.agent_id,
-                agent_id = task.agent_id,
                 provider = task.provider,
                 request = task.request,
                 deadline_ms = task.deadline_ms
