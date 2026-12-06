@@ -87,6 +87,24 @@ public final class RuntimeValueMapper {
     }
 
     /**
+     * Converts a native embedding batch to its public SDK representation.
+     *
+     * @param result native embedding batch value
+     * @return converted embeddings in provider order
+     */
+    public static List<AitherRuntime.Embedding> readEmbeddings(Object result) {
+        if (!(result instanceof List<?> values)) {
+            throw new IllegalStateException("Embedding batch response must be a list");
+        }
+
+        List<AitherRuntime.Embedding> embeddings = new ArrayList<>(values.size());
+        for (Object value : values) {
+            embeddings.add(readEmbedding(value));
+        }
+        return List.copyOf(embeddings);
+    }
+
+    /**
      * Validates and converts a positive integer returned by the native Runtime.
      *
      * @param value native value

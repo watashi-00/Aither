@@ -763,6 +763,24 @@ public final class AitherRuntime implements AutoCloseable {
         );
     }
 
+    /**
+     * Generates embeddings for multiple inputs, preserving their order.
+     *
+     * @param inputs texts to embed
+     * @return immutable embeddings in input order
+     */
+    public List<Embedding> embedMany(List<String> inputs) {
+        ensureStarted();
+        Objects.requireNonNull(inputs, "inputs");
+        List<String> request = List.copyOf(inputs);
+        if (request.isEmpty()) {
+            return List.of();
+        }
+        return RuntimeValueMapper.readEmbeddings(
+            invokeInternal("embed_many", new Object[] { request }, true)
+        );
+    }
+
     public Object invoke(String method, Object... arguments) {
         Objects.requireNonNull(method, "method");
         Objects.requireNonNull(arguments, "arguments");

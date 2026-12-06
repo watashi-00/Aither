@@ -258,6 +258,18 @@ public final class JniBoundarySmokeTest {
                 || embedding.vector().get(1) != 0.5) {
                 throw new AssertionError("Embedding response was not converted to its Java type");
             }
+            List<AitherRuntime.Embedding> embeddingBatch = runtime.embedMany(
+                List.of("first", "second")
+            );
+            if (embeddingBatch.size() != 2
+                || embeddingBatch.get(0).vector().get(0) != "first".length()
+                || embeddingBatch.get(1).vector().get(0) != "second".length()
+                || !embeddingBatch.get(0).model().equals(embedding.model())) {
+                throw new AssertionError("Embedding batch fallback lost input order");
+            }
+            if (!runtime.embedMany(List.of()).isEmpty()) {
+                throw new AssertionError("Empty embedding batch should return an empty list");
+            }
         }
 
         verifyBlockedChatStreamCancellation();
