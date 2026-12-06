@@ -78,8 +78,6 @@
                     <include>liblua5.5.so.0</include>
                     <include>lua/aither/transport/_native.so</include>
                     <include>lua/aither/fs/_native.so</include>
-                    <include>libssl.so*</include>
-                    <include>libcrypto.so*</include>
                     <include>OPENSSL-LICENSE.txt</include>
                 </includes>
             </resource>
