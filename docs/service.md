@@ -41,10 +41,11 @@ With the supplied Compose file, `AITHER_SERVICE_PORT` sets both the service's
 container listen port and the loopback-published host port; both default to
 `8080`.
 
-`AUTO` may fall back to HTTP only when the native Shim is unavailable or does
-not provide the requested capability. Provider, model, embedding, and
-VectorStore operation errors are returned to the caller and must not trigger a
-second request through another transport.
+`AUTO` falls back to HTTP only when starting the embedded Runtime fails with a
+`LinkageError` (for example, because the native Shim cannot be loaded) and a
+service URI is configured. It does not fall back for unavailable operations or
+capabilities, or for provider, model, embedding, and VectorStore errors; those
+propagate to the caller without a second request through another transport.
 
 ## Local-only networking and storage
 
