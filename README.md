@@ -311,6 +311,12 @@ Provider modules execute as trusted Lua code and are not sandboxed. Built-in
 provider names such as `ollama` continue to use their bundled adapters and
 cannot be combined with `module_path`.
 
+The M1 VectorStore adapter contract is documented in
+[docs/retrieval.md](docs/retrieval.md); Runtime indexing and retrieval
+are available in Lua through `runtime:index_documents(...)` and
+`runtime:retrieve(...)`, and in Java through `indexDocuments(...)` and
+`retrieve(...)`.
+
 ## Native byte transport
 
 The native transport API is protocol-agnostic: Lua supplies connection

@@ -144,7 +144,8 @@ try {
         "-d", $exampleClasses,
         "sdks\java\examples\io\aither\sdk\ChatExample.java",
         "sdks\java\examples\io\aither\sdk\EmbeddingExample.java",
-        "sdks\java\examples\io\aither\sdk\AitheronExample.java"
+        "sdks\java\examples\io\aither\sdk\AitheronExample.java",
+        "sdks\java\examples\io\aither\sdk\RetrievalExample.java"
     )
     $javaClasspath = "sdks\java\target\classes;sdks\java\target\test-classes"
     Invoke-External $java.Source @(
