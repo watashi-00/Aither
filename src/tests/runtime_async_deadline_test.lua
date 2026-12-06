@@ -1,4 +1,5 @@
 local now_ms = 0
+local advance_after_dispatch = false
 local pool = {
     closed = false,
     cancel = function()
@@ -66,6 +67,15 @@ local runtime = Aither.new({
     }
 })
 runtime:start()
+local poll_scheduler = runtime.scheduler.poll
+runtime.scheduler.poll = function(scheduler)
+    local batch = poll_scheduler(scheduler)
+    if advance_after_dispatch then
+        now_ms = 1
+        advance_after_dispatch = false
+    end
+    return batch
+end
 local aitheron_id = runtime:create_aitheron({ name = "deadline" })
 local execution_id = assert(runtime:submit_aitheron_chat_stream(
     aitheron_id,
@@ -86,6 +96,26 @@ assert(events.completions[1].state == "TIMED_OUT")
 
 now_ms = 0
 complete_after_deadline = false
+local startup_deadline_execution_id = assert(runtime:submit_aitheron_chat_stream(
+    aitheron_id,
+    { role = "user", content = "expire before stream startup" },
+    { total_timeout = 0.001 }
+))
+advance_after_dispatch = true
+events = runtime:poll_executions()
+assert(#events.stream_events == 1)
+assert(events.stream_events[1].id == startup_deadline_execution_id)
+assert(
+    events.stream_events[1].type == "timed_out",
+    "startup deadline event was " .. tostring(events.stream_events[1].type)
+)
+assert(events.stream_events[1].event == nil)
+assert(#runtime.aitherons.aitherons[aitheron_id].history == 0)
+assert(#events.completions == 1)
+assert(events.completions[1].id == startup_deadline_execution_id)
+assert(events.completions[1].state == "TIMED_OUT")
+
+now_ms = 0
 local successful_execution_id = assert(runtime:submit_aitheron_chat_stream(
     aitheron_id,
     { role = "user", content = "complete before deadline" },

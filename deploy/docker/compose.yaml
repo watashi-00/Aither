@@ -6,6 +6,7 @@ services:
       dockerfile: deploy/docker/Dockerfile
     environment:
       AITHER_SERVICE_DEPLOYMENT: DOCKER
+      AITHER_SERVICE_TOKEN_FILE: /run/secrets/aither_service_token
       AITHER_SERVICE_PORT: ${AITHER_SERVICE_PORT:-8080}
       AITHER_EMBEDDING_PROVIDER: ${AITHER_EMBEDDING_PROVIDER:-ollama}
       AITHER_EMBEDDING_MODEL: ${AITHER_EMBEDDING_MODEL:?Set AITHER_EMBEDDING_MODEL}
@@ -18,6 +19,8 @@ services:
       AITHER_PG_PASSWORD: ${AITHER_PG_PASSWORD:-}
       AITHER_QDRANT_URL: ${AITHER_QDRANT_URL:-}
       AITHER_QDRANT_API_KEY: ${AITHER_QDRANT_API_KEY:-}
+    secrets:
+      - aither_service_token
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -36,3 +39,7 @@ services:
 
 volumes:
   aither-data:
+
+secrets:
+  aither_service_token:
+    file: ${AITHER_SERVICE_SECRET_FILE:?Set AITHER_SERVICE_SECRET_FILE to a bearer-token file}

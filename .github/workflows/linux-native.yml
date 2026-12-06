@@ -216,9 +216,14 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Validate Compose configuration
+        shell: bash
         env:
           AITHER_EMBEDDING_MODEL: ci-test
-        run: docker compose --file deploy/docker/compose.yaml config --quiet
+        run: |
+          token_file="$(mktemp)"
+          trap 'rm -f "$token_file"' EXIT
+          AITHER_SERVICE_SECRET_FILE="$token_file" \
+            docker compose --file deploy/docker/compose.yaml config --quiet
 
       - name: Build hardened service image
         run: docker build --tag aither-service:ci --file deploy/docker/Dockerfile .
@@ -275,8 +280,9 @@ jobs:
               }
           }
           LUA
+          printf '%s\n' 'docker-ci-service-token' > "$test_config/service-token"
           chmod 755 "$test_config"
-          chmod 644 "$test_config/provider.lua" "$test_config/service.lua"
+          chmod 644 "$test_config/provider.lua" "$test_config/service.lua" "$test_config/service-token"
 
           container_id="$(docker run --detach --read-only \
             --tmpfs /tmp:rw,noexec,nosuid,size=16m \
@@ -285,6 +291,7 @@ jobs:
             --mount "type=bind,src=$test_config,dst=/run/aither-config,readonly" \
             --publish 127.0.0.1::8080 \
             --env AITHER_SERVICE_CONFIG=/run/aither-config/service.lua \
+            --env AITHER_SERVICE_TOKEN_FILE=/run/aither-config/service-token \
             aither-service:ci)"
           test "$(docker inspect --format '{{.Config.User}}' "$container_id")" = "10001:10001"
           test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$container_id")" = "true"
@@ -306,13 +313,31 @@ jobs:
           done
           python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["status"] == "ready"' \
             "$test_config/ready.json"
+          unauthenticated_status="$(curl --silent --output /dev/null \
+            --write-out '%{http_code}' \
+            -H 'Host: 127.0.0.1:8080' \
+            -H 'Content-Type: application/json' \
+            --data '{"input":"unauthorized"}' \
+            "$endpoint/v1/embeddings" || true)"
+          test "$unauthenticated_status" = "401"
           curl --silent --show-error --fail \
             -H 'Host: 127.0.0.1:8080' \
             -H 'Content-Type: application/json' \
+            -H 'Authorization: Bearer docker-ci-service-token' \
             --data '{"input":"docker"}' \
             "$endpoint/v1/embeddings" > "$test_config/embedding.json"
           python3 -c 'import json,sys; result=json.load(open(sys.argv[1]))["embedding"]; assert result["model"] == "docker-test" and result["dimensions"] == 2' \
             "$test_config/embedding.json"
+          unauthenticated_metrics_status="$(curl --silent --output /dev/null \
+            --write-out '%{http_code}' \
+            -H 'Host: 127.0.0.1:8080' \
+            "$endpoint/metrics" || true)"
+          test "$unauthenticated_metrics_status" = "401"
+          curl --silent --show-error --fail \
+            -H 'Host: 127.0.0.1:8080' \
+            -H 'Authorization: Bearer docker-ci-service-token' \
+            "$endpoint/metrics" > "$test_config/metrics.txt"
+          grep -q 'aither_http_in_flight' "$test_config/metrics.txt"
 
   java-compatibility:
     needs: [changes, linux-native]

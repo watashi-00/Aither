@@ -1,6 +1,8 @@
 local Documents = require("aither.service.handlers.documents")
 local Embeddings = require("aither.service.handlers.embeddings")
 local Health = require("aither.service.handlers.health")
+local Metrics = require("aither.service.metrics")
+local MetricsHandler = require("aither.service.handlers.metrics")
 local Persistence = require("aither.service.handlers.persistence")
 local Retrieval = require("aither.service.handlers.retrieval")
 local Utils = require("aither.service.utils")
@@ -43,6 +45,7 @@ function Routes.new(runtime, options)
     options = options or {}
     local max_batch_size = options.max_batch_size or 64
     local max_results = options.max_results or 100
+    local metrics = options.metrics or Metrics.new()
     local health = Health.new(runtime)
 
     local route_map = {
@@ -51,6 +54,9 @@ function Routes.new(runtime, options)
         },
         ["/readyz"] = {
             GET = health.ready
+        },
+        ["/metrics"] = {
+            GET = MetricsHandler.new(metrics)
         },
         ["/v1/persistence"] = {
             GET = Persistence.new(runtime)

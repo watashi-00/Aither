@@ -24,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class AitherClientSmokeTest {
     private AitherClientSmokeTest() {}
@@ -31,12 +32,16 @@ public final class AitherClientSmokeTest {
     public static void main(String[] args) throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         AtomicInteger requestCount = new AtomicInteger();
+        AtomicReference<String> authorizationHeader = new AtomicReference<>();
         HttpServer server = HttpServer.create(
             new InetSocketAddress("127.0.0.1", 0),
             0
         );
         server.createContext("/", exchange -> {
             requestCount.incrementAndGet();
+            authorizationHeader.set(
+                exchange.getRequestHeaders().getFirst("Authorization")
+            );
             JsonNode request = mapper.readTree(exchange.getRequestBody());
             String path = exchange.getRequestURI().getPath();
             int status = 200;
@@ -110,6 +115,7 @@ public final class AitherClientSmokeTest {
         try {
             testDeploymentConfiguration();
             testServiceOnly(serviceUri, requestCount);
+            testBearerToken(serviceUri, authorizationHeader);
             testServiceOnlyFailsWhenUnavailable();
             testAutoFallsBackWhenShimIsUnavailable(serviceUri);
             testEmbeddedOnlyDoesNotFallback(serviceUri, requestCount);
@@ -200,6 +206,41 @@ public final class AitherClientSmokeTest {
                 check(error.getMessage().equals("Could not call the Aither service"),
                     "SERVICE_ONLY unavailable error");
             }
+        }
+    }
+
+    private static void testBearerToken(
+        URI serviceUri,
+        AtomicReference<String> authorizationHeader
+    ) {
+        String token = "java-client-smoke-token";
+        AitherClient.Builder builder = AitherClient.builder();
+        builder.bearerToken(token);
+        check(!builder.toString().contains(token), "builder does not expose bearer token");
+
+        try (AitherClient client = builder
+            .mode(AitherClient.Mode.SERVICE_ONLY)
+            .serviceUri(serviceUri)
+            .build()) {
+            client.embed("authorized");
+            check(
+                ("Bearer " + token).equals(authorizationHeader.get()),
+                "service request includes bearer authorization"
+            );
+            check(!client.toString().contains(token), "client does not expose bearer token");
+            try {
+                client.embed("http-error");
+                throw new AssertionError("Expected service operation failure");
+            } catch (AitherClient.ServiceException error) {
+                check(!error.getMessage().contains(token), "service error does not expose token");
+            }
+        }
+
+        try {
+            AitherClient.builder().bearerToken("invalid\n" + token);
+            throw new AssertionError("Bearer token accepted a line break");
+        } catch (IllegalArgumentException error) {
+            check(!error.getMessage().contains(token), "builder error does not expose token");
         }
     }
 
