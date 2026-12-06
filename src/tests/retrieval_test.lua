@@ -1,5 +1,6 @@
 local Aither = require("aither")
 local MemoryVectorStore = require("tests.fixtures.memory_vector_store")
+local BuiltInMemoryVectorStore = require("aither.providers.memory_vector_store")
 
 local function assert_error(callback, expected_message)
     local ok, err = pcall(callback)
@@ -24,6 +25,7 @@ local embedding_calls = {}
 local store_state = {
     upsert_calls = 0,
     search_calls = 0,
+    delete_calls = 0,
     entries = {},
     results = {}
 }
@@ -60,6 +62,12 @@ local vector_store = {
         store_state.query_vector = vector
         store_state.search_options = options
         return store_state.results
+    end,
+    delete = function(_, document_ids, options)
+        store_state.delete_calls = store_state.delete_calls + 1
+        store_state.deleted_ids = document_ids
+        assert(options.timeout == 4)
+        return #document_ids - 1
     end
 }
 
@@ -81,8 +89,12 @@ assert(store_state.upsert_calls == 1)
 assert(#store_state.entries == 2)
 assert(store_state.entries[1].document.id == "first")
 assert(store_state.entries[1].vector[1] == #"first document")
+assert(store_state.entries[1].model == "retrieval-test-model")
+assert(store_state.entries[1].dimensions == 2)
 assert(store_state.entries[2].document.id == "second")
 assert(store_state.entries[2].vector[1] == #"second document")
+assert(store_state.entries[2].model == "retrieval-test-model")
+assert(store_state.entries[2].dimensions == 2)
 assert(store_state.entries[2].document.metadata.source == "two")
 
 store_state.results = {
@@ -144,6 +156,20 @@ store_state.results = {
 assert_error(function()
     runtime:retrieve("query", { limit = 1 })
 end, "score at index 1 must be finite")
+assert(runtime:delete_documents({}) == 0)
+assert(store_state.delete_calls == 0)
+assert(runtime:delete_documents({ "first", "missing" }) == 1)
+assert(store_state.delete_calls == 1)
+assert(store_state.deleted_ids[1] == "first")
+assert_error(function()
+    runtime:delete_documents({ "first", "first" })
+end, "duplicate id")
+assert_error(function()
+    runtime:delete_documents({ [1] = "first", [3] = "third" })
+end, "dense array")
+assert_error(function()
+    runtime:delete_documents({ " " })
+end, "non-empty string")
 runtime:stop()
 
 local no_store_runtime = Aither.new({
@@ -158,7 +184,45 @@ end, "No VectorStore is configured")
 assert_error(function()
     no_store_runtime:retrieve("query", { limit = 1 })
 end, "No VectorStore is configured")
+assert_error(function()
+    no_store_runtime:delete_documents({ "first" })
+end, "No VectorStore is configured")
 no_store_runtime:stop()
+
+local no_delete_runtime = Aither.new({
+    debug = false,
+    timeout = 1,
+    vector_store = {
+        upsert = function() end,
+        search = function()
+            return {}
+        end
+    }
+})
+no_delete_runtime:start()
+assert_error(function()
+    no_delete_runtime:delete_documents({ "first" })
+end, "does not support document deletion")
+no_delete_runtime:stop()
+
+local delete_failure_runtime = Aither.new({
+    debug = false,
+    timeout = 1,
+    vector_store = {
+        upsert = function() end,
+        search = function()
+            return {}
+        end,
+        delete = function()
+            return false, "backend unavailable"
+        end
+    }
+})
+delete_failure_runtime:start()
+assert_error(function()
+    delete_failure_runtime:delete_documents({ "first" })
+end, "VectorStore delete failed: backend unavailable")
+delete_failure_runtime:stop()
 
 local mismatch_store_calls = 0
 local mismatched_runtime = Aither.new({
@@ -244,8 +308,18 @@ end, "max_documents must be a positive integer")
 
 local memory_store = MemoryVectorStore.new({ max_documents = 2 })
 memory_store:upsert({
-    { document = documents[1], vector = { 1, 0 } },
-    { document = documents[2], vector = { 0, 1 } }
+    {
+        document = documents[1],
+        vector = { 1, 0 },
+        model = "test-model",
+        dimensions = 2
+    },
+    {
+        document = documents[2],
+        vector = { 0, 1 },
+        model = "test-model",
+        dimensions = 2
+    }
 })
 local memory_results = memory_store:search({ 0, 1 }, { limit = 1 })
 assert(#memory_results == 1)
@@ -254,7 +328,12 @@ assert(memory_results[1].document.metadata.source == "two")
 assert(memory_results[1].score == 1)
 
 memory_store:upsert({
-    { document = documents[1], vector = { 0, 1 } }
+    {
+        document = documents[1],
+        vector = { 0, 1 },
+        model = "test-model",
+        dimensions = 2
+    }
 })
 memory_results = memory_store:search({ 0, 1 }, { limit = 2 })
 assert(#memory_results == 2)
@@ -262,8 +341,18 @@ assert(memory_results[1].document.id == "first")
 assert(memory_results[1].document.metadata.source == "one")
 
 local capacity_upserted, capacity_error = memory_store:upsert({
-    { document = documents[1], vector = { 1, 0 } },
-    { document = { id = "third", text = "third document" }, vector = { 0, 1 } }
+    {
+        document = documents[1],
+        vector = { 1, 0 },
+        model = "test-model",
+        dimensions = 2
+    },
+    {
+        document = { id = "third", text = "third document" },
+        vector = { 0, 1 },
+        model = "test-model",
+        dimensions = 2
+    }
 })
 assert(capacity_upserted == false)
 assert(capacity_error == "VECTOR_STORE_CAPACITY_EXCEEDED")
@@ -272,11 +361,21 @@ assert(memory_results[1].document.id == "first")
 assert(memory_results[1].score == 1)
 
 assert(memory_store:upsert({
-    { document = documents[1], vector = { 1, 0 } }
+    {
+        document = documents[1],
+        vector = { 1, 0 },
+        model = "test-model",
+        dimensions = 2
+    }
 }) ~= false)
 
 local upserted, dimension_error = memory_store:upsert({
-    { document = { id = "third", text = "third document" }, vector = { 1, 2, 3 } }
+    {
+        document = { id = "third", text = "third document" },
+        vector = { 1, 2, 3 },
+        model = "test-model",
+        dimensions = 3
+    }
 })
 assert(upserted == false)
 assert(dimension_error == "VECTOR_STORE_DIMENSION_MISMATCH")
@@ -294,7 +393,9 @@ for index = 1, 10000 do
             id = "default-capacity-" .. index,
             text = "document " .. index
         },
-        vector = { 1 }
+        vector = { 1 },
+        model = "test-model",
+        dimensions = 1
     }
 end
 assert(default_capacity_store:upsert(capacity_entries) ~= false)
@@ -302,10 +403,44 @@ local exceeds_default_capacity, default_capacity_error =
     default_capacity_store:upsert({
         {
             document = { id = "default-capacity-overflow", text = "overflow" },
-            vector = { 1 }
+            vector = { 1 },
+            model = "test-model",
+            dimensions = 1
         }
     })
 assert(exceeds_default_capacity == false)
 assert(default_capacity_error == "VECTOR_STORE_CAPACITY_EXCEEDED")
+
+local built_in_store = BuiltInMemoryVectorStore.new()
+assert(built_in_store:upsert({
+    {
+        document = documents[1],
+        vector = { 1, 0 },
+        model = "retrieval-test-model",
+        dimensions = 2
+    },
+    {
+        document = documents[2],
+        vector = { 0, 1 },
+        model = "retrieval-test-model",
+        dimensions = 2
+    }
+}) ~= false)
+assert(built_in_store:delete({ "first", "missing" }) == 1)
+local remaining_results = built_in_store:search({ 0, 1 }, { limit = 2 })
+assert(#remaining_results == 1)
+assert(remaining_results[1].document.id == "second")
+assert(built_in_store:delete({ "second" }) == 1)
+assert(built_in_store:delete({ "second" }) == 0)
+assert(#built_in_store:search({ 1, 0 }, { limit = 1 }) == 0)
+assert(built_in_store:upsert({
+    {
+        document = { id = "third", text = "third document" },
+        vector = { 1, 2, 3 },
+        model = "new-model",
+        dimensions = 3
+    }
+}) ~= false)
+assert(#built_in_store:search({ 1, 2, 3 }, { limit = 1 }) == 1)
 
 print("retrieval tests passed")

@@ -13,6 +13,11 @@ local PROVIDERS = {
         memory = function()
             return require("aither.providers.memory_vector_store")
         end
+    },
+    session_store = {
+        memory = function()
+            return require("aither.providers.memory_session_store")
+        end
     }
 }
 

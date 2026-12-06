@@ -1,0 +1,16 @@
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg17
+    environment:
+      POSTGRES_DB: aither_poc
+      POSTGRES_USER: aither
+      POSTGRES_PASSWORD: ${AITHER_PG_PASSWORD:?Set AITHER_PG_PASSWORD}
+    ports:
+      - "127.0.0.1:55439:5432"
+    volumes:
+      - ./poc.sql:/docker-entrypoint-initdb.d/10-aither-poc.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aither -d aither_poc"]
+      interval: 2s
+      timeout: 2s
+      retries: 20

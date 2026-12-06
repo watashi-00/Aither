@@ -32,12 +32,27 @@ function AgentChatStream.new(
             return false
         end
 
+        local ok, err = pcall(function()
+            self.manager:append_history_turn(
+                self.agent_id,
+                self.user_message,
+                self.source_response.message
+            )
+        end)
+        if not ok then
+            local close_ok, close_error = pcall(function()
+                self:close()
+            end)
+            if not close_ok then
+                error(
+                    tostring(err) .. "; failed to close Aitheron chat stream: "
+                        .. tostring(close_error),
+                    0
+                )
+            end
+            error(err, 0)
+        end
         self.history_committed = true
-        self.manager:append_history_turn(
-            self.agent_id,
-            self.user_message,
-            self.source_response.message
-        )
         self.manager.active_streams[self.agent_id] = nil
         return true
     end

@@ -84,6 +84,24 @@ local function require_vector_store(config)
     return config.vector_store
 end
 
+local function validate_document_ids(document_ids)
+    local count = validate_dense_array(document_ids, "Document IDs")
+    local normalized = {}
+    local seen_ids = {}
+    for index = 1, count do
+        local id = document_ids[index]
+        if type(id) ~= "string" or id:match("^%s*$") then
+            error("Document ID at index " .. index .. " must be a non-empty string", 3)
+        end
+        if seen_ids[id] then
+            error("Document IDs contain duplicate id '" .. id .. "'", 3)
+        end
+        seen_ids[id] = true
+        normalized[index] = id
+    end
+    return normalized
+end
+
 local function upsert_embeddings(config, normalized_documents, embeddings)
     local count = #normalized_documents
     local expected_dimensions = embeddings[1].dimensions
@@ -95,7 +113,9 @@ local function upsert_embeddings(config, normalized_documents, embeddings)
         end
         entries[index] = {
             document = normalized_documents[index],
-            vector = embedding.vector
+            vector = embedding.vector,
+            model = embedding.model,
+            dimensions = embedding.dimensions
         }
     end
 
@@ -192,6 +212,40 @@ function Retrieval.index_documents_async(config, documents, transport)
 
     local embeddings = Embeddings.generate_many_async(config, inputs, transport)
     return upsert_embeddings(config, normalized_documents, embeddings)
+end
+
+---@param config AitherConfig
+---@param document_ids string[]
+---@return integer
+function Retrieval.delete_documents(config, document_ids)
+    local normalized_ids = validate_document_ids(document_ids)
+    if #normalized_ids == 0 then
+        return 0
+    end
+
+    local vector_store = require_vector_store(config)
+    if type(vector_store.delete) ~= "function" then
+        error("Configured VectorStore does not support document deletion", 2)
+    end
+
+    local deleted, failure = vector_store:delete(normalized_ids, {
+        timeout = config.timeout
+    })
+    if deleted == false then
+        error("VectorStore delete failed" .. (
+            type(failure) == "string" and ": " .. failure or ""
+        ), 2)
+    end
+    if type(deleted) ~= "number"
+        or deleted ~= deleted
+        or deleted == math.huge
+        or deleted == -math.huge
+        or deleted % 1 ~= 0
+        or deleted < 0
+        or deleted > #normalized_ids then
+        error("VectorStore delete must return a valid deleted-document count", 2)
+    end
+    return deleted
 end
 
 ---@param config AitherConfig

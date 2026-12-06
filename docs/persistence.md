@@ -1,0 +1,120 @@
+# Persistence contracts
+
+Aither keeps Aitheron conversation sessions separate from RAG vector
+documents. Configure each capability independently: `session_store` stores
+conversation history, while `vector_store` stores documents and embeddings.
+Choosing one does not select or enable the other.
+
+## Aitheron sessions
+
+The host supplies a stable `session_id` when creating an Aitheron backed by a
+SessionStore. The Runtime's integer Aitheron ID is only a resident-object
+handle; destroying that object does not delete its stored session.
+
+```lua
+local runtime = HostBootstrap({
+    aitherons_enabled = true,
+    session_store = { provider = "memory" },
+    vector_store = { provider = "memory" }
+})
+
+runtime:start()
+local aitheron_id = runtime:create_aitheron({
+    name = "assistant",
+    session_id = "conversation-123"
+})
+
+runtime:aitheron_chat(aitheron_id, {
+    role = "user",
+    content = "Remember this conversation."
+})
+
+runtime:destroy_aitheron(aitheron_id)
+runtime:delete_aitheron_session("conversation-123")
+runtime:stop()
+```
+
+`max_aitheron_history_turns` bounds retained complete user/assistant turns.
+Successful non-streaming chats append a turn. A streamed turn is appended only
+after its completion event; failed or cancelled streams do not update history.
+`clear_aitheron_history(id)` removes turns but keeps the session addressable.
+`delete_aitheron_session(session_id)` deletes the session and rejects deletion
+while an Aitheron using it is active.
+
+The built-in `memory` SessionStore is volatile and scoped to one Runtime
+instance. It can be selected independently of the VectorStore. If a
+SessionStore is configured, `create_aitheron` requires a non-empty
+host-provided `session_id`; there is no fallback to transient history when
+that store reports a failure.
+
+## Adapter contract
+
+A provider module returns a table with `new(options)`, which creates a store
+implementing:
+
+- `load(session_id, options)`: return chronological, complete user/assistant
+  message pairs, or raise an error. The Runtime passes the configured turn
+  limit and timeouts in `options`.
+- `append_turn(session_id, user_message, assistant_message, options)`: append
+  one complete turn atomically. Return `false, reason` if the write failed;
+  otherwise return normally. When `options.idempotency_key` is provided,
+  repeated writes with that key must not append the same turn again.
+- `clear(session_id, options)`: remove all turns while retaining the session
+  and idempotency keys, so a replayed append cannot resurrect a cleared turn.
+- `delete(session_id, options)`: remove the session and its turns.
+- Optional `close()`: release adapter resources when the Runtime stops.
+
+The Runtime validates loaded history and surfaces adapter failures. Session
+store calls are synchronous, including the append performed when a chat stream
+completes. `timeout` and `total_timeout` are in seconds; adapters must enforce
+both and must not silently retry. This contract has no asynchronous store
+methods and no cancellation token. Cancelling a stream before completion
+prevents the append; once the synchronous append begins, Runtime cancellation
+cannot interrupt it. Adapter failures are surfaced, with no local fallback.
+Durable outbox and retry behavior is tracked separately. The outbox may supply
+an idempotency key when replaying a pending append; direct Runtime calls do not
+currently generate one.
+
+Host configuration can load a trusted custom provider module using the same
+`module_path` mechanism as other providers:
+
+```lua
+session_store = {
+    provider = "acme-sessions",
+    module_path = "/path/to/acme_session_store.lua",
+    table_name = "aitheron_sessions"
+}
+```
+
+`module_path` is removed before the remaining adapter options are passed to
+`new`. Provider modules are executable trusted Lua code. They can be shipped
+alongside an application's extensions and configured explicitly; the generic
+Extension loader does not automatically register storage providers.
+
+## Vector documents
+
+The VectorStore contract is documented in [retrieval.md](retrieval.md). Its
+entries include the source document, dense vector, embedding model, and vector
+dimensionality. Vector search remains the responsibility of the configured
+VectorStore; the SessionStore does not participate in retrieval.
+
+## First-party SQL decision
+
+PostgreSQL with pgvector 0.8.7 is the first-party SQL target for M3, tested
+with PostgreSQL 17.12. It supports both session records and vector documents
+in one transactional database, with exact search, HNSW/IVFFlat approximate
+indexes, vector distance operators, and SQL filtering. It can be run locally
+or hosted remotely; it is a server database, not an embedded/offline
+replacement for the volatile memory mode.
+
+SQLite with sqlite-vec is deferred as a first-party adapter: it is attractive
+for embedded local persistence, but sqlite-vec 0.1.9 is still pre-v1 and would
+add a second native database-extension packaging surface. A local Windows
+SQLite 3.53.4 / sqlite-vec 0.1.9 KNN check succeeded; custom SQLite providers
+remain possible through `module_path`. The reproducible PostgreSQL schema,
+retention, vector-ranking, and delete PoC is in
+[examples/persistence/postgres](../examples/persistence/postgres/README.md).
+
+This decision selects an engine, not a generic SQL compatibility layer. The
+PostgreSQL client dependency and concrete adapter implementation are handled
+separately from the Runtime contracts.

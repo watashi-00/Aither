@@ -316,6 +316,8 @@ cannot be combined with `module_path`.
 The M1 VectorStore adapter contract is documented in
 [docs/retrieval.md](docs/retrieval.md); Runtime indexing and retrieval
 are available through the Lua Runtime and host bindings.
+The separate Aitheron session and vector persistence contracts are described
+in [docs/persistence.md](docs/persistence.md).
 
 ## Standalone HTTP service
 

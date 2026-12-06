@@ -163,6 +163,11 @@ Extensions expose named operations through the generic extension API;
 automatic registration as a chat/embedding provider, tool, or storage backend
 is not part of this first version.
 
+Storage adapters can still be packaged as trusted Lua modules alongside an
+extension and selected explicitly through host provider configuration. See
+the [persistence guide](persistence.md); the generic loader does not discover
+or register those adapters automatically.
+
 Extensions execute as trusted Lua code in the Runtime's Lua state, with access to
 the libraries available to that process. The initial loader does not sandbox
 extensions or enforce declared capabilities. Only load extensions whose code you
