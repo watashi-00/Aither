@@ -1,13 +1,24 @@
 package io.aither.sdk;
 
+import io.aither.sdk.internal.chat.AsyncAgentChatCoordinator;
+import io.aither.sdk.internal.runtime.RuntimeValueMapper;
+import io.aither.sdk.internal.stream.StreamCancellationRegistry;
+
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 
 public final class AitherRuntime implements AutoCloseable {
     private static final NativeRuntimeLoader.RuntimeFiles RUNTIME_FILES =
@@ -35,18 +46,63 @@ public final class AitherRuntime implements AutoCloseable {
             return new ChatMessage("tool", content);
         }
 
-        private Map<String, Object> toMap() {
+        Map<String, Object> toMap() {
             return Map.of("role", role, "content", content);
         }
     }
 
+    private static void validateAitheronConfiguration(String name, String instructions) {
+        Objects.requireNonNull(name, "name");
+        Objects.requireNonNull(instructions, "instructions");
+        if (name.isBlank()) {
+            throw new IllegalArgumentException("Aitheron name must not be blank");
+        }
+    }
+
+    /**
+     * Configuration for one resident Aitheron.
+     *
+     * @param name unique host-selected name for this Aitheron
+     * @param instructions system instructions applied to its chat turns
+     */
+    public record AitheronConfig(String name, String instructions) {
+        public AitheronConfig {
+            validateAitheronConfiguration(name, instructions);
+        }
+
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        public static final class Builder {
+            private String name;
+            private String instructions = "";
+
+            private Builder() {}
+
+            public Builder name(String name) {
+                this.name = name;
+                return this;
+            }
+
+            public Builder instructions(String instructions) {
+                this.instructions = instructions;
+                return this;
+            }
+
+            public AitheronConfig build() {
+                return new AitheronConfig(name, instructions);
+            }
+        }
+    }
+
+    /**
+     * @deprecated Use {@link AitheronConfig}.
+     */
+    @Deprecated
     public record AgentConfig(String name, String instructions) {
         public AgentConfig {
-            Objects.requireNonNull(name, "name");
-            Objects.requireNonNull(instructions, "instructions");
-            if (name.isBlank()) {
-                throw new IllegalArgumentException("Agent name must not be blank");
-            }
+            validateAitheronConfiguration(name, instructions);
         }
 
         public static Builder builder() {
@@ -103,13 +159,19 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
-    public static final class Agent implements AutoCloseable {
+    /**
+     * Compatibility handle for an Aitheron.
+     *
+     * @deprecated Use {@link Aitheron}.
+     */
+    @Deprecated
+    public static class Agent implements AutoCloseable {
         private final AitherRuntime runtime;
         private final long id;
-        private final AgentConfig configuration;
+        private final AitheronConfig configuration;
         private volatile boolean closed;
 
-        private Agent(AitherRuntime runtime, long id, AgentConfig configuration) {
+        private Agent(AitherRuntime runtime, long id, AitheronConfig configuration) {
             this.runtime = runtime;
             this.id = id;
             this.configuration = configuration;
@@ -132,11 +194,39 @@ public final class AitherRuntime implements AutoCloseable {
             Map<String, ?> options
         ) {
             ensureOpen();
-            return runtime.chatAgent(id, message, options);
+            return runtime.chatAitheron(id, message, options);
         }
 
         /**
-         * Opens a pull-based stream for this Agent's next chat turn.
+         * Submits this Aitheron's next chat turn and completes with its final response.
+         * Cancelling the returned future requests cancellation of the native execution.
+         *
+         * @param message user message for the next turn
+         * @return a future completed with the normalized chat response
+         */
+        public synchronized CompletableFuture<ChatResponse> chatAsync(ChatMessage message) {
+            return chatAsync(message, Map.of());
+        }
+
+        /**
+         * Submits this Aitheron's next chat turn with provider-specific options.
+         *
+         * @param message user message for the next turn
+         * @param options provider-specific generation options
+         * @return a future completed with the normalized chat response
+         */
+        public synchronized CompletableFuture<ChatResponse> chatAsync(
+            ChatMessage message,
+            Map<String, ?> options
+        ) {
+            ensureOpen();
+            Objects.requireNonNull(message, "message");
+            Objects.requireNonNull(options, "options");
+            return runtime.chatAitheronAsync(id, message, options);
+        }
+
+        /**
+         * Opens a pull-based stream for this Aitheron's next chat turn.
          *
          * @param message user message for the next turn
          * @return the stream of response events
@@ -157,34 +247,41 @@ public final class AitherRuntime implements AutoCloseable {
             Map<String, ?> options
         ) {
             ensureOpen();
-            return runtime.openAgentChatStream(id, message, options);
+            return runtime.openAitheronChatStream(id, message, options);
         }
 
         public synchronized void clearHistory() {
             ensureOpen();
-            runtime.clearAgentHistory(id);
+            runtime.clearAitheronHistory(id);
         }
 
         @Override
-        public void close() {
+        public synchronized void close() {
             if (closed) {
                 return;
             }
             runtime.cancelAgentStreams(id);
-            synchronized (this) {
-                if (closed) {
-                    return;
-                }
-                runtime.destroyAgent(id);
-                closed = true;
-                runtime.releaseAgentStreamTokens(id);
-            }
+            runtime.destroyAitheron(id);
+            closed = true;
+            runtime.releaseAgentStreamTokens(id);
         }
 
         private void ensureOpen() {
             if (closed) {
-                throw new IllegalStateException("Agent has been closed");
+                throw new IllegalStateException("Aitheron has been closed");
             }
+        }
+    }
+
+    /** A resident logical actor with its own instructions and chat history. */
+    @SuppressWarnings("deprecation")
+    public static final class Aitheron extends Agent {
+        private Aitheron(
+            AitherRuntime runtime,
+            long id,
+            AitheronConfig configuration
+        ) {
+            super(runtime, id, configuration);
         }
     }
 
@@ -195,7 +292,6 @@ public final class AitherRuntime implements AutoCloseable {
         private String luaCPath = RUNTIME_FILES.luaCPath();
 
         private Builder() {
-            hostConfiguration.put("max_agents", 1);
             hostConfiguration.put("debug", false);
             hostConfiguration.put("timeout", 90);
         }
@@ -216,6 +312,25 @@ public final class AitherRuntime implements AutoCloseable {
         public Builder embeddingProvider(String provider, Map<String, ?> options) {
             hostConfiguration.put("embedding", providerConfiguration(provider, options));
             return this;
+        }
+
+        /**
+         * Enables resident Aitheron management. No Aitheron is created until
+         * {@link AitherRuntime#createAitheron(AitheronConfig)} is called.
+         *
+         * @return this builder
+         */
+        public Builder enableAitherons() {
+            hostConfiguration.put("aitherons_enabled", true);
+            return this;
+        }
+
+        /**
+         * @deprecated Use {@link #enableAitherons()}.
+         */
+        @Deprecated
+        public Builder enableAgents() {
+            return enableAitherons();
         }
 
         public Builder timeoutSeconds(double timeout) {
@@ -242,11 +357,127 @@ public final class AitherRuntime implements AutoCloseable {
             return this;
         }
 
-        public Builder maxAgents(int maxAgents) {
-            if (maxAgents <= 0) {
-                throw new IllegalArgumentException("maxAgents must be positive");
+        /**
+         * Sets the maximum number of resident logical Aitherons. Call
+         * {@link #enableAitherons()} to enable Aitheron management.
+         *
+         * @param maxResidentAitherons positive resident Aitheron capacity
+         * @return this builder
+         */
+        public Builder maxResidentAitherons(int maxResidentAitherons) {
+            if (maxResidentAitherons <= 0) {
+                throw new IllegalArgumentException("maxResidentAitherons must be positive");
             }
-            hostConfiguration.put("max_agents", maxAgents);
+            hostConfiguration.put("max_resident_aitherons", maxResidentAitherons);
+            return this;
+        }
+
+        /**
+         * @deprecated Use {@link #maxResidentAitherons(int)}.
+         */
+        @Deprecated
+        public Builder maxResidentAgents(int maxResidentAgents) {
+            return maxResidentAitherons(maxResidentAgents);
+        }
+
+        /**
+         * @deprecated Use {@link #maxResidentAitherons(int)}.
+         */
+        @Deprecated
+        public Builder maxAgents(int maxAgents) {
+            return maxResidentAitherons(maxAgents);
+        }
+
+        /**
+         * Configures the Runtime's bounded execution queue and worker pool.
+         *
+         * @param maxInFlight maximum active executions and worker concurrency ceiling
+         * @param maxQueued maximum executions waiting for a worker
+         * @return this builder
+         */
+        public Builder concurrency(int maxInFlight, int maxQueued) {
+            return configureConcurrency(maxInFlight, maxQueued, null, null);
+        }
+
+        /**
+         * Configures concurrency with an explicit native worker count.
+         *
+         * @param maxInFlight maximum active executions
+         * @param maxQueued maximum executions waiting for a worker
+         * @param workerCount native worker threads, no greater than {@code maxInFlight}
+         * @return this builder
+         */
+        public Builder concurrency(
+            int maxInFlight,
+            int maxQueued,
+            int workerCount
+        ) {
+            return configureConcurrency(maxInFlight, maxQueued, workerCount, null);
+        }
+
+        /**
+         * Configures concurrency and the native pending-event limit.
+         *
+         * @param maxInFlight maximum active executions
+         * @param maxQueued maximum executions waiting for a worker
+         * @param workerCount native worker threads, no greater than {@code maxInFlight}
+         * @param maxPendingEvents maximum buffered execution events
+         * @return this builder
+         */
+        public Builder concurrency(
+            int maxInFlight,
+            int maxQueued,
+            int workerCount,
+            int maxPendingEvents
+        ) {
+            return configureConcurrency(
+                maxInFlight,
+                maxQueued,
+                workerCount,
+                maxPendingEvents
+            );
+        }
+
+        private Builder configureConcurrency(
+            int maxInFlight,
+            int maxQueued,
+            Integer workerCount,
+            Integer maxPendingEvents
+        ) {
+            if (maxInFlight <= 0 || maxInFlight > 65_536) {
+                throw new IllegalArgumentException(
+                    "maxInFlight must be between 1 and 65536"
+                );
+            }
+            if (maxQueued < 0 || maxQueued > 65_536 - maxInFlight) {
+                throw new IllegalArgumentException(
+                    "maxQueued must be non-negative and maxInFlight + maxQueued "
+                        + "must not exceed 65536"
+                );
+            }
+            if (workerCount != null
+                && (workerCount <= 0 || workerCount > 64 || workerCount > maxInFlight)) {
+                throw new IllegalArgumentException(
+                    "workerCount must be between 1 and 64 and no greater than maxInFlight"
+                );
+            }
+            if (maxPendingEvents != null
+                && (maxPendingEvents <= 0 || maxPendingEvents > 65_536)) {
+                throw new IllegalArgumentException(
+                    "maxPendingEvents must be between 1 and 65536"
+                );
+            }
+
+            Map<String, Object> configuration = new LinkedHashMap<>();
+            configuration.put("max_in_flight", maxInFlight);
+            configuration.put("max_queued", maxQueued);
+            if (workerCount != null) {
+                configuration.put("worker_count", workerCount);
+            }
+            if (maxPendingEvents != null) {
+                configuration.put("max_pending_events", maxPendingEvents);
+            }
+            hostConfiguration.put("concurrency", configuration);
             return this;
         }
 
@@ -256,13 +487,31 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         public AitherRuntime build() {
-            long handle = nativeCreate(
-                bootstrapPath,
-                luaPath,
-                luaCPath,
-                hostConfiguration
-            );
-            return new AitherRuntime(handle);
+            AtomicReference<Thread> ownerThread = new AtomicReference<>();
+            ThreadFactory threadFactory = task -> {
+                Thread thread = new Thread(task, "aither-lua-owner");
+                thread.setDaemon(true);
+                ownerThread.set(thread);
+                return thread;
+            };
+            ScheduledExecutorService ownerExecutor =
+                Executors.newSingleThreadScheduledExecutor(threadFactory);
+            try {
+                long handle = executeOnOwner(
+                    ownerExecutor,
+                    ownerThread,
+                    () -> nativeCreate(
+                        bootstrapPath,
+                        luaPath,
+                        luaCPath,
+                        hostConfiguration
+                    )
+                );
+                return new AitherRuntime(handle, ownerExecutor, ownerThread);
+            } catch (RuntimeException | Error error) {
+                ownerExecutor.shutdownNow();
+                throw error;
+            }
         }
 
         Builder hostConfiguration(Map<String, ?> values) {
@@ -297,36 +546,108 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
-    private long handle;
-    private boolean started;
+    private volatile long handle;
+    private volatile boolean started;
+    private boolean starting;
     private volatile boolean closeRequested;
-    private final Object streamTokenLock = new Object();
-    private final Map<Long, Long> streamCancellationTokens = new LinkedHashMap<>();
-    private final Set<Long> closingAgents = new HashSet<>();
+    private final Object lifecycleLock = new Object();
+    private final ScheduledExecutorService ownerExecutor;
+    private final AtomicReference<Thread> ownerThread;
+    private final StreamCancellationRegistry streamCancellation;
+    private final AsyncAgentChatCoordinator asyncAgentChats;
+    private Future<?> closeOperation;
 
-    private AitherRuntime(long handle) {
+    private AitherRuntime(
+        long handle,
+        ScheduledExecutorService ownerExecutor,
+        AtomicReference<Thread> ownerThread
+    ) {
         this.handle = handle;
+        this.ownerExecutor = ownerExecutor;
+        this.ownerThread = ownerThread;
+        this.streamCancellation = new StreamCancellationRegistry(
+            AitherRuntime::nativeCreateStreamCancelToken,
+            AitherRuntime::nativeCancelStream,
+            AitherRuntime::nativeDestroyStreamCancelToken
+        );
+        this.asyncAgentChats = new AsyncAgentChatCoordinator(
+            new AsyncAgentChatCoordinator.RuntimeAccess() {
+                @Override
+                public boolean enqueue(boolean requireStarted, LongConsumer operation) {
+                    return enqueueOnOwner(requireStarted, operation);
+                }
+
+                @Override
+                public boolean run(boolean requireStarted, LongConsumer operation) {
+                    return runOnOwner(requireStarted, operation);
+                }
+
+                @Override
+                public Object invoke(
+                    long currentHandle,
+                    String method,
+                    Object[] arguments,
+                    boolean captureResult
+                ) {
+                    return invokeOnOwner(currentHandle, method, arguments, captureResult);
+                }
+
+                @Override
+                public java.util.concurrent.ScheduledFuture<?> schedulePoll(Runnable poll) {
+                    return ownerExecutor.scheduleWithFixedDelay(
+                        poll,
+                        0,
+                        10,
+                        TimeUnit.MILLISECONDS
+                    );
+                }
+            }
+        );
     }
 
     public static Builder builder() {
         return new Builder();
     }
 
-    public synchronized AitherRuntime start() {
-        ensureOpen();
-        if (started) {
-            throw new IllegalStateException("Runtime has already been started");
+    public AitherRuntime start() {
+        Future<Object> operation;
+        long currentHandle;
+        synchronized (lifecycleLock) {
+            ensureOpen();
+            if (started || starting) {
+                throw new IllegalStateException("Runtime has already been started");
+            }
+            starting = true;
+            currentHandle = handle;
+            operation = ownerExecutor.submit(
+                () -> nativeInvoke(currentHandle, "start", new Object[0], false)
+            );
         }
-        nativeInvoke(handle, "start", new Object[0], false);
-        started = true;
+        try {
+            awaitOperation(operation, "Could not start the Aither Runtime");
+        } catch (RuntimeException | Error error) {
+            synchronized (lifecycleLock) {
+                if (operation.isDone()) {
+                    starting = false;
+                }
+            }
+            throw error;
+        }
+        synchronized (lifecycleLock) {
+            starting = false;
+            if (handle != currentHandle || closeRequested) {
+                throw new IllegalStateException("Runtime was closed while starting");
+            }
+            started = true;
+        }
         return this;
     }
 
-    public synchronized Agent createAgent(AgentConfig configuration) {
+    public Aitheron createAitheron(AitheronConfig configuration) {
         Objects.requireNonNull(configuration, "configuration");
         ensureStarted();
         Object result = invokeInternal(
-            "create_agent",
+            "create_aitheron",
             new Object[] {
                 Map.of(
                     "name", configuration.name(),
@@ -335,16 +656,43 @@ public final class AitherRuntime implements AutoCloseable {
             },
             true
         );
-        return new Agent(this, requirePositiveLong(result, "agent identifier"), configuration);
+        return new Aitheron(
+            this,
+            RuntimeValueMapper.requirePositiveLong(result, "Aitheron identifier"),
+            configuration
+        );
     }
 
+    /**
+     * @deprecated Use {@link #createAitheron(AitheronConfig)}.
+     */
     @Deprecated
-    public synchronized ChatResponse chat(List<ChatMessage> messages) {
+    public Agent createAgent(AgentConfig configuration) {
+        Objects.requireNonNull(configuration, "configuration");
+        return createAitheron(
+            new AitheronConfig(configuration.name(), configuration.instructions())
+        );
+    }
+
+    /**
+     * Sends a stateless chat request using the conversation history supplied
+     * by the host. This does not create an Agent or retain conversation state.
+     *
+     * @param messages conversation history for this request
+     * @return the normalized chat response
+     */
+    public ChatResponse chat(List<ChatMessage> messages) {
         return chat(messages, Map.of());
     }
 
-    @Deprecated
-    public synchronized ChatResponse chat(
+    /**
+     * Sends a stateless chat request with provider-specific generation options.
+     *
+     * @param messages conversation history for this request
+     * @param options provider-specific generation options
+     * @return the normalized chat response
+     */
+    public ChatResponse chat(
         List<ChatMessage> messages,
         Map<String, ?> options
     ) {
@@ -356,7 +704,7 @@ public final class AitherRuntime implements AutoCloseable {
             request.add(Objects.requireNonNull(message, "message").toMap());
         }
 
-        return readChatResponse(
+        return RuntimeValueMapper.readChatResponse(
             invokeInternal("chat", new Object[] { request, options }, true)
         );
     }
@@ -367,7 +715,7 @@ public final class AitherRuntime implements AutoCloseable {
      * @param messages conversation history for the request
      * @return the stream of response events
      */
-    public synchronized ChatStream chatStream(List<ChatMessage> messages) {
+    public ChatStream chatStream(List<ChatMessage> messages) {
         return chatStream(messages, Map.of());
     }
 
@@ -378,7 +726,7 @@ public final class AitherRuntime implements AutoCloseable {
      * @param options provider-specific generation options
      * @return the stream of response events
      */
-    public synchronized ChatStream chatStream(
+    public ChatStream chatStream(
         List<ChatMessage> messages,
         Map<String, ?> options
     ) {
@@ -396,7 +744,10 @@ public final class AitherRuntime implements AutoCloseable {
                 new Object[] { request, withCancellationToken(options, cancelToken) },
                 true
             );
-            long streamId = requirePositiveLong(result, "chat stream identifier");
+            long streamId = RuntimeValueMapper.requirePositiveLong(
+                result,
+                "chat stream identifier"
+            );
             return new ChatStream(this, streamId, cancelToken);
         } catch (RuntimeException | Error error) {
             releaseStreamCancellationToken(cancelToken);
@@ -404,32 +755,15 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
-    public synchronized Embedding embed(String input) {
+    public Embedding embed(String input) {
         ensureStarted();
         Objects.requireNonNull(input, "input");
-        Map<?, ?> response = requireMap(
-            invokeInternal("embed", new Object[] { input }, true),
-            "embedding response"
-        );
-        Object rawVector = response.get("vector");
-        if (!(rawVector instanceof List<?> values)) {
-            throw new IllegalStateException("Embedding response is missing its vector");
-        }
-
-        List<Double> vector = new ArrayList<>(values.size());
-        for (Object value : values) {
-            if (!(value instanceof Number number)) {
-                throw new IllegalStateException("Embedding vector contains a non-number value");
-            }
-            vector.add(number.doubleValue());
-        }
-        return new Embedding(
-            requireString(response.get("model"), "embedding model"),
-            vector
+        return RuntimeValueMapper.readEmbedding(
+            invokeInternal("embed", new Object[] { input }, true)
         );
     }
 
-    public synchronized Object invoke(String method, Object... arguments) {
+    public Object invoke(String method, Object... arguments) {
         Objects.requireNonNull(method, "method");
         Objects.requireNonNull(arguments, "arguments");
         if (method.equals("start") || method.equals("stop")) {
@@ -442,30 +776,41 @@ public final class AitherRuntime implements AutoCloseable {
     @Override
     public void close() {
         cancelAllStreamTokens();
-        synchronized (this) {
-            if (handle == 0) {
+        Future<?> operation;
+        synchronized (lifecycleLock) {
+            if (closeOperation != null) {
+                operation = closeOperation;
+            } else if (handle == 0) {
                 releaseAllStreamCancellationTokens();
                 return;
+            } else {
+                long currentHandle = handle;
+                boolean stopRuntime = started || starting;
+                handle = 0;
+                started = false;
+                starting = false;
+                closeOperation = ownerExecutor.submit(() -> {
+                    try {
+                        asyncAgentChats.cancelAllOnOwner(currentHandle);
+                        if (stopRuntime) {
+                            nativeInvoke(currentHandle, "stop", new Object[0], false);
+                        }
+                    } finally {
+                        nativeDestroy(currentHandle);
+                    }
+                });
+                operation = closeOperation;
             }
-            long currentHandle = handle;
-            handle = 0;
-            boolean stopRuntime = started;
-            started = false;
-            try {
-                if (stopRuntime) {
-                    nativeInvoke(currentHandle, "stop", new Object[0], false);
-                }
-            } finally {
-                try {
-                    nativeDestroy(currentHandle);
-                } finally {
-                    releaseAllStreamCancellationTokens();
-                }
-            }
+        }
+        try {
+            awaitOperation(operation, "Could not close the Aither Runtime");
+        } finally {
+            ownerExecutor.shutdown();
+            releaseAllStreamCancellationTokens();
         }
     }
 
-    private synchronized ChatResponse chatAgent(
+    private ChatResponse chatAitheron(
         long id,
         ChatMessage message,
         Map<String, ?> options
@@ -473,16 +818,24 @@ public final class AitherRuntime implements AutoCloseable {
         ensureStarted();
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
-        return readChatResponse(
+        return RuntimeValueMapper.readChatResponse(
             invokeInternal(
-                "agent_chat",
+                "aitheron_chat",
                 new Object[] { id, message.toMap(), options },
                 true
             )
         );
     }
 
-    private synchronized ChatStream openAgentChatStream(
+    private CompletableFuture<ChatResponse> chatAitheronAsync(
+        long id,
+        ChatMessage message,
+        Map<String, ?> options
+    ) {
+        return asyncAgentChats.submit(id, message.toMap(), options);
+    }
+
+    private ChatStream openAitheronChatStream(
         long id,
         ChatMessage message,
         Map<String, ?> options
@@ -493,7 +846,7 @@ public final class AitherRuntime implements AutoCloseable {
         long cancelToken = createStreamCancellationToken(id);
         try {
             Object result = invokeInternal(
-                "open_agent_chat_stream",
+                "open_aitheron_chat_stream",
                 new Object[] {
                     id,
                     message.toMap(),
@@ -501,7 +854,10 @@ public final class AitherRuntime implements AutoCloseable {
                 },
                 true
             );
-            long streamId = requirePositiveLong(result, "Agent chat stream identifier");
+            long streamId = RuntimeValueMapper.requirePositiveLong(
+                result,
+                "Aitheron chat stream identifier"
+            );
             return new ChatStream(this, streamId, cancelToken);
         } catch (RuntimeException | Error error) {
             releaseStreamCancellationToken(cancelToken);
@@ -509,13 +865,13 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
-    synchronized Object nextChatStream(long id) {
+    Object nextChatStream(long id) {
         ensureStarted();
         return invokeInternal("next_chat_stream", new Object[] { id }, true);
     }
 
-    synchronized void closeChatStream(long id, long cancelToken) {
-        if (handle == 0 || closeRequested || !hasStreamCancellationToken(cancelToken)) {
+    void closeChatStream(long id, long cancelToken) {
+        if (handle == 0 || closeRequested || !streamCancellation.contains(cancelToken)) {
             return;
         }
         ensureStarted();
@@ -527,50 +883,24 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     static ChatStreamEvent readChatStreamEvent(Object value) {
-        Map<?, ?> event = requireMap(value, "chat stream event");
-        String type = requireString(event.get("type"), "chat stream event type");
-        if (type.equals("delta")) {
-            return new ChatStreamEvent(
-                type,
-                requireString(event.get("content"), "chat stream delta"),
-                null
-            );
-        }
-        if (type.equals("completed")) {
-            return new ChatStreamEvent(
-                type,
-                null,
-                readChatResponse(event.get("response"))
-            );
-        }
-        throw new IllegalStateException("Unsupported chat stream event type: " + type);
+        return RuntimeValueMapper.readChatStreamEvent(value);
     }
 
-    private synchronized void clearAgentHistory(long id) {
+    private void clearAitheronHistory(long id) {
         ensureStarted();
-        invokeInternal("clear_agent_history", new Object[] { id }, false);
+        invokeInternal("clear_aitheron_history", new Object[] { id }, false);
     }
 
-    private synchronized void destroyAgent(long id) {
+    private void destroyAitheron(long id) {
         if (handle == 0 || closeRequested) {
             return;
         }
         ensureStarted();
-        invokeInternal("destroy_agent", new Object[] { id }, false);
+        invokeInternal("destroy_aitheron", new Object[] { id }, false);
     }
 
     private long createStreamCancellationToken(long agentId) {
-        long token = nativeCreateStreamCancelToken();
-        synchronized (streamTokenLock) {
-            if (closeRequested || (agentId != 0 && closingAgents.contains(agentId))) {
-                nativeDestroyStreamCancelToken(token);
-                throw new IllegalStateException(
-                    closeRequested ? "Runtime is closing" : "Agent is closing"
-                );
-            }
-            streamCancellationTokens.put(token, agentId);
-        }
-        return token;
+        return streamCancellation.create(agentId);
     }
 
     private static Map<String, Object> withCancellationToken(
@@ -584,103 +914,104 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     void cancelStream(long token) {
-        synchronized (streamTokenLock) {
-            if (streamCancellationTokens.containsKey(token)) {
-                nativeCancelStream(token);
-            }
-        }
+        streamCancellation.cancel(token);
     }
 
     void finishStream(long token) {
         releaseStreamCancellationToken(token);
     }
 
-    private boolean hasStreamCancellationToken(long token) {
-        synchronized (streamTokenLock) {
-            return streamCancellationTokens.containsKey(token);
-        }
-    }
-
     private void releaseStreamCancellationToken(long token) {
-        synchronized (streamTokenLock) {
-            if (closeRequested) {
-                return;
-            }
-            if (streamCancellationTokens.remove(token) != null) {
-                nativeDestroyStreamCancelToken(token);
-            }
-        }
+        streamCancellation.finish(token);
     }
 
     private void cancelAllStreamTokens() {
-        synchronized (streamTokenLock) {
-            closeRequested = true;
-            for (long token : streamCancellationTokens.keySet()) {
-                nativeCancelStream(token);
-            }
-        }
+        streamCancellation.cancelAll(() -> closeRequested = true);
     }
 
     private void releaseAllStreamCancellationTokens() {
-        synchronized (streamTokenLock) {
-            for (long token : streamCancellationTokens.keySet()) {
-                nativeDestroyStreamCancelToken(token);
-            }
-            streamCancellationTokens.clear();
-            closingAgents.clear();
-        }
+        streamCancellation.releaseAll();
     }
 
     private void cancelAgentStreams(long agentId) {
-        synchronized (streamTokenLock) {
-            closingAgents.add(agentId);
-            for (Map.Entry<Long, Long> entry : streamCancellationTokens.entrySet()) {
-                if (entry.getValue() == agentId) {
-                    nativeCancelStream(entry.getKey());
-                }
-            }
-        }
+        streamCancellation.cancelAgent(agentId);
+        asyncAgentChats.cancelAgent(agentId);
     }
 
     private void releaseAgentStreamTokens(long agentId) {
-        synchronized (streamTokenLock) {
-            if (!closeRequested) {
-                Iterator<Map.Entry<Long, Long>> tokens =
-                    streamCancellationTokens.entrySet().iterator();
-                while (tokens.hasNext()) {
-                    Map.Entry<Long, Long> entry = tokens.next();
-                    if (entry.getValue() == agentId) {
-                        nativeDestroyStreamCancelToken(entry.getKey());
-                        tokens.remove();
-                    }
-                }
-            }
-            closingAgents.remove(agentId);
-        }
+        streamCancellation.releaseAgent(agentId);
     }
 
-    private static ChatResponse readChatResponse(Object result) {
-        Map<?, ?> response = requireMap(result, "chat response");
-        Map<?, ?> message = requireMap(response.get("message"), "chat message");
-        String role = requireString(message.get("role"), "chat message role");
-        Object content = message.get("content");
-        if (content == null) {
-            throw new IllegalStateException("Chat response is missing message content");
+    private boolean enqueueOnOwner(boolean requireStarted, LongConsumer operation) {
+        long currentHandle;
+        boolean runDirectly;
+        synchronized (lifecycleLock) {
+            if (requireStarted) {
+                ensureStarted();
+            } else if (handle == 0 || closeRequested) {
+                return false;
+            }
+            currentHandle = handle;
+            runDirectly = Thread.currentThread() == ownerThread.get();
+            if (!runDirectly) {
+                ownerExecutor.execute(() -> operation.accept(currentHandle));
+            }
         }
+        if (runDirectly) {
+            operation.accept(currentHandle);
+        }
+        return true;
+    }
 
-        Object rawUsage = response.get("usage");
-        ChatUsage usage = rawUsage == null ? null : readUsage(rawUsage);
-        return new ChatResponse(
-            new ChatMessage(role, content),
-            requireString(response.get("model"), "chat model"),
-            optionalString(response.get("finish_reason"), "finish reason"),
-            usage
-        );
+    private boolean runOnOwner(boolean requireStarted, LongConsumer operation) {
+        Future<?> queuedOperation = null;
+        long currentHandle;
+        synchronized (lifecycleLock) {
+            if (requireStarted) {
+                ensureStarted();
+            } else if (handle == 0 || closeRequested) {
+                return false;
+            }
+            currentHandle = handle;
+            if (Thread.currentThread() != ownerThread.get()) {
+                queuedOperation = ownerExecutor.submit(
+                    () -> operation.accept(currentHandle)
+                );
+            }
+        }
+        if (queuedOperation == null) {
+            operation.accept(currentHandle);
+        } else {
+            awaitOperation(queuedOperation, "Could not run on the Lua owner thread");
+        }
+        return true;
+    }
+
+    private Object invokeOnOwner(
+        long currentHandle,
+        String method,
+        Object[] arguments,
+        boolean captureResult
+    ) {
+        if (Thread.currentThread() != ownerThread.get()) {
+            throw new IllegalStateException("Runtime invocation must run on its owner thread");
+        }
+        return nativeInvoke(currentHandle, method, arguments, captureResult);
     }
 
     private Object invokeInternal(String method, Object[] arguments, boolean captureResult) {
-        ensureOpen();
-        return nativeInvoke(handle, method, arguments, captureResult);
+        Future<Object> operation;
+        synchronized (lifecycleLock) {
+            ensureOpen();
+            long currentHandle = handle;
+            if (Thread.currentThread() == ownerThread.get()) {
+                return nativeInvoke(currentHandle, method, arguments, captureResult);
+            }
+            operation = ownerExecutor.submit(
+                () -> nativeInvoke(currentHandle, method, arguments, captureResult)
+            );
+        }
+        return awaitOperation(operation, "Could not invoke Runtime method " + method);
     }
 
     private void ensureOpen() {
@@ -696,66 +1027,42 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
-    private static long requirePositiveLong(Object value, String description) {
-        if (value instanceof Number number) {
-            double numericValue = number.doubleValue();
-            if (Double.isFinite(numericValue)
-                && numericValue > 0
-                && numericValue <= Long.MAX_VALUE
-                && numericValue == Math.rint(numericValue)) {
-                return (long)numericValue;
+    private static <T> T executeOnOwner(
+        ScheduledExecutorService executor,
+        AtomicReference<Thread> ownerThread,
+        Callable<T> operation
+    ) {
+        if (Thread.currentThread() == ownerThread.get()) {
+            try {
+                return operation.call();
+            } catch (RuntimeException | Error error) {
+                throw error;
+            } catch (Exception error) {
+                throw new IllegalStateException("Could not run on the Lua owner thread", error);
             }
         }
-        throw new IllegalStateException("Expected a positive integer for " + description);
-    }
-
-    private static Map<?, ?> requireMap(Object value, String description) {
-        if (value instanceof Map<?, ?> map) {
-            return map;
-        }
-        throw new IllegalStateException("Expected a map for " + description);
-    }
-
-    private static String requireString(Object value, String description) {
-        if (value instanceof String string && !string.isBlank()) {
-            return string;
-        }
-        throw new IllegalStateException("Expected a non-empty string for " + description);
-    }
-
-    private static String optionalString(Object value, String description) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof String string) {
-            return string;
-        }
-        throw new IllegalStateException("Expected a string for " + description);
-    }
-
-    private static ChatUsage readUsage(Object value) {
-        Map<?, ?> usage = requireMap(value, "chat usage");
-        return new ChatUsage(
-            optionalLong(usage.get("prompt_tokens"), "prompt token count"),
-            optionalLong(usage.get("completion_tokens"), "completion token count"),
-            optionalLong(usage.get("total_tokens"), "total token count")
+        return awaitOperation(
+            executor.submit(operation),
+            "Could not run on the Lua owner thread"
         );
     }
 
-    private static Long optionalLong(Object value, String description) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Number number) {
-            double numericValue = number.doubleValue();
-            if (Double.isFinite(numericValue)
-                && numericValue >= 0
-                && numericValue <= Long.MAX_VALUE
-                && numericValue == Math.rint(numericValue)) {
-                return (long)numericValue;
+    private static <T> T awaitOperation(Future<T> operation, String message) {
+        try {
+            return operation.get();
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(message, error);
+        } catch (ExecutionException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof RuntimeException runtimeError) {
+                throw runtimeError;
             }
+            if (cause instanceof Error fatalError) {
+                throw fatalError;
+            }
+            throw new IllegalStateException(message, cause);
         }
-        throw new IllegalStateException("Expected a non-negative integer for " + description);
     }
 
     private static native long nativeCreate(

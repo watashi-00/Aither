@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -21,6 +22,20 @@ public final class JniBoundarySmokeTest {
     public static void main(String[] args) throws IOException {
         String input = "Olá, mundo 🌍";
         try (AitherRuntime ignored = AitherRuntime.builder().build()) {
+        }
+
+        try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
+            try {
+                runtime.createAitheron(AitherRuntime.AitheronConfig.builder()
+                    .name("not-enabled")
+                    .build());
+                throw new AssertionError("Agent creation should require explicit opt-in");
+            } catch (RuntimeException error) {
+                if (error.getMessage() == null
+                    || !error.getMessage().contains("Aitheron management is not enabled")) {
+                    throw error;
+                }
+            }
         }
 
         try (AitherRuntime ignored = AitherRuntime.builder()
@@ -96,6 +111,7 @@ public final class JniBoundarySmokeTest {
         }
 
         try (AitherRuntime runtime = AitherRuntime.builder()
+            .enableAgents()
             .maxAgents(1)
             .runtimeBootstrap("sdks/test-fixtures/lua/echo_bootstrap.lua")
             .hostConfiguration(Map.of(
@@ -142,7 +158,7 @@ public final class JniBoundarySmokeTest {
                 () -> runtime.createAgent(AitherRuntime.AgentConfig.builder()
                     .name("overflow")
                     .build()),
-                "Maximum number of active agents"
+                "Maximum number of resident Aitherons"
             );
 
             AitherRuntime.ChatResponse response = agent.chat(
@@ -220,9 +236,14 @@ public final class JniBoundarySmokeTest {
             agent.close();
             assertIllegalState(
                 () -> agent.chat(AitherRuntime.ChatMessage.user("closed")),
-                "Agent has been closed"
+                "Aitheron has been closed"
             );
-            try (AitherRuntime.Agent replacement = runtime.createAgent(agentConfig)) {
+            try (AitherRuntime.Aitheron replacement = runtime.createAitheron(
+                AitherRuntime.AitheronConfig.builder()
+                    .name(agentConfig.name())
+                    .instructions(agentConfig.instructions())
+                    .build()
+            )) {
                 if (!"assistant".equals(replacement.name())) {
                     throw new AssertionError("Replacement agent configuration was not retained");
                 }
@@ -239,10 +260,185 @@ public final class JniBoundarySmokeTest {
 
         verifyBlockedChatStreamCancellation();
         verifyChatStreamTotalDeadline();
+        verifyAsyncChatConcurrency();
+        verifyAsyncChatCancellation();
 
         System.out.println(
-            "Java/JNI extension loading, agent lifecycle, history, and UTF-8 smoke test passed."
+            "Java/JNI lifecycle, synchronous and asynchronous chat, and UTF-8 smoke tests passed."
         );
+    }
+
+    private static void verifyAsyncChatConcurrency() throws IOException {
+        try (ServerSocket server = new ServerSocket(0)) {
+            CountDownLatch requestsReceived = new CountDownLatch(2);
+            CountDownLatch releaseResponses = new CountDownLatch(1);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            Future<?> serverTask = executor.submit(() -> {
+                try (Socket first = server.accept(); Socket second = server.accept()) {
+                    readHttpRequestHeaders(first.getInputStream());
+                    requestsReceived.countDown();
+                    readHttpRequestHeaders(second.getInputStream());
+                    requestsReceived.countDown();
+                    if (!releaseResponses.await(3, TimeUnit.SECONDS)) {
+                        throw new IOException("Timed out waiting to release fake responses");
+                    }
+                    writeFakeOllamaResponse(first);
+                    writeFakeOllamaResponse(second);
+                } catch (IOException error) {
+                    throw new RuntimeException(error);
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(error);
+                }
+            });
+
+            try (AitherRuntime runtime = AitherRuntime.builder()
+                .chatProvider("ollama", Map.of(
+                    "model", "async-test",
+                    "base_url", "http://127.0.0.1:" + server.getLocalPort()
+                ))
+                .enableAitherons()
+                .maxResidentAitherons(2)
+                .concurrency(2, 0, 2)
+                .build()
+                .start()) {
+                AitherRuntime.Aitheron firstAgent = runtime.createAitheron(
+                    AitherRuntime.AitheronConfig.builder().name("first").build()
+                );
+                AitherRuntime.Aitheron secondAgent = runtime.createAitheron(
+                    AitherRuntime.AitheronConfig.builder().name("second").build()
+                );
+                CompletableFuture<AitherRuntime.ChatResponse> first = firstAgent.chatAsync(
+                    AitherRuntime.ChatMessage.user("first request")
+                );
+                CompletableFuture<AitherRuntime.ChatResponse> second = secondAgent.chatAsync(
+                    AitherRuntime.ChatMessage.user("second request")
+                );
+                if (!requestsReceived.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError(
+                        "Async Agent requests did not overlap at the fake provider"
+                    );
+                }
+                releaseResponses.countDown();
+                AitherRuntime.ChatResponse firstResponse = first.get(5, TimeUnit.SECONDS);
+                AitherRuntime.ChatResponse secondResponse = second.get(5, TimeUnit.SECONDS);
+                if (!"async response".equals(firstResponse.message().content())
+                    || !"async response".equals(secondResponse.message().content())) {
+                    throw new AssertionError("Async Agent chat returned an unexpected response");
+                }
+                firstAgent.close();
+                secondAgent.close();
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while testing asynchronous chat", error);
+            } catch (ExecutionException | TimeoutException error) {
+                throw new IOException("Asynchronous chat did not complete", error);
+            } finally {
+                releaseResponses.countDown();
+                server.close();
+                executor.shutdownNow();
+            }
+            awaitServerTask(serverTask, "Fake async chat provider did not stop");
+        }
+    }
+
+    private static void verifyAsyncChatCancellation() throws IOException {
+        try (ServerSocket server = new ServerSocket(0)) {
+            CountDownLatch requestReceived = new CountDownLatch(1);
+            CountDownLatch connectionClosed = new CountDownLatch(1);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            Future<?> serverTask = executor.submit(() -> {
+                try (Socket client = server.accept()) {
+                    readHttpRequestHeaders(client.getInputStream());
+                    requestReceived.countDown();
+                    while (client.getInputStream().read() >= 0) {
+                    }
+                } catch (IOException expectedAfterCancellation) {
+                    // Closing the native worker socket is the expected cancellation signal.
+                } finally {
+                    connectionClosed.countDown();
+                }
+            });
+
+            try (AitherRuntime runtime = AitherRuntime.builder()
+                .chatProvider("ollama", Map.of(
+                    "model", "async-cancellation-test",
+                    "base_url", "http://127.0.0.1:" + server.getLocalPort()
+                ))
+                .enableAitherons()
+                .timeoutSeconds(10)
+                .concurrency(1, 0, 1)
+                .build()
+                .start()) {
+                AitherRuntime.Aitheron agent = runtime.createAitheron(
+                    AitherRuntime.AitheronConfig.builder().name("cancellation").build()
+                );
+                CompletableFuture<AitherRuntime.ChatResponse> response = agent.chatAsync(
+                    AitherRuntime.ChatMessage.user("cancel this request")
+                );
+                if (!requestReceived.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError("Async request did not reach the fake provider");
+                }
+                if (!response.cancel(true)) {
+                    throw new AssertionError("Async chat future did not accept cancellation");
+                }
+                if (!connectionClosed.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError(
+                        "Cancelling the future did not close the native worker connection"
+                    );
+                }
+                agent.close();
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while testing async cancellation", error);
+            } finally {
+                server.close();
+                executor.shutdownNow();
+            }
+            awaitServerTask(serverTask, "Fake cancellation provider did not stop");
+        }
+    }
+
+    private static void writeFakeOllamaResponse(Socket client) throws IOException {
+        var output = client.getOutputStream();
+        output.write(
+            ("HTTP/1.1 200 OK\r\n"
+                + "Content-Type: application/x-ndjson\r\n"
+                + "Transfer-Encoding: chunked\r\n"
+                + "Connection: close\r\n\r\n")
+                .getBytes(StandardCharsets.US_ASCII)
+        );
+        String[] rows = {
+            "{\"model\":\"async-test\",\"message\":{\"role\":\"assistant\","
+                + "\"content\":\"async response\"},\"done\":false}",
+            "{\"model\":\"async-test\",\"message\":{\"role\":\"assistant\","
+                + "\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\","
+                + "\"prompt_eval_count\":1,\"eval_count\":2}"
+        };
+        for (String row : rows) {
+            byte[] chunk = (row + "\n").getBytes(StandardCharsets.UTF_8);
+            output.write(
+                (Integer.toHexString(chunk.length) + "\r\n")
+                    .getBytes(StandardCharsets.US_ASCII)
+            );
+            output.write(chunk);
+            output.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+            output.flush();
+        }
+        output.write("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+        output.flush();
+    }
+
+    private static void awaitServerTask(Future<?> serverTask, String message)
+        throws IOException {
+        try {
+            serverTask.get(3, TimeUnit.SECONDS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IOException(message, error);
+        } catch (ExecutionException | TimeoutException error) {
+            throw new IOException(message, error);
+        }
     }
 
     private static void verifyBlockedChatStreamCancellation() throws IOException {
@@ -277,12 +473,13 @@ public final class JniBoundarySmokeTest {
                     "model", "cancellation-test",
                     "base_url", "http://127.0.0.1:" + server.getLocalPort()
                 ))
+                .enableAitherons()
                 .timeoutSeconds(10)
                 .totalTimeoutSeconds(20)
                 .build()
                 .start()) {
-                AitherRuntime.Agent agent = runtime.createAgent(
-                    AitherRuntime.AgentConfig.builder()
+                AitherRuntime.Aitheron agent = runtime.createAitheron(
+                    AitherRuntime.AitheronConfig.builder()
                         .name("cancellation-test")
                         .build()
                 );
@@ -371,12 +568,13 @@ public final class JniBoundarySmokeTest {
                     "model", "deadline-test",
                     "base_url", "http://127.0.0.1:" + server.getLocalPort()
                 ))
+                .enableAitherons()
                 .timeoutSeconds(5)
                 .totalTimeoutSeconds(1.5)
                 .build()
                 .start()) {
-                AitherRuntime.Agent agent = runtime.createAgent(
-                    AitherRuntime.AgentConfig.builder()
+                AitherRuntime.Aitheron agent = runtime.createAitheron(
+                    AitherRuntime.AitheronConfig.builder()
                         .name("deadline-test")
                         .build()
                 );

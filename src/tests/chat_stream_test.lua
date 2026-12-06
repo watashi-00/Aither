@@ -104,7 +104,7 @@ local transport, transport_state = make_fake_transport(
     make_chunked_response(table.concat(chunks))
 )
 local runtime = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 9,
     chat_provider = OllamaChat.new({
@@ -147,7 +147,7 @@ local trickle_transport, trickle_state = make_fake_transport(
     }
 )
 local deadline_runtime = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 5,
     total_timeout = 2.5,
@@ -195,7 +195,7 @@ local cleanup_transport, cleanup_state = make_fake_transport(
     make_chunked_response(table.concat(chunks))
 )
 local cleanup_runtime = Aither.new({
-    max_agents = 1,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 9,
     chat_provider = OllamaChat.new({
@@ -244,32 +244,33 @@ local fake_provider = {
     end
 }
 local agent_runtime = Aither.new({
-    max_agents = 1,
+    aitherons_enabled = true,
+    max_resident_aitherons = 1,
     debug = false,
     timeout = 5,
     chat_provider = fake_provider
 })
 agent_runtime:start()
-local agent_id = agent_runtime:create_agent({
+local agent_id = agent_runtime:create_aitheron({
     name = "assistant",
     instructions = "Be concise."
 })
-local agent_stream = agent_runtime:agent_chat_stream(agent_id, {
+local agent_stream = agent_runtime:aitheron_chat_stream(agent_id, {
     role = "user",
     content = "first question"
 })
 assert(agent_stream:next().content == "streamed ")
 assert_error(function()
-    agent_runtime:agent_chat(agent_id, { role = "user", content = "overlap" })
+    agent_runtime:aitheron_chat(agent_id, { role = "user", content = "overlap" })
 end, "active chat stream")
 assert_error(function()
-    agent_runtime:clear_agent_history(agent_id)
+    agent_runtime:clear_aitheron_history(agent_id)
 end, "history while a chat stream is active")
 assert(agent_stream:next().content == "reply")
 assert(agent_stream:next().type == "completed")
 assert(agent_stream:next() == nil)
 
-agent_runtime:agent_chat(agent_id, { role = "user", content = "second question" })
+agent_runtime:aitheron_chat(agent_id, { role = "user", content = "second question" })
 assert(#captured_messages == 4)
 assert(captured_messages[1].role == "system")
 assert(captured_messages[2].content == "first question")
@@ -287,13 +288,13 @@ assert_error(function()
     agent_runtime:next_chat_stream(stream_id)
 end, "not active")
 
-local cancelled = agent_runtime:agent_chat_stream(agent_id, {
+local cancelled = agent_runtime:aitheron_chat_stream(agent_id, {
     role = "user",
     content = "cancel me"
 })
 cancelled:close()
 assert(cancelled:next() == nil)
-agent_runtime:agent_chat(agent_id, {
+agent_runtime:aitheron_chat(agent_id, {
     role = "user",
     content = "after cancellation"
 })

@@ -51,10 +51,6 @@ static const aither_shim_value local_mode = {
     AITHER_SHIM_VALUE_STRING,
     { .string = { "local", sizeof("local") - 1 } }
 };
-static const aither_shim_value max_agents = {
-    AITHER_SHIM_VALUE_NUMBER,
-    { .number = 1 }
-};
 static const aither_shim_value timeout = {
     AITHER_SHIM_VALUE_NUMBER,
     { .number = 90 }
@@ -137,15 +133,14 @@ static int create_shim(
         AITHER_SHIM_VALUE_BOOLEAN,
         { .boolean = 0 }
     };
-    aither_shim_entry config_entries[4] = {
+    aither_shim_entry config_entries[3] = {
         { "embedding", &embedding },
-        { "max_agents", &max_agents },
         { "debug", &debug_mode },
         { "timeout", &timeout }
     };
     aither_shim_value host_config = {
         AITHER_SHIM_VALUE_OBJECT,
-        { .object = { config_entries, 4 } }
+        { .object = { config_entries, 3 } }
     };
 
 #ifdef _WIN32

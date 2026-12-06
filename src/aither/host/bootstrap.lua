@@ -7,10 +7,15 @@ return function(config)
     end
 
     return Aither.new({
-        max_agents = config.max_agents or 1,
+        aitherons_enabled = config.aitherons_enabled,
+        agentic = config.agentic,
+        max_resident_aitherons = config.max_resident_aitherons,
+        max_resident_agents = config.max_resident_agents,
+        max_agents = config.max_agents,
         debug = config.debug == true,
         timeout = config.timeout or 90,
         total_timeout = config.total_timeout or config.timeout or 90,
+        concurrency = config.concurrency,
         chat_provider = create_provider(config.chat, "chat"),
         embedding_provider = create_provider(config.embedding, "embedding")
     })

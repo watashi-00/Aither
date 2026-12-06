@@ -1,13 +1,26 @@
 ---@class AitherTransportChannel
----@field send fun(self: AitherTransportChannel, bytes: string)
+---@field send fun(self: AitherTransportChannel, bytes: string, timeout_ms: integer|nil)
 ---@field receive fun(self: AitherTransportChannel, capacity: integer|nil, timeout_ms: integer|nil): string|nil
 ---@field close fun(self: AitherTransportChannel)
+
+---@class AitherNativeWorkerPool
+---@field submit fun(self: AitherNativeWorkerPool, host: string, port: integer, request: string, timeout_ms: integer, total_timeout_ms: integer, max_response_bytes: integer): integer?, string?
+---@field cancel fun(self: AitherNativeWorkerPool, id: integer): boolean, string?
+---@field poll fun(self: AitherNativeWorkerPool, event_limit: integer?): AitherNativeTransportEvent[]
+---@field close fun(self: AitherNativeWorkerPool)
+
+---@class AitherNativeTransportEvent
+---@field id integer
+---@field type "data"|"completed"|"failed"|"cancelled"
+---@field data string?
+---@field error string?
 
 ---@class AitherTransport
 ---@field supports_cancellation? boolean
 ---@field monotonic_ms fun(): integer
----@field open_tcp fun(host: string, port: integer, timeout_ms: integer|nil, total_timeout_ms: integer|nil, cancel_token: string|nil): AitherTransportChannel
+---@field open_tcp fun(host: string, port: integer, timeout_ms: integer|nil, total_timeout_ms: integer|nil, cancel_token: string|nil, max_response_bytes: integer|nil): AitherTransportChannel
 ---@field open_tls? fun(host: string, port: integer, timeout_ms: integer|nil, total_timeout_ms: integer|nil, cancel_token: string|nil): AitherTransportChannel
+---@field new_worker_pool fun(worker_count: integer, max_tasks: integer, max_pending_events: integer): AitherNativeWorkerPool
 
 ---@type AitherTransport
 local NativeTransport = require("aither.transport._native")

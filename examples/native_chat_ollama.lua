@@ -8,7 +8,6 @@ end
 
 local input = arg[2] or "Reply with a short greeting."
 local runtime = Aither.new({
-    max_agents = 1,
     debug = false,
     timeout = 90,
     chat_provider = OllamaChat.new({

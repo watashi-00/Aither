@@ -8,6 +8,7 @@ find_package(Threads REQUIRED)
 
 add_library(aither_transport STATIC
     src/tcp.c
+    src/transport_pool.c
 )
 
 target_include_directories(aither_transport

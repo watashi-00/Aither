@@ -20,7 +20,8 @@ typedef enum {
     AITHER_TRANSPORT_IO_ERROR = 5,
     AITHER_TRANSPORT_TIMEOUT = 6,
     AITHER_TRANSPORT_OUT_OF_MEMORY = 7,
-    AITHER_TRANSPORT_CANCELLED = 8
+    AITHER_TRANSPORT_CANCELLED = 8,
+    AITHER_TRANSPORT_RESPONSE_TOO_LARGE = 9
 } aither_transport_status;
 
 /* Opens a TCP byte channel; the timeout applies to connect and send operations. */
@@ -71,6 +72,11 @@ aither_transport_status aither_transport_channel_receive(
 
 /* Closes the socket and releases the channel. */
 void aither_transport_channel_close(aither_transport_channel *channel);
+
+/* Requests cancellation and interrupts an attached socket operation. */
+void aither_transport_cancel_token_request(
+    aither_transport_cancel_token *cancel_token
+);
 
 /* Returns monotonic time in milliseconds. */
 uint64_t aither_transport_monotonic_ms(void);

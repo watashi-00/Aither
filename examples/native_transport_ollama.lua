@@ -8,7 +8,6 @@ end
 
 local input = arg[2] or "Aither native transport smoke test"
 local runtime = Aither.new({
-    max_agents = 1,
     debug = false,
     timeout = 90,
     embedding_provider = OllamaEmbeddings.new({

@@ -1,8 +1,8 @@
 local AgentChatStream = {}
 
----@param manager AitherAgentManager
+---@param manager AitheronManager
 ---@param id integer
----@param agent AitherManagedAgent
+---@param agent Aitheron
 ---@param user_message AitherChatMessage
 ---@param source AitherChatStream
 ---@param copy_message fun(message: AitherChatMessage): AitherChatMessage
@@ -36,13 +36,16 @@ function AgentChatStream.new(manager, id, agent, user_message, source, copy_mess
         local ok, event = pcall(function()
             return self.source:next()
         end)
+        if self.closed then
+            return nil
+        end
         if not ok then
             local close_ok, close_error = pcall(function()
                 self:close()
             end)
             if not close_ok then
                 error(
-                    tostring(event) .. "; failed to close agent chat stream: "
+                    tostring(event) .. "; failed to close Aitheron chat stream: "
                         .. tostring(close_error),
                     0
                 )

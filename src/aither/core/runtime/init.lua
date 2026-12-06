@@ -4,11 +4,13 @@ local Chat = require("aither.core.chat")
 local ChatStreams = require("aither.core.chat.streams")
 local Agents = require("aither.core.agents")
 local Extensions = require("aither.core.extensions")
+local Scheduler = require("aither.core.scheduler")
+local Executions = require("aither.core.runtime.executions")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
 ---@field state AitherRuntimeState
----@field agents AitherAgentManager
+---@field aitherons AitheronManager?
 ---@field extensions AitherExtensionManager
 ---@field status fun(self: AitherRuntime): AitherRuntimeState
 ---@field start fun(self: AitherRuntime): AitherRuntime
@@ -19,13 +21,34 @@ local Extensions = require("aither.core.extensions")
 ---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
 ---@field load_extensions fun(self: AitherRuntime, root_path: string?): table[]
 ---@field invoke_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
----@field create_agent fun(self: AitherRuntime, config: AitherAgentConfig): integer
----@field agent_chat fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
----@field agent_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
----@field clear_agent_history fun(self: AitherRuntime, id: integer)
----@field destroy_agent fun(self: AitherRuntime, id: integer)
+---@field create_aitheron fun(self: AitherRuntime, config: AitheronConfig): integer
+---@field create_agent fun(self: AitherRuntime, config: AitheronConfig): integer Deprecated alias.
+---@field aitheron_chat fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
+---@field agent_chat fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse Deprecated alias.
+---@field aitheron_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
+---@field agent_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatStream Deprecated alias.
+---@field clear_aitheron_history fun(self: AitherRuntime, id: integer)
+---@field clear_agent_history fun(self: AitherRuntime, id: integer) Deprecated alias.
+---@field destroy_aitheron fun(self: AitherRuntime, id: integer)
+---@field destroy_agent fun(self: AitherRuntime, id: integer) Deprecated alias.
+---@field chat_streams AitherChatStreams
+---@field scheduler AitherScheduler?
+---@field worker_pool AitherNativeWorkerPool?
+---@field async_tasks table<integer, table>
+---@field async_agent_tasks table<integer, integer>
+---@field native_tasks table<integer, table>
+---@field submit_aitheron_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): integer?, string?
+---@field submit_agent_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): integer?, string? Deprecated alias.
+---@field submit_execution fun(self: AitherRuntime, request: table, provider: string, deadline_ms: integer, aitheron_id: integer?): integer?, string?
+---@field poll_executions fun(self: AitherRuntime): AitherExecutionEvents
+---@field complete_execution fun(self: AitherRuntime, id: integer, result: any, failure: any?)
+---@field cancel_execution fun(self: AitherRuntime, id: integer): boolean, string?
+---@field acknowledge_execution_cancel fun(self: AitherRuntime, id: integer)
 
 ---@class Runtime : AitherRuntime
+---@field chat_streams AitherChatStreams
+---@field scheduler AitherScheduler?
+---@field worker_pool AitherNativeWorkerPool?
 local Runtime = {}
 Runtime.__index = Runtime
 
@@ -37,23 +60,67 @@ local RuntimeState = {
     FAILED = "FAILED"
 }
 
+local function ensure_aitheron_has_no_execution(self, id, level)
+    if (self.scheduler and self.scheduler:has_aitheron_task(id))
+        or (self.async_agent_tasks and self.async_agent_tasks[id] ~= nil) then
+        error("Aitheron has an active scheduled execution", level or 3)
+    end
+end
+
+local function require_aitherons(self, level)
+    if not self.aitherons then
+        error("Aitheron management is not enabled; configure aitherons_enabled = true", level or 3)
+    end
+    return self.aitherons
+end
+
+---@class AitherExecutionEvents
+---@field requests table[]
+---@field cancellations table[]
+---@field completions table[]
+---@field stream_events AitherRuntimeStreamEvent[]
+
+---@class AitherRuntimeStreamEvent
+---@field id integer
+---@field aitheron_id integer
+---@field agent_id integer? Deprecated alias for aitheron_id.
+---@field event AitherChatStreamEvent?
+---@field type "failed"|"cancelled"|"timed_out"?
+---@field error string?
+
 ---@param config AitherConfig
 ---@return AitherRuntime
 function Runtime.new(config)
-    ---@type AitherRuntime
-    local self = {
-        config = Config.new(config),
-        state  = RuntimeState.CREATED
-    }
-    self.agents = Agents.new(
-        self.config.max_agents,
-        self.config.chat_provider,
-        self.config.timeout,
-        self.config.total_timeout
-    )
+    local self = setmetatable({}, Runtime)
+    self.config = Config.new(config)
+    self.state = RuntimeState.CREATED
+    self.aitherons = nil
+    if self.config.aitherons_enabled then
+        self.aitherons = Agents.new(
+            self.config.max_resident_aitherons or 1,
+            self.config.chat_provider,
+            self.config.timeout,
+            self.config.total_timeout
+        )
+    end
     self.chat_streams = ChatStreams.new()
+    self.scheduler = nil
+    self.worker_pool = nil
+    self.async_tasks = {}
+    self.async_agent_tasks = {}
+    self.native_tasks = {}
     self.extensions = Extensions.new(self)
-    return setmetatable(self, Runtime)
+    if self.config.concurrency then
+        local transport = require("aither.transport.native")
+        self.scheduler = Scheduler.new({
+            max_in_flight = self.config.concurrency.max_in_flight,
+            max_queued = self.config.concurrency.max_queued,
+            max_pending_events = self.config.concurrency.max_pending_events,
+            provider_limits = self.config.concurrency.provider_limits,
+            clock = transport.monotonic_ms
+        })
+    end
+    return self
 end
 
 ---@return AitherRuntimeState state Current runtime state.
@@ -71,15 +138,72 @@ function Runtime:start()
     return self
 end
 
+---@param request table
+---@param provider string
+---@param deadline_ms integer Absolute monotonic deadline in milliseconds.
+---@param aitheron_id integer?
+---@return integer? execution_id
+---@return string? error_code
+function Runtime:submit_execution(request, provider, deadline_ms, aitheron_id)
+    return Executions.submit(self, request, provider, deadline_ms, aitheron_id)
+end
+
+---@param id integer
+---@param message AitherChatMessage
+---@param options table?
+---@return integer? execution_id
+---@return string? error_code
+function Runtime:submit_aitheron_chat_stream(id, message, options)
+    return Executions.submit_agent_chat_stream(self, id, message, options)
+end
+
+---@deprecated Use Runtime:submit_aitheron_chat_stream.
+function Runtime:submit_agent_chat_stream(id, message, options)
+    return self:submit_aitheron_chat_stream(id, message, options)
+end
+
+---@return table events
+function Runtime:poll_executions()
+    return Executions.poll(self)
+end
+
+---@param id integer
+---@param result any
+---@param failure any?
+function Runtime:complete_execution(id, result, failure)
+    return Executions.complete(self, id, result, failure)
+end
+
+---@param id integer
+---@return boolean cancelled
+---@return string? error_code
+function Runtime:cancel_execution(id)
+    return Executions.cancel(self, id)
+end
+
+---@param id integer
+function Runtime:acknowledge_execution_cancel(id)
+    return Executions.acknowledge_cancel(self, id)
+end
+
 ---@return nil
 function Runtime:stop()
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime can only be stopped from RUNNING state", 2)
     end
+    if self.scheduler and not self.scheduler:is_idle() then
+        error("Cannot stop Runtime while scheduled executions or events remain", 2)
+    end
+    if next(self.async_tasks) ~= nil then
+        error("Cannot stop Runtime while asynchronous Agent streams remain", 2)
+    end
 
     local stream_error = self.chat_streams:close_all()
     local extension_error = self.extensions:shutdown_all()
-    self.agents:destroy_all()
+    if self.aitherons then
+        self.aitherons:destroy_all()
+    end
+    Executions.close_worker_pool(self)
     self.state = RuntimeState.STOPPED
     local errors = {}
     if stream_error then
@@ -137,12 +261,14 @@ end
 ---@param message AitherChatMessage
 ---@param options table?
 ---@return integer stream_id
-function Runtime:open_agent_chat_stream(id, message, options)
+function Runtime:open_aitheron_chat_stream(id, message, options)
     if self.state ~= RuntimeState.RUNNING then
-        error("Runtime must be RUNNING to open an Agent chat stream", 2)
+        error("Runtime must be RUNNING to open an Aitheron chat stream", 2)
     end
+    local aitherons = require_aitherons(self, 2)
+    ensure_aitheron_has_no_execution(self, id)
     return self.chat_streams:add(
-        self.agents:chat_stream(id, message, options),
+        aitherons:chat_stream(id, message, options),
         id
     )
 end
@@ -151,10 +277,20 @@ end
 ---@param message AitherChatMessage
 ---@param options table?
 ---@return AitherChatStream
-function Runtime:agent_chat_stream(id, message, options)
+function Runtime:aitheron_chat_stream(id, message, options)
     return self.chat_streams:reader(
-        self:open_agent_chat_stream(id, message, options)
+        self:open_aitheron_chat_stream(id, message, options)
     )
+end
+
+---@deprecated Use Runtime:open_aitheron_chat_stream.
+function Runtime:open_agent_chat_stream(id, message, options)
+    return self:open_aitheron_chat_stream(id, message, options)
+end
+
+---@deprecated Use Runtime:aitheron_chat_stream.
+function Runtime:agent_chat_stream(id, message, options)
+    return self:aitheron_chat_stream(id, message, options)
 end
 
 ---@param id integer
@@ -207,42 +343,63 @@ function Runtime:invoke_extension(name, method, arguments)
     return self.extensions:invoke(name, method, arguments)
 end
 
----@param config AitherAgentConfig
----@return integer agent_id
-function Runtime:create_agent(config)
+---@param config AitheronConfig
+---@return integer aitheron_id
+function Runtime:create_aitheron(config)
     if self.state ~= RuntimeState.RUNNING then
-        error("Runtime must be RUNNING to create an agent", 2)
+        error("Runtime must be RUNNING to create an Aitheron", 2)
     end
-    return self.agents:create(config)
+    return require_aitherons(self, 2):create(config)
+end
+
+---@deprecated Use Runtime:create_aitheron.
+function Runtime:create_agent(config)
+    return self:create_aitheron(config)
 end
 
 ---@param id integer
 ---@param message AitherChatMessage
 ---@param options table?
 ---@return AitherChatResponse
+function Runtime:aitheron_chat(id, message, options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to chat with an Aitheron", 2)
+    end
+    local aitherons = require_aitherons(self, 2)
+    ensure_aitheron_has_no_execution(self, id)
+    return aitherons:chat(id, message, options)
+end
+
+---@deprecated Use Runtime:aitheron_chat.
 function Runtime:agent_chat(id, message, options)
-    if self.state ~= RuntimeState.RUNNING then
-        error("Runtime must be RUNNING to chat with an agent", 2)
-    end
-    return self.agents:chat(id, message, options)
+    return self:aitheron_chat(id, message, options)
 end
 
 ---@param id integer
+function Runtime:clear_aitheron_history(id)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to clear Aitheron history", 2)
+    end
+    local aitherons = require_aitherons(self, 2)
+    ensure_aitheron_has_no_execution(self, id)
+    aitherons:clear_history(id)
+end
+
+---@deprecated Use Runtime:clear_aitheron_history.
 function Runtime:clear_agent_history(id)
-    if self.state ~= RuntimeState.RUNNING then
-        error("Runtime must be RUNNING to clear agent history", 2)
-    end
-    self.agents:clear_history(id)
+    return self:clear_aitheron_history(id)
 end
 
 ---@param id integer
-function Runtime:destroy_agent(id)
+function Runtime:destroy_aitheron(id)
     if self.state ~= RuntimeState.RUNNING then
-        error("Runtime must be RUNNING to destroy an agent", 2)
+        error("Runtime must be RUNNING to destroy an Aitheron", 2)
     end
+    local aitherons = require_aitherons(self, 2)
+    ensure_aitheron_has_no_execution(self, id)
     local stream_error = self.chat_streams:close_owner(id)
     local destroy_ok, destroy_error = pcall(function()
-        self.agents:destroy(id)
+        aitherons:destroy(id)
     end)
     if not destroy_ok then
         error(destroy_error, 2)
@@ -250,6 +407,11 @@ function Runtime:destroy_agent(id)
     if stream_error then
         error(stream_error, 2)
     end
+end
+
+---@deprecated Use Runtime:destroy_aitheron.
+function Runtime:destroy_agent(id)
+    return self:destroy_aitheron(id)
 end
 
 return Runtime

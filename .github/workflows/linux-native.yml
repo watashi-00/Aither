@@ -134,6 +134,7 @@ jobs:
           lua src/tests/runtime_test.lua
           lua src/tests/chat_stream_test.lua
           lua src/tests/scheduler_test.lua
+          lua src/tests/runtime_concurrency_test.lua
 
   java-compatibility:
     needs: [changes, linux-native]

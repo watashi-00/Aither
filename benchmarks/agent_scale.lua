@@ -21,7 +21,8 @@ end
 
 local function make_runtime(agent_count)
     return Aither.new({
-        max_agents = agent_count,
+        aitherons_enabled = true,
+        max_resident_aitherons = agent_count,
         debug = false,
         timeout = 1,
         chat_provider = {
@@ -58,7 +59,7 @@ local function run_scenario(label, agent_count, with_instructions, with_history)
                 string.rep("x", INSTRUCTION_BYTES)
             )
         end
-        agent_ids[index] = runtime:create_agent(config)
+        agent_ids[index] = runtime:create_aitheron(config)
     end
     local create_seconds = os.clock() - create_started
 
@@ -66,7 +67,7 @@ local function run_scenario(label, agent_count, with_instructions, with_history)
     if with_history then
         local history_started = os.clock()
         for index = 1, agent_count do
-            runtime:agent_chat(agent_ids[index], {
+            runtime:aitheron_chat(agent_ids[index], {
                 role = "user",
                 content = string.format("question-%d", index)
             })

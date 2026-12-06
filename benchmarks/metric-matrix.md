@@ -2,14 +2,14 @@
 
 The comparison target must be an equivalent workload, not simply two numbers
 with similar names. LangChain is a Python framework and provider integration;
-it does not expose the same Runtime, Agent Registry, native shim, or lifecycle
+it does not expose the same Runtime, Aitheron Registry, native shim, or lifecycle
 as Aither.
 
 | Area | Metrics from the proposed list | Python/LangChain status | Comparison boundary |
 |---|---|---|---|
 | Initialization and lifecycle | `cold_start_ms`, `warm_start_ms`, provider/module initialization, shutdown | **Comparable with adapted definitions.** Measure Python process/import/client setup against Aither process/VM/provider setup. | There is no Python VM analogue for Lua VM creation. Split interpreter startup, imports, client construction, first request, and close; do not call all of them “runtime init.” Shutdown with an active stream still needs a controlled partial-stream shutdown test. |
-| Memory | RSS baseline/runtime/peak, per-agent/per-stream, managed heap, GC pauses/cycles | **Partly comparable.** The unified runner samples RSS/private bytes and CPU per benchmark process group; Agent/Scheduler Lua heap is also measured. | Use OS process metrics for RSS. Lua heap and Python `tracemalloc` are not equivalent or complete RSS measurements. Per-agent/per-stream requires a defined equivalent object and identical retained state. |
-| Agent management | create/destroy/lookup rates and p50/p95/p99; active/registered counts | **Aither-only measurements available; no direct LangChain equivalent.** | The suite records aggregate Agent creation CPU throughput and Lua GC heap for selected counts. It does not record create latency percentiles, destroy/lookup, or a LangChain comparison. LangChain has no matching persistent registry. |
+| Memory | RSS baseline/runtime/peak, per-Aitheron/per-stream, managed heap, GC pauses/cycles | **Partly comparable.** The unified runner samples RSS/private bytes and CPU per benchmark process group; Aitheron/Scheduler Lua heap is also measured. | Use OS process metrics for RSS. Lua heap and Python `tracemalloc` are not equivalent or complete RSS measurements. Per-Aitheron/per-stream requires a defined equivalent object and identical retained state. |
+| Aitheron management | create/destroy/lookup rates and p50/p95/p99; active/registered counts | **Aither-only measurements available; no direct LangChain equivalent.** | The suite records aggregate Aitheron creation CPU throughput and Lua GC heap for selected counts. It does not record create latency percentiles, destroy/lookup, or a LangChain comparison. LangChain has no matching persistent registry. |
 | Execution and scheduler | task throughput/latency, queue wait, scheduler overhead, active/failed tasks, cancellation | **Aither scheduler prototype only; not comparable to current Runtime.** | The suite records aggregate submit/complete CPU throughput against deterministic fake requests. The scheduler is not integrated into Runtime or transport, and current provider calls block. It does not measure provider concurrency, queue wait, or cancellation. |
 | Streaming | open/first-delta/inter-delta/completion latency, deltas/s, active streams, close/cancel/error | **Partly measured for chat; not applicable to embeddings.** | The suite compares Aither Runtime, LangChain `ChatOllama`, and direct HTTPX streaming against one Ollama model. Chunks are not guaranteed tokens; LangChain's high-level `stream()` does not expose response-header timing, so stream-open is `n/a` for that client. Cancellation, concurrent streams, active-stream counts, and stream error rates remain unmeasured. |
 | C shim and interoperability | ABI/FFI/JNI latency, value conversion, handle create/release, SDK init/operation | **Aither-specific.** | These measure Aither's C/JNI boundaries. Python/LangChain has no corresponding ABI path. A separate `ctypes`/extension microbenchmark could provide a generic Python-to-C control, not an equivalent LangChain metric. |
@@ -30,7 +30,7 @@ does not expose.
 The suite also records selected Aither host/runtime readiness and shutdown
 phases, per-process resource samples for the runner, native hosts, Lua
 workloads, and Ollama, system load context, system/model metadata, and vector
-consistency. Existing Agent Registry and
+consistency. Existing Aitheron Registry and
 standalone scheduler-prototype workloads run in the same suite, with their
 Lua GC heap and aggregate CPU-time metrics. They are Aither-specific; the
 scheduler results do not represent provider concurrency or an equivalent
@@ -43,7 +43,7 @@ separate commands or reports:
 
 1. Decomposed Python process/import, provider initialization, warm-start, and
    shutdown timings.
-2. Agent-object lifecycle after choosing the exact Python Agent abstraction.
+2. Aitheron-object lifecycle after choosing the exact Python Agent abstraction.
 3. Cancellation, concurrent streams, and stream error metrics.
 4. Concurrent task throughput only after Aither exposes an integrated
    asynchronous Runtime API.

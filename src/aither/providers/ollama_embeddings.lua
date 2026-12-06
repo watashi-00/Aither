@@ -19,7 +19,7 @@ function OllamaEmbeddings.new(options)
 end
 
 ---@param input string
----@param options table
+---@param options? table
 ---@return AitherEmbeddingProviderResponse
 function OllamaEmbeddings:embed(input, options)
     options = options or {}

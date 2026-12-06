@@ -36,70 +36,70 @@ local function copy_message(message)
     }
 end
 
----@class AitherAgentConfig
+---@class AitheronConfig
 ---@field name string
 ---@field instructions string?
 
----@class AitherAgentManager
----@field max_agents integer
+---@class AitheronManager
+---@field max_resident_aitherons integer
 ---@field chat_provider AitherChatProvider?
 ---@field timeout number
 ---@field total_timeout number
 ---@field next_id integer
 ---@field active_count integer
----@field agents table<integer, AitherManagedAgent>
+---@field aitherons table<integer, Aitheron>
 ---@field active_streams table<integer, table>
----@field create fun(self: AitherAgentManager, config: AitherAgentConfig): integer
----@field chat fun(self: AitherAgentManager, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
----@field chat_stream fun(self: AitherAgentManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
----@field clear_history fun(self: AitherAgentManager, id: integer)
----@field destroy fun(self: AitherAgentManager, id: integer)
----@field destroy_all fun(self: AitherAgentManager)
+---@field create fun(self: AitheronManager, config: AitheronConfig): integer
+---@field chat fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
+---@field chat_stream fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
+---@field clear_history fun(self: AitheronManager, id: integer)
+---@field destroy fun(self: AitheronManager, id: integer)
+---@field destroy_all fun(self: AitheronManager)
 
----@class AitherManagedAgent
+---@class Aitheron
 ---@field name string
 ---@field instructions string
 ---@field history AitherChatMessage[]
 
----@param max_agents integer
+---@param max_resident_aitherons integer
 ---@param chat_provider AitherChatProvider?
 ---@param timeout number
 ---@param total_timeout number
----@return AitherAgentManager
-function Agents.new(max_agents, chat_provider, timeout, total_timeout)
+---@return AitheronManager
+function Agents.new(max_resident_aitherons, chat_provider, timeout, total_timeout)
     return setmetatable({
-        max_agents = max_agents,
+        max_resident_aitherons = max_resident_aitherons,
         chat_provider = chat_provider,
         timeout = timeout,
         total_timeout = total_timeout,
         next_id = 0,
         active_count = 0,
-        agents = {},
+        aitherons = {},
         active_streams = {}
     }, AgentManager)
 end
 
----@param config AitherAgentConfig
----@return integer agent_id
+---@param config AitheronConfig
+---@return integer aitheron_id
 function AgentManager:create(config)
     if type(config) ~= "table"
         or type(config.name) ~= "string"
         or config.name:match("^%s*$") then
-        error("Agent requires a non-empty name", 2)
+        error("Aitheron requires a non-empty name", 2)
     end
     if config.instructions ~= nil and type(config.instructions) ~= "string" then
         error("Agent instructions must be a string", 2)
     end
     if not self.chat_provider then
-        error("Cannot create an agent without a chat provider", 2)
+        error("Cannot create an Aitheron without a chat provider", 2)
     end
-    if self.active_count >= self.max_agents then
-        error("Maximum number of active agents reached", 2)
+    if self.active_count >= self.max_resident_aitherons then
+        error("Maximum number of resident Aitherons reached", 2)
     end
 
     self.next_id = self.next_id + 1
     self.active_count = self.active_count + 1
-    self.agents[self.next_id] = {
+    self.aitherons[self.next_id] = {
         name = config.name,
         instructions = config.instructions or "",
         history = {}
@@ -111,7 +111,7 @@ local function prepare_messages(agent, message)
     if type(message) ~= "table"
         or message.role ~= "user"
         or (type(message.content) ~= "string" and type(message.content) ~= "table") then
-        error("Agent chat requires a user message with string or structured content", 3)
+        error("Aitheron chat requires a user message with string or structured content", 3)
     end
 
     local messages = {}
@@ -134,23 +134,23 @@ end
 ---@param options table?
 ---@return AitherChatResponse
 function AgentManager:chat(id, message, options)
-    local agent = self.agents[id]
-    if not agent then
-        error("Agent is not active", 2)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        error("Aitheron is not active", 2)
     end
     if self.active_streams[id] then
-        error("Agent already has an active chat stream", 2)
+        error("Aitheron already has an active chat stream", 2)
     end
 
-    local messages, user_message = prepare_messages(agent, message)
+    local messages, user_message = prepare_messages(aitheron, message)
 
     local response = Chat.complete({
         chat_provider = self.chat_provider,
         timeout = self.timeout,
         total_timeout = self.total_timeout
     }, messages, options)
-    agent.history[#agent.history + 1] = user_message
-    agent.history[#agent.history + 1] = copy_message(response.message)
+    aitheron.history[#aitheron.history + 1] = user_message
+    aitheron.history[#aitheron.history + 1] = copy_message(response.message)
     return response
 end
 
@@ -159,15 +159,15 @@ end
 ---@param options table?
 ---@return AitherChatStream
 function AgentManager:chat_stream(id, message, options)
-    local agent = self.agents[id]
-    if not agent then
-        error("Agent is not active", 2)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        error("Aitheron is not active", 2)
     end
     if self.active_streams[id] then
-        error("Agent already has an active chat stream", 2)
+        error("Aitheron already has an active chat stream", 2)
     end
 
-    local messages, user_message = prepare_messages(agent, message)
+    local messages, user_message = prepare_messages(aitheron, message)
     local source = Chat.open_stream({
         chat_provider = self.chat_provider,
         timeout = self.timeout,
@@ -176,7 +176,7 @@ function AgentManager:chat_stream(id, message, options)
     local stream = AgentChatStream.new(
         self,
         id,
-        agent,
+        aitheron,
         user_message,
         source,
         copy_message
@@ -187,31 +187,31 @@ end
 
 ---@param id integer
 function AgentManager:clear_history(id)
-    local agent = self.agents[id]
-    if not agent then
-        error("Agent is not active", 2)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        error("Aitheron is not active", 2)
     end
     if self.active_streams[id] then
-        error("Cannot clear Agent history while a chat stream is active", 2)
+        error("Cannot clear Aitheron history while a chat stream is active", 2)
     end
-    agent.history = {}
+    aitheron.history = {}
 end
 
 ---@param id integer
 function AgentManager:destroy(id)
-    if not self.agents[id] then
-        error("Agent is not active", 2)
+    if not self.aitherons[id] then
+        error("Aitheron is not active", 2)
     end
     local stream = self.active_streams[id]
     if stream then
         stream:close()
     end
-    self.agents[id] = nil
+    self.aitherons[id] = nil
     self.active_count = self.active_count - 1
 end
 
 function AgentManager:destroy_all()
-    self.agents = {}
+    self.aitherons = {}
     self.active_count = 0
 end
 
