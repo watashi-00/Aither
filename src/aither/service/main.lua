@@ -125,6 +125,17 @@ local function default_config()
     }
 end
 
+local function merge_tables(defaults, overrides)
+    for key, value in pairs(overrides) do
+        if type(defaults[key]) == "table" and type(value) == "table" then
+            merge_tables(defaults[key], value)
+        else
+            defaults[key] = value
+        end
+    end
+    return defaults
+end
+
 local function load_config()
     local config = default_config()
     local path = environment("AITHER_SERVICE_CONFIG", nil)
@@ -143,10 +154,7 @@ local function load_config()
     if type(custom_config) ~= "table" then
         error("Service configuration file must return a table", 2)
     end
-    for key, value in pairs(custom_config) do
-        config[key] = value
-    end
-    return config
+    return merge_tables(config, custom_config)
 end
 
 local function validate_config(config)
