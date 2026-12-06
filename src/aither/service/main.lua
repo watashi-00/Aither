@@ -1,6 +1,8 @@
 local HostBootstrap = require("aither.host.bootstrap")
 local HTTPServer = require("aither.service.http_server")
+local Metrics = require("aither.service.metrics")
 local Routes = require("aither.service.routes")
+local ServiceUtils = require("aither.service.utils")
 local NativeTransport = require("aither.transport.native")
 
 local Service = {}
@@ -52,6 +54,45 @@ local function running_in_container()
     return false
 end
 
+local function service_token_from_environment()
+    local token = environment("AITHER_SERVICE_TOKEN", nil)
+    local file_path = environment("AITHER_SERVICE_TOKEN_FILE", nil)
+    if token and file_path then
+        error("AITHER_SERVICE_TOKEN and AITHER_SERVICE_TOKEN_FILE cannot both be set", 3)
+    end
+    if not token and file_path then
+        local token_file, open_error = io.open(file_path, "rb")
+        if not token_file then
+            error("Unable to read AITHER_SERVICE_TOKEN_FILE: " .. tostring(open_error), 3)
+        end
+        local read_error
+        token, read_error = token_file:read("*a")
+        local close_ok, close_error = token_file:close()
+        if token == nil then
+            error("Unable to read AITHER_SERVICE_TOKEN_FILE: " .. tostring(read_error), 3)
+        end
+        if not close_ok then
+            error("Unable to close AITHER_SERVICE_TOKEN_FILE: " .. tostring(close_error), 3)
+        end
+        token = token:gsub("[\r\n]+$", "")
+    end
+    if token ~= nil and not ServiceUtils.is_bearer_token(token) then
+        error("AITHER_SERVICE_TOKEN must be a non-empty bearer token of at most 1024 bytes", 3)
+    end
+    return token
+end
+
+local function allow_no_auth_from_environment()
+    local value = environment("AITHER_SERVICE_ALLOW_NO_AUTH", nil)
+    if value == nil then
+        return false
+    end
+    if value ~= "1" then
+        error("AITHER_SERVICE_ALLOW_NO_AUTH must be '1' when set", 3)
+    end
+    return true
+end
+
 local function default_config()
     local deployment = environment("AITHER_SERVICE_DEPLOYMENT", "VM")
     local host = environment(
@@ -79,10 +120,17 @@ local function default_config()
     return {
         deployment = deployment,
         host = host,
+        backlog = environment_integer("AITHER_SERVICE_BACKLOG", 512, 1, 1024),
         port = environment_integer("AITHER_SERVICE_PORT", 8080, 0, 65535),
         request_timeout_ms = environment_integer(
             "AITHER_SERVICE_REQUEST_TIMEOUT_MS",
             30000,
+            1,
+            4294967295
+        ),
+        header_timeout_ms = environment_integer(
+            "AITHER_SERVICE_HEADER_TIMEOUT_MS",
+            5000,
             1,
             4294967295
         ),
@@ -106,10 +154,11 @@ local function default_config()
         ),
         max_concurrent_requests = environment_integer(
             "AITHER_SERVICE_MAX_CONCURRENT_REQUESTS",
-            16,
+            128,
             1,
             1024
         ),
+        log_format = environment("AITHER_LOG_FORMAT", "json"),
         persistence_retry_interval_ms = environment_integer(
             "AITHER_SERVICE_PERSISTENCE_RETRY_INTERVAL_MS",
             1000,
@@ -145,22 +194,23 @@ end
 local function load_config()
     local config = default_config()
     local path = environment("AITHER_SERVICE_CONFIG", nil)
-    if path == nil then
-        return config
+    if path ~= nil then
+        local chunk, load_error = loadfile(path)
+        if not chunk then
+            error("Unable to load service configuration '" .. path .. "': " .. load_error, 2)
+        end
+        local ok, custom_config = pcall(chunk)
+        if not ok then
+            error("Service configuration failed: " .. tostring(custom_config), 2)
+        end
+        if type(custom_config) ~= "table" then
+            error("Service configuration file must return a table", 2)
+        end
+        merge_tables(config, custom_config)
     end
-
-    local chunk, load_error = loadfile(path)
-    if not chunk then
-        error("Unable to load service configuration '" .. path .. "': " .. load_error, 2)
-    end
-    local ok, custom_config = pcall(chunk)
-    if not ok then
-        error("Service configuration failed: " .. tostring(custom_config), 2)
-    end
-    if type(custom_config) ~= "table" then
-        error("Service configuration file must return a table", 2)
-    end
-    return merge_tables(config, custom_config)
+    config.service_token = service_token_from_environment()
+    config.allow_no_auth = allow_no_auth_from_environment()
+    return config
 end
 
 local function validate_config(config)
@@ -178,8 +228,28 @@ local function validate_config(config)
     if config.deployment == "DOCKER" and config.host ~= "0.0.0.0" then
         error("Docker service must bind to 0.0.0.0 inside its container", 3)
     end
+    if config.allow_no_auth ~= nil and type(config.allow_no_auth) ~= "boolean" then
+        error("Service allow_no_auth setting must be a boolean", 3)
+    end
+    if config.deployment == "DOCKER"
+        and not config.service_token
+        and config.allow_no_auth ~= true then
+        error(
+            "Docker deployment requires AITHER_SERVICE_TOKEN or "
+                .. "AITHER_SERVICE_TOKEN_FILE unless AITHER_SERVICE_ALLOW_NO_AUTH=1",
+            3
+        )
+    end
+    config.log_format = config.log_format or "json"
+    if config.log_format ~= "json" and config.log_format ~= "keyvalue" then
+        error("AITHER_LOG_FORMAT must be 'json' or 'keyvalue'", 3)
+    end
     if config.deployment == "DOCKER" and not running_in_container() then
         error("DOCKER deployment is only allowed inside a container", 3)
+    end
+    if config.service_token ~= nil
+        and not ServiceUtils.is_bearer_token(config.service_token) then
+        error("Service token must be a non-empty bearer token of at most 1024 bytes", 3)
     end
     if type(config.runtime) ~= "table" then
         error("Service runtime configuration must be a table", 3)
@@ -191,11 +261,13 @@ local function validate_config(config)
         config.runtime.vector_store = { provider = "memory" }
     end
     config.port = config.port or 8080
+    config.backlog = config.backlog or 512
     config.request_timeout_ms = config.request_timeout_ms or 30000
     config.max_request_bytes = config.max_request_bytes or 1024 * 1024
     config.max_batch_size = config.max_batch_size or 64
     config.max_results = config.max_results or 100
-    config.max_concurrent_requests = config.max_concurrent_requests or 16
+    config.header_timeout_ms = config.header_timeout_ms or 5000
+    config.max_concurrent_requests = config.max_concurrent_requests or 128
     config.persistence_retry_interval_ms =
         config.persistence_retry_interval_ms or 1000
     config.worker_count = config.worker_count or 4
@@ -220,7 +292,9 @@ local function validate_config(config)
         end
     end
     validate_integer(config.port, 0, 65535, "Service port")
+    validate_integer(config.backlog, 1, 1024, "Service backlog")
     validate_integer(config.request_timeout_ms, 1, 4294967295, "Service request timeout")
+    validate_integer(config.header_timeout_ms, 1, 4294967295, "Service header timeout")
     validate_integer(config.max_request_bytes, 1, 1024 * 1024, "Service request body limit")
     validate_integer(config.max_batch_size, 1, 64, "Service batch size limit")
     validate_integer(config.max_results, 1, 100, "Service result limit")
@@ -266,6 +340,7 @@ function Service.run(config)
     validate_config(config)
 
     local runtime = HostBootstrap(config.runtime)
+    local metrics = Metrics.new()
     local server
     local operation_ok, operation_error = xpcall(function()
         runtime:start()
@@ -273,15 +348,21 @@ function Service.run(config)
         server = HTTPServer.new(
             Routes.new(runtime, {
                 max_batch_size = config.max_batch_size,
-                max_results = config.max_results
+                max_results = config.max_results,
+                metrics = metrics
             }),
             {
                 host = config.host,
                 port = config.port,
+                backlog = config.backlog,
                 request_timeout_ms = config.request_timeout_ms,
+                header_timeout_ms = config.header_timeout_ms,
                 max_request_bytes = config.max_request_bytes,
                 max_concurrent_requests = config.max_concurrent_requests,
-                worker_count = config.worker_count
+                worker_count = config.worker_count,
+                service_token = config.service_token,
+                log_format = config.log_format,
+                metrics = metrics
             }
         )
 

@@ -1,10 +1,13 @@
+import concurrent.futures
 import json
 import os
+import random
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -19,12 +22,222 @@ def lua_quote(value: Path) -> str:
     return '"' + value.as_posix().replace('"', '\\"') + '"'
 
 
+def service_test_environment():
+    environment = os.environ.copy()
+    for name in tuple(environment):
+        if name.startswith("AITHER_"):
+            environment.pop(name)
+    return environment
+
+
 class ServiceProcessTest(unittest.TestCase):
+    def assert_parser_requests_are_safe(self, port):
+        host_header = f"Host: 127.0.0.1:{port}\r\n".encode("ascii")
+        requests = [
+            b"GET /healthz HTTP/1.1\r\n" + host_header + b"\r\n",
+            b"GET /healthz HTTP/1.1\r\n" + host_header + b"X-Partial: value\r\n",
+            b"GET /healthz HTTP/1.1\r\n" + host_header + b"Content-Length: 4\r\n\r\nx",
+            b"\xff\xfe /healthz HTTP/1.1\r\n" + host_header + b"\r\n",
+            b"GET /healthz HTTP/1.1\r\n"
+            + host_header
+            + b"Invalid Header: value\r\n\r\n",
+            b"POST /v1/embeddings HTTP/1.1\r\n"
+            + host_header
+            + b"Content-Length: 1\r\nContent-Length: 2\r\n\r\n{}",
+            b"POST /v1/embeddings HTTP/1.1\r\n"
+            + host_header
+            + b"Content-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n",
+            b"GET /healthz HTTP/1.1\r\n"
+            + host_header
+            + b"X-Pad: "
+            + b"A" * (16 * 1024 + 1)
+            + b"\r\n\r\n",
+        ]
+        generator = random.Random(42)
+        for _ in range(12):
+            invalid_method = bytes(generator.randrange(128, 256) for _ in range(3))
+            requests.append(
+                invalid_method + b" /healthz HTTP/1.1\r\n" + host_header + b"\r\n"
+            )
+
+        for raw_request in requests:
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+                client.settimeout(3)
+                client.sendall(raw_request)
+                client.shutdown(socket.SHUT_WR)
+                chunks = []
+                while True:
+                    chunk = client.recv(4096)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+
+            response = b"".join(chunks)
+            if not response:
+                continue
+            header_block, separator, body = response.partition(b"\r\n\r\n")
+            self.assertTrue(separator, "parser response had no header terminator")
+            response_lines = header_block.split(b"\r\n")
+            status_parts = response_lines[0].split(b" ", 2)
+            self.assertEqual(status_parts[0], b"HTTP/1.1")
+            self.assertEqual(len(status_parts), 3)
+            self.assertTrue(status_parts[1].isdigit())
+            content_lengths = [
+                line.split(b":", 1)[1].strip()
+                for line in response_lines[1:]
+                if line.lower().startswith(b"content-length:")
+            ]
+            self.assertEqual(len(content_lengths), 1)
+            self.assertEqual(int(content_lengths[0]), len(body))
+
+    def assert_health_responsive_under_concurrent_load(self, endpoint, port):
+        slow_client = socket.create_connection(("127.0.0.1", port), timeout=3)
+        slow_client.settimeout(3)
+        slow_client.sendall(
+            (
+                f"POST /v1/embeddings HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{port}\r\n"
+                "Content-Type: application/json\r\n"
+                "Authorization: Bearer process-service-token\r\n"
+                "Content-Length: 100\r\n\r\n"
+            ).encode("ascii")
+            + b'{"input":'
+        )
+        start_gate = threading.Barrier(17)
+
+        def embed(index):
+            start_gate.wait(timeout=3)
+            request = urllib.request.Request(
+                endpoint + "/v1/embeddings",
+                data=json.dumps({"input": f"load-{index}"}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer process-service-token",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                body = json.loads(response.read())
+            self.assertEqual(body["embedding"]["model"], "process-test-model")
+
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
+                requests = [executor.submit(embed, index) for index in range(16)]
+                start_gate.wait(timeout=3)
+
+                health_started = time.monotonic()
+                with urllib.request.urlopen(endpoint + "/healthz", timeout=3) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read())["status"], "ok")
+                health_elapsed = time.monotonic() - health_started
+                self.assertLess(
+                    health_elapsed,
+                    1.0,
+                    f"health probe took {health_elapsed:.3f}s during concurrent load",
+                )
+
+                for request in requests:
+                    request.result(timeout=6)
+        finally:
+            try:
+                slow_client.shutdown(socket.SHUT_WR)
+                response = bytearray()
+                while True:
+                    chunk = slow_client.recv(4096)
+                    if not chunk:
+                        break
+                    response.extend(chunk)
+                self.assertTrue(response.startswith(b"HTTP/1.1 400"))
+            finally:
+                slow_client.close()
+
+    def test_service_token_environment_and_docker_policy(self):
+        config_loader = 'require("aither.service.main").load_config()'
+        environment = service_test_environment()
+        environment["AITHER_EMBEDDING_MODEL"] = "token-policy-test-model"
+        environment["AITHER_LOG_FORMAT"] = "keyvalue"
+        environment["AITHER_SERVICE_TOKEN"] = "direct-service-token"
+        result = subprocess.run(
+            [
+                "lua",
+                "-e",
+                'local config = require("aither.service.main").load_config(); '
+                'assert(config.service_token == "direct-service-token"); '
+                'assert(config.log_format == "keyvalue")',
+            ],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        environment["AITHER_LOG_FORMAT"] = "plain"
+        result = subprocess.run(
+            ["lua", "-e", config_loader],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AITHER_LOG_FORMAT must be 'json' or 'keyvalue'", result.stderr)
+        environment["AITHER_LOG_FORMAT"] = "keyvalue"
+
+        environment["AITHER_SERVICE_TOKEN"] = "invalid token"
+        result = subprocess.run(
+            ["lua", "-e", config_loader],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("AITHER_SERVICE_TOKEN must be a non-empty bearer token", result.stderr)
+        self.assertNotIn("invalid token", result.stderr)
+
+        environment.pop("AITHER_SERVICE_TOKEN")
+        environment["AITHER_SERVICE_DEPLOYMENT"] = "DOCKER"
+        result = subprocess.run(
+            ["lua", "-e", config_loader],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires AITHER_SERVICE_TOKEN", result.stderr)
+
+        environment["AITHER_SERVICE_ALLOW_NO_AUTH"] = "1"
+        result = subprocess.run(
+            ["lua", "-e", config_loader],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DOCKER deployment is only allowed inside a container", result.stderr)
+        self.assertNotIn("requires AITHER_SERVICE_TOKEN", result.stderr)
+
     def test_service_starts_serves_and_shuts_down(self):
         with tempfile.TemporaryDirectory(prefix="aither-service-test-") as directory:
             temp_root = Path(directory)
             provider_path = temp_root / "provider.lua"
             config_path = temp_root / "service-config.lua"
+            token_path = temp_root / "service-token"
+            token_path.write_text("process-service-token\n", encoding="utf-8")
             provider_path.write_text(
                 """
 return {
@@ -79,7 +292,10 @@ return {
                 '  deployment = "VM",\n'
                 '  host = "127.0.0.1",\n'
                 f"  port = {port},\n"
-                "  request_timeout_ms = 1000,\n"
+                "  backlog = 512,\n"
+                "  request_timeout_ms = 10000,\n"
+                "  header_timeout_ms = 500,\n"
+                "  max_concurrent_requests = 128,\n"
                 "  runtime = {\n"
                 '    embedding = {\n'
                 '      provider = "test-provider",\n'
@@ -90,9 +306,11 @@ return {
                 encoding="utf-8",
             )
 
-            environment = os.environ.copy()
+            environment = service_test_environment()
             environment["AITHER_SERVICE_CONFIG"] = str(config_path)
+            environment["AITHER_SERVICE_TOKEN_FILE"] = str(token_path)
             environment["AITHER_EMBEDDING_MODEL"] = "process-test-model"
+            environment["AITHER_LOG_FORMAT"] = "keyvalue"
             process = subprocess.Popen(
                 ["lua", "scripts/aither-service.lua"],
                 cwd=ROOT,
@@ -130,10 +348,54 @@ return {
                     self.assertEqual(response.status, 200)
                     self.assertEqual(readiness["status"], "ready")
 
+                metrics_request = urllib.request.Request(
+                    endpoint + "/metrics",
+                    headers={"Authorization": "Bearer process-service-token"},
+                )
+                with urllib.request.urlopen(metrics_request, timeout=2) as response:
+                    metrics_body = response.read().decode("utf-8")
+                    self.assertEqual(response.status, 200)
+                    self.assertTrue(
+                        response.headers.get("Content-Type", "").startswith("text/plain")
+                    )
+                self.assertIn(
+                    'aither_http_requests_total{route="/readyz",status="200"} 1',
+                    metrics_body,
+                )
+
+                with self.assertRaises(urllib.error.HTTPError) as metrics_error:
+                    urllib.request.urlopen(endpoint + "/metrics", timeout=2)
+                self.assertEqual(metrics_error.exception.code, 401)
+                metrics_error.exception.close()
+
+                for authorization in (None, "Bearer wrong-token"):
+                    headers = {"Content-Type": "application/json"}
+                    if authorization is not None:
+                        headers["Authorization"] = authorization
+                    request = urllib.request.Request(
+                        endpoint + "/v1/embeddings",
+                        data=json.dumps({"input": "unauthorized"}).encode("utf-8"),
+                        headers=headers,
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as response_error:
+                        urllib.request.urlopen(request, timeout=2)
+                    self.assertEqual(response_error.exception.code, 401)
+                    self.assertEqual(
+                        response_error.exception.headers.get("WWW-Authenticate"),
+                        "Bearer",
+                    )
+                    with response_error.exception as unauthorized_response:
+                        unauthorized = json.loads(unauthorized_response.read())
+                    self.assertEqual(unauthorized["error"]["code"], "unauthorized")
+
                 request = urllib.request.Request(
                     endpoint + "/v1/embeddings",
                     data=json.dumps({"input": "hello"}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": "Bearer process-service-token",
+                    },
                     method="POST",
                 )
                 with urllib.request.urlopen(request, timeout=2) as response:
@@ -141,15 +403,72 @@ return {
                 self.assertEqual(body["embedding"]["model"], "process-test-model")
                 self.assertEqual(body["embedding"]["dimensions"], 2)
 
+                self.assert_parser_requests_are_safe(port)
+                self.assertIsNone(process.poll(), "service crashed while parsing malformed requests")
+                with urllib.request.urlopen(endpoint + "/healthz", timeout=2) as response:
+                    self.assertEqual(response.status, 200)
+
+                idle_sockets = []
+                try:
+                    for index in range(300):
+                        try:
+                            idle_sockets.append(
+                                socket.create_connection(("127.0.0.1", port), timeout=5)
+                            )
+                        except OSError as error:
+                            process.terminate()
+                            stdout, stderr = process.communicate(timeout=5)
+                            self.fail(
+                                "service stopped accepting during idle-client burst at "
+                                f"client {index}: {error}\n"
+                                f"exit={process.returncode}\nstdout={stdout}\nstderr={stderr}"
+                            )
+
+                    health_started = time.monotonic()
+                    with urllib.request.urlopen(endpoint + "/healthz", timeout=10) as response:
+                        health = json.loads(response.read())
+                    health_elapsed = time.monotonic() - health_started
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(health["status"], "ok")
+                    self.assertLess(
+                        health_elapsed,
+                        0.5,
+                        f"health probe took {health_elapsed:.3f}s during idle-client burst",
+                    )
+
+                    time.sleep(0.6)
+                    request = urllib.request.Request(
+                        endpoint + "/v1/embeddings",
+                        data=json.dumps({"input": "after-timeout"}).encode("utf-8"),
+                        headers={
+                            "Content-Type": "application/json",
+                            "Authorization": "Bearer process-service-token",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(request, timeout=2) as response:
+                        recovered = json.loads(response.read())
+                    self.assertEqual(recovered["embedding"]["model"], "process-test-model")
+                finally:
+                    for idle_socket in idle_sockets:
+                        idle_socket.close()
+
+                self.assert_health_responsive_under_concurrent_load(endpoint, port)
+                self.assertIsNone(process.poll(), "service crashed under concurrent load")
+
                 if os.name == "posix":
                     process.send_signal(signal.SIGTERM)
                     self.assertEqual(process.wait(timeout=5), 0)
                     stdout, stderr = process.communicate()
-                    self.assertIn("Aither service listening on", stdout)
-                    self.assertEqual(stderr, "")
                 else:
                     process.terminate()
-                    process.communicate(timeout=5)
+                    stdout, stderr = process.communicate(timeout=5)
+                self.assertIn("Aither service listening on", stdout)
+                self.assertRegex(
+                    stdout,
+                    r"request_id=.* route=/healthz status=200 duration_ms=\d+",
+                )
+                self.assertEqual(stderr, "")
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -363,7 +682,7 @@ return {
                 encoding="utf-8",
             )
 
-            environment = os.environ.copy()
+            environment = service_test_environment()
             environment["AITHER_SERVICE_CONFIG"] = str(config_path)
             environment["AITHER_EMBEDDING_MODEL"] = "persistence-test-model"
             environment["AITHER_SERVICE_PERSISTENCE_RETRY_INTERVAL_MS"] = "100"
@@ -422,6 +741,10 @@ return {
             process = start_service()
             try:
                 self.assertTrue(session_marker_path.exists())
+                with urllib.request.urlopen(endpoint + "/metrics", timeout=2) as response:
+                    metrics_body = response.read().decode("utf-8")
+                    self.assertEqual(response.status, 200)
+                    self.assertIn("aither_http_in_flight 1", metrics_body)
                 status, indexed = request_json(
                     "/v1/documents/index",
                     {

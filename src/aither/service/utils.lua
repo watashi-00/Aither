@@ -21,6 +21,12 @@ function Utils.is_non_empty_string(value)
     return type(value) == "string" and not value:match("^%s*$")
 end
 
+function Utils.is_bearer_token(value)
+    return type(value) == "string"
+        and #value <= 1024
+        and value:match("^[A-Za-z0-9._~+/%-]+=*$") ~= nil
+end
+
 function Utils.is_positive_integer(value)
     return type(value) == "number"
         and value == value
