@@ -38,9 +38,13 @@ Host application ────── C Shim / binding ──────┴─> A
                                              Model provider
 ```
 
-## SDKs
+## SDKs and host bindings
 
-- [Java](sdks/java/README.md)
+Aither keeps provider, chat, embedding, and retrieval behavior in a shared
+runtime so host-language SDKs can expose it without reimplementing the core.
+The [Java SDK](sdks/java/README.md) is the current high-level language SDK; the
+generic native C Shim provides the host boundary for bindings in other
+languages.
 
 ## Community
 
