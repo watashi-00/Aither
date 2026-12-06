@@ -256,12 +256,16 @@ assert(vector_store:close() == true)
 
 local idempotency_query
 local vector_search_query
+local vector_index_query
 for _, query in ipairs(fake_state.queries) do
     if query.statement:find("RETURNING idempotency_key", 1, true) then
         idempotency_query = query
     end
     if query.statement:find("SELECT document_id, document_text", 1, true) then
         vector_search_query = query
+    end
+    if query.statement:find("CREATE INDEX IF NOT EXISTS", 1, true) then
+        vector_index_query = query
     end
 end
 assert(idempotency_query ~= nil)
@@ -271,6 +275,17 @@ assert(vector_search_query ~= nil)
 assert(vector_search_query.parameters[2] == "embedding-model")
 assert(vector_search_query.parameters[3] == 3)
 assert(vector_search_query.statement:find("WHERE embedding_model = $2", 1, true))
+assert(vector_index_query ~= nil)
+assert(vector_index_query.statement:find(
+    'CREATE INDEX IF NOT EXISTS "custom_schema".',
+    1,
+    true
+) == nil)
+assert(vector_index_query.statement:find(
+    'ON "custom_schema"."embeddings"',
+    1,
+    true
+) ~= nil)
 assert(fake_state.socket_timeouts[1] == 250)
 assert(fake_state.sockets_closed > 0)
 

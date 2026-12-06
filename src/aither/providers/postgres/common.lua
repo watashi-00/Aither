@@ -294,6 +294,10 @@ function PostgresCommon.qualified_table(schema, table_name)
         .. "." .. validate_identifier(table_name, "PostgreSQL table name")
 end
 
+function PostgresCommon.quote_identifier(value, label)
+    return validate_identifier(value, label)
+end
+
 function PostgresCommon.ensure_migration_table(client, schema)
     local quoted_schema = validate_identifier(schema, "PostgreSQL schema")
     PostgresCommon.query(client, "CREATE SCHEMA IF NOT EXISTS " .. quoted_schema)

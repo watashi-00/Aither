@@ -87,9 +87,9 @@ local function options_for_store(options)
         schema = schema,
         table_name = table_name,
         table = Common.qualified_table(schema, table_name),
-        index = Common.qualified_table(
-            schema,
-            table_name .. "_embedding_hnsw_idx"
+        index = Common.quote_identifier(
+            table_name .. "_embedding_hnsw_idx",
+            "PostgreSQL index name"
         ),
         dimensions = dimensions,
         component = "vectors:" .. table_name .. ":" .. dimensions

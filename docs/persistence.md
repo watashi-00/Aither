@@ -119,7 +119,9 @@ This decision selects an engine, not a generic SQL compatibility layer. The
 PostgreSQL providers use [pgmoon 1.18.x](https://github.com/leafo/pgmoon).
 Install pgmoon and its socket dependencies into the host's Lua environment;
 LuaSocket is required for TCP, LuaSec for TLS, and luaossl for SCRAM-SHA-256
-authentication. These optional Lua dependencies are not bundled with Aither.
+authentication. LuaRocks resolves pgmoon's lpeg dependency; Lua 5.1 and 5.2
+also need LuaBitOp (`luabitop`). These optional Lua dependencies are not
+bundled with Aither.
 
 Configure the two stores independently:
 
