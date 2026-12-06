@@ -98,6 +98,30 @@ entries include the source document, dense vector, embedding model, and vector
 dimensionality. Vector search remains the responsibility of the configured
 VectorStore; the SessionStore does not participate in retrieval.
 
+## First-party vector service
+
+Qdrant is the first-party remote VectorStore. Configure one collection per
+embedding dimension; a missing collection is created with cosine distance,
+while an existing collection with a different vector configuration is
+rejected. The adapter stores document text, metadata, model, and dimensions in
+the payload. It maps arbitrary Aither document IDs to stable UUIDv5 point IDs,
+which requires the optional `luaossl` dependency.
+
+```lua
+vector_store = {
+    provider = "qdrant",
+    base_url = os.getenv("AITHER_QDRANT_URL") or "http://127.0.0.1:6333",
+    api_key = os.getenv("AITHER_QDRANT_API_KEY"),
+    collection = "knowledge",
+    dimensions = 768
+}
+```
+
+An API key is sent using Qdrant's `api-key` header and requires HTTPS except
+for loopback URLs. Keep credentials in host-managed secrets. The reproducible
+Qdrant 1.20.3 integration setup is in
+[examples/persistence/qdrant](../examples/persistence/qdrant/README.md).
+
 ## First-party SQL decision
 
 PostgreSQL with pgvector 0.8.7 is the first-party SQL target for M3, tested

@@ -12,6 +12,9 @@ local PROVIDERS = {
     vector_store = {
         memory = function()
             return require("aither.providers.memory_vector_store")
+        end,
+        qdrant = function()
+            return require("aither.providers.qdrant_vector_store")
         end
     },
     session_store = {
