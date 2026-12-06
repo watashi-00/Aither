@@ -43,6 +43,6 @@ ENV LD_LIBRARY_PATH="/app/build/native"
 
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=5 \
-    CMD curl --fail --silent "http://127.0.0.1:${AITHER_SERVICE_PORT}/healthz" || exit 1
+    CMD curl --fail --silent "http://127.0.0.1:${AITHER_SERVICE_PORT}/readyz" || exit 1
 
 ENTRYPOINT ["lua", "scripts/aither-service.lua"]

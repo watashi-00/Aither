@@ -63,11 +63,27 @@ connection after one response. API routes are versioned under `/v1`.
 ### `GET /healthz`
 
 Returns `200` when the Runtime is started, even while embedding requests are
-waiting on provider I/O:
+waiting on provider I/O. This is a liveness check:
 
 ```json
 {"status":"ok"}
 ```
+
+### `GET /readyz`
+
+Returns `200` only when the Runtime is running and the embedding provider's
+readiness probe succeeds. Probe failures and providers without a readiness
+probe return `503`; probes use the async worker transport and a maximum
+two-second deadline:
+
+```json
+{"status":"ready"}
+```
+
+Custom embedding providers used by the standalone service should implement
+`ready_async(self, options)` and return `true` when they can accept embedding
+requests. The `options._aither_transport` field must be used for network I/O.
+An absent probe is reported as `readiness_unavailable`.
 
 ### `POST /v1/embeddings`
 
@@ -145,10 +161,13 @@ untrusted `Host`; `404` for unknown routes; `405` for unsupported methods;
 `408` when reading a request times out; `409` when indexed embeddings do not
 match the VectorStore's existing dimensions; `413` when the request body
 exceeds 1 MiB; `415` for a non-JSON content type; `431` when request headers
-exceed 16 KiB; `500` for Runtime, provider, or VectorStore failures; and
-`503` when the active request limit is reached. The default per-request
-timeout is 30 seconds. Oversized batches and result limits are rejected as
-`400`.
+exceed 16 KiB; `502` for embedding-provider errors; `503` when the provider is
+unavailable, readiness fails, or the active request limit is reached; and
+`500` for Runtime or VectorStore failures. Internal error responses contain a
+generic message and a `request_id`; detailed errors are written to the service
+log. Responses include the same `X-Request-ID` header for correlation. The
+default per-request timeout is 30 seconds. Oversized batches and result limits
+are rejected as `400`.
 
 ## Configuration and lifecycle
 
@@ -173,9 +192,10 @@ The service also reads `AITHER_SERVICE_PORT`,
 `AITHER_SERVICE_WORKER_COUNT` (default `4`, no greater than the active request
 limit). A trusted Lua configuration module can be selected with
 `AITHER_SERVICE_CONFIG`; it must return a table with deployment, host, port,
-and Runtime settings. This allows the host to configure a custom embedding
-provider and VectorStore. If no VectorStore is provided, the service uses the
-built-in in-memory implementation.
+and Runtime settings. Nested settings override the defaults while preserving
+unspecified Runtime/provider values. This allows the host to configure a
+custom embedding provider and VectorStore. If no VectorStore is provided, the
+service uses the built-in in-memory implementation.
 
 Embedding providers used by the standalone service must set
 `supports_worker_transport = true` and implement `embed_async`; they may also

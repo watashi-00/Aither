@@ -28,6 +28,7 @@ local STATUS_REASONS = {
     [415] = "Unsupported Media Type",
     [431] = "Request Header Fields Too Large",
     [500] = "Internal Server Error",
+    [502] = "Bad Gateway",
     [503] = "Service Unavailable"
 }
 
@@ -48,6 +49,36 @@ local function error_body(code, message)
             message = message
         }
     }
+end
+
+local function is_vector_store_error(message)
+    local normalized_message = message:lower()
+    return normalized_message:find("vectorstore", 1, true) ~= nil
+        or normalized_message:find("vector store", 1, true) ~= nil
+        or normalized_message:find("vector_store_", 1, true) ~= nil
+end
+
+local function is_embedding_route(request)
+    return request.path == "/v1/embeddings"
+        or request.path == "/v1/documents/index"
+        or request.path == "/v1/retrieve"
+end
+
+local function handler_error_response(request, message)
+    if is_embedding_route(request) and not is_vector_store_error(message) then
+        local upstream_status = tonumber(message:match("Ollama API returned HTTP (%d+)"))
+        local normalized_message = message:lower()
+        if (upstream_status and upstream_status >= 500)
+            or normalized_message:find("transport", 1, true)
+            or normalized_message:find("timeout", 1, true)
+            or normalized_message:find("timed out", 1, true)
+            or normalized_message:find("connection refused", 1, true)
+            or normalized_message:find("could not resolve", 1, true) then
+            return 503, error_body("provider_unavailable", "Embedding provider is unavailable")
+        end
+        return 502, error_body("upstream_error", "Embedding provider returned an error")
+    end
+    return 500, error_body("internal_error", "The request could not be completed")
 end
 
 local function bad_request(status, code, message)
@@ -366,11 +397,17 @@ end
 
 local function send_task_response(self, task, status, body, headers)
     task.responded = true
+    local response_headers = {
+        ["X-Request-ID"] = task.request_id
+    }
+    for name, value in pairs(headers or {}) do
+        response_headers[name] = value
+    end
     write_response(
         task.inbound_channel,
         status,
         body,
-        headers,
+        response_headers,
         math.min(self.options.request_timeout_ms, 100)
     )
 end
@@ -388,6 +425,7 @@ local function process_request(self, task)
         send_task_response(self, task, status, body)
         return
     end
+    request.request_id = task.request_id
 
     local content_type = request.headers["content-type"]
     if request.method == "POST" then
@@ -407,15 +445,26 @@ local function process_request(self, task)
         pcall(self.handler, request, WorkerTransport.new(self.worker_pool, task))
     if not handler_ok then
         local handler_error = tostring(response_status)
-        io.stderr:write("Aither HTTP handler failed: ", handler_error, "\n")
-        response_status = 500
-        response_body = error_body("runtime_error", handler_error)
+        io.stderr:write(
+            "Aither HTTP handler failed [",
+            task.request_id,
+            "]: ",
+            handler_error,
+            "\n"
+        )
+        response_status, response_body = handler_error_response(request, handler_error)
+        response_body.error.request_id = task.request_id
         response_headers = nil
     end
     if not is_integer(response_status, 200, 599) or type(response_body) ~= "table" then
-        io.stderr:write("Aither HTTP handler returned an invalid response\n")
+        io.stderr:write(
+            "Aither HTTP handler returned an invalid response [",
+            task.request_id,
+            "]\n"
+        )
         response_status = 500
-        response_body = error_body("internal_error", "HTTP handler returned an invalid response")
+        response_body = error_body("internal_error", "The request could not be completed")
+        response_body.error.request_id = task.request_id
         response_headers = nil
     end
     send_task_response(self, task, response_status, response_body, response_headers)
@@ -435,7 +484,13 @@ local function resume_task(self, task)
                     self,
                     task,
                     500,
-                    error_body("internal_error", "The request could not be completed")
+                    {
+                        error = {
+                            code = "internal_error",
+                            message = "The request could not be completed",
+                            request_id = task.request_id
+                        }
+                    }
                 )
             end)
         end
@@ -513,6 +568,7 @@ function HTTPServer:serve_once()
             self.next_task_id = self.next_task_id + 1
             local task = {
                 id = self.next_task_id,
+                request_id = tostring(os.time()) .. "-" .. tostring(self.next_task_id),
                 inbound_channel = channel,
                 state = "ready",
                 responded = false

@@ -209,6 +209,38 @@ function Ollama.post_json_async(config, path, payload, options, provider_name)
     return Ollama.decode_json_response(response.status, body, provider_name)
 end
 
+function Ollama.get_json_async(config, path, options, provider_name)
+    options = options or {}
+    if type(options) ~= "table" then
+        error(provider_name .. " request options must be a table", 3)
+    end
+    if type(options._aither_transport) ~= "table" then
+        error(provider_name .. " asynchronous request requires a worker transport", 3)
+    end
+
+    local headers = {}
+    if config.api_key then
+        headers.Authorization = "Bearer " .. config.api_key
+    end
+
+    local response = HTTP.request(
+        options._aither_transport,
+        config.base_url .. path,
+        "GET",
+        headers,
+        "",
+        {
+            timeout_ms = timeout_to_milliseconds(options.timeout, provider_name),
+            total_timeout_ms = timeout_to_milliseconds(
+                options.total_timeout or options.timeout,
+                provider_name
+            ),
+            max_response_bytes = math.min(config.max_response_bytes or 65536, 65536)
+        }
+    )
+    return Ollama.decode_json_response(response.status, response.body, provider_name)
+end
+
 ---@param config table
 ---@param path string
 ---@param payload table

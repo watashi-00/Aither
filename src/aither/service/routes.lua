@@ -221,6 +221,56 @@ function Routes.new(runtime, options)
         return 200, { results = results }
     end
 
+    local function handle_readiness(request, transport)
+        local function unavailable(code, message)
+            local status, body, headers = error_response(503, code, message)
+            body.error.request_id = request.request_id
+            return status, body, headers
+        end
+
+        if request.method ~= "GET" then
+            return error_response(
+                405,
+                "method_not_allowed",
+                "Use GET for /readyz",
+                { Allow = "GET" }
+            )
+        end
+        if runtime:status() ~= "RUNNING" then
+            return unavailable("not_ready", "Runtime is not running")
+        end
+
+        local provider = runtime.config.embedding_provider
+        if type(provider.ready_async) ~= "function" then
+            return unavailable(
+                "readiness_unavailable",
+                "Embedding provider does not implement readiness checks"
+            )
+        end
+
+        local timeout = math.min(runtime.config.timeout, 2)
+        local total_timeout = math.min(runtime.config.total_timeout or timeout, 2)
+        local ok, ready = pcall(provider.ready_async, provider, {
+            timeout = timeout,
+            total_timeout = total_timeout,
+            _aither_transport = transport
+        })
+        if not ok then
+            io.stderr:write(
+                "Aither provider readiness failed [",
+                tostring(request.request_id or "unknown"),
+                "]: ",
+                tostring(ready),
+                "\n"
+            )
+            return unavailable("provider_unavailable", "Embedding provider is unavailable")
+        end
+        if ready ~= true then
+            return unavailable("provider_unavailable", "Embedding provider is unavailable")
+        end
+        return 200, { status = "ready" }
+    end
+
     return function(request, transport)
         if request.path == "/healthz" then
             if request.method ~= "GET" then
@@ -235,6 +285,9 @@ function Routes.new(runtime, options)
                 return error_response(503, "not_ready", "Runtime is not running")
             end
             return 200, { status = "ok" }
+        end
+        if request.path == "/readyz" then
+            return handle_readiness(request, transport)
         end
 
         local handlers = {

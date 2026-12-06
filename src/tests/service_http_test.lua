@@ -7,6 +7,8 @@ local NativeTransport = require("aither.transport.native")
 local HTTP = require("aither.protocols.http")
 
 local delayed_embedding_started
+local provider_ready = true
+local readiness_failure = false
 local delayed_provider_server = HTTPServer.new(function()
     delayed_embedding_started = NativeTransport.monotonic_ms()
     while NativeTransport.monotonic_ms() - delayed_embedding_started < 400 do
@@ -36,7 +38,14 @@ local async_only_runtime = Aither.new({
     }
 })
 async_only_runtime:start()
-assert(type(Routes.new(async_only_runtime)) == "function")
+local async_only_routes = Routes.new(async_only_runtime)
+assert(type(async_only_routes) == "function")
+local readiness_status, readiness_body = async_only_routes({
+    method = "GET",
+    path = "/readyz"
+}, {})
+assert(readiness_status == 503)
+assert(readiness_body.error.code == "readiness_unavailable")
 local synchronous_embedding_ok, synchronous_embedding_error = pcall(function()
     async_only_runtime:embed("unsupported")
 end)
@@ -71,6 +80,12 @@ local function embed(input)
     if input == "fail-operation" then
         error("simulated embedding failure")
     end
+    if input == "provider-unavailable" then
+        error("Asynchronous transport failed: connection refused")
+    end
+    if input == "upstream-server-error" then
+        error("Ollama API returned HTTP 503")
+    end
     if input == "different-dimension" then
         return {
             vector = { 1, 2, 3 },
@@ -89,6 +104,13 @@ local runtime = Aither.new({
     timeout = 1,
     embedding_provider = {
         supports_worker_transport = true,
+        ready_async = function(_, options)
+            assert(options._aither_transport)
+            if readiness_failure then
+                error("simulated readiness provider failure")
+            end
+            return provider_ready
+        end,
         embed = function(_, input)
             return embed(input)
         end,
@@ -153,6 +175,15 @@ local server = HTTPServer.new(
 local port = server:port()
 local pool = NativeTransport.new_worker_pool(1, 1, 16)
 
+local original_listener = server.listener
+server.listener = {
+    accept = function()
+        error("simulated transient accept failure")
+    end
+}
+assert(not server:serve_once(), "transient accept failure should not stop the server")
+server.listener = original_listener
+
 local function exchange(request, description)
     local request_id, submit_error = pool:submit(
         "127.0.0.1",
@@ -195,7 +226,7 @@ local function exchange(request, description)
     local status = tonumber(raw:match("^HTTP/1%.1 (%d+)"))
     local body_start = assert(raw:find("\r\n\r\n", 1, true))
     local response_body = JSON.decode(raw:sub(body_start + 4))
-    return status, response_body
+    return status, response_body, raw:sub(1, body_start - 1)
 end
 
 local function send_request(method, path, body, content_type, extra_headers)
@@ -222,6 +253,30 @@ end
 
 local status, response = send_request("GET", "/healthz")
 assert(status == 200 and response.status == "ok")
+
+local response_headers
+status, response, response_headers = send_request("GET", "/readyz")
+assert(status == 200 and response.status == "ready")
+assert(response_headers:find("X-Request-ID: ", 1, true))
+
+provider_ready = false
+status, response = send_request("GET", "/readyz")
+assert(status == 503 and response.error.code == "provider_unavailable")
+status, response = send_request("GET", "/healthz")
+assert(status == 200 and response.status == "ok")
+provider_ready = true
+
+readiness_failure = true
+status, response, response_headers = send_request("GET", "/readyz")
+assert(status == 503 and response.error.code == "provider_unavailable")
+assert(response.error.message == "Embedding provider is unavailable")
+assert(type(response.error.request_id) == "string")
+assert(response_headers:find(
+    "X-Request-ID: " .. response.error.request_id,
+    1,
+    true
+))
+readiness_failure = false
 
 status, response = exchange(
     "GET /healthz HTTP/1.1\r\n"
@@ -335,8 +390,21 @@ status, response = post("/v1/retrieve", {
 })
 assert(status == 400 and response.error.message:find("limit", 1, true))
 
-status, response = post("/v1/embeddings", { input = "fail-operation" })
-assert(status == 500 and response.error.message:find("simulated embedding failure", 1, true))
+status, response, response_headers = post("/v1/embeddings", { input = "fail-operation" })
+assert(status == 502 and response.error.code == "upstream_error")
+assert(response.error.message == "Embedding provider returned an error")
+assert(not response.error.message:find("simulated embedding failure", 1, true))
+assert(type(response.error.request_id) == "string")
+assert(response_headers:find(
+    "X-Request-ID: " .. response.error.request_id,
+    1,
+    true
+))
+
+status, response = post("/v1/embeddings", { input = "provider-unavailable" })
+assert(status == 503 and response.error.code == "provider_unavailable")
+status, response = post("/v1/embeddings", { input = "upstream-server-error" })
+assert(status == 503 and response.error.code == "provider_unavailable")
 
 vector_store.upsert = function()
     error("simulated VectorStore upsert failure")
@@ -344,13 +412,17 @@ end
 status, response = post("/v1/documents/index", {
     documents = JSON.array({ { id = "store-failure", text = "store failure" } })
 })
-assert(status == 500 and response.error.message:find("simulated VectorStore upsert failure", 1, true))
+assert(status == 500 and response.error.code == "internal_error")
+assert(response.error.message == "The request could not be completed")
+assert(not response.error.message:find("simulated VectorStore upsert failure", 1, true))
 
 vector_store.search = function()
     error("simulated VectorStore search failure")
 end
 status, response = post("/v1/retrieve", { query = "store failure", limit = 1 })
-assert(status == 500 and response.error.message:find("simulated VectorStore search failure", 1, true))
+assert(status == 500 and response.error.code == "internal_error")
+assert(response.error.message == "The request could not be completed")
+assert(not response.error.message:find("simulated VectorStore search failure", 1, true))
 
 status, response = send_request("GET", "/v1/embeddings")
 assert(status == 405 and response.error.code == "method_not_allowed")

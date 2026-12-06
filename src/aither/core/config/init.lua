@@ -179,6 +179,11 @@ function Config.validate(config)
         return false, "embedding_provider.embed_many_async must be a function when provided"
     end
     if config.embedding_provider ~= nil
+        and config.embedding_provider.ready_async ~= nil
+        and type(config.embedding_provider.ready_async) ~= "function" then
+        return false, "embedding_provider.ready_async must be a function when provided"
+    end
+    if config.embedding_provider ~= nil
         and config.embedding_provider.supports_worker_transport ~= nil
         and type(config.embedding_provider.supports_worker_transport) ~= "boolean" then
         return false, "embedding_provider.supports_worker_transport must be a boolean when provided"
@@ -236,6 +241,7 @@ end
 ---@field supports_worker_transport? boolean
 ---@field embed_async? fun(self: AitherEmbeddingModel, input: string, options: table): AitherEmbeddingModelResponse
 ---@field embed_many_async? fun(self: AitherEmbeddingModel, inputs: string[], options: table): AitherEmbeddingModelResponse[]
+---@field ready_async? fun(self: AitherEmbeddingModel, options: table): boolean
 
 ---@alias AitherEmbeddingProvider AitherEmbeddingModel
 

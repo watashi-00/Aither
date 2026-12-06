@@ -144,4 +144,20 @@ function OllamaEmbeddings:embed_many_async(inputs, options)
     return batch_embeddings(response, self.model)
 end
 
+---@param options table
+---@return boolean
+function OllamaEmbeddings:ready_async(options)
+    options = options or {}
+    if type(options) ~= "table" then
+        error("Embedding readiness options must be a table", 2)
+    end
+    local response = Ollama.get_json_async(
+        self,
+        "/api/version",
+        options,
+        "Ollama embedding readiness check"
+    )
+    return type(response.version) == "string" and not response.version:match("^%s*$")
+end
+
 return OllamaEmbeddings
