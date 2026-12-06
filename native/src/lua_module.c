@@ -9,10 +9,19 @@
 #include <string.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <signal.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 #define CHANNEL_METATABLE "aither.transport.channel"
+#define LISTENER_METATABLE "aither.transport.listener"
 #define POOL_METATABLE "aither.transport.pool"
 #define DEFAULT_TIMEOUT_MS 5000
+#define DEFAULT_ACCEPT_WAIT_MS 200
+#define DEFAULT_LISTEN_BACKLOG 128
 #define DEFAULT_RECEIVE_CAPACITY 8192
 #define DEFAULT_POLL_EVENT_LIMIT 256
 
@@ -22,8 +31,34 @@ typedef struct {
 } lua_transport_channel;
 
 typedef struct {
+    aither_transport_listener *listener;
+} lua_transport_listener;
+
+typedef struct {
     aither_transport_pool *pool;
 } lua_transport_pool;
+
+static volatile sig_atomic_t shutdown_requested;
+
+#ifdef _WIN32
+static BOOL WINAPI transport_console_handler(DWORD event)
+{
+    if (event == CTRL_C_EVENT
+        || event == CTRL_BREAK_EVENT
+        || event == CTRL_CLOSE_EVENT
+        || event == CTRL_SHUTDOWN_EVENT) {
+        shutdown_requested = 1;
+        return TRUE;
+    }
+    return FALSE;
+}
+#else
+static void transport_signal_handler(int signal_number)
+{
+    (void)signal_number;
+    shutdown_requested = 1;
+}
+#endif
 
 static lua_transport_channel *check_channel(lua_State *state, int index)
 {
@@ -223,6 +258,163 @@ static int transport_open_tcp(lua_State *state)
     return 1;
 }
 
+static lua_transport_listener *check_listener(lua_State *state, int index)
+{
+    lua_transport_listener *listener =
+        (lua_transport_listener *)luaL_checkudata(
+            state,
+            index,
+            LISTENER_METATABLE
+        );
+    if (listener->listener == NULL) {
+        luaL_argerror(state, index, "transport listener is closed");
+    }
+    return listener;
+}
+
+static int transport_listen_tcp(lua_State *state)
+{
+    size_t host_size = 0;
+    const char *host = luaL_checklstring(state, 1, &host_size);
+    lua_Integer port = luaL_checkinteger(state, 2);
+    lua_Integer backlog = luaL_optinteger(
+        state,
+        3,
+        DEFAULT_LISTEN_BACKLOG
+    );
+
+    if (memchr(host, '\0', host_size) != NULL) {
+        return luaL_argerror(state, 1, "host must not contain a null byte");
+    }
+    if (port < 0 || port > UINT16_MAX) {
+        return luaL_argerror(state, 2, "port must be between 0 and 65535");
+    }
+    if (backlog <= 0 || backlog > 1024) {
+        return luaL_argerror(state, 3, "backlog must be between 1 and 1024");
+    }
+
+    lua_transport_listener *listener =
+        (lua_transport_listener *)lua_newuserdatauv(
+            state,
+            sizeof(*listener),
+            0
+        );
+    listener->listener = NULL;
+    luaL_getmetatable(state, LISTENER_METATABLE);
+    lua_setmetatable(state, -2);
+
+    aither_transport_status status = aither_transport_tcp_listen(
+        host,
+        (uint16_t)port,
+        (int)backlog,
+        &listener->listener
+    );
+    if (status != AITHER_TRANSPORT_OK) {
+        lua_pop(state, 1);
+        return luaL_error(state, "transport listen failed: %s",
+            aither_transport_status_name(status));
+    }
+    return 1;
+}
+
+static int transport_listener_accept(lua_State *state)
+{
+    lua_transport_listener *listener = check_listener(state, 1);
+    lua_Integer wait_timeout_ms = luaL_optinteger(
+        state,
+        2,
+        DEFAULT_ACCEPT_WAIT_MS
+    );
+    lua_Integer channel_timeout_ms = luaL_optinteger(
+        state,
+        3,
+        DEFAULT_TIMEOUT_MS
+    );
+    if (wait_timeout_ms < 0
+        || (uintmax_t)wait_timeout_ms > UINT32_MAX) {
+        return luaL_argerror(state, 2,
+            "wait timeout must be a non-negative 32-bit integer");
+    }
+    if (channel_timeout_ms <= 0
+        || (uintmax_t)channel_timeout_ms > UINT32_MAX) {
+        return luaL_argerror(state, 3,
+            "channel timeout must be a positive 32-bit integer");
+    }
+
+    lua_transport_channel *channel = (lua_transport_channel *)lua_newuserdatauv(
+        state,
+        sizeof(*channel),
+        0
+    );
+    channel->channel = NULL;
+    channel->timeout_ms = (uint32_t)channel_timeout_ms;
+
+    aither_transport_channel *accepted_channel = NULL;
+    aither_transport_status status = aither_transport_listener_accept(
+        listener->listener,
+        (uint32_t)wait_timeout_ms,
+        (uint32_t)channel_timeout_ms,
+        &accepted_channel
+    );
+    if (status == AITHER_TRANSPORT_TIMEOUT) {
+        lua_pop(state, 1);
+        lua_pushnil(state);
+        return 1;
+    }
+    if (status != AITHER_TRANSPORT_OK) {
+        lua_pop(state, 1);
+        return luaL_error(state, "transport accept failed: %s",
+            aither_transport_status_name(status));
+    }
+
+    channel->channel = accepted_channel;
+    luaL_getmetatable(state, CHANNEL_METATABLE);
+    lua_setmetatable(state, -2);
+    return 1;
+}
+
+static int transport_listener_port(lua_State *state)
+{
+    lua_transport_listener *listener = check_listener(state, 1);
+    uint16_t port = 0;
+    aither_transport_status status = aither_transport_listener_port(
+        listener->listener,
+        &port
+    );
+    if (status != AITHER_TRANSPORT_OK) {
+        return luaL_error(state, "transport listener port lookup failed: %s",
+            aither_transport_status_name(status));
+    }
+    lua_pushinteger(state, (lua_Integer)port);
+    return 1;
+}
+
+static int transport_listener_close(lua_State *state)
+{
+    lua_transport_listener *listener =
+        (lua_transport_listener *)luaL_checkudata(
+            state,
+            1,
+            LISTENER_METATABLE
+        );
+    if (listener->listener != NULL) {
+        aither_transport_listener_close(listener->listener);
+        listener->listener = NULL;
+    }
+    return 0;
+}
+
+static int transport_listener_gc(lua_State *state)
+{
+    lua_transport_listener *listener =
+        (lua_transport_listener *)lua_touserdata(state, 1);
+    if (listener != NULL && listener->listener != NULL) {
+        aither_transport_listener_close(listener->listener);
+        listener->listener = NULL;
+    }
+    return 0;
+}
+
 static int transport_monotonic_ms(lua_State *state)
 {
     uint64_t timestamp = aither_transport_monotonic_ms();
@@ -230,6 +422,34 @@ static int transport_monotonic_ms(lua_State *state)
         return luaL_error(state, "monotonic timestamp exceeds Lua integer range");
     }
     lua_pushinteger(state, (lua_Integer)timestamp);
+    return 1;
+}
+
+static int transport_install_shutdown_handlers(lua_State *state)
+{
+    shutdown_requested = 0;
+#ifdef _WIN32
+    if (!SetConsoleCtrlHandler(transport_console_handler, TRUE)) {
+        return luaL_error(state, "could not install console shutdown handler");
+    }
+#else
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = transport_signal_handler;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, NULL) != 0
+        || sigaction(SIGTERM, &action, NULL) != 0) {
+        return luaL_error(state, "could not install process shutdown handlers: %s",
+            strerror(errno));
+    }
+#endif
+    lua_pushboolean(state, 1);
+    return 1;
+}
+
+static int transport_shutdown_requested(lua_State *state)
+{
+    lua_pushboolean(state, shutdown_requested != 0);
     return 1;
 }
 
@@ -454,6 +674,13 @@ static const luaL_Reg channel_methods[] = {
     { NULL, NULL }
 };
 
+static const luaL_Reg listener_methods[] = {
+    { "accept", transport_listener_accept },
+    { "port", transport_listener_port },
+    { "close", transport_listener_close },
+    { NULL, NULL }
+};
+
 static const luaL_Reg pool_methods[] = {
     { "submit", transport_pool_submit },
     { "cancel", transport_pool_cancel },
@@ -464,8 +691,11 @@ static const luaL_Reg pool_methods[] = {
 
 static const luaL_Reg native_functions[] = {
     { "open_tcp", transport_open_tcp },
+    { "listen_tcp", transport_listen_tcp },
     { "new_worker_pool", transport_pool_new },
     { "monotonic_ms", transport_monotonic_ms },
+    { "install_shutdown_handlers", transport_install_shutdown_handlers },
+    { "shutdown_requested", transport_shutdown_requested },
     { NULL, NULL }
 };
 
@@ -481,6 +711,14 @@ int luaopen_aither_transport__native(lua_State *state)
     lua_pushvalue(state, -1);
     lua_setfield(state, -2, "__index");
     lua_pushcfunction(state, transport_channel_gc);
+    lua_setfield(state, -2, "__gc");
+    lua_pop(state, 1);
+
+    luaL_newmetatable(state, LISTENER_METATABLE);
+    luaL_setfuncs(state, listener_methods, 0);
+    lua_pushvalue(state, -1);
+    lua_setfield(state, -2, "__index");
+    lua_pushcfunction(state, transport_listener_gc);
     lua_setfield(state, -2, "__gc");
     lua_pop(state, 1);
 

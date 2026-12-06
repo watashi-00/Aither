@@ -3,6 +3,11 @@
 ---@field receive fun(self: AitherTransportChannel, capacity: integer|nil, timeout_ms: integer|nil): string|nil
 ---@field close fun(self: AitherTransportChannel)
 
+---@class AitherTransportListener
+---@field accept fun(self: AitherTransportListener, wait_timeout_ms: integer|nil, channel_timeout_ms: integer|nil): AitherTransportChannel|nil
+---@field port fun(self: AitherTransportListener): integer
+---@field close fun(self: AitherTransportListener)
+
 ---@class AitherNativeWorkerPool
 ---@field submit fun(self: AitherNativeWorkerPool, host: string, port: integer, request: string, timeout_ms: integer, total_timeout_ms: integer, max_response_bytes: integer): integer?, string?
 ---@field cancel fun(self: AitherNativeWorkerPool, id: integer): boolean, string?
@@ -19,8 +24,11 @@
 ---@field supports_cancellation? boolean
 ---@field monotonic_ms fun(): integer
 ---@field open_tcp fun(host: string, port: integer, timeout_ms: integer|nil, total_timeout_ms: integer|nil, cancel_token: string|nil, max_response_bytes: integer|nil): AitherTransportChannel
+---@field listen_tcp fun(host: string, port: integer, backlog: integer|nil): AitherTransportListener
 ---@field open_tls? fun(host: string, port: integer, timeout_ms: integer|nil, total_timeout_ms: integer|nil, cancel_token: string|nil): AitherTransportChannel
 ---@field new_worker_pool fun(worker_count: integer, max_tasks: integer, max_pending_events: integer): AitherNativeWorkerPool
+---@field install_shutdown_handlers fun(): boolean
+---@field shutdown_requested fun(): boolean
 
 ---@type AitherTransport
 local NativeTransport = require("aither.transport._native")
