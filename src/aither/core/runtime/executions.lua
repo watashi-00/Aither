@@ -167,16 +167,37 @@ function Executions.poll(self)
         stream_events = {}
     }
 
-    local function complete_failed_task(task)
-        local state = self.scheduler:complete(task.id, nil, task.failure)
+    local function finish_task(task, result, failure)
+        local state = self.scheduler:complete(task.id, result, failure)
         if state == "TIMED_OUT" then
             task.cancel_requested = true
             task.cancel_reason = state
+        elseif state == "CANCELLED" then
+            task.cancel_requested = true
+            task.cancel_reason = state
+        end
+        return state, state == "SUCCEEDED" or state == "FAILED"
+    end
+
+    local function append_terminal_event(task, event_type, failure)
+        local stream_event = {
+            id = task.id,
+            aitheron_id = task.agent_id,
+            agent_id = task.agent_id,
+            type = event_type
+        }
+        if event_type == "failed" then
+            stream_event.error = failure
+        end
+        output.stream_events[#output.stream_events + 1] = stream_event
+    end
+
+    local function complete_failed_task(task)
+        local state = finish_task(task, nil, task.failure)
+        if state == "TIMED_OUT" then
             return "timed_out"
         end
         if state == "CANCELLED" then
-            task.cancel_requested = true
-            task.cancel_reason = state
             return "cancelled"
         end
         return "failed"
@@ -203,16 +224,7 @@ function Executions.poll(self)
             self.async_tasks[task.id] = nil
             self.async_agent_tasks[task.agent_id] = nil
             local event_type = complete_failed_task(task)
-            local stream_event = {
-                id = task.id,
-                aitheron_id = task.agent_id,
-                agent_id = task.agent_id,
-                type = event_type
-            }
-            if event_type == "failed" then
-                stream_event.error = task.failure
-            end
-            output.stream_events[#output.stream_events + 1] = stream_event
+            append_terminal_event(task, event_type, task.failure)
             return
         end
 
@@ -220,8 +232,9 @@ function Executions.poll(self)
             task.state = "finished"
             self.async_tasks[task.id] = nil
             self.async_agent_tasks[task.agent_id] = nil
-            local completion_state = self.scheduler:complete(task.id, task.result)
-            if completion_state == "SUCCEEDED" then
+            local completion_state, accepted =
+                finish_task(task, task.result)
+            if accepted and completion_state == "SUCCEEDED" then
                 if task.stream and task.pending_event then
                     task.stream:commit_history()
                 end
@@ -238,35 +251,27 @@ function Executions.poll(self)
                 task.cancel_requested = true
                 task.cancel_reason = completion_state
                 local event_type
+                local failure
                 if completion_state == "TIMED_OUT" then
                     event_type = "timed_out"
                 elseif completion_state == "CANCELLED" then
                     event_type = "cancelled"
                 else
                     event_type = "failed"
-                    task.failure = "Scheduler returned unexpected completion state: "
+                    failure = "Scheduler returned unexpected completion state: "
                         .. tostring(completion_state)
                 end
-                local stream_event = {
-                    id = task.id,
-                    aitheron_id = task.agent_id,
-                    agent_id = task.agent_id,
-                    type = event_type
-                }
                 if task.stream then
                     local close_ok, close_error = pcall(function()
                         task.stream:close()
                     end)
                     if not close_ok then
-                        task.failure = (task.failure and task.failure .. "; " or "")
+                        failure = (failure and failure .. "; " or "")
                             .. "Failed to close Agent chat stream: "
                             .. tostring(close_error)
                     end
                 end
-                if task.failure then
-                    stream_event.error = task.failure
-                end
-                output.stream_events[#output.stream_events + 1] = stream_event
+                append_terminal_event(task, event_type, failure)
             end
         elseif yielded == "io" then
             task.state = "waiting_io"
@@ -294,16 +299,7 @@ function Executions.poll(self)
             self.async_tasks[task.id] = nil
             self.async_agent_tasks[task.agent_id] = nil
             local event_type = complete_failed_task(task)
-            local stream_event = {
-                id = task.id,
-                aitheron_id = task.agent_id,
-                agent_id = task.agent_id,
-                type = event_type
-            }
-            if event_type == "failed" then
-                stream_event.error = task.failure
-            end
-            output.stream_events[#output.stream_events + 1] = stream_event
+            append_terminal_event(task, event_type, task.failure)
         end
     end
 
@@ -323,7 +319,16 @@ function Executions.poll(self)
         }
         local remaining_ms = execution.deadline_ms - self.scheduler.clock()
         if remaining_ms <= 0 then
-            self.scheduler:complete(task.id, nil, "TIMED_OUT")
+            local completion_state = finish_task(task, nil, "TIMED_OUT")
+            local event_type = completion_state == "TIMED_OUT"
+                and "timed_out"
+                or completion_state == "CANCELLED" and "cancelled"
+                or "failed"
+            local failure = event_type == "failed"
+                and ("Scheduler returned unexpected completion state: "
+                    .. tostring(completion_state))
+                or nil
+            append_terminal_event(task, event_type, failure)
             return
         end
         self.async_tasks[task.id] = task
