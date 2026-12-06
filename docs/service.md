@@ -295,8 +295,31 @@ keys are rejected; provider-specific options under `runtime.chat`,
 `runtime.embedding`, `runtime.vector_store`, and `runtime.session_store` are
 preserved. This allows the host to configure
 `runtime.session_store` and `runtime.vector_store` independently, including
-first-party PostgreSQL and Qdrant or custom extension providers. If no
+the first-party PostgreSQL and Qdrant adapters. If no
 VectorStore is provided, the service uses the built-in in-memory implementation.
+Optional Lua extensions can be configured at the top level with the same
+`load_extensions` options used by the Runtime. Failures are reported to stderr
+and do not prevent independent extensions from loading:
+
+```lua
+return {
+    extensions = {
+        sources = {
+            { type = "local", path = "/var/lib/aither/extensions" },
+            { type = "luarocks", tree = "/var/lib/aither/rocks" }
+        },
+        enabled = { "com.acme.search" }
+    },
+    runtime = {
+        embedding = { provider = "ollama", model = "nomic-embed-text" }
+    }
+}
+```
+
+LuaRocks is not invoked by the service at runtime. Install packages into the
+tree during deployment; the service loads them with its embedded Lua Runtime.
+The core's built-in providers remain in core and do not require extension
+packages.
 The service's current HTTP routes use the VectorStore for document indexing and
 retrieval. SessionStore is passed to the Runtime, but the current standalone
 HTTP API does not expose Aitheron/session operations; hosts that manage

@@ -1,0 +1,173 @@
+local function usage()
+    io.stdout:write(
+        "Usage: lua aither --extension PATH [--name NAME]\n",
+        "Creates a manifest, initializer, rockspec, and smoke test without overwriting files.\n"
+    )
+end
+
+local function normalize_name(name)
+    local normalized = name:lower():gsub("[^%w]+", "-")
+    normalized = normalized:gsub("^%-+", ""):gsub("%-+$", "")
+    if normalized == "" then
+        error("Extension name must contain at least one letter or number", 0)
+    end
+    if not normalized:match("^[%a]") then
+        normalized = "extension-" .. normalized
+    end
+    return normalized
+end
+
+local function parse_arguments(arguments)
+    local options = {}
+    local index = 1
+    while index <= #arguments do
+        local argument = arguments[index]
+        if argument == "--help" or argument == "-h" then
+            options.help = true
+            index = index + 1
+        elseif argument == "--extension" or argument == "--name" then
+            local value = arguments[index + 1]
+            if not value or value:match("^%-%-") then
+                error(argument .. " requires a value", 0)
+            end
+            local key = argument == "--extension" and "path" or "name"
+            if options[key] then
+                error(argument .. " may only be specified once", 0)
+            end
+            options[key] = value
+            index = index + 2
+        else
+            error("Unknown argument: " .. tostring(argument), 0)
+        end
+    end
+    if not options.help and not options.path then
+        error("--extension PATH is required", 0)
+    end
+    return options
+end
+
+local function quote_lua(value)
+    return string.format("%q", value)
+end
+
+local function write_scaffold(directory, extension_name)
+    if directory:find("[;\r\n]") then
+        error("Extension path must not contain semicolons or line breaks", 0)
+    end
+    directory = directory:gsub("[\\/]+$", "")
+    if directory == "" then
+        directory = "."
+    end
+    local slug = normalize_name(extension_name)
+    local module_slug = slug:gsub("%-", "_")
+    local package_name = "aither-" .. slug
+    local module_name = "aither.extensions." .. module_slug
+    local manifest = [[return {
+    name = ]] .. quote_lua("com.example." .. slug) .. [[,
+    version = "1.0.0",
+    aither_api = ">=1, <2",
+    entrypoint = "init",
+    requires = {},
+    provides = {}
+}
+]]
+    local initializer = [[return {
+    initialize = function(runtime, config)
+        return {
+            run = function(arguments)
+                return {
+                    message = arguments.message or "Hello from ]] .. slug .. [["
+                }
+            end
+        }
+    end
+}
+]]
+    local rockspec = [[package = ]] .. quote_lua(package_name) .. [[
+version = "1.0.0-1"
+source = {
+    url = "git+https://github.com/OWNER/REPOSITORY.git",
+    tag = "v1.0.0"
+}
+description = {
+    summary = ]] .. quote_lua("Aither extension " .. slug) .. [[,
+    detailed = "Generated Aither extension scaffold.",
+    license = "MIT"
+}
+dependencies = {
+    "lua >= 5.5"
+}
+build = {
+    type = "builtin",
+    modules = {
+        [ ]] .. quote_lua(module_name) .. [[ ] = "init.lua",
+        [ ]] .. quote_lua(module_name .. ".manifest") .. [[ ] = "manifest.lua"
+    }
+}
+]]
+    local smoke_test = [[local definition = dofile("init.lua")
+local instance = definition.initialize({}, {})
+local result = instance.run({ message = "scaffold works" })
+assert(result.message == "scaffold works")
+]]
+    local files = {
+        { name = "manifest.lua", content = manifest },
+        { name = "init.lua", content = initializer },
+        { name = package_name .. "-1.0.0-1.rockspec", content = rockspec },
+        { name = "test_extension.lua", content = smoke_test }
+    }
+
+    for _, file in ipairs(files) do
+        local existing = io.open(directory .. "/" .. file.name, "rb")
+        if existing then
+            existing:close()
+            error("Refusing to overwrite existing file: " .. file.name, 0)
+        end
+    end
+
+    for _, file in ipairs(files) do
+        local output, open_error = io.open(directory .. "/" .. file.name, "wb")
+        if not output then
+            error("Could not create " .. file.name .. ": " .. tostring(open_error), 0)
+        end
+        local written, write_error = output:write(file.content)
+        local closed, close_error = output:close()
+        if not written then
+            error("Could not write " .. file.name .. ": " .. tostring(write_error), 0)
+        end
+        if not closed then
+            error("Could not close " .. file.name .. ": " .. tostring(close_error), 0)
+        end
+    end
+
+    io.stdout:write(
+        "Created extension scaffold for com.example.",
+        slug,
+        " in ",
+        directory,
+        "\n"
+    )
+end
+
+local ok, failure = pcall(function()
+    local options = parse_arguments(arg)
+    if options.help then
+        usage()
+        return
+    end
+    local name = options.name
+    if not name then
+        local path = options.path:gsub("[\\/]+$", "")
+        name = path:match("([^/\\]+)$") or "aither-extension"
+        if name == "." or name == ".." then
+            name = "aither-extension"
+        end
+    end
+    write_scaffold(options.path, name)
+end)
+
+if not ok then
+    io.stderr:write("Aither CLI: ", tostring(failure), "\n")
+    usage()
+    os.exit(1)
+end

@@ -249,7 +249,8 @@ local ROOT_CONFIG_KEYS = {
     worker_count = true,
     service_token = true,
     allow_no_auth = true,
-    runtime = true
+    runtime = true,
+    extensions = true
 }
 
 local RUNTIME_CONFIG_KEYS = {
@@ -292,6 +293,9 @@ end
 
 local function validate_config_keys(config)
     reject_unknown_keys(config, ROOT_CONFIG_KEYS, "")
+    if config.extensions ~= nil and type(config.extensions) ~= "table" then
+        error("Service extensions configuration must be a table", 3)
+    end
     if type(config.runtime) ~= "table" then
         return
     end
@@ -481,6 +485,29 @@ function Service.run(config)
     local server
     local operation_ok, operation_error = xpcall(function()
         runtime:start()
+        if config.extensions then
+            local extensions = runtime:load_extensions(config.extensions)
+            io.stdout:write("Aither extensions initialized: ", #extensions, "\n")
+            for _, extension in ipairs(extensions) do
+                if extension.state == "STARTED" then
+                    io.stdout:write(
+                        "Aither extension started: ",
+                        tostring(extension.name),
+                        "\n"
+                    )
+                else
+                    io.stderr:write(
+                        "Aither extension failed: ",
+                        tostring(extension.name),
+                        ": ",
+                        tostring(extension.error),
+                        "\n"
+                    )
+                    io.stderr:flush()
+                end
+            end
+            io.stdout:flush()
+        end
         NativeTransport.install_shutdown_handlers()
         server = HTTPServer.new(
             Routes.new(runtime, {

@@ -379,29 +379,56 @@ independent capabilities. `scripts/test-all.ps1` and `scripts/test-all.sh`
 compile all three examples as part of validation. The examples require a local
 Ollama instance and their corresponding models to run.
 
-Load one Lua extension by passing its `manifest.lua` path to the generic
-Runtime API:
+Load multiple Lua extensions through the typed SDK API. Source configuration,
+selection, and extension-specific settings use a fluent builder rather than
+nested maps:
 
 ```java
+import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
+import io.aither.sdk.runtime.ExtensionArguments;
+import io.aither.sdk.runtime.ExtensionLoadOptions;
 
-String manifestPath = "/path/to/extensions/com.acme.greeting/manifest.lua";
-runtime.invoke("load_extension", manifestPath, Map.of("prefix", "Hello, "));
-Object result = runtime.invoke(
-    "invoke_extension",
+List<?> loaded = runtime.loadExtensions(
+    ExtensionLoadOptions.builder()
+        .localDirectory(Path.of("extensions"))
+        .enabled("com.acme.greeting")
+        .configure("com.acme.greeting", "prefix", "Hello, ")
+        .build()
+);
+Object result = runtime.invokeExtension(
     "com.acme.greeting",
     "greet",
-    Map.of("name", "Ada")
+    ExtensionArguments.builder().put("name", "Ada").build()
 );
 ```
 
-For multiple extensions, call `load_extensions()` instead; it discovers the
-immediate child directories of `extensions` under the host process's current
-working directory. Pass a root path to use a different directory. Do not load
-the same extension individually and through discovery in the same Runtime.
+LuaRocks sources are also configured fluently. Installed rocks must be
+explicitly enabled unless the application deliberately opts into loading all
+extensions from that tree:
+
+```java
+List<?> loaded = runtime.loadExtensions(
+    ExtensionLoadOptions.builder()
+        .luaRocksTree(Path.of(".luarocks"))
+        .enable("com.acme.search")
+        .build()
+);
+Object capabilities = runtime.extensionCapabilities();
+Object result = runtime.invokeExtensionCapability(
+    "tool",
+    "com.acme.search",
+    "search",
+    ExtensionArguments.builder().put("query", "Aither").build()
+);
+```
+
+Paths are relative to the host process's current working directory. Do not
+load the same extension individually and through discovery in the same Runtime.
 The files can ship alongside the application; the SDK does not automatically
-extract custom extensions from JARs or other archives.
+extract custom extensions from JARs or other archives. LuaRocks can install
+extensions into a tree during deployment, but the embedded Runtime loads that
+tree directly; the host does not need a system Lua or LuaRocks installation.
 
 See the [Aither Extensions guide](../../docs/extensions.md) for the package
 format and trust considerations.

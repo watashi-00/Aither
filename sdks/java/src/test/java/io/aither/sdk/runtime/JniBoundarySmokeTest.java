@@ -74,7 +74,7 @@ public final class JniBoundarySmokeTest {
                 );
                 if (!(extensionInfo instanceof Map<?, ?> metadata)
                     || !"example.java-first".equals(metadata.get("name"))
-                    || !"ACTIVE".equals(metadata.get("state"))) {
+                    || !"STARTED".equals(metadata.get("state"))) {
                     throw new AssertionError(
                         "Lua extension did not load through generic invocation"
                     );
@@ -96,9 +96,14 @@ public final class JniBoundarySmokeTest {
             }
 
             try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
-                Object loaded = runtime.invoke("load_extensions", extensionRoot.toString());
-                if (!(loaded instanceof List<?> extensions)
-                    || extensions.size() != 2
+                List<?> extensions = runtime.loadExtensions(
+                    ExtensionLoadOptions.builder()
+                        .localDirectory(extensionRoot)
+                        .enabled("example.java-first", "example.java-second")
+                        .configure("example.java-second", "prefix", "jni:")
+                        .build()
+                );
+                if (extensions.size() != 2
                     || !(extensions.get(0) instanceof Map<?, ?> firstMetadata)
                     || !"example.java-first".equals(firstMetadata.get("name"))
                     || !(extensions.get(1) instanceof Map<?, ?> secondMetadata)
@@ -108,15 +113,44 @@ public final class JniBoundarySmokeTest {
                     );
                 }
 
-                Object extensionResponse = runtime.invoke(
-                    "invoke_extension",
+                Object extensionResponse = runtime.invokeExtension(
                     "example.java-second",
                     "echo",
-                    Map.of("message", input)
+                    ExtensionArguments.builder().put("message", input).build()
                 );
                 if (!(extensionResponse instanceof Map<?, ?> response)
-                    || !input.equals(response.get("message"))) {
+                    || !("jni:" + input).equals(response.get("message"))) {
                     throw new AssertionError("Discovered Lua extension could not be invoked");
+                }
+            }
+
+            try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
+                List<?> extensions = runtime.loadExtensions(
+                    ExtensionLoadOptions.builder()
+                        .luaRocksTree(Path.of("src", "tests", "fixtures", "luarocks-tree"))
+                        .enable("example.rock-echo")
+                        .configure("example.rock-echo", "prefix", "rocks:")
+                        .build()
+                );
+                if (extensions.size() != 1
+                    || !(extensions.get(0) instanceof Map<?, ?> metadata)
+                    || !"example.rock-echo".equals(metadata.get("name"))
+                    || !"STARTED".equals(metadata.get("state"))) {
+                    throw new AssertionError(
+                        "Java SDK did not load the extension from a LuaRocks tree"
+                    );
+                }
+
+                Object extensionResponse = runtime.invokeExtension(
+                    "example.rock-echo",
+                    "echo",
+                    ExtensionArguments.builder().put("message", input).build()
+                );
+                if (!(extensionResponse instanceof Map<?, ?> response)
+                    || !("rocks:" + input).equals(response.get("message"))) {
+                    throw new AssertionError(
+                        "Java SDK could not invoke the LuaRocks extension"
+                    );
                 }
             }
         } finally {
@@ -749,8 +783,8 @@ public final class JniBoundarySmokeTest {
             "return {\n"
                 + "    name = \"" + name + "\",\n"
                 + "    version = \"1.0.0\",\n"
-                + "    aither_api = 1,\n"
-                + "    entrypoint = \"init.lua\"\n"
+                + "    aither_api = \">=1, <2\",\n"
+                + "    entrypoint = \"init\"\n"
                 + "}\n",
             StandardCharsets.UTF_8
         );

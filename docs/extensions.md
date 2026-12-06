@@ -26,11 +26,44 @@ return {
     -- Unique identifier for this extension in the Runtime.
     name = "com.acme.greeting",
     version = "1.0.0",
-    aither_api = 1,
-    -- Path relative to this manifest.lua file.
-    entrypoint = "init.lua"
+    aither_api = ">=1, <2",
+    -- Module name relative to the extension package.
+    entrypoint = "init"
 }
 ```
+
+Manifests declare a compatible Aither API-major range:
+
+```lua
+return {
+    name = "com.acme.greeting",
+    version = "1.0.0",
+    aither_api = ">=1, <2",
+    entrypoint = "init",
+    requires = { "com.acme.base >= 1.0.0" },
+    provides = {
+        tool = { "com.acme.search" }
+    }
+}
+```
+
+The Aither API range uses an inclusive integer lower bound and an exclusive
+integer upper bound (`>=N, <M`); it must include API major version 1.
+Dependencies use an extension name with an optional version constraint such as
+`com.acme.base >= 1.0.0`. Supported operators are `>`, `>=`, `<`, `<=`, and
+`=`/`==`; versions may contain one to three numeric components. Dependencies
+must be selected for loading and are started before their dependents. Missing,
+incompatible, cyclic, or failed dependencies mark only the affected extension
+as failed.
+
+`provides` declares optional extension capabilities. Aither exposes the
+capability names, owning extension, and available operations through
+`runtime:extension_capabilities()`. Call an operation with
+`runtime:invoke_extension_capability(kind, name, operation, arguments)`.
+Conflicting claims for the same capability fail the claimants rather than
+silently selecting one. These declarations do not
+replace or extract built-in Runtime providers: core providers, including
+Ollama, remain part of the Aither core.
 
 The entrypoint returns an initializer and named operations:
 
@@ -53,6 +86,8 @@ return {
 The initializer receives the Runtime and extension configuration. It must
 return a table whose values are functions. Each operation receives one table
 of arguments, making the same contract usable from Lua, C, and Java hosts.
+An optional `start(instance, runtime)` hook runs after initialization; an
+optional `shutdown(instance, runtime)` hook runs in reverse start order.
 
 ## Accessing the Runtime and Lua utilities
 
@@ -94,74 +129,152 @@ local result = runtime:invoke_extension(
 The manifest and its entrypoint must be readable by the host process. Aither
 adds the manifest's directory to Lua's package search path so the extension can
 `require` its own Lua files. Use unique package names for extension-internal
-dependencies.
+dependencies. Use `load_extensions` for any manifest with `requires`; the
+single-extension operation intentionally rejects dependency-bearing manifests
+because it cannot resolve or order their dependency graph.
 
 ## Loading multiple extensions
 
-`load_extensions` discovers extensions in the immediate child directories of
-a root directory. With no argument, the root defaults to `extensions` relative
-to the host process's current working directory (normally the project root).
-An explicit path can be used when the host keeps extensions elsewhere:
+`load_extensions` requires an options table. Declare one or more local sources
+using paths relative to the host process's current working directory:
 
 ```lua
-local loaded = runtime:load_extensions()
--- Alternatively: runtime:load_extensions("/opt/my-application/extensions")
+local loaded = runtime:load_extensions({
+    sources = {
+        { type = "local", path = "extensions" }
+    }
+})
 ```
 
 Every child directory containing a `manifest.lua` is loaded in path-sorted
-order. The method returns an array of metadata tables (`name`, `version`, and
-`state`). Each extension receives an empty configuration when loaded this way;
-use `load_extension(manifestPath, config)` when an extension needs custom
-configuration. Directories without a manifest are ignored. Discovery is not
-recursive.
+order unless dependencies require another order. The method returns metadata
+for successful and failed extensions, including `name`, `version`, `source`,
+`state`, and (on failure) `error`. States are `STARTED`, `FAILED`, and
+`STOPPED`; a failure in one extension does not prevent independent extensions
+from loading. Directories without a manifest are ignored. Discovery is not
+recursive. A missing source path is an error.
 
-The root defaults to the host process's current working directory plus
-`extensions`; it is not inferred from the location of the SDK binary. If the
-default directory does not exist, the result is an empty array. A missing
-explicit root is an error.
+The options table can declare multiple local sources, filter by enabled
+extension names, and pass configuration by extension name:
+
+```lua
+local loaded = runtime:load_extensions({
+    sources = {
+        { type = "local", path = "extensions" }
+    },
+    enabled = { "com.acme.greeting" },
+    config = {
+        ["com.acme.greeting"] = { prefix = "Hello, " }
+    }
+})
+```
+
+An omitted `enabled` list loads all discovered local extensions. An explicitly
+empty list loads none; manifests are still evaluated during discovery.
+Extensions without an entry in `config` receive an empty table. When both local
+and LuaRocks sources provide the same extension name, local wins by default;
+`source_precedence` changes that ordering.
+
+## LuaRocks trees
+
+LuaRocks is a distribution and installation tool, not a runtime dependency.
+Install rocks into a tree, then pass that tree to Aither. The embedded Runtime
+loads Lua modules directly; the host does not need a system Lua or LuaRocks
+installation.
+
+```lua
+local loaded = runtime:load_extensions({
+    sources = {
+        {
+            type = "luarocks",
+            tree = ".luarocks",
+            namespace = "aither.extensions"
+        }
+    },
+    enabled = { "com.acme.search" }
+})
+```
+
+The source scans
+`<tree>/share/lua/<Lua version>/aither/extensions/<module>/manifest.lua`,
+adds the tree's Lua and C module paths, and resolves entrypoints by their full
+module name. LuaRocks sources require an explicit `enabled` list unless
+`load_all = true` is set. Only load trusted code: extensions execute in the
+Runtime's Lua state and are not sandboxed.
+
+For a generated rockspec, install it into a local tree with
+`luarocks --lua-version 5.5 --tree .luarocks make aither-sample-search-1.0.0-1.rockspec`,
+then point the Runtime's LuaRocks source at `.luarocks`. LuaRocks is needed for
+this build/install step, not to run the host.
+
+## Scaffolding an extension
+
+From the extension project directory, create the initial files with:
+
+```text
+lua aither --extension ./ --name sample-search
+```
+
+The command creates `manifest.lua`, `init.lua`, a LuaRocks rockspec, and
+`test_extension.lua`. It refuses to overwrite any existing file. Update the
+rockspec's source URL and project metadata before publishing.
 
 ## Using the binary SDK
 
 The binary SDK embeds the Lua interpreter and Aither Runtime; extension source
-files remain separate and are loaded at runtime. A Java host can use the
-existing generic `invoke` API:
+files remain separate and are loaded at runtime. The Java SDK provides typed,
+fluent options for extension discovery and calls:
 
 ```java
+import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
+import io.aither.sdk.runtime.ExtensionArguments;
+import io.aither.sdk.runtime.ExtensionLoadOptions;
 
-List<?> loaded = (List<?>) runtime.invoke("load_extensions");
+List<?> loaded = runtime.loadExtensions(
+    ExtensionLoadOptions.builder()
+        .localDirectory(Path.of("extensions"))
+        .enabled("com.acme.greeting")
+        .configure("com.acme.greeting", "prefix", "Hello, ")
+        .build()
+);
 
-Object result = runtime.invoke(
-    "invoke_extension",
+Object result = runtime.invokeExtension(
     "com.acme.greeting",
     "greet",
-    Map.of("name", "Ada")
+    ExtensionArguments.builder().put("name", "Ada").build()
 );
 ```
 
-The default root is relative to the host process's current working directory.
-For a non-default root, pass its path to `load_extensions`. To load one
-extension with custom configuration, call `load_extension` with its manifest
-path instead of also calling `load_extensions` for the same extension.
+For an installed LuaRocks tree, replace `localDirectory(...)` with
+`luaRocksTree(Path.of(".luarocks"))` and explicitly enable the extension with
+`enable(...)`. The generic `invoke` method remains available for custom Runtime
+operations.
+
+Source paths are relative to the host process's current working directory. To
+load one extension with custom configuration, call `load_extension` with its
+manifest path instead of also listing it in `load_extensions`.
 No Aither repository checkout or per-extension native build is needed.
 Applications that store extension files inside a JAR or another archive must
 extract them to a real directory first; automatic archive extraction is not
 part of this version.
 
-The manifest's `aither_api` must match the supported extension API version. An
-extension name can only be loaded once per Runtime. On `Runtime.stop()`, Aither
-calls each loaded extension's optional `shutdown(instance, runtime)` hook in
-reverse load order and reports shutdown failures.
+The loader evaluates each `manifest.lua` chunk in an environment with no global
+libraries, then validates the returned table. This restricts what the manifest
+can access, but it still executes Lua code: it is not static parsing, a
+sandbox, or protection against a manifest that consumes excessive CPU or
+memory. Treat manifests and extension code as trusted. An extension name can
+only be loaded once per Runtime. On `Runtime.stop()`, Aither calls each loaded
+extension's optional `shutdown(instance, runtime)` hook in reverse load order
+and reports shutdown failures.
 
 ## Scope and trust
 
-The initial extension API supports Lua packages with a manifest, initializer,
-operations, and optional shutdown hook. It does not include a package manager,
-dependency version resolver, native extensions, unloading, or hot reload.
-Extensions expose named operations through the generic extension API;
-automatic registration as a chat/embedding provider, tool, or storage backend
-is not part of this first version.
+The extension API supports Lua packages, local and LuaRocks sources, dependency
+ordering, lifecycle hooks, capability metadata, and named operations. It does
+not include native extension modules, unloading, or hot reload. Capability
+metadata does not change or replace built-in chat, embedding, or storage
+providers.
 
 Storage adapters can still be packaged as trusted Lua modules alongside an
 extension and selected explicitly through host provider configuration. See
@@ -169,8 +282,8 @@ the [persistence guide](persistence.md); the generic loader does not discover
 or register those adapters automatically.
 
 Extensions execute as trusted Lua code in the Runtime's Lua state, with access to
-the libraries available to that process. The initial loader does not sandbox
-extensions or enforce declared capabilities. Only load extensions whose code you
+the libraries available to that process. Capability declarations are descriptive
+and do not sandbox or restrict extensions. Only load extensions whose code you
 trust. For calls from C or Java, arguments and results should use the Shim's
 supported value types: null, booleans, finite numbers, UTF-8 strings, dense
 arrays, and string-keyed objects.

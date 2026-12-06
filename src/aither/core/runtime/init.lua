@@ -32,8 +32,10 @@ local Executions = require("aither.core.runtime.executions")
 ---@field register_stream_cancel_token fun(self: AitherRuntime, token_id: integer, token: userdata)
 ---@field unregister_stream_cancel_token fun(self: AitherRuntime, token_id: integer)
 ---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
----@field load_extensions fun(self: AitherRuntime, root_path: string?): table[]
+---@field load_extensions fun(self: AitherRuntime, options: table): table[]
 ---@field invoke_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
+---@field extension_capabilities fun(self: AitherRuntime): table
+---@field invoke_extension_capability fun(self: AitherRuntime, capability: string, name: string, operation: string, arguments: table?): any
 ---@field create_aitheron fun(self: AitherRuntime, config: AitheronConfig): integer
 ---@field create_agent fun(self: AitherRuntime, config: AitheronConfig): integer Deprecated alias.
 ---@field aitheron_chat fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
@@ -511,13 +513,13 @@ function Runtime:load_extension(manifest_path, config)
     return self.extensions:load(manifest_path, config)
 end
 
----@param root_path string?
+---@param options table
 ---@return table[]
-function Runtime:load_extensions(root_path)
+function Runtime:load_extensions(options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to load extensions", 2)
     end
-    return self.extensions:load_all(root_path)
+    return self.extensions:load_all(options)
 end
 
 ---@param name string
@@ -529,6 +531,30 @@ function Runtime:invoke_extension(name, method, arguments)
         error("Runtime must be RUNNING to invoke an extension", 2)
     end
     return self.extensions:invoke(name, method, arguments)
+end
+
+function Runtime:extension_capabilities()
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to inspect extension capabilities", 2)
+    end
+    return self.extensions:capabilities()
+end
+
+function Runtime:invoke_extension_capability(
+    capability,
+    name,
+    operation,
+    arguments
+)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to invoke an extension capability", 2)
+    end
+    return self.extensions:invoke_capability(
+        capability,
+        name,
+        operation,
+        arguments
+    )
 end
 
 ---@param config AitheronConfig
