@@ -1,0 +1,298 @@
+local JSON = require("aither.codecs.json")
+
+local digest_state = {}
+package.preload["openssl.digest"] = function()
+    return {
+        new = function(algorithm)
+            assert(algorithm == "sha1")
+            local state = { hash = 0 }
+            function state:update(value)
+                for index = 1, #value do
+                    state.hash = (state.hash * 33 + value:byte(index)) % 256
+                end
+            end
+            function state:final()
+                digest_state[#digest_state + 1] = state.hash
+                return string.rep(string.char(state.hash), 20)
+            end
+            return state
+        end
+    }
+end
+
+local function make_transport(options)
+    options = options or {}
+    local state = {
+        requests = {},
+        points = {},
+        collection_exists = options.collection_exists or false,
+        collection_dimensions = options.collection_dimensions or 3,
+        now_ms = 0,
+        clock_step = options.clock_step or 1,
+        closed = 0,
+        tcp_opens = 0,
+        tls_opens = 0
+    }
+
+    local function open_channel(host, port, timeout_ms)
+        assert(host == "qdrant.test")
+        assert(port == 6333)
+        local response
+        local position
+        return {
+            send = function(_, request_bytes)
+                local request_line = request_bytes:match("^([^\r\n]+)")
+                local method, path = request_line:match("^(%u+) ([^ ]+)")
+                local headers, body = request_bytes:match("\r\n(.-)\r\n\r\n(.*)$")
+                local decoded_body
+                if body ~= "" then
+                    decoded_body = JSON.decode(body)
+                end
+                local request = {
+                    method = method,
+                    path = path,
+                    headers = headers,
+                    body = decoded_body
+                }
+                state.requests[#state.requests + 1] = request
+
+                local status = options.status or 200
+                local response_body
+                if options.status then
+                    response_body = JSON.encode({
+                        status = { error = "simulated Qdrant failure" }
+                    })
+                elseif method == "GET" and path == "/collections/documents" then
+                    if not state.collection_exists then
+                        status = 404
+                        response_body = JSON.encode({
+                            status = { error = "collection not found" }
+                        })
+                    else
+                        response_body = JSON.encode({
+                            result = {
+                                config = {
+                                    params = {
+                                        vectors = {
+                                            size = state.collection_dimensions,
+                                            distance = "Cosine"
+                                        }
+                                    }
+                                }
+                            },
+                            status = "ok"
+                        })
+                    end
+                elseif method == "PUT" and path == "/collections/documents" then
+                    state.collection_exists = true
+                    state.collection_dimensions = decoded_body.vectors.size
+                    response_body = JSON.encode({ result = true, status = "ok" })
+                elseif method == "PUT"
+                    and path == "/collections/documents/points?wait=true" then
+                    for _, point in ipairs(decoded_body.points) do
+                        state.points[point.id] = point
+                    end
+                    response_body = JSON.encode({ result = { status = "completed" } })
+                elseif method == "POST"
+                    and path == "/collections/documents/points/query" then
+                    local points = {}
+                    for _, point in pairs(state.points) do
+                        local model_filter = decoded_body.filter
+                        local matches = not model_filter
+                            or point.payload.embedding_model
+                                == model_filter.must[1].match.value
+                        if matches then
+                            points[#points + 1] = {
+                                id = point.id,
+                                payload = point.payload,
+                                score = 0.875
+                            }
+                        end
+                    end
+                    response_body = JSON.encode({
+                        result = { points = points },
+                        status = "ok"
+                    })
+                elseif method == "POST"
+                    and path == "/collections/documents/points/count" then
+                    local matches = 0
+                    for _, point_id in ipairs(decoded_body.filter.must[1].has_id) do
+                        if state.points[point_id] then
+                            matches = matches + 1
+                        end
+                    end
+                    response_body = JSON.encode({
+                        result = { count = matches },
+                        status = "ok"
+                    })
+                elseif method == "POST"
+                    and path == "/collections/documents/points/delete?wait=true" then
+                    for _, point_id in ipairs(decoded_body.points) do
+                        state.points[point_id] = nil
+                    end
+                    response_body = JSON.encode({ result = { status = "completed" } })
+                else
+                    error("Unexpected Qdrant request: " .. tostring(request_line))
+                end
+
+                local reason = status == 404 and "Not Found"
+                    or (status >= 200 and status < 300 and "OK" or "Service Unavailable")
+                response = table.concat({
+                    "HTTP/1.1 " .. status .. " " .. reason,
+                    "Content-Length: " .. #response_body,
+                    "Connection: close",
+                    "",
+                    response_body
+                }, "\r\n")
+                position = 1
+            end,
+            receive = function(_, capacity, receive_timeout_ms)
+                assert(receive_timeout_ms <= timeout_ms)
+                if position > #response then
+                    return nil
+                end
+                local chunk = response:sub(position, position + capacity - 1)
+                position = position + #chunk
+                return chunk
+            end,
+            close = function()
+                state.closed = state.closed + 1
+            end
+        }
+    end
+
+    local transport = {
+        open_tcp = function(...)
+            state.tcp_opens = state.tcp_opens + 1
+            return open_channel(...)
+        end,
+        open_tls = function(...)
+            state.tls_opens = state.tls_opens + 1
+            return open_channel(...)
+        end,
+        monotonic_ms = function()
+            state.now_ms = state.now_ms + state.clock_step
+            return state.now_ms
+        end
+    }
+    return transport, state
+end
+
+local QdrantVectorStore = require("aither.providers.qdrant_vector_store")
+local transport, state = make_transport()
+local store = QdrantVectorStore.new({
+    base_url = "https://qdrant.test:6333",
+    api_key = "test-api-key",
+    collection = "documents",
+    dimensions = 3,
+    transport = transport
+})
+
+local entry = {
+    document = {
+        id = "doc-1",
+        text = "first document",
+        metadata = { source = "unit" }
+    },
+    vector = { 1, 0, 0 },
+    model = "embedding-model",
+    dimensions = 3
+}
+assert(store:upsert({ entry }, { timeout = 0.5, total_timeout = 2 }) == true)
+assert(state.collection_exists)
+assert(state.collection_dimensions == 3)
+assert(state.requests[1].method == "GET")
+assert(state.requests[2].method == "PUT")
+assert(state.requests[2].body.vectors.distance == "Cosine")
+assert(state.requests[3].method == "GET")
+assert(state.requests[4].method == "PUT")
+assert(state.requests[4].body.points[1].payload.aither_document_id == "doc-1")
+assert(state.requests[4].body.points[1].payload.embedding_model == "embedding-model")
+assert(state.requests[1].headers:find("api-key: test-api-key", 1, true))
+assert(state.tls_opens > 0)
+local point_id = state.requests[4].body.points[1].id
+assert(point_id:match("^[0-9a-f]+%-[0-9a-f]+%-5[0-9a-f]+%-[89ab][0-9a-f]+%-[0-9a-f]+$"))
+
+assert(store:upsert({ entry }) == true)
+assert(state.requests[5].body.points[1].id == point_id)
+
+local results = store:search({ 1, 0, 0 }, {
+    limit = 2,
+    model = "embedding-model",
+    dimensions = 3,
+    timeout = 0.5,
+    total_timeout = 2
+})
+assert(#results == 1)
+assert(results[1].document.id == "doc-1")
+assert(results[1].document.text == "first document")
+assert(results[1].document.metadata.source == "unit")
+assert(results[1].score == 0.875)
+assert(state.requests[6].body.filter.must[1].key == "embedding_model")
+
+assert(store:delete({ "missing" }) == 0)
+assert(store:delete({ "doc-1" }) == 1)
+assert(store:delete({ "doc-1" }) == 0)
+assert(store:close() == true)
+assert(state.closed > 0)
+
+local wrong_dimensions = QdrantVectorStore.new({
+    base_url = "http://qdrant.test:6333",
+    collection = "documents",
+    dimensions = 4,
+    transport = make_transport({
+        collection_exists = true,
+        collection_dimensions = 3
+    })
+})
+local mismatch_ok, mismatch_error = pcall(function()
+    wrong_dimensions:search({ 1, 0, 0, 0 }, { limit = 1 })
+end)
+assert(not mismatch_ok)
+assert(tostring(mismatch_error):find("configured dimensions", 1, true))
+
+local failure_transport = make_transport({ status = 503 })
+local unavailable_store = QdrantVectorStore.new({
+    base_url = "http://qdrant.test:6333",
+    collection = "documents",
+    dimensions = 3,
+    transport = failure_transport
+})
+local unavailable_ok, unavailable_error = pcall(function()
+    unavailable_store:search({ 1, 0, 0 }, { limit = 1 })
+end)
+assert(not unavailable_ok)
+assert(tostring(unavailable_error):find("HTTP 503", 1, true))
+
+local deadline_transport, deadline_state = make_transport({ clock_step = 0.25 })
+local deadline_store = QdrantVectorStore.new({
+    base_url = "http://qdrant.test:6333",
+    collection = "documents",
+    dimensions = 3,
+    transport = deadline_transport,
+    timeout = 1,
+    total_timeout = 0.003
+})
+local deadline_ok, deadline_error = pcall(function()
+    deadline_store:upsert({ entry }, {
+        timeout = 1,
+        total_timeout = 0.003
+    })
+end)
+assert(not deadline_ok)
+assert(tostring(deadline_error):find("total_timeout", 1, true))
+assert(#deadline_state.requests < 4)
+
+local insecure_api_key_ok, insecure_api_key_error = pcall(function()
+    QdrantVectorStore.new({
+        base_url = "http://qdrant.test:6333",
+        api_key = "secret",
+        collection = "documents",
+        dimensions = 3,
+        transport = transport
+    })
+end)
+assert(not insecure_api_key_ok)
+assert(tostring(insecure_api_key_error):find("requires HTTPS", 1, true))
+
+print("Qdrant VectorStore tests passed")
