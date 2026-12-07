@@ -1,3 +1,5 @@
+local Validation = require("aither.utils.validation")
+
 local HTTPStream = {}
 
 local DEFAULT_RECEIVE_CAPACITY = 8192
@@ -33,7 +35,7 @@ function HTTPStream.new(
         mode = "chunked"
     elseif content_length then
         remaining = tonumber(content_length)
-        if not remaining or remaining % 1 ~= 0 or remaining < 0 then
+        if not Validation.is_non_negative_integer(remaining) then
             error("HTTP response has an invalid Content-Length", 2)
         end
         mode = "content-length"

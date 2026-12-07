@@ -1,14 +1,7 @@
 local NativeTransport = require("aither.transport.native")
+local Validation = require("aither.utils.validation")
 
 local PostgresCommon = {}
-
-local function is_finite_positive(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value > 0
-end
 
 local function validate_identifier(value, label)
     if type(value) ~= "string"
@@ -23,7 +16,7 @@ local function normalize_timeout(value, fallback, label)
     if value == nil then
         value = fallback
     end
-    if not is_finite_positive(value) then
+    if not Validation.is_finite_positive_number(value) then
         error(label .. " must be a positive number of seconds", 3)
     end
     return value
@@ -33,24 +26,21 @@ function PostgresCommon.validate_connection_options(options)
     if type(options) ~= "table" then
         error("PostgreSQL provider options must be a table", 2)
     end
-    if type(options.database) ~= "string" or options.database:match("^%s*$") then
+    if not Validation.is_non_empty_string(options.database) then
         error("PostgreSQL database must be a non-empty string", 2)
     end
-    if type(options.user) ~= "string" or options.user:match("^%s*$") then
+    if not Validation.is_non_empty_string(options.user) then
         error("PostgreSQL user must be a non-empty string", 2)
     end
     if options.host ~= nil
-        and (type(options.host) ~= "string" or options.host:match("^%s*$")) then
+        and not Validation.is_non_empty_string(options.host) then
         error("PostgreSQL host must be a non-empty string", 2)
     end
     local port = options.port
     if port == nil then
         port = 5432
     end
-    if type(port) ~= "number"
-        or port % 1 ~= 0
-        or port < 1
-        or port > 65535 then
+    if not Validation.is_integer_in_range(port, 1, 65535) then
         error("PostgreSQL port must be an integer between 1 and 65535", 2)
     end
     if options.password ~= nil and type(options.password) ~= "string" then
@@ -69,8 +59,7 @@ function PostgresCommon.validate_connection_options(options)
         error("PostgreSQL ssl_ca_file must be a string", 2)
     end
     if options.application_name ~= nil
-        and (type(options.application_name) ~= "string"
-            or options.application_name:match("^%s*$")) then
+        and not Validation.is_non_empty_string(options.application_name) then
         error("PostgreSQL application_name must be a non-empty string", 2)
     end
 
@@ -351,12 +340,7 @@ function PostgresCommon.apply_migration(client, schema, component, version, stat
 end
 
 function PostgresCommon.validate_positive_integer(value, label)
-    if type(value) ~= "number"
-        or value ~= value
-        or value == math.huge
-        or value == -math.huge
-        or value % 1 ~= 0
-        or value <= 0 then
+    if not Validation.is_positive_integer(value) then
         error(label .. " must be a positive integer", 3)
     end
 end
@@ -365,25 +349,15 @@ function PostgresCommon.validate_dense_array(value, label)
     if type(value) ~= "table" then
         error(label .. " must be a dense array", 3)
     end
-    local length = #value
-    local count = 0
-    for index in pairs(value) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1
-            or index > length then
-            error(label .. " must be a dense array", 3)
-        end
-        count = count + 1
-    end
-    if count ~= length then
+    local is_dense, length = Validation.is_dense_array(value)
+    if not is_dense then
         error(label .. " must be a dense array", 3)
     end
     return length
 end
 
 function PostgresCommon.validate_session_id(session_id)
-    if type(session_id) ~= "string" or session_id:match("^%s*$") then
+    if not Validation.is_non_empty_string(session_id) then
         error("PostgreSQL SessionStore session_id must be a non-empty string", 3)
     end
 end

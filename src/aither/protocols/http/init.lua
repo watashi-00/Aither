@@ -3,6 +3,7 @@ local HTTPResponse = require("aither.protocols.http.response")
 local HTTPStream = require("aither.protocols.http.stream")
 
 local HTTP = {}
+local Validation = require("aither.utils.validation")
 
 ---@class AitherHttpResponse
 ---@field status integer
@@ -46,21 +47,13 @@ function HTTP.request(transport, url, method, headers, body, options)
     local total_timeout_ms = options.total_timeout_ms or timeout_ms
     local max_response_bytes =
         options.max_response_bytes or HTTPResponse.DEFAULT_MAX_RESPONSE_BYTES
-    if type(timeout_ms) ~= "number"
-        or timeout_ms % 1 ~= 0
-        or timeout_ms <= 0
-        or timeout_ms > 4294967295 then
+    if not Validation.is_integer_in_range(timeout_ms, 1, 4294967295) then
         error("HTTP timeout_ms must be a positive 32-bit integer", 2)
     end
-    if type(total_timeout_ms) ~= "number"
-        or total_timeout_ms % 1 ~= 0
-        or total_timeout_ms <= 0
-        or total_timeout_ms > 4294967295 then
+    if not Validation.is_integer_in_range(total_timeout_ms, 1, 4294967295) then
         error("HTTP total_timeout_ms must be a positive 32-bit integer", 2)
     end
-    if type(max_response_bytes) ~= "number"
-        or max_response_bytes % 1 ~= 0
-        or max_response_bytes <= 0 then
+    if not Validation.is_positive_integer(max_response_bytes) then
         error("HTTP max_response_bytes must be a positive integer", 2)
     end
 
@@ -68,10 +61,7 @@ function HTTP.request(transport, url, method, headers, body, options)
         error("The selected transport must provide monotonic_ms for request deadlines", 2)
     end
     local started_at_ms = transport.monotonic_ms()
-    if type(started_at_ms) ~= "number"
-        or started_at_ms ~= started_at_ms
-        or started_at_ms == math.huge
-        or started_at_ms == -math.huge then
+    if not Validation.is_finite_number(started_at_ms) then
         error("Transport monotonic_ms returned an invalid timestamp", 2)
     end
     local deadline_ms = started_at_ms + total_timeout_ms
@@ -151,21 +141,13 @@ function HTTP.open_stream(transport, url, method, headers, body, options)
     local total_timeout_ms = options.total_timeout_ms or timeout_ms
     local max_response_bytes =
         options.max_response_bytes or HTTPResponse.DEFAULT_MAX_RESPONSE_BYTES
-    if type(timeout_ms) ~= "number"
-        or timeout_ms % 1 ~= 0
-        or timeout_ms <= 0
-        or timeout_ms > 4294967295 then
+    if not Validation.is_integer_in_range(timeout_ms, 1, 4294967295) then
         error("HTTP timeout_ms must be a positive 32-bit integer", 2)
     end
-    if type(total_timeout_ms) ~= "number"
-        or total_timeout_ms % 1 ~= 0
-        or total_timeout_ms <= 0
-        or total_timeout_ms > 4294967295 then
+    if not Validation.is_integer_in_range(total_timeout_ms, 1, 4294967295) then
         error("HTTP total_timeout_ms must be a positive 32-bit integer", 2)
     end
-    if type(max_response_bytes) ~= "number"
-        or max_response_bytes % 1 ~= 0
-        or max_response_bytes <= 0 then
+    if not Validation.is_positive_integer(max_response_bytes) then
         error("HTTP max_response_bytes must be a positive integer", 2)
     end
     if options.cancel_token ~= nil and transport.supports_cancellation ~= true then
@@ -176,10 +158,7 @@ function HTTP.open_stream(transport, url, method, headers, body, options)
         error("The selected transport must provide monotonic_ms for stream deadlines", 2)
     end
     local started_at_ms = transport.monotonic_ms()
-    if type(started_at_ms) ~= "number"
-        or started_at_ms ~= started_at_ms
-        or started_at_ms == math.huge
-        or started_at_ms == -math.huge then
+    if not Validation.is_finite_number(started_at_ms) then
         error("Transport monotonic_ms returned an invalid timestamp", 2)
     end
     local deadline_ms = started_at_ms + total_timeout_ms

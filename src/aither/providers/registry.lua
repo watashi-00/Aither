@@ -1,4 +1,5 @@
 local CATALOG = require("aither.providers.catalog")
+local Validation = require("aither.utils.validation")
 
 return function(config, capability)
     if config == nil then
@@ -37,7 +38,7 @@ return function(config, capability)
         if module_path == nil then
             error("Unsupported " .. capability .. " provider: " .. config.provider, 2)
         end
-        if type(module_path) ~= "string" or module_path:match("^%s*$") then
+        if not Validation.is_non_empty_string(module_path) then
             error(capability .. " provider module_path must be a non-empty string", 2)
         end
 

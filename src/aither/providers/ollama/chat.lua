@@ -1,4 +1,5 @@
 local Ollama = require("aither.providers.ollama.common")
+local Validation = require("aither.utils.validation")
 local ChatResponse = require("aither.providers.ollama.chat_response")
 local ChatStream = require("aither.providers.ollama.chat_stream")
 
@@ -142,7 +143,7 @@ function OllamaChat:ready_async(options)
         options,
         "Ollama chat readiness check"
     )
-    return type(response.version) == "string" and not response.version:match("^%s*$")
+    return Validation.is_non_empty_string(response.version)
 end
 
 return OllamaChat

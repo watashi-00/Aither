@@ -1,33 +1,22 @@
 local JSON = require("aither.codecs.json")
 local Common = require("aither.providers.postgres.common")
+local Validation = require("aither.utils.validation")
 
 local PostgresVectorStore = {}
 local MAX_INDEXED_DIMENSIONS = 2000
 
-local function is_finite_number(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-end
-
 local function validate_vector(vector, expected_dimensions)
-    if type(vector) ~= "table" or #vector ~= expected_dimensions then
+    if type(vector) ~= "table" then
         error("PostgreSQL VectorStore vector has an invalid dimension", 3)
     end
-    local count = 0
-    for index, value in pairs(vector) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1
-            or index > expected_dimensions
-            or not is_finite_number(value) then
+    local is_dense, dimensions = Validation.is_dense_array(vector)
+    if not is_dense or dimensions ~= expected_dimensions then
+        error("PostgreSQL VectorStore vector has an invalid dimension", 3)
+    end
+    for index = 1, expected_dimensions do
+        if not Validation.is_finite_number(vector[index]) then
             error("PostgreSQL VectorStore vector must be a dense finite numeric array", 3)
         end
-        count = count + 1
-    end
-    if count ~= expected_dimensions then
-        error("PostgreSQL VectorStore vector must be a dense finite numeric array", 3)
     end
 
     local values = {}
@@ -36,7 +25,7 @@ local function validate_vector(vector, expected_dimensions)
         values[index] = string.format("%.17g", vector[index])
         magnitude_squared = magnitude_squared + vector[index] * vector[index]
     end
-    if not is_finite_number(magnitude_squared) then
+    if not Validation.is_finite_number(magnitude_squared) then
         error("PostgreSQL VectorStore vector magnitude must be finite", 3)
     end
     if magnitude_squared == 0 then
@@ -46,17 +35,15 @@ local function validate_vector(vector, expected_dimensions)
 end
 
 local function validate_model(model)
-    if type(model) ~= "string" or model:match("^%s*$") then
+    if not Validation.is_non_empty_string(model) then
         error("PostgreSQL VectorStore model must be a non-empty string", 3)
     end
 end
 
 local function normalize_document(document)
     if type(document) ~= "table"
-        or type(document.id) ~= "string"
-        or document.id:match("^%s*$")
-        or type(document.text) ~= "string"
-        or document.text:match("^%s*$") then
+        or not Validation.is_non_empty_string(document.id)
+        or not Validation.is_non_empty_string(document.text) then
         error("PostgreSQL VectorStore requires a document with non-empty id and text", 3)
     end
     if document.metadata ~= nil and type(document.metadata) ~= "table" then
@@ -232,9 +219,7 @@ function PostgresVectorStore.new(options)
 
     function provider:search(vector, call_options)
         if type(call_options) ~= "table"
-            or not is_finite_number(call_options.limit)
-            or call_options.limit % 1 ~= 0
-            or call_options.limit < 1 then
+            or not Validation.is_positive_integer(call_options.limit) then
             error("PostgreSQL VectorStore search limit must be a positive integer", 2)
         end
         if call_options.dimensions ~= store.dimensions then
@@ -263,7 +248,7 @@ function PostgresVectorStore.new(options)
             local results = {}
             for index, row in ipairs(rows) do
                 local score = tonumber(row.score)
-                if not is_finite_number(score) then
+                if not Validation.is_finite_number(score) then
                     error("PostgreSQL VectorStore returned an invalid score", 2)
                 end
                 local metadata = JSON.decode(row.metadata_json)
@@ -291,7 +276,7 @@ function PostgresVectorStore.new(options)
         local seen_ids = {}
         for index = 1, count do
             local id = document_ids[index]
-            if type(id) ~= "string" or id:match("^%s*$") then
+            if not Validation.is_non_empty_string(id) then
                 error("PostgreSQL VectorStore document ID must be a non-empty string", 2)
             end
             if seen_ids[id] then

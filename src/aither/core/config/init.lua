@@ -137,9 +137,7 @@ function Config.validate(config)
     end
     local max_resident_aitherons = config.max_resident_aitherons
     if max_resident_aitherons ~= nil
-        and (type(max_resident_aitherons) ~= "number"
-            or max_resident_aitherons % 1 ~= 0
-            or max_resident_aitherons <= 0) then
+        and not Validation.is_positive_integer(max_resident_aitherons) then
         return false, "max_resident_aitherons must be a positive integer"
     end
     if config.max_aitheron_history_turns ~= nil
@@ -156,13 +154,12 @@ function Config.validate(config)
         return false, limits_error
     end
 
-    if not Validation.is_finite_number(config.timeout) or config.timeout <= 0 then
+    if not Validation.is_finite_positive_number(config.timeout) then
         return false, "timeout must be a finite positive number"
     end
 
     if config.total_timeout ~= nil
-        and (not Validation.is_finite_number(config.total_timeout)
-            or config.total_timeout <= 0) then
+        and not Validation.is_finite_positive_number(config.total_timeout) then
         return false, "total_timeout must be a finite positive number"
     end
 
@@ -191,8 +188,7 @@ function Config.validate(config)
                 return false, "tools.allow must be a list of tool names"
             end
             for index, name in ipairs(config.tools.allow) do
-                if type(name) ~= "string"
-                    or name:match("^%s*$")
+                if not Validation.is_non_empty_string(name)
                     or name ~= config.tools.allow[index] then
                     return false, "tools.allow must contain only non-empty strings"
                 end

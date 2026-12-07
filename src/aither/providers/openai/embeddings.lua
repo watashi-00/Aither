@@ -1,35 +1,29 @@
 local OpenAI = require("aither.providers.openai.common")
+local Validation = require("aither.utils.validation")
 
 local OpenAIEmbeddings = {}
 OpenAIEmbeddings.__index = OpenAIEmbeddings
 
 local function validate_inputs(inputs, allow_string)
-    if allow_string and type(inputs) == "string"
-        and not inputs:match("^%s*$") then
+    if allow_string and Validation.is_non_empty_string(inputs) then
         return { inputs }, true
     end
     if type(inputs) ~= "table" then
         error("OpenAI embedding inputs must be a string or an array of strings", 3)
     end
 
-    local count = 0
-    local maximum_index = 0
-    for index in pairs(inputs) do
-        if type(index) ~= "number" or index % 1 ~= 0 or index < 1 then
-            error("OpenAI embedding inputs must be a dense array", 3)
-        end
-        count = count + 1
-        maximum_index = math.max(maximum_index, index)
+    local is_dense, count = Validation.is_dense_array(inputs)
+    if not is_dense then
+        error("OpenAI embedding inputs must be a dense array", 3)
     end
-    if count == 0 or count ~= maximum_index then
+    if count == 0 then
         error("OpenAI embedding inputs must be a non-empty dense array", 3)
     end
     if count > 2048 then
         error("OpenAI embeddings requests support at most 2048 inputs", 3)
     end
     for index = 1, count do
-        if type(inputs[index]) ~= "string"
-            or inputs[index]:match("^%s*$") then
+        if not Validation.is_non_empty_string(inputs[index]) then
             error("OpenAI embedding input at index " .. index
                 .. " must be a non-empty string", 3)
         end
@@ -58,9 +52,7 @@ local function normalize_response(response, expected_count)
     local count = 0
     for _, item in ipairs(response.data) do
         if type(item) ~= "table"
-            or type(item.index) ~= "number"
-            or item.index % 1 ~= 0
-            or item.index < 0
+            or not Validation.is_non_negative_integer(item.index)
             or type(item.embedding) ~= "table" then
             error("OpenAI API returned an invalid embedding item", 2)
         end
@@ -93,9 +85,7 @@ end
 function OpenAIEmbeddings.new(options)
     local config = OpenAI.configure(options, "OpenAI embeddings provider")
     if options.dimensions ~= nil
-        and (type(options.dimensions) ~= "number"
-            or options.dimensions % 1 ~= 0
-            or options.dimensions < 1) then
+        and not Validation.is_positive_integer(options.dimensions) then
         error("OpenAI embeddings dimensions must be a positive integer", 2)
     end
     config.dimensions = options.dimensions

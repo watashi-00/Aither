@@ -1,4 +1,5 @@
 local Contract = {}
+local Validation = require("aither.utils.validation")
 
 local VALID_ROLES = {
     system = true,
@@ -12,23 +13,12 @@ function Contract.validate_messages(messages)
         error("Chat messages must be a non-empty array", 3)
     end
 
-    local count = 0
-    local maximum_index = 0
-    for index in pairs(messages) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1 then
-            error("Chat messages must be a dense array", 3)
-        end
-        count = count + 1
-        maximum_index = math.max(maximum_index, index)
+    local is_dense, count = Validation.is_dense_array(messages)
+    if not is_dense then
+        error("Chat messages must be a dense array", 3)
     end
-
     if count == 0 then
         error("Chat messages must be a non-empty array", 3)
-    end
-    if count ~= maximum_index then
-        error("Chat messages must be a dense array", 3)
     end
 
     for index = 1, count do
@@ -74,7 +64,7 @@ function Contract.validate_response(response)
         or type(response.message.content) ~= "string" then
         error("Chat provider returned an invalid assistant message", 3)
     end
-    if type(response.model) ~= "string" or response.model:match("^%s*$") then
+    if not Validation.is_non_empty_string(response.model) then
         error("Chat provider must return a non-empty model name", 3)
     end
     if response.finish_reason ~= nil and type(response.finish_reason) ~= "string" then
@@ -88,18 +78,8 @@ function Contract.validate_response(response)
         if type(tool_calls) ~= "table" then
             error("Chat provider returned invalid tool calls", 3)
         end
-        local count = 0
-        local maximum_index = 0
-        for index in pairs(tool_calls) do
-            if type(index) ~= "number"
-                or index % 1 ~= 0
-                or index < 1 then
-                error("Chat provider returned invalid tool calls", 3)
-            end
-            count = count + 1
-            maximum_index = math.max(maximum_index, index)
-        end
-        if count ~= maximum_index then
+        local is_dense = Validation.is_dense_array(tool_calls)
+        if not is_dense then
             error("Chat provider returned invalid tool calls", 3)
         end
         for index, call in ipairs(tool_calls) do
@@ -118,11 +98,7 @@ function Contract.validate_response(response)
         end
         for _, name in ipairs({ "prompt_tokens", "completion_tokens", "total_tokens" }) do
             local value = response.usage[name]
-            if value ~= nil and (type(value) ~= "number"
-                or value % 1 ~= 0
-                or value < 0
-                or value == math.huge
-                or value ~= value) then
+            if value ~= nil and not Validation.is_non_negative_integer(value) then
                 error("Chat provider returned invalid " .. name, 3)
             end
         end

@@ -1,4 +1,5 @@
 local JSON = require("aither.codecs.json")
+local Validation = require("aither.utils.validation")
 
 local ChatResponse = {}
 
@@ -18,7 +19,7 @@ function ChatResponse.normalize(response, configured_model)
     end
 
     local model = response.model or configured_model
-    if type(model) ~= "string" or model:match("^%s*$") then
+    if not Validation.is_non_empty_string(model) then
         error("Ollama API returned an invalid model name", 2)
     end
 
@@ -27,11 +28,7 @@ function ChatResponse.normalize(response, configured_model)
         local prompt_tokens = response.prompt_eval_count or 0
         local completion_tokens = response.eval_count or 0
         for _, count in ipairs({ prompt_tokens, completion_tokens }) do
-            if type(count) ~= "number"
-                or count % 1 ~= 0
-                or count < 0
-                or count == math.huge
-                or count ~= count then
+            if not Validation.is_non_negative_integer(count) then
                 error("Ollama API returned invalid token usage", 2)
             end
         end
@@ -52,26 +49,15 @@ function ChatResponse.normalize(response, configured_model)
         if type(tool_calls) ~= "table" then
             error("Ollama API returned invalid tool calls", 2)
         end
-        local count = 0
-        local maximum_index = 0
-        for index in pairs(tool_calls) do
-            if type(index) ~= "number"
-                or index % 1 ~= 0
-                or index < 1 then
-                error("Ollama API returned invalid tool calls", 2)
-            end
-            count = count + 1
-            maximum_index = math.max(maximum_index, index)
-        end
-        if count ~= maximum_index then
+        local is_dense = Validation.is_dense_array(tool_calls)
+        if not is_dense then
             error("Ollama API returned invalid tool calls", 2)
         end
         local normalized = {}
         for index, call in ipairs(tool_calls) do
             if type(call) ~= "table"
                 or type(call["function"]) ~= "table"
-                or type(call["function"].name) ~= "string"
-                or call["function"].name:match("^%s*$") then
+                or not Validation.is_non_empty_string(call["function"].name) then
                 error("Ollama API returned invalid tool calls", 2)
             end
             normalized[index] = {

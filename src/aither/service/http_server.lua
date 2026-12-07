@@ -47,10 +47,6 @@ local STATUS_REASONS = {
     [503] = "Service Unavailable"
 }
 
-local function is_integer(value, minimum, maximum)
-    return Validation.is_integer_in_range(value, minimum, maximum)
-end
-
 local function error_body(code, message)
     return {
         error = {
@@ -231,7 +227,7 @@ local function parse_content_length(value)
         return nil
     end
     local length = tonumber(value)
-    if not length or length % 1 ~= 0 then
+    if not Validation.is_integer(length) then
         return nil
     end
     return length
@@ -522,39 +518,51 @@ function HTTPServer.new(handler, options)
     end
     normalized.service_token = options.service_token
     normalized.metrics = options.metrics or Metrics.new()
-    if type(normalized.host) ~= "string" or normalized.host:match("^%s*$") then
+    if not Validation.is_non_empty_string(normalized.host) then
         error("HTTP server host must be a non-empty string", 2)
     end
-    if not is_integer(normalized.port, 0, 65535) then
+    if not Validation.is_integer_in_range(normalized.port, 0, 65535) then
         error("HTTP server port must be an integer between 0 and 65535", 2)
     end
-    if not is_integer(normalized.backlog, 1, 1024) then
+    if not Validation.is_integer_in_range(normalized.backlog, 1, 1024) then
         error("HTTP server backlog must be an integer between 1 and 1024", 2)
     end
-    if not is_integer(normalized.accept_wait_ms, 1, 60000) then
+    if not Validation.is_integer_in_range(normalized.accept_wait_ms, 1, 60000) then
         error("HTTP server accept_wait_ms must be between 1 and 60000", 2)
     end
-    if not is_integer(normalized.request_timeout_ms, 1, 4294967295) then
+    if not Validation.is_integer_in_range(normalized.request_timeout_ms, 1, 4294967295) then
         error("HTTP server request_timeout_ms must be a positive 32-bit integer", 2)
     end
-    if not is_integer(normalized.header_timeout_ms, 1, 4294967295) then
+    if not Validation.is_integer_in_range(normalized.header_timeout_ms, 1, 4294967295) then
         error("HTTP server header_timeout_ms must be a positive 32-bit integer", 2)
     end
-    if not is_integer(normalized.max_request_bytes, 1, 16 * 1024 * 1024) then
+    if not Validation.is_integer_in_range(
+        normalized.max_request_bytes,
+        1,
+        16 * 1024 * 1024
+    ) then
         error("HTTP server max_request_bytes must be between 1 and 16 MiB", 2)
     end
-    if not is_integer(normalized.max_header_bytes, 1, 1024 * 1024) then
+    if not Validation.is_integer_in_range(
+        normalized.max_header_bytes,
+        1,
+        1024 * 1024
+    ) then
         error("HTTP server max_header_bytes must be between 1 byte and 1 MiB", 2)
     end
-    if not is_integer(normalized.max_concurrent_requests, 1, 1024) then
+    if not Validation.is_integer_in_range(
+        normalized.max_concurrent_requests,
+        1,
+        1024
+    ) then
         error("HTTP server max_concurrent_requests must be between 1 and 1024", 2)
     end
-    if not is_integer(normalized.worker_count, 1, 64)
+    if not Validation.is_integer_in_range(normalized.worker_count, 1, 64)
         or normalized.worker_count > normalized.max_concurrent_requests then
         error("HTTP server worker_count must be between 1 and max_concurrent_requests", 2)
     end
     if normalized.service_token ~= nil
-        and not ServiceUtils.is_bearer_token(normalized.service_token) then
+        and not Validation.is_bearer_token(normalized.service_token) then
         error("HTTP server service_token must be a non-empty bearer token of at most 1024 bytes", 2)
     end
     if normalized.log_format ~= "json" and normalized.log_format ~= "keyvalue" then
@@ -807,7 +815,7 @@ local function process_request(self, task)
         response_body.error.request_id = task.request_id
         response_headers = nil
     end
-    if not is_integer(response_status, 200, 599)
+    if not Validation.is_integer_in_range(response_status, 200, 599)
         or (type(response_body) ~= "table"
             and type(response_body) ~= "string"
             and not ServiceUtils.is_stream_response(response_body)) then

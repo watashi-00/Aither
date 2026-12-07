@@ -1,5 +1,6 @@
 local JSON = require("aither.codecs.json")
 local Utils = require("aither.service.utils")
+local Validation = require("aither.utils.validation")
 
 local Embeddings = {}
 
@@ -29,7 +30,7 @@ function Embeddings.new(runtime, max_batch_size)
         end
 
         if has_input then
-            if not Utils.is_non_empty_string(payload.input) then
+            if not Validation.is_non_empty_string(payload.input) then
                 return Utils.error_response(
                     400,
                     "invalid_request",
@@ -52,7 +53,7 @@ function Embeddings.new(runtime, max_batch_size)
             )
         end
         for index, input in ipairs(payload.inputs) do
-            if not Utils.is_non_empty_string(input) then
+            if not Validation.is_non_empty_string(input) then
                 return Utils.error_response(
                     400,
                     "invalid_request",

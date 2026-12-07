@@ -1,6 +1,7 @@
 local JSON = require("aither.codecs.json")
 local Errors = require("aither.errors")
 local Utils = require("aither.service.utils")
+local Validation = require("aither.utils.validation")
 
 local Documents = {}
 
@@ -18,10 +19,10 @@ local function validate_documents(documents, max_batch_size)
         if not Utils.is_object(document) then
             return nil, "document at index " .. index .. " must be a JSON object"
         end
-        if not Utils.is_non_empty_string(document.id) then
+        if not Validation.is_non_empty_string(document.id) then
             return nil, "document at index " .. index .. " requires a non-empty id"
         end
-        if not Utils.is_non_empty_string(document.text) then
+        if not Validation.is_non_empty_string(document.text) then
             return nil, "document at index " .. index .. " requires non-empty text"
         end
         if document.metadata ~= nil and not Utils.is_object(document.metadata) then

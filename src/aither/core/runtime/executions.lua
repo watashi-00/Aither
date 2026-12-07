@@ -1,5 +1,6 @@
 local WorkerTransport = require("aither.transport.worker_pool")
 local JSON = require("aither.codecs.json")
+local Validation = require("aither.utils.validation")
 
 local Executions = {}
 local ASYNC_AGENT_STREAM = {}
@@ -11,15 +12,6 @@ local function ensure_scheduler(self, level)
     if self.state ~= "RUNNING" then
         error("Runtime must be RUNNING to manage executions", level or 4)
     end
-end
-
-local function is_positive_integer(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-        and value > 0
 end
 
 local function copy_value(value, copies)
@@ -43,11 +35,7 @@ local function copy_value(value, copies)
 end
 
 local function timeout_to_milliseconds(timeout, name)
-    if type(timeout) ~= "number"
-        or timeout ~= timeout
-        or timeout == math.huge
-        or timeout == -math.huge
-        or timeout <= 0 then
+    if not Validation.is_finite_positive_number(timeout) then
         error(name .. " must be a finite positive number", 4)
     end
     local timeout_ms = math.ceil(timeout * 1000)
@@ -96,7 +84,7 @@ end
 function Executions.submit(self, request, provider, deadline_ms, agent_id)
     ensure_scheduler(self)
     if agent_id ~= nil then
-        if not is_positive_integer(agent_id) then
+        if not Validation.is_positive_integer(agent_id) then
             return self.scheduler:submit(request, provider, deadline_ms, agent_id)
         end
         if not self.aitherons then
@@ -119,7 +107,7 @@ function Executions.submit_aitheron_chat_stream(self, id, message, options)
     if not self.aitherons then
         error("Aitheron management is not enabled; configure aitherons_enabled = true", 3)
     end
-    if type(id) ~= "number" or id % 1 ~= 0 or id < 1 then
+    if not Validation.is_positive_integer(id) then
         error("Aitheron identifier must be a positive integer", 3)
     end
     if not self.aitherons.aitherons[id] then

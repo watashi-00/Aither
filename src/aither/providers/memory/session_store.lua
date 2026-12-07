@@ -1,18 +1,10 @@
 local JSON = require("aither.codecs.json")
+local Validation = require("aither.utils.validation")
 
 local MemorySessionStore = {}
 
-local function is_positive_integer(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-        and value > 0
-end
-
 local function validate_session_id(session_id)
-    if type(session_id) ~= "string" or session_id:match("^%s*$") then
+    if not Validation.is_non_empty_string(session_id) then
         error("SessionStore requires a non-empty session_id", 3)
     end
 end
@@ -27,7 +19,7 @@ local function max_turns(options)
     if options.max_turns == nil then
         return 100
     end
-    if not is_positive_integer(options.max_turns) then
+    if not Validation.is_positive_integer(options.max_turns) then
         error("SessionStore max_turns must be a positive integer", 3)
     end
     return options.max_turns
@@ -38,7 +30,7 @@ local function idempotency_key(options)
         return nil
     end
     local key = options.idempotency_key
-    if type(key) ~= "string" or key:match("^%s*$") then
+    if not Validation.is_non_empty_string(key) then
         error("SessionStore idempotency_key must be a non-empty string", 3)
     end
     return key
@@ -88,18 +80,8 @@ local function validate_tool_messages(messages)
     if type(messages) ~= "table" then
         error("SessionStore tool messages must be an array", 3)
     end
-    local count = 0
-    local maximum_index = 0
-    for index in pairs(messages) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1 then
-            error("SessionStore tool messages must be a dense array", 3)
-        end
-        count = count + 1
-        maximum_index = math.max(maximum_index, index)
-    end
-    if count ~= maximum_index then
+    local is_dense = Validation.is_dense_array(messages)
+    if not is_dense then
         error("SessionStore tool messages must be a dense array", 3)
     end
     for _, message in ipairs(messages) do

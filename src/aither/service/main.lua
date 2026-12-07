@@ -23,7 +23,7 @@ local function environment_secret(name)
         error(name .. " and " .. name .. "_FILE cannot both be set", 3)
     end
     if value then
-        if value:match("^%s*$") or value:find("[\r\n]") then
+        if not Validation.is_non_empty_string(value) or value:find("[\r\n]") then
             error(name .. " must be a non-empty single-line value", 3)
         end
         return value
@@ -45,7 +45,7 @@ local function environment_secret(name)
         error("Unable to close " .. name .. "_FILE: " .. tostring(close_error), 3)
     end
     secret = secret:gsub("[\r\n]+$", "")
-    if secret:match("^%s*$") then
+    if not Validation.is_non_empty_string(secret) then
         error(name .. "_FILE must contain a non-empty value", 3)
     end
     if secret:find("[\r\n]") then
@@ -72,7 +72,7 @@ local function environment_positive_number(name, default)
         return default
     end
     local number = tonumber(value)
-    if not Validation.is_finite_number(number) or number <= 0 then
+    if not Validation.is_finite_positive_number(number) then
         error(name .. " must be a finite positive number", 3)
     end
     return number
@@ -91,7 +91,7 @@ end
 
 local function service_token_from_environment()
     local token = environment_secret("AITHER_SERVICE_TOKEN")
-    if token ~= nil and not ServiceUtils.is_bearer_token(token) then
+    if token ~= nil and not Validation.is_bearer_token(token) then
         error("AITHER_SERVICE_TOKEN must be a non-empty bearer token of at most 1024 bytes", 3)
     end
     return token
@@ -116,7 +116,7 @@ local function default_config()
     )
     local model = environment("AITHER_EMBEDDING_MODEL", nil)
     local embedding
-    if model and not model:match("^%s*$") then
+    if Validation.is_non_empty_string(model) then
         local provider = environment("AITHER_EMBEDDING_PROVIDER", "ollama")
         local base_url = environment("AITHER_EMBEDDING_BASE_URL", nil)
         embedding = {
@@ -132,7 +132,7 @@ local function default_config()
 
     local chat_model = environment("AITHER_CHAT_MODEL", nil)
     local chat
-    if chat_model and not chat_model:match("^%s*$") then
+    if Validation.is_non_empty_string(chat_model) then
         local provider = environment("AITHER_CHAT_PROVIDER", "ollama")
         local base_url = environment("AITHER_CHAT_BASE_URL", nil)
         chat = {
@@ -373,7 +373,7 @@ local function validate_config(config)
         error("DOCKER deployment is only allowed inside a container", 3)
     end
     if config.service_token ~= nil
-        and not ServiceUtils.is_bearer_token(config.service_token) then
+        and not Validation.is_bearer_token(config.service_token) then
         error("Service token must be a non-empty bearer token of at most 1024 bytes", 3)
     end
     if type(config.runtime) ~= "table" then
@@ -441,7 +441,7 @@ local function validate_config(config)
         config.runtime.timeout,
         config.runtime.total_timeout
     }) do
-        if not Validation.is_finite_number(timeout) or timeout <= 0 then
+        if not Validation.is_finite_positive_number(timeout) then
             error("Service Runtime timeouts must be finite positive numbers", 3)
         end
     end

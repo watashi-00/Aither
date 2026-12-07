@@ -27,7 +27,7 @@ function ProviderHTTP.configure(options, provider_name, settings)
     if type(options) ~= "table" then
         error(provider_name .. " options must be a table", 3)
     end
-    if type(options.model) ~= "string" or options.model:match("^%s*$") then
+    if not Validation.is_non_empty_string(options.model) then
         error(provider_name .. " requires a non-empty model", 3)
     end
 
@@ -45,8 +45,7 @@ function ProviderHTTP.configure(options, provider_name, settings)
         error(provider_name .. " base_url must not contain URL credentials", 3)
     end
     local api_key = options.api_key
-    if api_key ~= nil and (type(api_key) ~= "string"
-        or api_key:match("^%s*$")
+    if api_key ~= nil and (not Validation.is_non_empty_string(api_key)
         or api_key:find("[\r\n]")) then
         error(provider_name .. " api_key must be a non-empty single-line string", 3)
     end
@@ -95,7 +94,7 @@ local function timeout_to_milliseconds(timeout, provider_name)
     if timeout == nil then
         return 5000
     end
-    if not Validation.is_finite_number(timeout) or timeout <= 0 then
+    if not Validation.is_finite_positive_number(timeout) then
         error(provider_name .. " timeout must be a finite positive number", 3)
     end
 

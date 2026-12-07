@@ -4,12 +4,9 @@ ExtensionManager.__index = ExtensionManager
 
 local LocalSource = require("aither.core.extensions.sources.local")
 local LuaRocksSource = require("aither.core.extensions.sources.luarocks")
+local Validation = require("aither.utils.validation")
 
 local API_VERSION = 1
-
-local function non_empty_string(value)
-    return type(value) == "string" and not value:match("^%s*$")
-end
 
 local function join_path(directory, path)
     if directory:sub(-1) == "/" or directory:sub(-1) == "\\" then
@@ -37,7 +34,7 @@ local function load_lua_file(path, description, environment)
 end
 
 local function validate_entrypoint(entrypoint)
-    if not non_empty_string(entrypoint) then
+    if not Validation.is_non_empty_string(entrypoint) then
         error("Extension manifest requires a non-empty entrypoint", 3)
     end
 
@@ -56,7 +53,7 @@ local function validate_entrypoint(entrypoint)
 end
 
 local function valid_extension_name(name)
-    return non_empty_string(name)
+    return Validation.is_non_empty_string(name)
         and name:match("^[%a][%w%._%-]*$") ~= nil
 end
 
@@ -67,11 +64,11 @@ local function validate_string_array(value, description)
 
     local count = 0
     for key, item in next, value do
-        if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+        if not Validation.is_positive_integer(key) then
             error(description .. " must be a dense array of non-empty strings", 3)
         end
         count = count + 1
-        if not non_empty_string(item) then
+        if not Validation.is_non_empty_string(item) then
             error(description .. " must contain only non-empty strings", 3)
         end
     end
@@ -103,7 +100,7 @@ local function validate_manifest(manifest)
     if not valid_extension_name(name) then
         error("Extension manifest name must be a valid extension identifier", 3)
     end
-    if not non_empty_string(rawget(manifest, "version")) then
+    if not Validation.is_non_empty_string(rawget(manifest, "version")) then
         error("Extension manifest requires a version", 3)
     end
     if not supports_api_version(rawget(manifest, "aither_api")) then
@@ -214,7 +211,7 @@ local function load_extension(
     module_name,
     dependencies_resolved
 )
-    if not non_empty_string(manifest_path) then
+    if not Validation.is_non_empty_string(manifest_path) then
         error("Extension manifest path must be a non-empty string", 2)
     end
     if config ~= nil and type(config) ~= "table" then
@@ -365,7 +362,7 @@ local function normalize_load_options(options)
     end
     local source_count = 0
     for key in next, sources do
-        if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+        if not Validation.is_positive_integer(key) then
             error("Extension sources must be a dense array", 3)
         end
         source_count = source_count + 1
@@ -401,7 +398,7 @@ local function normalize_load_options(options)
         end
         if source_type == "local" then
             local path = rawget(source, "path")
-            if not non_empty_string(path) then
+            if not Validation.is_non_empty_string(path) then
                 error("Local extension source requires a non-empty path", 3)
             end
             normalized_sources[#normalized_sources + 1] = {
@@ -411,7 +408,7 @@ local function normalize_load_options(options)
             }
         else
             local tree = rawget(source, "tree")
-            if not non_empty_string(tree) then
+            if not Validation.is_non_empty_string(tree) then
                 error("LuaRocks extension source requires a non-empty tree path", 3)
             end
             local namespace = rawget(source, "namespace") or "aither.extensions"
@@ -900,10 +897,10 @@ end
 ---@param arguments table?
 ---@return any
 function ExtensionManager:invoke(name, method, arguments)
-    if not non_empty_string(name) then
+    if not Validation.is_non_empty_string(name) then
         error("Extension name must be a non-empty string", 2)
     end
-    if not non_empty_string(method) then
+    if not Validation.is_non_empty_string(method) then
         error("Extension operation must be a non-empty string", 2)
     end
     if arguments ~= nil and type(arguments) ~= "table" then
@@ -967,7 +964,8 @@ function ExtensionManager:invoke_capability(
     operation,
     arguments
 )
-    if not non_empty_string(capability) or not non_empty_string(provided_name) then
+    if not Validation.is_non_empty_string(capability)
+        or not Validation.is_non_empty_string(provided_name) then
         error("Extension capability and name must be non-empty strings", 2)
     end
     local capabilities = self:capabilities()

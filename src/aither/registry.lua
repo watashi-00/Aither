@@ -1,3 +1,5 @@
+local Validation = require("aither.utils.validation")
+
 local Registry = {}
 Registry.__index = Registry
 
@@ -25,7 +27,7 @@ local function valid_name(name)
 end
 
 function Registry.new(kind)
-    if type(kind) ~= "string" or kind:match("^%s*$") then
+    if not Validation.is_non_empty_string(kind) then
         error("Registry kind must be a non-empty string", 2)
     end
     return setmetatable({

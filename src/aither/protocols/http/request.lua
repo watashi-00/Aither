@@ -1,4 +1,5 @@
 local Request = {}
+local Validation = require("aither.utils.validation")
 
 function Request.parse_url(url)
     if type(url) ~= "string" or url:find("#", 1, true) then
@@ -31,7 +32,7 @@ function Request.parse_url(url)
 
     local port = port_text ~= "" and tonumber(port_text)
         or (scheme == "https" and 443 or 80)
-    if not port or port % 1 ~= 0 or port < 1 or port > 65535 then
+    if not Validation.is_integer_in_range(port, 1, 65535) then
         error("HTTP URL contains an invalid port", 3)
     end
 

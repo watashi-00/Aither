@@ -1,39 +1,23 @@
+local Validation = require("aither.utils.validation")
+
 local MemoryVectorStore = {}
 local DEFAULT_MAX_DOCUMENTS = 10000
-
-local function is_positive_integer(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-        and value > 0
-end
 
 local function vector_dimensions(vector)
     if type(vector) ~= "table" then
         return nil
     end
-    local dimensions = #vector
+    local is_dense, dimensions = Validation.is_dense_array(vector)
+    if not is_dense then
+        return nil
+    end
     if dimensions == 0 then
         return nil
     end
-    local entries = 0
-    for index, value in pairs(vector) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1
-            or index > dimensions
-            or type(value) ~= "number"
-            or value ~= value
-            or value == math.huge
-            or value == -math.huge then
+    for index = 1, dimensions do
+        if not Validation.is_finite_number(vector[index]) then
             return nil
         end
-        entries = entries + 1
-    end
-    if entries ~= dimensions then
-        return nil
     end
     return dimensions
 end
@@ -132,7 +116,7 @@ function MemoryVectorStore.new(options)
     if max_documents == nil then
         max_documents = DEFAULT_MAX_DOCUMENTS
     end
-    if not is_positive_integer(max_documents) then
+    if not Validation.is_positive_integer(max_documents) then
         error("In-memory VectorStore max_documents must be a positive integer", 2)
     end
     local similarity = options.similarity
@@ -159,10 +143,8 @@ function MemoryVectorStore.new(options)
                     return false, "invalid_vector"
                 end
                 if type(entry.document) ~= "table"
-                    or type(entry.document.id) ~= "string"
-                    or entry.document.id:match("^%s*$")
-                    or type(entry.model) ~= "string"
-                    or entry.model:match("^%s*$")
+                    or not Validation.is_non_empty_string(entry.document.id)
+                    or not Validation.is_non_empty_string(entry.model)
                     or entry.dimensions ~= entry_dimensions then
                     return false, "invalid_entry"
                 end
@@ -213,14 +195,14 @@ function MemoryVectorStore.new(options)
             if not query_dimensions then
                 error("In-memory VectorStore search vector is invalid", 2)
             end
-            if type(options) ~= "table" or not is_positive_integer(options.limit) then
+            if type(options) ~= "table"
+                or not Validation.is_positive_integer(options.limit) then
                 error("In-memory VectorStore search options are invalid", 2)
             end
             if (options.model == nil) ~= (options.dimensions == nil)
                 or (options.model ~= nil
-                    and (type(options.model) ~= "string"
-                        or options.model:match("^%s*$")
-                        or not is_positive_integer(options.dimensions)
+                    and (not Validation.is_non_empty_string(options.model)
+                        or not Validation.is_positive_integer(options.dimensions)
                         or options.dimensions ~= query_dimensions)) then
                 error("In-memory VectorStore embedding filter is invalid", 2)
             end
@@ -254,7 +236,7 @@ function MemoryVectorStore.new(options)
         end,
         delete = function(_, document_ids)
             for _, id in ipairs(document_ids) do
-                if type(id) ~= "string" or id:match("^%s*$") then
+                if not Validation.is_non_empty_string(id) then
                     return false, "invalid_document_id"
                 end
             end

@@ -2,13 +2,12 @@ local JSON = require("aither.codecs.json")
 local SSE = require("aither.protocols.sse")
 local ProviderChatStream = require("aither.providers.commons.chat_stream")
 local ChatResponse = require("aither.providers.anthropic.chat_response")
+local Validation = require("aither.utils.validation")
 
 local ChatStream = {}
 
 local function valid_index(index)
-    return type(index) == "number"
-        and index % 1 == 0
-        and index >= 0
+    return Validation.is_non_negative_integer(index)
 end
 
 local function error_message(value)

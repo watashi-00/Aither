@@ -12,6 +12,7 @@ local ProviderCatalog = require("aither.providers.catalog")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local Hooks = require("aither.core.chat.hooks")
 local Schema = require("aither.schema")
+local Validation = require("aither.utils.validation")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -389,11 +390,7 @@ function Runtime:register_tool(tool)
         )
     end
     if tool.timeout ~= nil
-        and (type(tool.timeout) ~= "number"
-            or tool.timeout ~= tool.timeout
-            or tool.timeout == math.huge
-            or tool.timeout == -math.huge
-            or tool.timeout <= 0) then
+        and not Validation.is_finite_positive_number(tool.timeout) then
         error("registry_invalid_entry: tool '" .. tool.name .. "' timeout must be positive", 2)
     end
     if tool.timeout == nil then
@@ -404,7 +401,7 @@ function Runtime:register_tool(tool)
             error("registry_invalid_entry: tool '" .. tool.name .. "' permissions must be a list", 2)
         end
         for index, permission in ipairs(tool.permissions) do
-            if type(permission) ~= "string" or permission:match("^%s*$") then
+            if not Validation.is_non_empty_string(permission) then
                 error("registry_invalid_entry: tool '" .. tool.name .. "' permissions[" .. tostring(index) .. "] must be a non-empty string", 2)
             end
         end

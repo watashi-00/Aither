@@ -1,5 +1,6 @@
 local FileSystem = require("aither.fs")
 local JSON = require("aither.codecs.json")
+local Validation = require("aither.utils.validation")
 
 local OutboxStore = {}
 
@@ -9,34 +10,25 @@ local DEFAULT_RETRY_MAX_DELAY = 60
 local DEFAULT_MAX_BATCH = 16
 local MAX_CONFIGURED_DELAY = 31536000
 
-local function is_positive_integer(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-        and value > 0
-end
-
 local function validate_options(options)
     if type(options) ~= "table" then
         error("Outbox configuration must be a table", 3)
     end
-    if type(options.path) ~= "string" or options.path:match("^%s*$") then
+    if not Validation.is_non_empty_string(options.path) then
         error("Outbox path must be a non-empty file path", 3)
     end
     local max_bytes = options.max_bytes
     if max_bytes == nil then
         max_bytes = DEFAULT_MAX_BYTES
     end
-    if not is_positive_integer(max_bytes) or max_bytes > 1073741824 then
+    if not Validation.is_positive_integer(max_bytes) or max_bytes > 1073741824 then
         error("Outbox max_bytes must be a positive integer no greater than 1 GiB", 3)
     end
     local retry_base_delay = options.retry_base_delay
     if retry_base_delay == nil then
         retry_base_delay = DEFAULT_RETRY_BASE_DELAY
     end
-    if not is_positive_integer(retry_base_delay)
+    if not Validation.is_positive_integer(retry_base_delay)
         or retry_base_delay > MAX_CONFIGURED_DELAY then
         error("Outbox retry_base_delay must be an integer from 1 second to 1 year", 3)
     end
@@ -44,7 +36,7 @@ local function validate_options(options)
     if retry_max_delay == nil then
         retry_max_delay = DEFAULT_RETRY_MAX_DELAY
     end
-    if not is_positive_integer(retry_max_delay)
+    if not Validation.is_positive_integer(retry_max_delay)
         or retry_max_delay < retry_base_delay
         or retry_max_delay > MAX_CONFIGURED_DELAY then
         error("Outbox retry_max_delay must be no less than retry_base_delay and no greater than 1 year", 3)
@@ -53,12 +45,11 @@ local function validate_options(options)
     if max_batch == nil then
         max_batch = DEFAULT_MAX_BATCH
     end
-    if not is_positive_integer(max_batch) or max_batch > 1024 then
+    if not Validation.is_positive_integer(max_batch) or max_batch > 1024 then
         error("Outbox max_batch must be a positive integer no greater than 1024", 3)
     end
     if options.idempotency_namespace ~= nil
-        and (type(options.idempotency_namespace) ~= "string"
-            or options.idempotency_namespace:match("^%s*$")) then
+        and not Validation.is_non_empty_string(options.idempotency_namespace) then
         error("Outbox idempotency_namespace must be a non-empty string", 3)
     end
     return {
@@ -71,15 +62,6 @@ local function validate_options(options)
     }
 end
 
-local function is_nonnegative_integer(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-        and value >= 0
-end
-
 local function valid_message(message, role)
     return type(message) == "table"
         and message.role == role
@@ -90,18 +72,8 @@ local function valid_tool_messages(messages)
     if type(messages) ~= "table" then
         return false
     end
-    local count = 0
-    local maximum_index = 0
-    for index in pairs(messages) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1 then
-            return false
-        end
-        count = count + 1
-        maximum_index = math.max(maximum_index, index)
-    end
-    if count ~= maximum_index then
+    local is_dense = Validation.is_dense_array(messages)
+    if not is_dense then
         return false
     end
     for _, message in ipairs(messages) do
@@ -117,10 +89,9 @@ local function validate_state(state, kind)
     if type(state) ~= "table"
         or state.version ~= 1
         or state.kind ~= kind
-        or not is_positive_integer(state.next_sequence)
+        or not Validation.is_positive_integer(state.next_sequence)
         or state.next_sequence > 9007199254740991
-        or type(state.namespace) ~= "string"
-        or state.namespace:match("^%s*$")
+        or not Validation.is_non_empty_string(state.namespace)
         or type(state.operations) ~= "table"
         or not JSON.is_array(state.operations) then
         error("Outbox state has an unsupported or invalid format", 3)
@@ -129,17 +100,14 @@ local function validate_state(state, kind)
     local previous_sequence = 0
     for index, operation in ipairs(state.operations) do
         if type(operation) ~= "table"
-            or not is_positive_integer(operation.sequence)
+            or not Validation.is_positive_integer(operation.sequence)
             or operation.sequence <= previous_sequence
-            or not is_nonnegative_integer(operation.attempts)
-            or type(operation.next_attempt_at) ~= "number"
-            or operation.next_attempt_at ~= operation.next_attempt_at
-            or operation.next_attempt_at == math.huge
-            or operation.next_attempt_at == -math.huge
+            or not Validation.is_non_negative_integer(operation.attempts)
+            or not Validation.is_finite_number(operation.next_attempt_at)
             or type(operation.action) ~= "string"
             or type(operation.arguments) ~= "table"
             or type(operation.idempotency_key) ~= "string"
-            or operation.idempotency_key:match("^%s*$") then
+            or not Validation.is_non_empty_string(operation.idempotency_key) then
             error("Outbox state contains an invalid operation at index " .. index, 3)
         end
         if operation.last_error ~= nil and type(operation.last_error) ~= "string" then
@@ -152,8 +120,7 @@ local function validate_state(state, kind)
                 error("Outbox state contains an unsupported session operation", 3)
             end
             local arguments = operation.arguments
-            if type(arguments.session_id) ~= "string"
-                or arguments.session_id:match("^%s*$")
+            if not Validation.is_non_empty_string(arguments.session_id)
                 or (arguments.options ~= nil and type(arguments.options) ~= "table") then
                 error("Outbox state contains invalid session arguments", 3)
             end

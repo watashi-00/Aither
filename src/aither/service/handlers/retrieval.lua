@@ -1,5 +1,6 @@
 local JSON = require("aither.codecs.json")
 local Utils = require("aither.service.utils")
+local Validation = require("aither.utils.validation")
 
 local Retrieval = {}
 
@@ -9,10 +10,11 @@ function Retrieval.new(runtime, max_results)
         if not payload then
             return Utils.error_response(400, "invalid_request", decode_error)
         end
-        if not Utils.is_non_empty_string(payload.query) then
+        if not Validation.is_non_empty_string(payload.query) then
             return Utils.error_response(400, "invalid_request", "query must be a non-empty string")
         end
-        if not Utils.is_positive_integer(payload.limit) or payload.limit > max_results then
+        if not Validation.is_positive_integer(payload.limit)
+            or payload.limit > max_results then
             return Utils.error_response(
                 400,
                 "invalid_request",
