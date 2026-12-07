@@ -29,6 +29,9 @@
 *.class
 *.jar
 
+# JavaScript dependencies
+**/node_modules/
+
 # IDE metadata
 .idea/
 .classpath

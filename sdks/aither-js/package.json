@@ -1,0 +1,34 @@
+{
+  "name": "@aither/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "JavaScript SDK for the embeddable Aither Runtime.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./sdk-ts/index.d.ts",
+      "import": "./sdk-js/index.js"
+    },
+    "./core": {
+      "types": "./sdk-ts/core.d.ts",
+      "import": "./sdk-js/core/index.js"
+    },
+    "./adapters/napi": {
+      "types": "./bridge/napi/index.d.ts",
+      "import": "./bridge/napi/index.js"
+    }
+  },
+  "scripts": {
+    "build:native": "node ./scripts/build-native.js",
+    "test": "node --test",
+    "typecheck": "tsc --noEmit",
+    "test:all": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "node-gyp": "^11.4.2",
+    "typescript": "^5.8.3"
+  }
+}

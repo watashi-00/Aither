@@ -212,6 +212,50 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
 endif()
 
+option(AITHER_BUILD_NODE_API_ADDON "Build the shared Node-API native addon" OFF)
+if(AITHER_BUILD_NODE_API_ADDON)
+    set(AITHER_NODE_INCLUDE_DIR "" CACHE PATH "Directory containing node_api.h")
+    set(AITHER_NODE_LIBRARY "" CACHE FILEPATH "Path to Node.js import library on Windows")
+    if(NOT AITHER_NODE_INCLUDE_DIR
+        OR NOT EXISTS "${AITHER_NODE_INCLUDE_DIR}/node_api.h")
+        message(FATAL_ERROR
+            "Set AITHER_NODE_INCLUDE_DIR to the Node.js headers directory containing node_api.h."
+        )
+    endif()
+
+    add_library(aither_napi MODULE
+        ../sdks/aither-js/native/addon.c
+    )
+    target_include_directories(aither_napi PRIVATE "${AITHER_NODE_INCLUDE_DIR}")
+    target_compile_definitions(aither_napi PRIVATE NODE_GYP_MODULE_NAME=aither_napi)
+    target_compile_features(aither_napi PRIVATE c_std_99)
+    target_link_libraries(aither_napi PRIVATE aither_shim aither_transport)
+
+    if(WIN32)
+        if(NOT AITHER_NODE_LIBRARY OR NOT EXISTS "${AITHER_NODE_LIBRARY}")
+            message(FATAL_ERROR
+                "Set AITHER_NODE_LIBRARY to node.lib from the matching Node.js headers package."
+            )
+        endif()
+        target_link_libraries(aither_napi PRIVATE "${AITHER_NODE_LIBRARY}" ws2_32)
+    endif()
+
+    set_target_properties(aither_napi PROPERTIES
+        PREFIX ""
+        SUFFIX ".node"
+        OUTPUT_NAME "aither_napi"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_target_properties(aither_napi PROPERTIES
+            BUILD_WITH_INSTALL_RPATH TRUE
+            INSTALL_RPATH "$ORIGIN"
+        )
+    endif()
+endif()
+
 add_executable(aither_shim_host_example
     ../examples/runtime/native/shim_host.c
 )
