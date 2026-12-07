@@ -1,9 +1,8 @@
 local JSON = require("aither.codecs.json")
 local ChatResponse = require("aither.providers.ollama.chat_response")
+local ProviderChatStream = require("aither.providers.chat_stream")
 
 local ChatStream = {}
-local Stream = {}
-Stream.__index = Stream
 
 local function read_event(self)
     while true do
@@ -71,61 +70,30 @@ local function read_event(self)
     end
 end
 
-function Stream:close()
-    if self.closed then
-        return
-    end
-    self.closed = true
-    self.response:close()
-end
-
-function Stream:next()
-    if self.closed then
-        return nil
-    end
-
+local function next_event(self)
     if self.pending then
         local event = self.pending
         self.pending = nil
-        self:close()
         return event
     end
     if self.completed then
-        self:close()
         return nil
     end
-
-    local ok, event = pcall(read_event, self)
-    if not ok then
-        local close_ok, close_error = pcall(function()
-            self:close()
-        end)
-        if not close_ok then
-            error(
-                tostring(event) .. "; failed to close Ollama stream: " .. tostring(close_error),
-                0
-            )
-        end
-        error(event, 0)
-    end
-    if event.type == "completed" then
-        self:close()
-    end
-    return event
+    return read_event(self)
 end
 
----@param response table
----@param model string
----@return AitherChatModelStream
 function ChatStream.new(response, model)
-    return setmetatable({
-        response = response,
-        model = model,
-        content = {},
-        pending = nil,
-        completed = false,
-        closed = false
-    }, Stream)
+    return ProviderChatStream.new(
+        response,
+        model,
+        next_event,
+        {
+            content = {},
+            pending = nil,
+            completed = false
+        },
+        "Ollama"
+    )
 end
 
 return ChatStream

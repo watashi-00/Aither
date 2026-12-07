@@ -121,4 +121,31 @@ assert(openai_runtime.config.embedding_provider.base_url == "https://api.openai.
 openai_runtime:start()
 openai_runtime:stop()
 
+local anthropic_host_runtime = HostBootstrap({
+    debug = false,
+    timeout = 3,
+    chat = {
+        provider = "anthropic",
+        model = "host-anthropic-model"
+    }
+})
+assert(anthropic_host_runtime.config.chat_provider.model == "host-anthropic-model")
+assert(anthropic_host_runtime.config.chat_provider.base_url == "https://api.anthropic.com")
+assert(anthropic_host_runtime.config.chat_provider.max_tokens == 1024)
+anthropic_host_runtime:start()
+anthropic_host_runtime:stop()
+
+local named_anthropic_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = "anthropic",
+    chat = {
+        model = "named-anthropic-model",
+        transport = {}
+    }
+})
+assert(named_anthropic_runtime.config.chat_provider.model == "named-anthropic-model")
+named_anthropic_runtime:start()
+named_anthropic_runtime:stop()
+
 print("Registry tests passed")

@@ -1,10 +1,9 @@
 local JSON = require("aither.codecs.json")
 local SSE = require("aither.protocols.sse")
+local ProviderChatStream = require("aither.providers.chat_stream")
 local ChatResponse = require("aither.providers.openai.chat_response")
 
 local ChatStream = {}
-local Stream = {}
-Stream.__index = Stream
 
 local function error_message(value)
     if type(value) == "table" then
@@ -46,7 +45,6 @@ local function read_event(self)
                 if type(decoded.response) ~= "table" then
                     error("OpenAI API returned an invalid completed response", 2)
                 end
-                self.completed = true
                 return {
                     type = "completed",
                     response = ChatResponse.normalize(decoded.response, self.model)
@@ -56,52 +54,18 @@ local function read_event(self)
     end
 end
 
-function Stream:close()
-    if self.closed then
-        return
-    end
-    self.closed = true
-    self.response:close()
-end
-
-function Stream:next()
-    if self.closed or self.completed then
-        if not self.closed then
-            self:close()
-        end
-        return nil
-    end
-
-    local ok, event = pcall(read_event, self)
-    if not ok then
-        local close_ok, close_error = pcall(function()
-            self:close()
-        end)
-        if not close_ok then
-            error(
-                tostring(event) .. "; failed to close OpenAI stream: "
-                    .. tostring(close_error),
-                0
-            )
-        end
-        error(event, 0)
-    end
-    if event.type == "completed" then
-        self:close()
-    end
-    return event
-end
-
 function ChatStream.new(response, model)
-    return setmetatable({
-        response = response,
-        events = SSE.new(function()
-            return response:read_line()
-        end),
-        model = model,
-        completed = false,
-        closed = false
-    }, Stream)
+    return ProviderChatStream.new(
+        response,
+        model,
+        read_event,
+        {
+            events = SSE.new(function()
+                return response:read_line()
+            end)
+        },
+        "OpenAI"
+    )
 end
 
 return ChatStream

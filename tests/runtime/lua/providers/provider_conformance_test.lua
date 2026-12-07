@@ -4,6 +4,7 @@ local OllamaChat = require("aither.providers.ollama_chat")
 local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
 local OpenAIChat = require("aither.providers.openai_chat")
 local OpenAIEmbeddings = require("aither.providers.openai_embeddings")
+local AnthropicChat = require("aither.providers.anthropic_chat")
 
 local function assert_error(callback, expected_message)
     local ok, err = pcall(callback)
@@ -40,6 +41,10 @@ local function make_provider_transport()
                     path = path,
                     payload = payload,
                     authorization = bytes:match("\r\nAuthorization: ([^\r\n]+)"),
+                    api_key = bytes:match("\r\nx%-api%-key: ([^\r\n]+)"),
+                    anthropic_version = bytes:match(
+                        "\r\nanthropic%-version: ([^\r\n]+)"
+                    ),
                     timeout_ms = timeout_ms
                 }
                 state.requests[#state.requests + 1] = request
@@ -163,6 +168,91 @@ local function make_provider_transport()
                         model = payload.model,
                         data = data
                     }
+                elseif path == "/v1/messages" then
+                    local last_user_message
+                    for _, message in ipairs(payload.messages) do
+                        if message.role == "user" then
+                            if type(message.content) == "string" then
+                                last_user_message = message.content
+                            else
+                                for _, block in ipairs(message.content) do
+                                    if block.type == "text" then
+                                        last_user_message = block.text
+                                    elseif block.type == "tool_result" then
+                                        last_user_message = "tool"
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    if payload.stream then
+                        local stream_message = {
+                            type = "message_start",
+                            message = {
+                                id = "msg-conformance",
+                                type = "message",
+                                role = "assistant",
+                                model = payload.model,
+                                content = {},
+                                usage = { input_tokens = 2, output_tokens = 0 }
+                            }
+                        }
+                        response = table.concat({
+                            "event: message_start",
+                            "data: " .. JSON.encode(stream_message),
+                            "",
+                            "event: content_block_start",
+                            'data: {"type":"content_block_start","index":0,'
+                                .. '"content_block":{"type":"text","text":""}}',
+                            "",
+                            "event: content_block_delta",
+                            'data: {"type":"content_block_delta","index":0,'
+                                .. '"delta":{"type":"text_delta","text":"streamed"}}',
+                            "",
+                            "event: content_block_stop",
+                            'data: {"type":"content_block_stop","index":0}',
+                            "",
+                            "event: message_delta",
+                            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},'
+                                .. '"usage":{"output_tokens":3}}',
+                            "",
+                            "event: message_stop",
+                            'data: {"type":"message_stop"}',
+                            "",
+                            ""
+                        }, "\r\n")
+                    elseif state.force_tool_call then
+                        state.force_tool_call = false
+                        response = {
+                            id = "msg-conformance",
+                            type = "message",
+                            role = "assistant",
+                            model = payload.model,
+                            content = {
+                                {
+                                    type = "tool_use",
+                                    id = "toolu-openai",
+                                    name = payload.tools[1].name,
+                                    input = { query = "weather" }
+                                }
+                            },
+                            stop_reason = "tool_use",
+                            usage = { input_tokens = 2, output_tokens = 3 }
+                        }
+                    else
+                        response = {
+                            id = "msg-conformance",
+                            type = "message",
+                            role = "assistant",
+                            model = payload.model,
+                            content = {
+                                { type = "text", text = "reply:" .. (last_user_message or "tool") }
+                            },
+                            stop_reason = "end_turn",
+                            usage = { input_tokens = 2, output_tokens = 3 }
+                        }
+                    end
                 elseif path:match("^/v1/models/") then
                     response = {
                         id = path:match("^/v1/models/(.+)$")
@@ -276,6 +366,18 @@ local function make_openai_stream_provider(model)
     local provider = OpenAIChat.new({
         model = model,
         base_url = "http://127.0.0.1:11434/v1",
+        transport = transport
+    })
+    return provider, state, transport
+end
+
+local function make_anthropic_chat_provider(model, api_key)
+    local transport, state = make_provider_transport()
+    local provider = AnthropicChat.new({
+        model = model,
+        api_key = api_key,
+        base_url = "http://127.0.0.1:11434",
+        max_tokens = 96,
         transport = transport
     })
     return provider, state, transport
@@ -494,6 +596,13 @@ assert(tool_payload.input[2].output == '{"temperature":20}')
 assert(tool_payload.tools[1].name == "lookup")
 assert(tool_payload.text.format.name == "aither_response")
 assert(tool_payload.max_output_tokens == 42)
+assert_error(function()
+    tool_provider:chat({
+        { role = "user", content = "unsupported option" }
+    }, {
+        options = { frequency_penalty = 0.5 }
+    })
+end, "does not support generation option: frequency_penalty")
 
 local readiness_provider = make_openai_stream_provider("openai-readiness-model")
 assert(readiness_provider:ready_async({
@@ -501,6 +610,167 @@ assert(readiness_provider:ready_async({
     total_timeout = 1,
     _aither_transport = openai_stream_transport
 }))
+
+local anthropic_provider, anthropic_state, anthropic_transport =
+    make_anthropic_chat_provider("anthropic-chat-model", "test-anthropic-key")
+assert(anthropic_provider.supports_tools)
+assert(anthropic_provider.supports_structured_output)
+assert(not anthropic_provider.service_option_allowlist.temperature)
+local anthropic_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = anthropic_provider
+})
+anthropic_runtime:start()
+local anthropic_response = anthropic_runtime:chat({
+    { role = "system", content = "Be concise." },
+    { role = "user", content = "hello" }
+})
+assert(anthropic_response.message.content == "reply:hello")
+assert(anthropic_response.finish_reason == "stop")
+assert(anthropic_response.usage.prompt_tokens == 2)
+assert(anthropic_response.usage.completion_tokens == 3)
+local anthropic_request = anthropic_state.last_request
+assert(anthropic_request.path == "/v1/messages")
+assert(anthropic_request.payload.system == "Be concise.")
+assert(#anthropic_request.payload.messages == 1)
+assert(anthropic_request.payload.messages[1].role == "user")
+assert(anthropic_request.payload.max_tokens == 96)
+assert(anthropic_request.api_key == "test-anthropic-key")
+assert(anthropic_request.anthropic_version == "2026-10-21")
+
+local anthropic_tool_provider, anthropic_tool_state =
+    make_anthropic_chat_provider("anthropic-tool-model")
+anthropic_tool_state.force_tool_call = true
+local anthropic_tool_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = anthropic_tool_provider,
+    tools = { allow = { "lookup" } }
+})
+anthropic_tool_runtime:register_tool({
+    name = "lookup",
+    description = "Look up a value",
+    input_schema = { type = "object" },
+    handler = function(arguments)
+        assert(arguments.query == "weather")
+        return { temperature = 20 }
+    end
+})
+anthropic_tool_runtime:start()
+local anthropic_tool_result = anthropic_tool_runtime:chat({
+    { role = "user", content = "What is the weather?" }
+})
+assert(anthropic_tool_result.message.content == "reply:tool")
+assert(#anthropic_tool_state.requests == 2)
+local anthropic_runtime_followup =
+    anthropic_tool_state.requests[2].payload.messages
+assert(anthropic_runtime_followup[2].role == "assistant")
+assert(anthropic_runtime_followup[2].content[1].type == "tool_use")
+assert(anthropic_runtime_followup[3].role == "user")
+assert(anthropic_runtime_followup[3].content[1].type == "tool_result")
+assert(anthropic_runtime_followup[3].content[1].content == '{"temperature":20}')
+anthropic_tool_runtime:stop()
+
+anthropic_state.force_tool_call = true
+local anthropic_tool_response = anthropic_provider:chat({
+    { role = "user", content = "What is the weather?" }
+}, {
+    tools = {
+        {
+            type = "function",
+            ["function"] = {
+                name = "lookup",
+                description = "Look up a value",
+                parameters = { type = "object" }
+            }
+        }
+    },
+    options = { max_tokens = 64 }
+})
+assert(anthropic_tool_response.finish_reason == "tool_calls")
+assert(anthropic_tool_response.message.tool_calls[1].id == "toolu-openai")
+assert(anthropic_tool_response.message.tool_calls[1].arguments.query == "weather")
+local anthropic_tool_request = anthropic_state.last_request
+assert(anthropic_tool_request.payload.tools[1].input_schema.type == "object")
+assert(anthropic_tool_request.payload.max_tokens == 64)
+
+anthropic_provider:chat({
+    {
+        role = "assistant",
+        content = "",
+        tool_calls = {
+            {
+                id = "toolu-previous",
+                name = "lookup",
+                arguments = { query = "weather" }
+            }
+        }
+    },
+    {
+        role = "tool",
+        tool_call_id = "toolu-previous",
+        content = { temperature = 20 }
+    }
+}, {
+    tools = {
+        {
+            type = "function",
+            ["function"] = {
+                name = "lookup",
+                parameters = { type = "object" }
+            }
+        }
+    }
+})
+local anthropic_followup = anthropic_state.last_request.payload.messages
+assert(anthropic_followup[1].role == "assistant")
+assert(anthropic_followup[1].content[1].type == "tool_use")
+assert(anthropic_followup[2].role == "user")
+assert(anthropic_followup[2].content[1].type == "tool_result")
+assert(anthropic_followup[2].content[1].content == '{"temperature":20}')
+
+anthropic_provider:chat({
+    { role = "user", content = "Return JSON." }
+}, {
+    response_format = {
+        type = "json_schema",
+        schema = { type = "object" }
+    },
+    options = { max_tokens = 80 }
+})
+local structured_request = anthropic_state.last_request.payload
+assert(structured_request.output_config.format.type == "json_schema")
+assert(structured_request.output_config.format.schema.type == "object")
+
+assert_error(function()
+    anthropic_provider:chat({
+        { role = "user", content = "temperature?" }
+    }, {
+        options = { temperature = 0.2 }
+    })
+end, "does not support generation option: temperature")
+
+local anthropic_stream = anthropic_provider:chat_stream({
+    { role = "user", content = "stream" }
+}, {
+    options = { max_tokens = 48 }
+})
+local anthropic_delta = anthropic_stream:next()
+assert(anthropic_delta.type == "delta")
+assert(anthropic_delta.content == "streamed")
+local anthropic_completed = anthropic_stream:next()
+assert(anthropic_completed.type == "completed")
+assert(anthropic_completed.response.message.content == "streamed")
+assert(anthropic_completed.response.usage.total_tokens == 5)
+assert(anthropic_stream:next() == nil)
+
+assert(anthropic_provider:ready_async({
+    timeout = 1,
+    total_timeout = 1,
+    _aither_transport = anthropic_transport
+}))
+anthropic_runtime:stop()
 
 local keyed_provider, keyed_observe = make_openai_chat_provider(
     "openai-keyed-model",

@@ -390,6 +390,13 @@ Set `AITHER_CHAT_PROVIDER=openai` to use OpenAI chat. Its base URL defaults to
 streaming, function tools, and JSON Schema output. Multimodal chat and
 OpenAI-hosted built-in tools are not currently exposed by the Runtime adapter.
 
+Set `AITHER_CHAT_PROVIDER=anthropic` to use Anthropic chat. Its base URL
+defaults to `https://api.anthropic.com`; the same chat API key settings apply.
+The Messages adapter uses API version `2026-10-21`, defaults to 1024 output
+tokens, and supports streaming, Runtime function tools, and JSON Schema output
+for models that support it. The API version no longer accepts `temperature`,
+`top_p`, or `top_k`; those options are rejected rather than ignored.
+
 The service also reads `AITHER_SERVICE_PORT`,
 `AITHER_SERVICE_BACKLOG` (default `512`, maximum `1024`),
 `AITHER_SERVICE_REQUEST_TIMEOUT_MS` (default `30000`),

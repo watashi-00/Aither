@@ -136,6 +136,12 @@ local function build_payload(self, messages, options, stream)
         error("OpenAI generation options must be a table", 3)
     end
     if type(options.options) == "table" then
+        for name in pairs(options.options) do
+            if not GENERATION_OPTIONS[name] then
+                error("OpenAI chat does not support generation option: "
+                    .. tostring(name), 3)
+            end
+        end
         for name in pairs(GENERATION_OPTIONS) do
             if options.options[name] ~= nil then
                 payload[name] = options.options[name]

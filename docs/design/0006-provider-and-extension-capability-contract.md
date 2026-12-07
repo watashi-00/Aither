@@ -41,7 +41,7 @@ callbacks.
    duplication and verify it through provider conformance tests.
 4. Implement OpenAI chat and embeddings as separate capability adapters.
    OpenAI chat uses the Responses API; embeddings use the Embeddings API.
-   Implement Anthropic chat in the initial provider scope; do not imply
+   Implement Anthropic chat through its versioned Messages API; do not imply
    Anthropic embedding support. Record endpoint and API-version choices in
    provider-specific design notes before implementation.
 5. Preserve the current extension trust model for this milestone. An
