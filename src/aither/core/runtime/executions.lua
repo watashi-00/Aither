@@ -185,7 +185,7 @@ function Executions.poll(self)
             aitheron_id = task.aitheron_id,
             type = event_type
         }
-        if event_type == "failed" then
+        if failure ~= nil then
             stream_event.error = failure
         end
         output.stream_events[#output.stream_events + 1] = stream_event
@@ -372,6 +372,35 @@ function Executions.poll(self)
         end
         for _, completion in ipairs(batch.completions) do
             output.completions[#output.completions + 1] = completion
+            local task = self.async_tasks[completion.id]
+            if task then
+                self.async_tasks[completion.id] = nil
+                self.async_agent_tasks[task.aitheron_id] = nil
+                task.cancel_requested = true
+                task.cancel_reason = completion.state
+                local event_type
+                local failure
+                if completion.state == "TIMED_OUT" then
+                    event_type = "timed_out"
+                elseif completion.state == "CANCELLED" then
+                    event_type = "cancelled"
+                else
+                    event_type = "failed"
+                    failure = "Scheduler returned unexpected completion state: "
+                        .. tostring(completion.state)
+                end
+                if task.stream then
+                    local close_ok, close_error = pcall(function()
+                        task.stream:close()
+                    end)
+                    if not close_ok then
+                        failure = (failure and failure .. "; " or "")
+                            .. "Failed to close Agent chat stream: "
+                            .. tostring(close_error)
+                    end
+                end
+                append_terminal_event(task, event_type, failure)
+            end
         end
         for _, execution in ipairs(batch.requests) do
             start_task(execution)

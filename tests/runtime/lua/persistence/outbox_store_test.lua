@@ -25,7 +25,8 @@ local session_backend = {
     available = false,
     fail_after_apply = true,
     applied_keys = {},
-    history = {}
+    history = {},
+    tool_messages = nil
 }
 function session_backend:load()
     if not self.available then
@@ -33,7 +34,14 @@ function session_backend:load()
     end
     return self.history
 end
-function session_backend:append_turn(session_id, user_message, assistant_message, options)
+function session_backend:append_turn(
+    session_id,
+    user_message,
+    assistant_message,
+    options,
+    tool_messages
+)
+    self.tool_messages = tool_messages
     if self.fail_after_apply then
         self.fail_after_apply = false
         self.applied_keys[options.idempotency_key] = true
@@ -78,8 +86,29 @@ assert(session_store:append_turn(
     "restart-session",
     { role = "user", content = "persisted locally" },
     { role = "assistant", content = "pending remotely" },
-    { max_turns = 4, timeout = 2, total_timeout = 4 }
+    { max_turns = 4, timeout = 2, total_timeout = 4 },
+    {
+        {
+            role = "assistant",
+            content = "",
+            tool_calls = {
+                { id = "call-outbox", name = "lookup", arguments = {} }
+            }
+        },
+        { role = "tool", content = "result", tool_call_id = "call-outbox" }
+    }
 ) == true)
+assert_error(function()
+    session_store:append_turn(
+        "invalid-tool-session",
+        { role = "user", content = "question" },
+        { role = "assistant", content = "answer" },
+        { max_turns = 4, timeout = 2, total_timeout = 4 },
+        {
+            [2] = { role = "tool", content = "sparse", tool_call_id = "call" }
+        }
+    )
+end, "dense message array")
 local session_status = session_store:status()
 assert(session_status.pending == 1)
 assert(session_status.failed == 1)
@@ -101,6 +130,7 @@ local retry_result = recovered_session_store:retry_pending({ force = true })
 assert(retry_result.delivered == 1)
 assert(retry_result.remaining == 0)
 assert(#session_backend.history == 2)
+assert(#session_backend.tool_messages == 2)
 assert(recovered_session_store:status().pending == 0)
 assert(#recovered_session_store:load("restart-session", { max_turns = 4 }) == 2)
 session_backend.available = false

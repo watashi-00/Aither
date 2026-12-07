@@ -22,10 +22,38 @@ local SERVICE_OPTION_ALLOWLIST = {
     stop = true
 }
 
+local function provider_messages(messages)
+    local result = {}
+    for index, message in ipairs(messages) do
+        if type(message.tool_calls) == "table" then
+            local copied = {}
+            for key, value in pairs(message) do
+                if key ~= "tool_calls" then
+                    copied[key] = value
+                end
+            end
+            copied.tool_calls = {}
+            for call_index, call in ipairs(message.tool_calls) do
+                copied.tool_calls[call_index] = {
+                    id = call.id,
+                    ["function"] = {
+                        name = call.name,
+                        arguments = call.arguments
+                    }
+                }
+            end
+            result[index] = copied
+        else
+            result[index] = message
+        end
+    end
+    return result
+end
+
 local function build_payload(model, messages, options, stream)
     local payload = {
         model = model,
-        messages = messages,
+        messages = provider_messages(messages),
         stream = stream
     }
 
@@ -50,6 +78,7 @@ end
 function OllamaChat.new(options)
     local config = Ollama.configure(options, "Ollama chat provider")
     config.supports_worker_transport = true
+    config.supports_tools = true
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
     return setmetatable(config, OllamaChat)
 end

@@ -86,6 +86,33 @@ local function valid_message(message, role)
         and (type(message.content) == "string" or type(message.content) == "table")
 end
 
+local function valid_tool_messages(messages)
+    if type(messages) ~= "table" then
+        return false
+    end
+    local count = 0
+    local maximum_index = 0
+    for index in pairs(messages) do
+        if type(index) ~= "number"
+            or index % 1 ~= 0
+            or index < 1 then
+            return false
+        end
+        count = count + 1
+        maximum_index = math.max(maximum_index, index)
+    end
+    if count ~= maximum_index then
+        return false
+    end
+    for _, message in ipairs(messages) do
+        if not valid_message(message, "assistant")
+            and not valid_message(message, "tool") then
+            return false
+        end
+    end
+    return true
+end
+
 local function validate_state(state, kind)
     if type(state) ~= "table"
         or state.version ~= 1
@@ -134,6 +161,11 @@ local function validate_state(state, kind)
                 and (not valid_message(arguments.user_message, "user")
                     or not valid_message(arguments.assistant_message, "assistant")) then
                 error("Outbox state contains invalid session messages", 3)
+            end
+            if operation.action == "append_turn"
+                and arguments.tool_messages ~= nil
+                and not valid_tool_messages(arguments.tool_messages) then
+                error("Outbox state contains invalid session tool messages", 3)
             end
         else
             if operation.action ~= "upsert" and operation.action ~= "delete" then
@@ -216,7 +248,8 @@ local function call_remote(kind, remote, operation)
                     arguments.session_id,
                     arguments.user_message,
                     arguments.assistant_message,
-                    options
+                    options,
+                    arguments.tool_messages
                 )
             elseif operation.action == "clear" then
                 return remote:clear(arguments.session_id, options)
@@ -503,12 +536,23 @@ function OutboxStore.new(kind, remote, options)
             end
             return remote:load(session_id, options)
         end
-        store.append_turn = function(_, session_id, user_message, assistant_message, options)
+        store.append_turn = function(
+            _,
+            session_id,
+            user_message,
+            assistant_message,
+            options,
+            tool_messages
+        )
+            if tool_messages ~= nil and not valid_tool_messages(tool_messages) then
+                error("SessionStore tool messages must be a dense message array", 2)
+            end
             return enqueue("append_turn", {
                 session_id = session_id,
                 user_message = user_message,
                 assistant_message = assistant_message,
-                options = options
+                options = options,
+                tool_messages = tool_messages
             })
         end
         store.clear = function(_, session_id, options)

@@ -4,6 +4,8 @@ Config.__index = Config
 
 local DEFAULT_MAX_MEMORY_BYTES = 64 * 1024 * 1024
 local DEFAULT_MAX_INSTRUCTIONS_PER_CALL = 10000000
+local DEFAULT_MAX_TOOL_STEPS = 8
+local DEFAULT_MAX_TOOL_RESULT_BYTES = 65536
 local MAX_SAFE_INTEGER = 9007199254740991
 
 local function is_positive_integer(value)
@@ -123,6 +125,9 @@ function Config.new(config)
             and config.limits.max_instructions_per_call
             or DEFAULT_MAX_INSTRUCTIONS_PER_CALL
     }
+    self.max_tool_steps = config.max_tool_steps or DEFAULT_MAX_TOOL_STEPS
+    self.max_tool_result_bytes = config.max_tool_result_bytes
+        or DEFAULT_MAX_TOOL_RESULT_BYTES
 
     return self
 end
@@ -183,6 +188,17 @@ function Config.validate(config)
     local concurrency_valid, concurrency_error = validate_concurrency(config.concurrency)
     if not concurrency_valid then
         return false, concurrency_error
+    end
+
+    if config.max_tool_steps ~= nil
+        and (not is_positive_integer(config.max_tool_steps)
+            or config.max_tool_steps > 65536) then
+        return false, "max_tool_steps must be a positive integer no greater than 65536"
+    end
+    if config.max_tool_result_bytes ~= nil
+        and (not is_positive_integer(config.max_tool_result_bytes)
+            or config.max_tool_result_bytes > 16777216) then
+        return false, "max_tool_result_bytes must be a positive integer no greater than 16777216"
     end
 
     if config.tools ~= nil then
@@ -273,6 +289,11 @@ function Config.validate(config)
         and (type(config.chat_provider) ~= "table"
             or type(config.chat_provider.chat) ~= "function") then
         return false, "chat_provider must be a registered name or expose a chat function"
+    end
+    if type(config.chat_provider) == "table"
+        and config.chat_provider.supports_tools ~= nil
+        and type(config.chat_provider.supports_tools) ~= "boolean" then
+        return false, "chat_provider.supports_tools must be a boolean when provided"
     end
     if config.chat_provider ~= nil
         and config.chat_provider.chat_stream ~= nil
@@ -368,7 +389,7 @@ end
 
 ---@class AitheronSessionStore
 ---@field load fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): AitherChatMessage[] Returns complete turns in chronological order; throw on failure.
----@field append_turn fun(self: AitheronSessionStore, session_id: string, user_message: AitherChatMessage, assistant_message: AitherChatMessage, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure; deduplicate writes with a supplied idempotency_key.
+---@field append_turn fun(self: AitheronSessionStore, session_id: string, user_message: AitherChatMessage, assistant_message: AitherChatMessage, options: AitherSessionStoreOptions, tool_messages?: AitherChatMessage[]): boolean?, string? Return false and an error on failure; deduplicate writes with a supplied idempotency_key.
 ---@field clear fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure.
 ---@field delete fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure.
 ---@field close? fun(self: AitheronSessionStore)
@@ -405,6 +426,7 @@ end
 
 ---@class AitherChatModel
 ---@field supports_worker_transport? boolean
+---@field supports_tools? boolean
 ---@field service_option_allowlist? table<string, true>
 ---@field ready_async? fun(self: AitherChatModel, options: table): boolean
 ---@field chat fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelResponse
@@ -423,6 +445,13 @@ end
 ---@class AitherChatMessage
 ---@field role AitherChatMessageRole
 ---@field content string|table
+---@field tool_calls? AitherChatToolCall[]
+---@field tool_call_id? string
+
+---@class AitherChatToolCall
+---@field id string
+---@field name string
+---@field arguments table
 
 ---@class AitherChatUsage
 ---@field prompt_tokens number?
@@ -432,9 +461,13 @@ end
 ---@class AitherChatResponse : AitherChatModelResponse
 
 ---@class AitherChatStreamEvent
----@field type "delta"|"completed"
+---@field type "delta"|"completed"|"tool_call_started"|"tool_call_finished"
 ---@field content string?
 ---@field response AitherChatResponse?
+---@field id string?
+---@field name string?
+---@field ok boolean?
+---@field duration_ms number?
 
 ---@class AitherChatModelStream
 ---@field next fun(self: AitherChatModelStream): AitherChatStreamEvent?

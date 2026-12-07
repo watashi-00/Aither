@@ -8,6 +8,7 @@ local Extensions = require("aither.core.extensions")
 local Scheduler = require("aither.core.scheduler")
 local Executions = require("aither.core.runtime.executions")
 local Registry = require("aither.registry")
+local ToolLoop = require("aither.core.chat.tool_loop")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -154,6 +155,16 @@ function Runtime.new(config)
         end
         self.config.chat_provider = provider_entry.new(self.config.chat or {})
     end
+    if type(self.config.chat_provider) == "table"
+        and self.config.chat_provider.supports_tools == false
+        and self.config.tools
+        and self.config.tools.allow
+        and #self.config.tools.allow > 0 then
+        error(
+            "Invalid Aither Configuration: chat_provider does not support enabled tools",
+            2
+        )
+    end
     self.aitherons = nil
     if self.config.aitherons_enabled then
         self.aitherons = Agents.new(
@@ -162,7 +173,8 @@ function Runtime.new(config)
             self.config.timeout,
             self.config.total_timeout,
             self.config.max_aitheron_history_turns,
-            self.config.session_store
+            self.config.session_store,
+            self
         )
     end
     self.chat_streams = ChatStreams.new()
@@ -518,7 +530,11 @@ function Runtime:chat(messages, options)
         error("Runtime must be RUNNING to send chat messages", 2)
     end
 
-    return Chat.complete(self.config, messages, options)
+    return ToolLoop.complete(self, messages, options)
+end
+
+function Runtime:tool_events()
+    return ToolLoop.events(self)
 end
 
 ---@param messages AitherChatMessage[]
@@ -529,7 +545,7 @@ function Runtime:open_chat_stream(messages, options)
         error("Runtime must be RUNNING to open a chat stream", 2)
     end
     return self.chat_streams:add(
-        Chat.open_stream(self.config, messages, options)
+        ToolLoop.open_stream(self, messages, options)
     )
 end
 

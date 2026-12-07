@@ -1,3 +1,5 @@
+local JSON = require("aither.codecs.json")
+
 local fake_state = {
     clock = 0,
     queries = {},
@@ -189,6 +191,32 @@ assert(session_store:append_turn("session-123", user_message, assistant_message,
     idempotency_key = "turn-key-1"
 }) == true)
 assert(#fake_state.session_turns == turn_count_after_first_write)
+local tool_messages = {
+    {
+        role = "assistant",
+        content = "",
+        tool_calls = {
+            { id = "call-1", name = "lookup", arguments = {} }
+        }
+    },
+    { role = "tool", content = "tool result", tool_call_id = "call-1" }
+}
+assert(session_store:append_turn(
+    "session-123",
+    user_message,
+    assistant_message,
+    {
+        max_turns = 2,
+        timeout = 0.25,
+        total_timeout = 4,
+        idempotency_key = "turn-key-2"
+    },
+    tool_messages
+) == true)
+local persisted_assistant = JSON.decode(
+    fake_state.session_turns[#fake_state.session_turns][4]
+)
+assert(#persisted_assistant._aither_tool_messages == 2)
 
 session_store:clear("session-123", {
     max_turns = 2,
@@ -258,7 +286,8 @@ local idempotency_query
 local vector_search_query
 local vector_index_query
 for _, query in ipairs(fake_state.queries) do
-    if query.statement:find("RETURNING idempotency_key", 1, true) then
+    if query.statement:find("RETURNING idempotency_key", 1, true)
+        and query.parameters[2] == "turn-key-1" then
         idempotency_query = query
     end
     if query.statement:find("SELECT document_id, document_text", 1, true) then

@@ -67,10 +67,20 @@ jobs:
         with:
           luaVersion: "5.5.1"
 
+      - name: Cache Windows vcpkg binaries
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/aither-vcpkg-binary-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-windows-core
+
       - name: Install Windows native dependencies
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/aither-vcpkg-binary-cache
         run: |
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           $env:VCPKG_ROOT = Join-Path $env:RUNNER_TEMP "aither-vcpkg"
           git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
           if ($LASTEXITCODE -ne 0) {
