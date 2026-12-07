@@ -1,0 +1,28 @@
+package io.aither.spring.ai;
+
+import io.aither.sdk.client.AitherClient;
+import org.springframework.ai.retry.NonTransientAiException;
+import org.springframework.ai.retry.TransientAiException;
+
+final class AitherModelErrors {
+    private AitherModelErrors() {}
+
+    static RuntimeException map(RuntimeException failure) {
+        if (failure instanceof TransientAiException
+            || failure instanceof NonTransientAiException) {
+            return failure;
+        }
+        if (failure instanceof AitherClient.ServiceException serviceFailure) {
+            return mapServiceStatus(serviceFailure.statusCode(), failure);
+        }
+        return new NonTransientAiException("Aither model request failed", failure);
+    }
+
+    static RuntimeException mapServiceStatus(int status, RuntimeException failure) {
+        String message = "Aither service request failed with HTTP " + status;
+        if (status == 408 || status == 502 || status == 503) {
+            return new TransientAiException(message, failure);
+        }
+        return new NonTransientAiException(message, failure);
+    }
+}
