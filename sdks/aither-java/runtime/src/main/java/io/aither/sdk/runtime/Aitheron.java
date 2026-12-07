@@ -131,10 +131,13 @@ public final class Aitheron implements AutoCloseable {
         if (closed) {
             return;
         }
-        runtime.cancelAitheronStreams(id);
-        runtime.destroyAitheron(id);
-        closed = true;
-        runtime.releaseAitheronStreamTokens(id);
+        try {
+            runtime.cancelAitheronStreams(id);
+            runtime.destroyAitheron(id);
+        } finally {
+            closed = true;
+            runtime.releaseAitheronStreamTokens(id);
+        }
     }
 
     private void ensureOpen() {
