@@ -31,6 +31,7 @@ jobs:
           filters: |
             runtime:
               - 'src/**'
+              - 'tests/**'
               - 'aither'
               - 'examples/**/*.lua'
               - 'extensions/**'
@@ -38,10 +39,11 @@ jobs:
               - 'native/**'
               - 'CMakeLists.txt'
               - 'examples/**/*.c'
-              - 'sdks/java/src/main/c/**'
+              - 'sdks/aither-java/runtime/src/main/c/**'
             java:
-              - 'sdks/java/**'
+              - 'sdks/aither-java/**'
               - 'sdks/test-fixtures/**'
+              - 'examples/sdk/aither-java/**/*.java'
             workflow:
               - '.github/workflows/**'
               - '.github/actions/**'
@@ -145,25 +147,25 @@ jobs:
 
       - name: Run Lua runtime suite
         env:
-          LUA_PATH: ./src/?.lua;./src/?/init.lua;;
+          LUA_PATH: ./src/?.lua;./src/?/init.lua;./tests/?.lua;./tests/?/init.lua;;
           LUA_CPATH: ./build/native/lua/?.so;;
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
         run: bash scripts/run-lua-tests.sh
 
       - name: Run standalone service process test
         env:
-          LUA_PATH: ./src/?.lua;./src/?/init.lua;;
+          LUA_PATH: ./src/?.lua;./src/?/init.lua;./tests/?.lua;./tests/?/init.lua;;
           LUA_CPATH: ./build/native/lua/?.so;;
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
-        run: python3 -m unittest src.tests.service_process_test
+        run: python3 -m unittest tests.integration.python.service_process_test
 
       - name: Run native TLS integration test
         env:
-          LUA_PATH: ./src/?.lua;./src/?/init.lua;;
+          LUA_PATH: ./src/?.lua;./src/?/init.lua;./tests/?.lua;./tests/?/init.lua;;
           LUA_CPATH: ./build/native/lua/?.so;;
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
           OPENSSL_EXECUTABLE: openssl
-        run: python3 -m unittest src.tests.native_tls_integration_test
+        run: python3 -m unittest tests.integration.python.native_tls_integration_test
 
   native-sanitizers:
     needs: [changes]
@@ -366,15 +368,15 @@ jobs:
           java-version: ${{ matrix.java-version }}
 
       - name: Package Java SDK modules
-        run: mvn -B -f sdks/java/reactor/pom.xml clean install
+        run: mvn -B -f sdks/aither-java/build/pom.xml clean install
 
       - name: Run Java SDK smoke tests
         run: |
-          java -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
+          java -cp "sdks/aither-java/runtime/target/classes:sdks/aither-java/runtime/target/test-classes" \
             io.aither.sdk.runtime.JniBoundarySmokeTest
-          mvn -B -f sdks/java/http/pom.xml dependency:build-classpath \
+          mvn -B -f sdks/aither-java/service-client/pom.xml dependency:build-classpath \
             -Dmdep.includeScope=test \
             -Dmdep.outputFile=target/test-classpath.txt
           java --enable-native-access=ALL-UNNAMED \
-            -cp "sdks/java/http/target/classes:sdks/java/http/target/test-classes:sdks/java/target/classes:$(<sdks/java/http/target/test-classpath.txt)" \
+            -cp "sdks/aither-java/service-client/target/classes:sdks/aither-java/service-client/target/test-classes:sdks/aither-java/runtime/target/classes:$(<sdks/aither-java/service-client/target/test-classpath.txt)" \
             io.aither.sdk.client.AitherClientSmokeTest

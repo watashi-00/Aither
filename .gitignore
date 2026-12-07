@@ -3,6 +3,9 @@
 
 # Native build output
 **/build/
+# Maven aggregator module lives in a directory named build.
+!sdks/aither-java/build/
+!sdks/aither-java/build/pom.xml
 **/CMakeFiles/
 **/CMakeCache.txt
 **/cmake_install.cmake

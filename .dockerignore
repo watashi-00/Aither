@@ -2,6 +2,6 @@
 .github
 build
 native/.deps
-sdks/java/target
+sdks/aither-java/**/target
 **/__pycache__
 **/*.pyc

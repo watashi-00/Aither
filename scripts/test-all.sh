@@ -63,7 +63,7 @@ export PATH="${openssl_tools}:${PATH}"
 
 native_build="${repo_root}/build/native"
 benchmark_build="${repo_root}/build/embedding-benchmark"
-java_target="${repo_root}/sdks/java/target"
+java_target="${repo_root}/sdks/aither-java/runtime/target"
 rm -rf -- "${native_build}" "${benchmark_build}" "${java_target}"
 
 echo "Configuring and building native runtime and Java/JNI libraries..."
@@ -91,7 +91,7 @@ for relative_path in "${required_native_files[@]}"; do
     fi
 done
 
-export LUA_PATH="${repo_root}/src/?.lua;${repo_root}/src/?/init.lua;;"
+export LUA_PATH="${repo_root}/src/?.lua;${repo_root}/src/?/init.lua;${repo_root}/tests/?.lua;${repo_root}/tests/?/init.lua;;"
 export LUA_CPATH="${native_build}/lua/?.so;;"
 export LD_LIBRARY_PATH="${native_build}:${vcpkg_root}/installed/x64-linux/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 
@@ -107,11 +107,11 @@ bash scripts/run-lua-tests.sh
 
 echo "Running native worker-pool integration tests against a local fake provider..."
 export PYTHONDONTWRITEBYTECODE=1
-python3 -m unittest src.tests.worker_pool_integration_test
+python3 -m unittest tests.integration.python.worker_pool_integration_test
 echo "Running standalone service process integration test..."
-python3 -m unittest src.tests.service_process_test
+python3 -m unittest tests.integration.python.service_process_test
 echo "Running native TLS integration test..."
-python3 -m unittest src.tests.native_tls_integration_test
+python3 -m unittest tests.integration.python.native_tls_integration_test
 
 echo "Building benchmark host executables..."
 cmake -S benchmarks -B build/embedding-benchmark -G Ninja \
@@ -120,22 +120,22 @@ cmake -S benchmarks -B build/embedding-benchmark -G Ninja \
 cmake --build build/embedding-benchmark --parallel
 
 echo "Packaging Java SDK and running JNI smoke test..."
-mvn -B -f sdks/java/reactor/pom.xml clean install
-mkdir -p sdks/java/target/example-classes
-javac -cp sdks/java/target/classes \
-    -d sdks/java/target/example-classes \
-    sdks/java/examples/io/aither/sdk/examples/ChatExample.java \
-    sdks/java/examples/io/aither/sdk/examples/EmbeddingExample.java \
-    sdks/java/examples/io/aither/sdk/examples/AitheronExample.java \
-    sdks/java/examples/io/aither/sdk/examples/RetrievalExample.java
+mvn -B -f sdks/aither-java/build/pom.xml clean install
+mkdir -p sdks/aither-java/runtime/target/example-classes
+javac -cp sdks/aither-java/runtime/target/classes \
+    -d sdks/aither-java/runtime/target/example-classes \
+    examples/sdk/aither-java/io/aither/sdk/examples/ChatExample.java \
+    examples/sdk/aither-java/io/aither/sdk/examples/EmbeddingExample.java \
+    examples/sdk/aither-java/io/aither/sdk/examples/AitheronExample.java \
+    examples/sdk/aither-java/io/aither/sdk/examples/RetrievalExample.java
 java --enable-native-access=ALL-UNNAMED \
-    -cp "sdks/java/target/classes:sdks/java/target/test-classes" \
+    -cp "sdks/aither-java/runtime/target/classes:sdks/aither-java/runtime/target/test-classes" \
     io.aither.sdk.runtime.JniBoundarySmokeTest
-mvn -B -f sdks/java/http/pom.xml dependency:build-classpath \
+mvn -B -f sdks/aither-java/service-client/pom.xml dependency:build-classpath \
     -Dmdep.includeScope=test \
     -Dmdep.outputFile=target/test-classpath.txt
 java --enable-native-access=ALL-UNNAMED \
-    -cp "sdks/java/http/target/classes:sdks/java/http/target/test-classes:sdks/java/target/classes:$(<sdks/java/http/target/test-classpath.txt)" \
+    -cp "sdks/aither-java/service-client/target/classes:sdks/aither-java/service-client/target/test-classes:sdks/aither-java/runtime/target/classes:$(<sdks/aither-java/service-client/target/test-classpath.txt)" \
     io.aither.sdk.client.AitherClientSmokeTest
 
 echo "Skipping Python benchmark integration tests: their native-host helper currently expects Windows DLL outputs."

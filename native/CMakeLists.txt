@@ -188,7 +188,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 add_executable(aither_shim_host_example
-    ../examples/native_shim_host.c
+    ../examples/runtime/native/shim_host.c
 )
 
 target_link_libraries(aither_shim_host_example
@@ -212,8 +212,8 @@ if(AITHER_BUILD_JAVA_SDK)
     endif()
 
     add_library(aither_java SHARED
-        ../sdks/java/src/main/c/aither_jni.c
-        ../sdks/java/src/main/c/aither_jni_utils.c
+        ../sdks/aither-java/runtime/src/main/c/aither_jni.c
+        ../sdks/aither-java/runtime/src/main/c/aither_jni_utils.c
     )
 
     target_include_directories(aither_java

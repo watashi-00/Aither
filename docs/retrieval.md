@@ -128,5 +128,5 @@ The Java API uses immutable `Document` and
 `VectorSearchResult` values. `indexDocuments(documents)` returns
 the number accepted by the store; `retrieve(query, limit)` returns results in
 the adapter's ranking order. See
-[`RetrievalExample.java`](../sdks/java/examples/io/aither/sdk/examples/RetrievalExample.java)
+[`RetrievalExample.java`](../examples/sdk/aither-java/io/aither/sdk/examples/RetrievalExample.java)
 for a runnable example using the test-only embedding and in-memory adapters.
