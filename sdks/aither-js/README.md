@@ -215,12 +215,10 @@ documents those separate deployment and client surfaces.
 
 ## Runtime and native adapter support
 
-The same Node-API addon is intended for Node.js, Bun, and Deno; there are no
-runtime-specific native implementations. Node.js 22 or newer is required to
-build the addon. The SDK's CI matrix is configured for Node.js 22/24, Bun, and
-Deno on Linux and Windows. Deno requires FFI permission when loading the
-native addon; its direct compatibility should be confirmed by the hosted CI
-run.
+The SDK currently supports Node.js 22 or newer and Bun on Linux and Windows
+x86_64, using the same Node-API addon. Deno is not currently supported because
+its native-addon compatibility is unresolved. Node.js 22 or newer is required
+to build the addon; CI validates Node.js 22/24 and Bun.
 
 `NapiAdapter` looks for the addon in this order:
 
@@ -330,13 +328,8 @@ process uses the native adapter's DLL search-path setup for `build/native`.
 ## Test with supported JavaScript runtimes
 
 `npm run test:all` type-checks the public declarations and runs the test suite
-with Node.js. The same tests can be run with Bun or Deno after building the
-addon:
+with Node.js. The same tests can be run with Bun after building the addon:
 
 ```bash
 bun test
-deno test --allow-ffi --allow-read --allow-env tests
 ```
-
-The Deno permissions grant FFI access to the addon and read access to the
-Runtime sources and test fixtures.
