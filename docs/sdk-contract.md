@@ -11,6 +11,7 @@ from 1.0; it does not promise backward compatibility for 0.x.
 | Lua Runtime | `require("aither").new(config)` creates the shared Runtime. Its documented API covers lifecycle, chat and streaming, embeddings, retrieval and indexing, persistence status, extensions, and opt-in Aitherons. |
 | Native C Shim | `native/include/aither/shim.h` defines a generic host boundary, not a second typed SDK. It currently reports `AITHER_SHIM_ABI_VERSION` 1. |
 | Java SDK | `io.aither.sdk.*` provides typed embedded-Runtime APIs, including session persistence, document deletion, and lifecycle inspection. `io.aither.sdk.internal.*` is implementation detail. The optional `aither-service-client` artifact provides `AitherClient`, service health/readiness checks, and persistence status. |
+| JavaScript/TypeScript SDK | `sdks/aither-js` provides a typed embedded-Runtime API and async-iterable chat streams. Its capability inventory is in the [JavaScript SDK guide](../sdks/aither-js/README.md). |
 | Standalone HTTP service | A narrower `/v1` API for health, stateless text chat, embeddings, indexing, retrieval, metrics, and persistence status. Chat is available when the host configures a worker-transport-capable provider. |
 | Lua extensions | Extension manifests declare an `aither_api` compatibility range; the current extension contract uses API major version 1. |
 
@@ -21,14 +22,14 @@ extension contract is in [extensions.md](extensions.md).
 
 ## Current capability coverage
 
-| Capability | Lua Runtime | Native C Shim | Java typed API | Standalone HTTP |
-| --- | --- | --- | --- | --- |
-| Chat and streaming | Yes | Generic Runtime dispatch | Yes; pull-based | Yes; stateless text chat, JSON and SSE |
-| Embeddings and batches | Yes | Generic Runtime dispatch | Yes | Yes |
-| Indexing and retrieval | Yes, including delete when the store supports it | Generic Runtime dispatch | Index, retrieve, and delete are typed | Index and retrieve |
-| Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Not exposed |
-| Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Status route; no retry route |
-| Extensions | Load, inspect capabilities, and invoke operations | Generic Runtime dispatch | Load and invoke operations | No extension invocation route |
+| Capability | Lua Runtime | Native C Shim | Java typed API | JavaScript typed API | Extension access | Standalone HTTP |
+| --- | --- | --- | --- | --- | --- | --- |
+| Chat and streaming | Yes; pull-based | Generic Runtime dispatch | Yes; pull-based | Yes; async iterable | Uses documented Lua Runtime methods when the Runtime is running; no automatic event broadcast | Stateless text chat; JSON and SSE |
+| Embeddings and batches | Yes | Generic Runtime dispatch | Yes | Yes | Calls documented Runtime methods | Yes |
+| Indexing and retrieval | Yes, including delete when the store supports it | Generic Runtime dispatch | Index, retrieve, and delete are typed | Index, retrieve, and delete | Calls documented Runtime methods | Index and retrieve |
+| Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Not in the typed API | Calls documented Runtime methods | Not exposed |
+| Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Not in the typed API | Calls documented Runtime methods | Status route; no retry route |
+| Extensions | Load, inspect capabilities, and invoke operations | Generic Runtime dispatch | Load and invoke operations | Load and invoke operations | Declared operations and capabilities are invocable through the Runtime | No extension invocation route |
 
 The standalone HTTP routes for these operations are `POST /v1/chat`,
 `POST /v1/chat/stream`, `POST /v1/embeddings`,
@@ -40,6 +41,26 @@ Bindings may expose different subsets of the capabilities in the table, but
 must preserve the documented semantics of each operation they expose. Java's
 generic `AitherRuntime.invoke(...)` is an advanced escape hatch; it does not
 make an otherwise undocumented method part of the supported typed API.
+The C Shim's generic dispatch has the same limitation. Extension access is
+described separately in the [extension guide](extensions.md); it is not an
+additional sandbox or permission boundary.
+
+## Events, callbacks, and hooks
+
+These are separate mechanisms, and availability differs by surface:
+
+| Mechanism | Lua Runtime | Java SDK | JavaScript SDK | Extension access | Standalone HTTP |
+| --- | --- | --- | --- | --- | --- |
+| Extension lifecycle | Not applicable | Not applicable | Not applicable | `initialize`, `start`, and `shutdown` callbacks | Not exposed |
+| Provider/tool hooks | `before_provider`, `after_provider`, `before_tool`, `after_tool` | Not in the typed API | Not in the typed API | Register hooks before Runtime start | Not exposed |
+| Chat stream | `delta`, optional tool-call events, and `completed` | `delta` and `completed` | `delta` and `completed` | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | `delta` and `completed`; internal tool events are not forwarded |
+| Tool-call event inspection | `Runtime:tool_events()` and Lua stream/scheduled execution events | Not in the typed API | Not in the typed API | Available through the Runtime method and applicable Lua stream APIs | Not exposed |
+
+Java and JavaScript currently type only `delta` and `completed` chat stream
+events. A Runtime event is not automatically a callback to extensions:
+extensions receive lifecycle callbacks, register hook callbacks, or consume
+events from a specific stream. See the [extension guide](extensions.md) for
+callback arguments, lifecycle constraints, and tool event contents.
 
 ## Data and operation semantics
 
