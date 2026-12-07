@@ -34,6 +34,7 @@ public final class JniBoundarySmokeTest {
     public static void main(String[] args) throws IOException {
         verifyNativeRuntimeDirectoryCleanup();
         verifyReservedOptionGuards();
+        verifyInstructionLimitConfiguration();
 
         String input = "Hello, world 🌍";
         AitherRuntime lifecycleRuntime = AitherRuntime.builder().build();
@@ -348,6 +349,22 @@ public final class JniBoundarySmokeTest {
             "Java/JNI lifecycle, chat, embeddings, retrieval, persistence, "
                 + "and UTF-8 smoke tests passed."
         );
+    }
+
+    private static void verifyInstructionLimitConfiguration() {
+        assertIllegalArgument(
+            () -> AitherRuntime.builder().maxInstructionsPerCall(0),
+            "positive safe integer"
+        );
+        assertIllegalArgument(
+            () -> AitherRuntime.builder().maxInstructionsPerCall(Long.MAX_VALUE),
+            "positive safe integer"
+        );
+        try (AitherRuntime ignored = AitherRuntime.builder()
+            .maxInstructionsPerCall(100_000_000L)
+            .build()
+            .start()) {
+        }
     }
 
     private static void verifyCustomProviderModulePath() throws IOException {

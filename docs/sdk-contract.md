@@ -69,8 +69,10 @@ callback arguments, lifecycle constraints, and tool event contents.
   providers independently. Provider-specific options are passed through to
   their providers; a `SessionStore` and `VectorStore` are independent
   capabilities. Java requires a stable `sessionId` when its `SessionStore` is
-  configured. Option keys beginning with `_aither_` are reserved for Runtime
-  internals and rejected by the typed Java option APIs.
+  configured. Java's upcoming 0.3.1 builder adds `maxInstructionsPerCall` for
+  configuring the per-call Lua instruction budget. Option keys beginning with
+  `_aither_` are reserved for Runtime internals and rejected by the typed Java
+  option APIs.
 - **Chat:** messages use `system`, `user`, `assistant`, or `tool` roles.
   Content may be text or provider-supported structured content; provider
   fields can pass through. The normalized response contains an assistant

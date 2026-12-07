@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class AitherRuntimeBuilder {
     private static final NativeRuntimeLoader.RuntimeFiles RUNTIME_FILES =
         NativeRuntimeLoader.load();
+    private static final long MAX_SAFE_INTEGER = 9_007_199_254_740_991L;
 
     private final Map<String, Object> hostConfiguration = new LinkedHashMap<>();
     private String bootstrapPath = RUNTIME_FILES.bootstrapPath();
@@ -142,6 +143,30 @@ public final class AitherRuntimeBuilder {
             throw new IllegalArgumentException("timeoutSeconds must be finite and positive");
         }
         hostConfiguration.put("timeout", timeout);
+        return this;
+    }
+
+    /**
+     * Sets the maximum Lua VM instructions permitted during one Runtime call.
+     *
+     * <p>The default is 10,000,000 instructions. Increase this limit when a
+     * valid provider response, such as a large embedding vector, needs more
+     * work to decode.</p>
+     *
+     * @param maximum positive instruction limit no greater than the largest
+     *                integer exactly representable by Lua's JSON configuration
+     * @return this builder
+     */
+    public AitherRuntimeBuilder maxInstructionsPerCall(long maximum) {
+        if (maximum <= 0 || maximum > MAX_SAFE_INTEGER) {
+            throw new IllegalArgumentException(
+                "maxInstructionsPerCall must be a positive safe integer"
+            );
+        }
+        hostConfiguration.put(
+            "limits",
+            Map.of("max_instructions_per_call", maximum)
+        );
         return this;
     }
 
