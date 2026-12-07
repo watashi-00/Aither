@@ -50,6 +50,38 @@ jobs:
               - 'scripts/**'
               - 'deploy/docker/**'
 
+  shim-safety:
+    needs: changes
+    if: needs.changes.outputs.native == 'true' || needs.changes.outputs.workflow == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install CMake and Ninja
+        run: python -m pip install --disable-pip-version-check "cmake>=4.3,<5" ninja
+
+      - name: Build Lua with API checks and sanitizers
+        shell: bash
+        run: |
+          export LUA_MY_CFLAGS="-fPIC -DLUA_USE_APICHECK -fsanitize=address,undefined -fno-omit-frame-pointer"
+          export LUA_MY_LDFLAGS="-fsanitize=address,undefined"
+          bash native/scripts/setup_lua_linux.sh
+
+          cmake -S native -B build/shim-safety -G Ninja \
+            -DCMAKE_C_COMPILER=gcc \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_C_FLAGS="-DLUA_USE_APICHECK -fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
+            -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+          cmake --build build/shim-safety --target aither_shim_stack_safety_test
+
+          export LD_LIBRARY_PATH="$PWD/native/.deps/lua-5.5.1${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1"
+          export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
+          ctest --test-dir build/shim-safety --output-on-failure -R shim_stack_safety
+
   linux-native:
     needs: changes
     if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
@@ -208,7 +240,10 @@ jobs:
             -DCMAKE_SHARED_LINKER_FLAGS="$linker_flags" \
             -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
             -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
-          cmake --build build/native-sanitized --target aither_transport_test aither_transport_pool_test
+          cmake --build build/native-sanitized --target \
+            aither_transport_test \
+            aither_transport_pool_test \
+            aither_shim_stack_safety_test
 
       - name: Run sanitized native tests
         env:
