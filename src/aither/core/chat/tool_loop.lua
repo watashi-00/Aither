@@ -35,6 +35,15 @@ local function allowed_tools(runtime)
     return tools
 end
 
+local function has_hooks(runtime)
+    for _, hooks in pairs(runtime.hooks) do
+        if #hooks > 0 then
+            return true
+        end
+    end
+    return false
+end
+
 local function monotonic_ms(runtime)
     if runtime.transport_monotonic_ms then
         return runtime.transport_monotonic_ms()
@@ -92,6 +101,12 @@ local function start_state(runtime, messages, options, streaming)
         end
     elseif max_repairs ~= nil then
         error("max_repairs requires response_format", 3)
+    end
+
+    if #runtime.tool_registry:list() == 0
+        and not has_hooks(runtime)
+        and response_format == nil then
+        return nil
     end
 
     local provider_options = Contract.copy_options(
@@ -427,6 +442,9 @@ end
 
 function ToolLoop.complete_turn(runtime, messages, options)
     local state = start_state(runtime, messages, options)
+    if not state then
+        return Chat.complete(runtime.config, messages, options), {}
+    end
     return complete_with_state(state)
 end
 
@@ -559,6 +577,9 @@ end
 
 function ToolLoop.open_stream(runtime, messages, options)
     local state = start_state(runtime, messages, options, true)
+    if not state then
+        return Chat.open_stream(runtime.config, messages, options)
+    end
     if state.response_format and state.max_repairs ~= 0 then
         error("Streaming structured output does not support repairs; set max_repairs = 0", 2)
     end

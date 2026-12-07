@@ -37,6 +37,28 @@ assert(service_messages == nil)
 assert(service_options == nil)
 assert(service_error:find("unsupported key", 1, true))
 
+local original_cpath = package.cpath
+package.cpath = ""
+package.loaded["aither.transport._native"] = nil
+local plain_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = {
+        chat = function()
+            return {
+                model = "plain",
+                message = { role = "assistant", content = "no native transport" }
+            }
+        end
+    }
+})
+plain_runtime:start()
+assert(plain_runtime:chat({
+    { role = "user", content = "plain chat" }
+}).message.content == "no native transport")
+plain_runtime:stop()
+package.cpath = original_cpath
+
 local calls = 0
 local observed_messages
 local provider = {
