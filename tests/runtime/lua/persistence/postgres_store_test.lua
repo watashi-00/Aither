@@ -297,6 +297,7 @@ assert(vector_store:close() == true)
 local idempotency_query
 local vector_search_query
 local vector_index_query
+local vector_model_index_query
 local vector_delete_queries = 0
 for _, query in ipairs(fake_state.queries) do
     if query.statement:find("RETURNING idempotency_key", 1, true)
@@ -308,6 +309,9 @@ for _, query in ipairs(fake_state.queries) do
     end
     if query.statement:find("CREATE INDEX IF NOT EXISTS", 1, true) then
         vector_index_query = query
+        if query.statement:find("_model_idx", 1, true) then
+            vector_model_index_query = query
+        end
     end
     if query.statement:find("DELETE FROM", 1, true)
         and query.statement:find("document_id", 1, true) then
@@ -327,6 +331,11 @@ assert(vector_search_query ~= nil)
 assert(vector_search_query.parameters[2] == "embedding-model")
 assert(vector_search_query.parameters[3] == 3)
 assert(vector_delete_queries == 3)
+assert(vector_search_query.statement:find(
+    "WITH filtered_documents AS MATERIALIZED",
+    1,
+    true
+))
 assert(vector_search_query.statement:find("WHERE embedding_model = $2", 1, true))
 assert(vector_index_query ~= nil)
 assert(vector_index_query.statement:find(
@@ -339,6 +348,12 @@ assert(vector_index_query.statement:find(
     1,
     true
 ) ~= nil)
+assert(vector_model_index_query ~= nil)
+assert(vector_model_index_query.statement:find(
+    "(embedding_model, dimensions)",
+    1,
+    true
+))
 assert(fake_state.socket_timeouts[1] == 250)
 assert(fake_state.sockets_closed > 0)
 

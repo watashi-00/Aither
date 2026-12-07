@@ -81,6 +81,10 @@ local function options_for_store(options)
             table_name .. "_embedding_hnsw_idx",
             "PostgreSQL index name"
         ),
+        model_index = Common.quote_identifier(
+            table_name:sub(1, 52) .. "_model_idx",
+            "PostgreSQL model index name"
+        ),
         dimensions = dimensions,
         component = "vectors:" .. table_name .. ":" .. dimensions
     }
@@ -109,6 +113,16 @@ local function ensure_schema(client, store)
             "CREATE INDEX IF NOT EXISTS " .. store.index
                 .. " ON " .. store.table
                 .. " USING hnsw (embedding vector_cosine_ops)"
+        }
+    )
+    Common.apply_migration(
+        client,
+        store.schema,
+        store.component .. ":model-index",
+        1,
+        {
+            "CREATE INDEX IF NOT EXISTS " .. store.model_index
+                .. " ON " .. store.table .. " (embedding_model, dimensions)"
         }
     )
 
@@ -235,11 +249,16 @@ function PostgresVectorStore.new(options)
             local rows = Common.query(
                 client,
                 [[
+                    WITH filtered_documents AS MATERIALIZED (
+                        SELECT document_id, document_text, metadata, embedding
+                        FROM ]] .. store.table .. [[
+                        WHERE embedding_model = $2
+                          AND dimensions = $3::integer
+                    )
                     SELECT document_id, document_text,
                            metadata::text AS metadata_json,
                            1 - (embedding <=> $1::vector) AS score
-                    FROM ]] .. store.table .. [[
-                    WHERE embedding_model = $2 AND dimensions = $3::integer
+                    FROM filtered_documents
                     ORDER BY embedding <=> $1::vector ASC, document_id ASC
                     LIMIT $4::integer
                 ]],
