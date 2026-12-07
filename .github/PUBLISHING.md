@@ -1,10 +1,11 @@
 # Artifact Publishing (Maintainers)
 
-The Java SDK modules are published as `io.github.watashi-00:aither-sdk`,
-`aither-service-client`, `aither-spring-boot-starter`, and `aither-spring-ai`.
-The JavaScript/TypeScript SDK is published as `@aither-runtime/sdk-js`. These
-are maintainer-only steps; the public SDK READMEs contain consumer installation
-and usage instructions.
+The Java core and service-client artifacts are published as
+`io.github.watashi-00:aither-sdk` and `aither-service-client`. The Spring Boot
+and Spring AI modules are present in source but were not published to Maven
+Central with version `0.2.0`. The JavaScript/TypeScript SDK is published as
+`@aither-runtime/sdk-js`. Publishing is a maintainer-only operation; public SDK
+READMEs contain consumer installation and usage instructions.
 
 ## Safe validation
 
@@ -58,7 +59,7 @@ files.
 ## Publish a release
 
 For an npm-only release, push a `npm-vMAJOR.MINOR.PATCH` tag, for example
-`npm-v0.1.0`, after CI passes. This builds and validates the npm package, then
+`npm-v0.2.0`, after CI passes. This builds and validates the npm package, then
 publishes it using `NPM_TOKEN`; it does not publish the Java artifacts or
 Docker image. Check that the npm version is available before creating the tag;
 published npm versions cannot be overwritten.

@@ -332,15 +332,17 @@ provider, or process-RSS costs.
 
 ### Initial resident-Aitheron baseline
 
-One Windows run with Lua 5.5.1 produced the following Lua-heap measurements:
+The latest local Windows run with Lua 5.5.1 produced the following Lua-heap
+measurements. The reproducible matrix and full scenario values are in
+[performance.md](performance.md):
 
 | Scenario | Aitherons | Retained Lua heap | Approx. bytes per Aitheron |
 |---|---:|---:|---:|
-| Empty history and no instructions | 1,000 | 247 KiB | 253 B |
-| Empty history and no instructions | 10,000 | 2,616 KiB | 268 B |
-| Empty history and no instructions | 20,000 | 5,258 KiB | 269 B |
-| Unique instructions with 256 repeated characters | 20,000 | 11,247 KiB | 576 B |
-| One short chat turn per Aitheron | 20,000 | 10,429 KiB | 534 B |
+| Empty history and no instructions | 1,000 | 254.5 KiB | 261 B |
+| Empty history and no instructions | 10,000 | 2,599.6 KiB | 266 B |
+| Empty history and no instructions | 20,000 | 5,242.2 KiB | 268 B |
+| Unique instructions with 256 repeated characters | 20,000 | 11,247.0 KiB | 576 B |
+| One short chat turn per Aitheron | 20,000 | 10,429.0 KiB | 534 B |
 
 This is a baseline for Lua-managed state only, not a Runtime capacity guarantee:
 it excludes native allocations and process RSS, and does not include active

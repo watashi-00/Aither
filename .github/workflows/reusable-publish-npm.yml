@@ -140,4 +140,4 @@ jobs:
             echo "The validated npm tarball was not downloaded."
             exit 1
           fi
-          npm publish "$tarball" --access public --registry=https://registry.npmjs.org
+          npm publish "$GITHUB_WORKSPACE/$tarball" --access public --registry=https://registry.npmjs.org

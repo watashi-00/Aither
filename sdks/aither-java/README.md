@@ -12,14 +12,14 @@ not need Jackson.
 The Java SDK is split into installable artifacts and one Maven aggregator:
 
 - [`runtime/`](./runtime/) contains the embedded Runtime API and JNI bridge,
-  published as `aither-sdk`. Its Java and native sources live under
+  published on Maven Central as `aither-sdk`. Its Java and native sources live under
   `runtime/src/`.
 - [`service-client/`](./service-client/) contains the optional HTTP client,
-  published as `aither-service-client`.
+  published on Maven Central as `aither-service-client`.
 - [`spring-boot-starter/`](./spring-boot-starter/) contains optional Spring Boot
-  auto-configuration, published as `aither-spring-boot-starter`.
+  auto-configuration; its artifact is not yet published to Maven Central.
 - [`spring-ai/`](./spring-ai/) contains optional Spring AI chat and embedding
-  adapters, published as `aither-spring-ai`.
+  adapters; its artifact is not yet published to Maven Central.
 - [`build/`](./build/) contains the Maven aggregator that builds all modules
   together.
 
@@ -59,8 +59,8 @@ as `hasNext()` may block while waiting for provider output. `isStarted()` and
 
 ## Maven dependency
 
-After version `0.2.0` is available on Maven Central, add this dependency to a
-Maven project:
+Version `0.2.0` of the core SDK is published on Maven Central. Add this
+dependency to a Maven project:
 
 ```xml
 <dependency>
@@ -82,12 +82,15 @@ standalone HTTP client, also add:
 </dependency>
 ```
 
-## Spring Boot integration
+## Spring Boot integration (source preview)
 
 The optional `aither-spring-boot-starter` artifact targets Spring Boot 4.2.0
-and Java 17 or newer. It does not add Spring dependencies to applications
-unless they already use Spring Boot. Add the starter and, when injecting
-`AitherClient`, the optional service-client artifact:
+and Java 17 or newer. The Spring modules are present in this repository but
+were not published to Maven Central with version `0.2.0` at the time of this
+release. The dependencies below resolve when building the complete Maven
+aggregator locally; they will not resolve from Central until those modules are
+published. The starter does not add Spring dependencies to applications unless
+they already use Spring Boot:
 
 ```xml
 <dependency>
