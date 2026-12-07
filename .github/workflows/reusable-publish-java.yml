@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: ""
+      publish_scope:
+        description: Select all artifacts or only the Spring modules.
+        required: false
+        type: string
+        default: all
     secrets:
       CENTRAL_USERNAME:
         required: false
@@ -299,9 +304,7 @@ jobs:
       - name: Package and run Java smoke tests
         run: |
           mvn -B -f sdks/aither-java/build/pom.xml clean install
-          mvn -B -f examples/spring/aither-client/pom.xml \
-            -Daither.version=${{ steps.release.outputs.version }} compile
-          mvn -B -f examples/spring/aither-spring-ai/pom.xml \
+          mvn -B -f examples/quickstart/java/pom.xml \
             -Daither.version=${{ steps.release.outputs.version }} compile
           java -cp "sdks/aither-java/runtime/target/classes:sdks/aither-java/runtime/target/test-classes" \
             io.aither.sdk.runtime.JniBoundarySmokeTest
@@ -423,8 +426,22 @@ jobs:
             -DgenerateBackupPoms=false
 
       - name: Publish to Maven Central
+        env:
+          PUBLISH_SCOPE: ${{ inputs.publish_scope }}
         run: |
-          mvn -B -f sdks/aither-java/runtime/pom.xml -Prelease deploy
-          mvn -B -f sdks/aither-java/service-client/pom.xml -Prelease deploy
-          mvn -B -f sdks/aither-java/spring-boot-starter/pom.xml -Prelease deploy
-          mvn -B -f sdks/aither-java/spring-ai/pom.xml -Prelease deploy
+          case "$PUBLISH_SCOPE" in
+            all)
+              modules=("runtime" "service-client" "spring-boot-starter" "spring-ai")
+              ;;
+            spring-only)
+              modules=("spring-boot-starter" "spring-ai")
+              ;;
+            *)
+              echo "Unsupported publish scope: $PUBLISH_SCOPE"
+              exit 1
+              ;;
+          esac
+
+          for module in "${modules[@]}"; do
+            mvn -B -f "sdks/aither-java/$module/pom.xml" -Prelease deploy
+          done

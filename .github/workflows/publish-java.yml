@@ -14,6 +14,14 @@ on:
         description: MAJOR.MINOR.PATCH version; required when publishing.
         required: false
         type: string
+      publish_scope:
+        description: Use spring-only to publish modules missing from a partial release.
+        required: false
+        type: choice
+        options:
+          - all
+          - spring-only
+        default: all
 
 permissions:
   contents: read
@@ -28,6 +36,7 @@ jobs:
     with:
       publish_release: ${{ inputs.publish_release || false }}
       release_version: ${{ inputs.release_version || '' }}
+      publish_scope: ${{ inputs.publish_scope || 'all' }}
     secrets:
       CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
       CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
