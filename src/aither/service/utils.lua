@@ -1,4 +1,5 @@
 local JSON = require("aither.codecs.json")
+local Validation = require("aither.utils.validation")
 
 local Utils = {}
 local STREAM_RESPONSE_METATABLE = {}
@@ -19,7 +20,7 @@ function Utils.is_object(value)
 end
 
 function Utils.is_non_empty_string(value)
-    return type(value) == "string" and not value:match("^%s*$")
+    return Validation.is_non_empty_string(value)
 end
 
 function Utils.is_bearer_token(value)
@@ -29,12 +30,7 @@ function Utils.is_bearer_token(value)
 end
 
 function Utils.is_positive_integer(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-        and value > 0
+    return Validation.is_positive_integer(value)
 end
 
 function Utils.decode_object(request)

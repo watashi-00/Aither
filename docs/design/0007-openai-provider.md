@@ -31,8 +31,9 @@
 
 The adapters share base URL and transport configuration, TLS rules, HTTP
 timeouts, cancellation, JSON errors, readiness requests, and response closing
-through `aither.providers.provider_http`. SSE framing is shared through the
-protocol parser. The wire mappings remain in the capability-specific adapters.
+through `aither.providers.commons.provider_http`. SSE framing is shared through
+the protocol parser. The wire mappings remain in the capability-specific
+adapters.
 
 Anthropic can reuse those transport and SSE primitives, but its Messages API is
 not a drop-in version of Responses: it requires `max_tokens`, separates the

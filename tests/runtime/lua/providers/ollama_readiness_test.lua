@@ -1,5 +1,5 @@
-local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
-local OllamaChat = require("aither.providers.ollama_chat")
+local OllamaEmbeddings = require("aither.providers.ollama.embeddings")
+local OllamaChat = require("aither.providers.ollama.chat")
 
 local response_body = '{"version":"0.5"}'
 local response = "HTTP/1.1 200 OK\r\n"

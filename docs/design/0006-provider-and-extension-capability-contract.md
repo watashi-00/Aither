@@ -1,6 +1,6 @@
 # ADR 0006: Provider and extension capability contract
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-07
 - Scope: Provider interoperability, Runtime tools, and extension access
 
@@ -28,7 +28,9 @@ callbacks.
 
 1. Keep provider registries scoped by capability. A provider name may be
    registered for chat, embeddings, or both, and support for one capability
-   does not imply support for another.
+   does not imply support for another. Keep one built-in provider catalog as
+   the source of provider modules and their supported capabilities; factories
+   and Runtime registries must consume that catalog.
 2. Keep normalized Runtime contracts independent of provider wire formats.
    Provider adapters own endpoint selection, payload and response mapping,
    streaming details, and provider-specific options. Unsupported optional
@@ -50,6 +52,9 @@ callbacks.
    contract; internal module paths are not. Extension-provided capability
    metadata is descriptive, not an access-control mechanism. A restricted
    extension permission model would require a separate security design.
+   Extensions must load before Runtime start when they register providers.
+   Unknown named chat providers are resolved at start, after extensions have
+   had the opportunity to register them; unresolved names fail explicitly.
 6. Document extension lifecycle callbacks, Runtime hooks, and streamed events
    as distinct mechanisms. There is no general Runtime-wide event bus.
    Host-granted tool permissions remain default-deny. Internal tool events
@@ -57,6 +62,14 @@ callbacks.
 7. Keep each SDK's typed surface explicit. Generic C Shim dispatch or a
    language-specific escape hatch does not make an otherwise undocumented
    Runtime method a supported SDK API.
+8. Represent provider, transport, timeout, and capacity failures with
+   structured Aither errors. Service HTTP status mapping must use the error
+   category and status, not provider names or message text. Keep ordinary
+   errors from custom providers compatible, but classify them generically
+   unless they use the structured error contract.
+9. Keep only the cross-provider catalog and registry at the providers root.
+   Put genuinely shared implementations in `providers/commons/`, and group
+   each concrete provider's adapters and helpers under its own directory.
 
 ## Consequences
 
@@ -67,7 +80,12 @@ callbacks.
   separately established.
 - Extensions can use documented Runtime operations but remain trusted code.
   Declared extension capabilities must not be presented as method-level
-  permissions.
+  permissions. Providers registered by extensions are available before
+  Runtime start, and unresolved provider names fail during startup.
+- Built-in provider capabilities have one catalog source, and structured
+  upstream errors retain their category and status through service responses.
+- Provider-specific modules have clear directory ownership; shared provider
+  infrastructure remains isolated in `providers/commons/`.
 - SDK and extension documentation must identify which event and callback
   types each surface actually exposes.
 - Existing provider configuration and Runtime behavior remain compatible
@@ -86,8 +104,11 @@ callbacks.
 - Use deterministic local fake endpoints for protocol tests; live credentials
   and provider services are optional and must not be required by CI.
 - Verify extensions can register providers, tools, and hooks before Runtime
-  start, that host tool permissions are enforced, and that documented stream
-  events match each SDK's typed event model.
+  start, that the service loads extensions before starting Runtime, that
+  unresolved provider names fail, that host tool permissions are enforced, and
+  that documented stream events match each SDK's typed event model.
+- Verify provider HTTP, transport, timeout, and capacity failures preserve
+  their structured categories and map to the intended service status codes.
 - Check that provider secrets, prompts, tool arguments, and tool results are
   not exposed in logs or internal tool event payloads.
 

@@ -1,6 +1,6 @@
 local Aither = require("aither")
 local MemoryVectorStore = require("fixtures.lua.memory_vector_store")
-local BuiltInMemoryVectorStore = require("aither.providers.memory_vector_store")
+local BuiltInMemoryVectorStore = require("aither.providers.memory.vector_store")
 
 local function assert_error(callback, expected_message)
     local ok, err = pcall(callback)

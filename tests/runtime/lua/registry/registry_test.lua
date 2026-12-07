@@ -52,6 +52,27 @@ assert_error(function()
 end, "registry_frozen")
 
 runtime:stop()
+
+local extension_provider_runtime = HostBootstrap({
+    debug = false,
+    timeout = 3,
+    chat = {
+        provider = "example.extension-chat",
+        model = "extension-chat-model"
+    }
+})
+assert(extension_provider_runtime.config.chat_provider == "example.extension-chat")
+extension_provider_runtime:load_extension(
+    "tests/fixtures/provider-extensions/example-provider/manifest.lua"
+)
+extension_provider_runtime:start()
+assert(extension_provider_runtime.config.chat_provider.model == "extension-chat-model")
+local extension_provider_response = extension_provider_runtime:chat({
+    { role = "user", content = "hello" }
+})
+assert(extension_provider_response.message.content == "extension provider works")
+extension_provider_runtime:stop()
+
 local tool_runtime = Aither.new({
     debug = false,
     timeout = 3,
@@ -134,6 +155,45 @@ assert(anthropic_host_runtime.config.chat_provider.base_url == "https://api.anth
 assert(anthropic_host_runtime.config.chat_provider.max_tokens == 1024)
 anthropic_host_runtime:start()
 anthropic_host_runtime:stop()
+
+local cloud_ollama_options = {
+    model = "cloud-ollama-model",
+    base_url = "https://ollama.com",
+    api_key = "test-api-key"
+}
+local host_cloud_ollama = HostBootstrap({
+    debug = false,
+    timeout = 3,
+    chat = {
+        provider = "ollama",
+        model = cloud_ollama_options.model,
+        base_url = cloud_ollama_options.base_url,
+        api_key = cloud_ollama_options.api_key
+    }
+})
+local direct_cloud_ollama = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = "ollama",
+    chat = cloud_ollama_options
+})
+assert(host_cloud_ollama.config.chat_provider.mode == "cloud")
+assert(direct_cloud_ollama.config.chat_provider.mode == "cloud")
+host_cloud_ollama:start()
+host_cloud_ollama:stop()
+direct_cloud_ollama:start()
+direct_cloud_ollama:stop()
+
+assert_error(function()
+    HostBootstrap({
+        debug = false,
+        timeout = 3,
+        embedding = {
+            provider = "anthropic",
+            model = "unsupported-embedding-model"
+        }
+    })
+end, "Unsupported embedding provider: anthropic")
 
 local named_anthropic_runtime = Aither.new({
     debug = false,

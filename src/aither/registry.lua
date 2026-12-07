@@ -43,6 +43,10 @@ function Registry:is_frozen()
     return self.frozen
 end
 
+function Registry:has(name)
+    return self.entries[name] ~= nil
+end
+
 function Registry:register(name, entry)
     if self.frozen then
         error("registry_frozen: " .. self.kind .. " registry is frozen", 2)

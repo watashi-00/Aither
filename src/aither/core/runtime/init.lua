@@ -8,6 +8,7 @@ local Extensions = require("aither.core.extensions")
 local Scheduler = require("aither.core.scheduler")
 local Executions = require("aither.core.runtime.executions")
 local Registry = require("aither.registry")
+local ProviderCatalog = require("aither.providers.catalog")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local Hooks = require("aither.core.chat.hooks")
 local Schema = require("aither.schema")
@@ -108,6 +109,73 @@ local function require_aitherons(self, level)
     return self.aitherons
 end
 
+local function register_builtin_chat_providers(registry)
+    for name, capabilities in pairs(ProviderCatalog) do
+        local module_path = capabilities.chat
+        if module_path then
+            local registered_module = module_path
+            registry:register(name, {
+                new = function(options)
+                    return require(registered_module).new(options)
+                end
+            })
+        end
+    end
+end
+
+local function resolve_chat_provider(self, defer_unknown)
+    local name = self.config.chat_provider
+    if type(name) ~= "string" then
+        return true
+    end
+    if not self.provider_registry:has(name) then
+        if defer_unknown then
+            return false
+        end
+        self.provider_registry:get(name)
+    end
+
+    local provider_entry = self.provider_registry:get(name)
+    if type(provider_entry.new) ~= "function" then
+        error("registry_invalid_entry: provider '" .. name .. "' must expose new", 2)
+    end
+    local options = {}
+    for key, value in pairs(self.config.chat or {}) do
+        if key ~= "provider" and key ~= "module_path" then
+            options[key] = value
+        end
+    end
+    self.config.chat_provider = provider_entry.new(options)
+    return true
+end
+
+local function validate_chat_provider(self)
+    if type(self.config.chat_provider) == "table"
+        and self.config.chat_provider.supports_tools == false
+        and self.config.tools
+        and self.config.tools.allow
+        and #self.config.tools.allow > 0 then
+        error(
+            "Invalid Aither Configuration: chat_provider does not support enabled tools",
+            2
+        )
+    end
+end
+
+local function initialize_aitherons(self)
+    if self.config.aitherons_enabled and self.aitherons == nil then
+        self.aitherons = Agents.new(
+            self.config.max_resident_aitherons or 1,
+            self.config.chat_provider,
+            self.config.timeout,
+            self.config.total_timeout,
+            self.config.max_aitheron_history_turns,
+            self.config.session_store,
+            self
+        )
+    end
+end
+
 ---@param token_id integer
 ---@param token userdata
 function Runtime:register_stream_cancel_token(token_id, token)
@@ -153,52 +221,12 @@ function Runtime.new(config)
         after_tool = {}
     }
     self.hook_error_records = {}
-    self.provider_registry:register(
-        "ollama",
-        { new = function(options)
-            return require("aither.providers.ollama_chat").new(options)
-        end }
-    )
-    self.provider_registry:register(
-        "openai",
-        { new = function(options)
-            return require("aither.providers.openai_chat").new(options)
-        end }
-    )
-    self.provider_registry:register(
-        "anthropic",
-        { new = function(options)
-            return require("aither.providers.anthropic_chat").new(options)
-        end }
-    )
-    if type(self.config.chat_provider) == "string" then
-        local provider_entry = self.provider_registry:get(self.config.chat_provider)
-        if type(provider_entry.new) ~= "function" then
-            error("registry_invalid_entry: provider '" .. self.config.chat_provider .. "' must expose new", 2)
-        end
-        self.config.chat_provider = provider_entry.new(self.config.chat or {})
-    end
-    if type(self.config.chat_provider) == "table"
-        and self.config.chat_provider.supports_tools == false
-        and self.config.tools
-        and self.config.tools.allow
-        and #self.config.tools.allow > 0 then
-        error(
-            "Invalid Aither Configuration: chat_provider does not support enabled tools",
-            2
-        )
-    end
     self.aitherons = nil
-    if self.config.aitherons_enabled then
-        self.aitherons = Agents.new(
-            self.config.max_resident_aitherons or 1,
-            self.config.chat_provider,
-            self.config.timeout,
-            self.config.total_timeout,
-            self.config.max_aitheron_history_turns,
-            self.config.session_store,
-            self
-        )
+    register_builtin_chat_providers(self.provider_registry)
+    local chat_provider_resolved = resolve_chat_provider(self, true)
+    if chat_provider_resolved then
+        validate_chat_provider(self)
+        initialize_aitherons(self)
     end
     self.chat_streams = ChatStreams.new()
     self.scheduler = nil
@@ -267,6 +295,9 @@ function Runtime:start()
         error("Runtime can only be started from CREATED state", 2)
     end
 
+    resolve_chat_provider(self, false)
+    validate_chat_provider(self)
+    initialize_aitherons(self)
     self.provider_registry:freeze()
     self.tool_registry:freeze()
     self.state = RuntimeState.RUNNING

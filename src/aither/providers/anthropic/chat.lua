@@ -1,7 +1,8 @@
-local JSON = require("aither.codecs.json")
 local Anthropic = require("aither.providers.anthropic.common")
 local ChatResponse = require("aither.providers.anthropic.chat_response")
 local ChatStream = require("aither.providers.anthropic.chat_stream")
+local ProviderTools = require("aither.providers.commons.tools")
+local Validation = require("aither.utils.validation")
 
 local AnthropicChat = {}
 AnthropicChat.__index = AnthropicChat
@@ -14,27 +15,9 @@ local GENERATION_OPTIONS = {
     max_tokens = true
 }
 
-local function is_positive_integer(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value % 1 == 0
-        and value >= 1
-end
-
 local function text_content(content, role)
     if type(content) ~= "string" then
         error("Anthropic " .. role .. " messages currently support text content only", 3)
-    end
-    return content
-end
-
-local function tool_output(content)
-    if type(content) == "table" then
-        return JSON.encode(content)
-    end
-    if type(content) ~= "string" then
-        error("Anthropic tool results require string or JSON content", 3)
     end
     return content
 end
@@ -56,7 +39,11 @@ local function build_messages(messages)
                     {
                         type = "tool_result",
                         tool_use_id = message.tool_call_id,
-                        content = tool_output(message.content)
+                        content = ProviderTools.output(
+                            message.content,
+                            "Anthropic",
+                            "tool results"
+                        )
                     }
                 }
             }
@@ -67,11 +54,7 @@ local function build_messages(messages)
                 content[#content + 1] = { type = "text", text = text }
             end
             for _, call in ipairs(message.tool_calls) do
-                if type(call.id) ~= "string" or call.id == ""
-                    or type(call.name) ~= "string" or call.name == ""
-                    or type(call.arguments) ~= "table" then
-                    error("Anthropic assistant messages contain an invalid tool call", 3)
-                end
+                ProviderTools.validate_call(call, "Anthropic")
                 content[#content + 1] = {
                     type = "tool_use",
                     id = call.id,
@@ -101,25 +84,19 @@ local function build_messages(messages)
 end
 
 local function response_tools(tools)
-    if tools == nil then
+    local result = {}
+    local definitions = ProviderTools.normalize_function_definitions(
+        tools,
+        "Anthropic"
+    )
+    if definitions == nil then
         return nil
     end
-    if type(tools) ~= "table" then
-        error("Anthropic chat tools must be an array", 3)
-    end
-
-    local result = {}
-    for index, tool in ipairs(tools) do
-        if type(tool) ~= "table"
-            or type(tool["function"]) ~= "table"
-            or type(tool["function"].name) ~= "string"
-            or type(tool["function"].parameters) ~= "table" then
-            error("Anthropic chat received an invalid function tool", 3)
-        end
+    for index, definition in ipairs(definitions) do
         result[index] = {
-            name = tool["function"].name,
-            description = tool["function"].description or "",
-            input_schema = tool["function"].parameters
+            name = definition.name,
+            description = definition.description,
+            input_schema = definition.parameters
         }
     end
     return result
@@ -164,7 +141,7 @@ local function build_payload(self, messages, options, stream)
     if options.options and options.options.max_tokens ~= nil then
         payload.max_tokens = options.options.max_tokens
     end
-    if not is_positive_integer(payload.max_tokens) then
+    if not Validation.is_positive_integer(payload.max_tokens) then
         error("Anthropic max_tokens must be a positive integer", 3)
     end
     return payload
@@ -176,7 +153,7 @@ function AnthropicChat.new(options)
     if max_tokens == nil then
         max_tokens = 1024
     end
-    if not is_positive_integer(max_tokens) then
+    if not Validation.is_positive_integer(max_tokens) then
         error("Anthropic max_tokens must be a positive integer", 2)
     end
     config.max_tokens = max_tokens

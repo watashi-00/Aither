@@ -135,7 +135,7 @@ are separate from the Runtime facade, so providers can evolve independently.
 
 ```lua
 local Aither = require("aither")
-local OllamaChat = require("aither.providers.ollama_chat")
+local OllamaChat = require("aither.providers.ollama.chat")
 
 local runtime = Aither.new({
     debug = false,
@@ -269,8 +269,8 @@ output. Pass API credentials from the host rather than embedding them in source:
 
 ```lua
 local Aither = require("aither")
-local OpenAIChat = require("aither.providers.openai_chat")
-local OpenAIEmbeddings = require("aither.providers.openai_embeddings")
+local OpenAIChat = require("aither.providers.openai.chat")
+local OpenAIEmbeddings = require("aither.providers.openai.embeddings")
 
 -- api_key is supplied by the host's secret manager.
 local runtime = Aither.new({
@@ -305,7 +305,7 @@ modules; the native layer only supplies a byte channel.
 
 ```lua
 local Aither = require("aither")
-local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
+local OllamaEmbeddings = require("aither.providers.ollama.embeddings")
 
 local runtime = Aither.new({
     debug = false,

@@ -1,10 +1,12 @@
 local Aither = require("aither")
+local Errors = require("aither.errors")
 local JSON = require("aither.codecs.json")
-local OllamaChat = require("aither.providers.ollama_chat")
-local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
-local OpenAIChat = require("aither.providers.openai_chat")
-local OpenAIEmbeddings = require("aither.providers.openai_embeddings")
-local AnthropicChat = require("aither.providers.anthropic_chat")
+local OllamaChat = require("aither.providers.ollama.chat")
+local OllamaEmbeddings = require("aither.providers.ollama.embeddings")
+local OpenAIChat = require("aither.providers.openai.chat")
+local OpenAIEmbeddings = require("aither.providers.openai.embeddings")
+local AnthropicChat = require("aither.providers.anthropic.chat")
+local ProviderHTTP = require("aither.providers.commons.provider_http")
 
 local function assert_error(callback, expected_message)
     local ok, err = pcall(callback)
@@ -21,6 +23,51 @@ local function make_http_response(status, body)
         body
     }, "\r\n")
 end
+
+local upstream_error_ok, upstream_error = pcall(function()
+    ProviderHTTP.decode_json_response(
+        503,
+        '{"error":{"message":"provider unavailable"}}',
+        "OpenAI chat provider"
+    )
+end)
+assert(not upstream_error_ok)
+assert(Errors.is(upstream_error, "upstream_http"))
+assert(upstream_error.status == 503)
+assert(upstream_error.retryable)
+
+local client_error_ok, client_error = pcall(function()
+    ProviderHTTP.decode_json_response(
+        400,
+        '{"error":{"message":"invalid request"}}',
+        "Anthropic chat provider"
+    )
+end)
+assert(not client_error_ok)
+assert(Errors.is(client_error, "upstream_http"))
+assert(client_error.status == 400)
+assert(not client_error.retryable)
+
+local failed_transport_provider = OpenAIChat.new({
+    model = "openai-transport-failure-model",
+    base_url = "http://127.0.0.1:11434",
+    transport = {
+        monotonic_ms = function()
+            return 1
+        end,
+        open_tcp = function()
+            error("connection refused")
+        end
+    }
+})
+local transport_error_ok, transport_error = pcall(function()
+    failed_transport_provider:chat({
+        { role = "user", content = "hello" }
+    })
+end)
+assert(not transport_error_ok)
+assert(Errors.is(transport_error, "transport"))
+assert(transport_error.retryable)
 
 local function make_provider_transport()
     local state = {

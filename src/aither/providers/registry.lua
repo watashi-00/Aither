@@ -1,43 +1,4 @@
-local PROVIDERS = {
-    chat = {
-        ollama = function()
-            return require("aither.providers.ollama_chat")
-        end,
-        openai = function()
-            return require("aither.providers.openai_chat")
-        end,
-        anthropic = function()
-            return require("aither.providers.anthropic_chat")
-        end
-    },
-    embedding = {
-        ollama = function()
-            return require("aither.providers.ollama_embeddings")
-        end,
-        openai = function()
-            return require("aither.providers.openai_embeddings")
-        end
-    },
-    vector_store = {
-        memory = function()
-            return require("aither.providers.memory_vector_store")
-        end,
-        postgres = function()
-            return require("aither.providers.postgres.vector_store")
-        end,
-        qdrant = function()
-            return require("aither.providers.qdrant_vector_store")
-        end
-    },
-    session_store = {
-        memory = function()
-            return require("aither.providers.memory_session_store")
-        end,
-        postgres = function()
-            return require("aither.providers.postgres.session_store")
-        end
-    }
-}
+local CATALOG = require("aither.providers.catalog")
 
 return function(config, capability)
     if config == nil then
@@ -63,16 +24,16 @@ return function(config, capability)
         error(capability .. " outbox configuration requires write_policy = 'outbox'", 2)
     end
 
-    local providers = PROVIDERS[capability]
-    local provider_loader = providers and providers[config.provider]
+    local provider_capabilities = CATALOG[config.provider]
+    local module_path = provider_capabilities and provider_capabilities[capability]
     local provider_module
-    if provider_loader then
+    if module_path then
         if config.module_path ~= nil then
             error("module_path cannot be used with a built-in provider", 2)
         end
-        provider_module = provider_loader()
+        provider_module = require(module_path)
     else
-        local module_path = config.module_path
+        module_path = config.module_path
         if module_path == nil then
             error("Unsupported " .. capability .. " provider: " .. config.provider, 2)
         end
@@ -115,7 +76,7 @@ return function(config, capability)
 
     local kind = capability == "session_store" and "session" or "vector"
     local ok, wrapped = pcall(function()
-        return require("aither.providers.outbox_store").new(
+        return require("aither.providers.commons.outbox_store").new(
             kind,
             store,
             config.outbox

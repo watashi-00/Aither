@@ -1,4 +1,5 @@
 local Embeddings = require("aither.core.embeddings")
+local Errors = require("aither.errors")
 
 local Retrieval = {}
 
@@ -119,18 +120,38 @@ local function upsert_embeddings(config, normalized_documents, embeddings)
         }
     end
 
-    local success, failure = require_vector_store(config):upsert(entries, {
+    local vector_store = require_vector_store(config)
+    local ok, success, failure = pcall(vector_store.upsert, vector_store, entries, {
         timeout = config.timeout,
         total_timeout = config.total_timeout
     })
-    if success == false then
-        if failure == "VECTOR_STORE_DIMENSION_MISMATCH"
-            or failure == "VECTOR_STORE_CAPACITY_EXCEEDED" then
-            error(failure, 2)
+    if not ok then
+        local message = tostring(success)
+        local code
+        if message:find("VECTOR_STORE_DIMENSION_MISMATCH", 1, true) then
+            code = "dimension_mismatch"
+        elseif message:find("VECTOR_STORE_CAPACITY_EXCEEDED", 1, true) then
+            code = "capacity_exceeded"
         end
-        error("VectorStore upsert failed" .. (
-            type(failure) == "string" and ": " .. failure or ""
-        ), 2)
+        error(Errors.new("vector_store", {
+            operation = "upsert",
+            code = code,
+            message = message
+        }), 0)
+    end
+    if success == false then
+        local code
+        if failure == "VECTOR_STORE_DIMENSION_MISMATCH" then
+            code = "dimension_mismatch"
+        elseif failure == "VECTOR_STORE_CAPACITY_EXCEEDED" then
+            code = "capacity_exceeded"
+        end
+        error(Errors.new("vector_store", {
+            operation = "upsert",
+            code = code,
+            message = "VectorStore upsert failed"
+                .. (failure ~= nil and ": " .. tostring(failure) or "")
+        }), 2)
     end
     return count
 end
@@ -167,13 +188,20 @@ local function validate_search_results(results, limit)
 end
 
 local function retrieve_with_embedding(config, embedding, options)
-    local results = require_vector_store(config):search(embedding.vector, {
+    local vector_store = require_vector_store(config)
+    local ok, results = pcall(vector_store.search, vector_store, embedding.vector, {
         limit = options.limit,
         timeout = config.timeout,
         total_timeout = config.total_timeout,
         model = embedding.model,
         dimensions = embedding.dimensions
     })
+    if not ok then
+        error(Errors.new("vector_store", {
+            operation = "search",
+            message = tostring(results)
+        }), 0)
+    end
     return validate_search_results(results, options.limit)
 end
 
@@ -232,14 +260,22 @@ function Retrieval.delete_documents(config, document_ids)
         error("Configured VectorStore does not support document deletion", 2)
     end
 
-    local deleted, failure = vector_store:delete(normalized_ids, {
+    local ok, deleted, failure = pcall(vector_store.delete, vector_store, normalized_ids, {
         timeout = config.timeout,
         total_timeout = config.total_timeout
     })
+    if not ok then
+        error(Errors.new("vector_store", {
+            operation = "delete",
+            message = tostring(deleted)
+        }), 0)
+    end
     if deleted == false then
-        error("VectorStore delete failed" .. (
-            type(failure) == "string" and ": " .. failure or ""
-        ), 2)
+        error(Errors.new("vector_store", {
+            operation = "delete",
+            message = "VectorStore delete failed"
+                .. (failure ~= nil and ": " .. tostring(failure) or "")
+        }), 2)
     end
     if type(deleted) ~= "number"
         or deleted ~= deleted

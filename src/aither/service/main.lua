@@ -4,6 +4,7 @@ local Metrics = require("aither.service.metrics")
 local Routes = require("aither.service.routes")
 local ServiceUtils = require("aither.service.utils")
 local NativeTransport = require("aither.transport.native")
+local Validation = require("aither.utils.validation")
 
 local Service = {}
 
@@ -59,7 +60,7 @@ local function environment_integer(name, default, minimum, maximum)
         return default
     end
     local number = tonumber(value)
-    if not number or number % 1 ~= 0 or number < minimum or number > maximum then
+    if not Validation.is_integer_in_range(number, minimum, maximum) then
         error(name .. " must be an integer between " .. minimum .. " and " .. maximum, 3)
     end
     return number
@@ -71,11 +72,7 @@ local function environment_positive_number(name, default)
         return default
     end
     local number = tonumber(value)
-    if not number
-        or number ~= number
-        or number == math.huge
-        or number == -math.huge
-        or number <= 0 then
+    if not Validation.is_finite_number(number) or number <= 0 then
         error(name .. " must be a finite positive number", 3)
     end
     return number
@@ -93,27 +90,7 @@ local function running_in_container()
 end
 
 local function service_token_from_environment()
-    local token = environment("AITHER_SERVICE_TOKEN", nil)
-    local file_path = environment("AITHER_SERVICE_TOKEN_FILE", nil)
-    if token and file_path then
-        error("AITHER_SERVICE_TOKEN and AITHER_SERVICE_TOKEN_FILE cannot both be set", 3)
-    end
-    if not token and file_path then
-        local token_file, open_error = io.open(file_path, "rb")
-        if not token_file then
-            error("Unable to read AITHER_SERVICE_TOKEN_FILE: " .. tostring(open_error), 3)
-        end
-        local read_error
-        token, read_error = token_file:read("*a")
-        local close_ok, close_error = token_file:close()
-        if token == nil then
-            error("Unable to read AITHER_SERVICE_TOKEN_FILE: " .. tostring(read_error), 3)
-        end
-        if not close_ok then
-            error("Unable to close AITHER_SERVICE_TOKEN_FILE: " .. tostring(close_error), 3)
-        end
-        token = token:gsub("[\r\n]+$", "")
-    end
+    local token = environment_secret("AITHER_SERVICE_TOKEN")
     if token ~= nil and not ServiceUtils.is_bearer_token(token) then
         error("AITHER_SERVICE_TOKEN must be a non-empty bearer token of at most 1024 bytes", 3)
     end
@@ -141,21 +118,12 @@ local function default_config()
     local embedding
     if model and not model:match("^%s*$") then
         local provider = environment("AITHER_EMBEDDING_PROVIDER", "ollama")
-        local default_base_url = provider == "openai"
-            and "https://api.openai.com/v1"
-            or "http://127.0.0.1:11434"
-        local base_url = environment(
-            "AITHER_EMBEDDING_BASE_URL",
-            default_base_url
-        )
+        local base_url = environment("AITHER_EMBEDDING_BASE_URL", nil)
         embedding = {
             provider = provider,
             model = model,
             base_url = base_url
         }
-        if provider == "ollama" then
-            embedding.mode = base_url:match("^https://") and "cloud" or "local"
-        end
         local module_path = environment("AITHER_EMBEDDING_MODULE", nil)
         if module_path then
             embedding.module_path = module_path
@@ -166,23 +134,12 @@ local function default_config()
     local chat
     if chat_model and not chat_model:match("^%s*$") then
         local provider = environment("AITHER_CHAT_PROVIDER", "ollama")
-        local default_base_url = provider == "openai"
-            and "https://api.openai.com/v1"
-            or provider == "anthropic"
-                and "https://api.anthropic.com"
-                or "http://127.0.0.1:11434"
-        local base_url = environment(
-            "AITHER_CHAT_BASE_URL",
-            default_base_url
-        )
+        local base_url = environment("AITHER_CHAT_BASE_URL", nil)
         chat = {
             provider = provider,
             model = chat_model,
             base_url = base_url
         }
-        if provider == "ollama" then
-            chat.mode = base_url:match("^https://") and "cloud" or "local"
-        end
         local module_path = environment("AITHER_CHAT_MODULE", nil)
         if module_path then
             chat.module_path = module_path
@@ -363,16 +320,6 @@ local function load_config()
         if api_key then
             embedding.api_key = api_key
         end
-        local embedding_overrides = custom_config
-            and custom_config.runtime
-            and custom_config.runtime.embedding
-        if embedding.provider == "ollama"
-            and type(embedding.base_url) == "string"
-            and embedding.base_url:match("^https://")
-            and (type(embedding_overrides) ~= "table"
-                or embedding_overrides.mode == nil) then
-            embedding.mode = "cloud"
-        end
     else
         environment_secret("AITHER_EMBEDDING_API_KEY")
     end
@@ -381,16 +328,6 @@ local function load_config()
         local api_key = environment_secret("AITHER_CHAT_API_KEY")
         if api_key then
             chat.api_key = api_key
-        end
-        local chat_overrides = custom_config
-            and custom_config.runtime
-            and custom_config.runtime.chat
-        if chat.provider == "ollama"
-            and type(chat.base_url) == "string"
-            and chat.base_url:match("^https://")
-            and (type(chat_overrides) ~= "table"
-                or chat_overrides.mode == nil) then
-            chat.mode = "cloud"
         end
     else
         environment_secret("AITHER_CHAT_API_KEY")
@@ -472,13 +409,7 @@ local function validate_config(config)
     end
 
     local function validate_integer(value, minimum, maximum, name)
-        if type(value) ~= "number"
-            or value ~= value
-            or value == math.huge
-            or value == -math.huge
-            or value % 1 ~= 0
-            or value < minimum
-            or value > maximum then
+        if not Validation.is_integer_in_range(value, minimum, maximum) then
             error(name .. " must be an integer between " .. minimum .. " and " .. maximum, 3)
         end
     end
@@ -510,11 +441,7 @@ local function validate_config(config)
         config.runtime.timeout,
         config.runtime.total_timeout
     }) do
-        if type(timeout) ~= "number"
-            or timeout ~= timeout
-            or timeout == math.huge
-            or timeout == -math.huge
-            or timeout <= 0 then
+        if not Validation.is_finite_number(timeout) or timeout <= 0 then
             error("Service Runtime timeouts must be finite positive numbers", 3)
         end
     end
@@ -534,7 +461,6 @@ function Service.run(config)
     local metrics = Metrics.new()
     local server
     local operation_ok, operation_error = xpcall(function()
-        runtime:start()
         if config.extensions then
             local extensions = runtime:load_extensions(config.extensions)
             io.stdout:write("Aither extensions initialized: ", #extensions, "\n")
@@ -558,6 +484,7 @@ function Service.run(config)
             end
             io.stdout:flush()
         end
+        runtime:start()
         NativeTransport.install_shutdown_handlers()
         server = HTTPServer.new(
             Routes.new(runtime, {

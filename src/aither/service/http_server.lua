@@ -1,8 +1,10 @@
 local JSON = require("aither.codecs.json")
+local Errors = require("aither.errors")
 local Metrics = require("aither.service.metrics")
 local NativeTransport = require("aither.transport.native")
 local ServiceUtils = require("aither.service.utils")
 local WorkerTransport = require("aither.transport.worker_pool")
+local Validation = require("aither.utils.validation")
 
 local HTTPServer = {}
 HTTPServer.__index = HTTPServer
@@ -46,13 +48,7 @@ local STATUS_REASONS = {
 }
 
 local function is_integer(value, minimum, maximum)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-        and value >= minimum
-        and value <= maximum
+    return Validation.is_integer_in_range(value, minimum, maximum)
 end
 
 local function error_body(code, message)
@@ -62,13 +58,6 @@ local function error_body(code, message)
             message = message
         }
     }
-end
-
-local function is_vector_store_error(message)
-    local normalized_message = message:lower()
-    return normalized_message:find("vectorstore", 1, true) ~= nil
-        or normalized_message:find("vector store", 1, true) ~= nil
-        or normalized_message:find("vector_store_", 1, true) ~= nil
 end
 
 local function is_embedding_route(request)
@@ -82,38 +71,68 @@ local function is_chat_route(request)
         or request.path == "/v1/chat/stream"
 end
 
-local function handler_error_response(request, message)
+local function handler_error_response(request, failure)
+    if Errors.is(failure) then
+        if failure.kind == "busy" and is_chat_route(request) then
+            return 503, error_body(
+                "service_busy",
+                "The service is at its request capacity"
+            )
+        end
+        if failure.kind == "timeout" then
+            if is_chat_route(request) then
+                return 408, error_body(
+                    "request_timeout",
+                    "Chat provider operation timed out"
+                )
+            end
+            if is_embedding_route(request) then
+                return 503, error_body(
+                    "provider_unavailable",
+                    "Embedding provider is unavailable"
+                )
+            end
+        elseif failure.kind == "transport"
+            or (failure.kind == "upstream_http"
+                and type(failure.status) == "number"
+                and failure.status >= 500) then
+            if is_chat_route(request) then
+                return 503, error_body(
+                    "provider_unavailable",
+                    "Chat provider is unavailable"
+                )
+            end
+            if is_embedding_route(request) then
+                return 503, error_body(
+                    "provider_unavailable",
+                    "Embedding provider is unavailable"
+                )
+            end
+        elseif failure.kind == "upstream_http" then
+            if is_chat_route(request) then
+                return 502, error_body(
+                    "upstream_error",
+                    "Chat provider returned an error"
+                )
+            end
+            if is_embedding_route(request) then
+                return 502, error_body(
+                    "upstream_error",
+                    "Embedding provider returned an error"
+                )
+            end
+        elseif failure.kind == "vector_store" then
+            return 500, error_body(
+                "internal_error",
+                "The request could not be completed"
+            )
+        end
+    end
+
     if is_chat_route(request) then
-        local normalized_message = message:lower()
-        if normalized_message:find("queue_full", 1, true)
-            or normalized_message:find("worker pool is full", 1, true) then
-            return 503, error_body("service_busy", "The service is at its request capacity")
-        end
-        if normalized_message:find("timeout", 1, true)
-            or normalized_message:find("timed out", 1, true)
-            or normalized_message:find("deadline", 1, true) then
-            return 408, error_body("request_timeout", "Chat provider operation timed out")
-        end
-        local upstream_status = tonumber(message:match("Ollama API returned HTTP (%d+)"))
-        if (upstream_status and upstream_status >= 500)
-            or normalized_message:find("transport", 1, true)
-            or normalized_message:find("connection refused", 1, true)
-            or normalized_message:find("could not resolve", 1, true) then
-            return 503, error_body("provider_unavailable", "Chat provider is unavailable")
-        end
         return 502, error_body("upstream_error", "Chat provider returned an error")
     end
-    if is_embedding_route(request) and not is_vector_store_error(message) then
-        local upstream_status = tonumber(message:match("Ollama API returned HTTP (%d+)"))
-        local normalized_message = message:lower()
-        if (upstream_status and upstream_status >= 500)
-            or normalized_message:find("transport", 1, true)
-            or normalized_message:find("timeout", 1, true)
-            or normalized_message:find("timed out", 1, true)
-            or normalized_message:find("connection refused", 1, true)
-            or normalized_message:find("could not resolve", 1, true) then
-            return 503, error_body("provider_unavailable", "Embedding provider is unavailable")
-        end
+    if is_embedding_route(request) then
         return 502, error_body("upstream_error", "Embedding provider returned an error")
     end
     return 500, error_body("internal_error", "The request could not be completed")
@@ -771,7 +790,8 @@ local function process_request(self, task)
     local handler_ok, response_status, response_body, response_headers =
         pcall(self.handler, request, WorkerTransport.new(self.worker_pool, task))
     if not handler_ok then
-        local handler_error = tostring(response_status)
+        local handler_error = response_status
+        local handler_error_message = tostring(handler_error)
         if is_chat_route(request) then
             io.stderr:write("Aither HTTP chat handler failed [", task.request_id, "]\n")
         else
@@ -779,7 +799,7 @@ local function process_request(self, task)
                 "Aither HTTP handler failed [",
                 task.request_id,
                 "]: ",
-                handler_error,
+                handler_error_message,
                 "\n"
             )
         end

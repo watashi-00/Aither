@@ -1,4 +1,5 @@
 local JSON = require("aither.codecs.json")
+local Errors = require("aither.errors")
 local Utils = require("aither.service.utils")
 
 local Documents = {}
@@ -57,14 +58,16 @@ function Documents.new(runtime, max_batch_size)
             transport
         )
         if not ok then
-            if tostring(indexed):find("VECTOR_STORE_DIMENSION_MISMATCH", 1, true) then
+            if Errors.is(indexed, "vector_store")
+                and indexed.code == "dimension_mismatch" then
                 return Utils.error_response(
                     409,
                     "vector_dimension_mismatch",
                     "Document embeddings do not match the VectorStore dimensions"
                 )
             end
-            if tostring(indexed):find("VECTOR_STORE_CAPACITY_EXCEEDED", 1, true) then
+            if Errors.is(indexed, "vector_store")
+                and indexed.code == "capacity_exceeded" then
                 return Utils.error_response(
                     409,
                     "vector_store_capacity_exceeded",

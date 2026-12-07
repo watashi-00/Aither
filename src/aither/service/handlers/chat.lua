@@ -33,7 +33,7 @@ function Chat.new(runtime, metrics)
                     return event.response
                 end
             end
-        end, debug.traceback)
+        end, ChatCommon.traceback_error)
         if not ok then
             if stream then
                 pcall(function()

@@ -1,6 +1,6 @@
 local Aither = require("aither")
 local HostBootstrap = require("aither.host.bootstrap")
-local MemorySessionStore = require("aither.providers.memory_session_store")
+local MemorySessionStore = require("aither.providers.memory.session_store")
 
 local function assert_error(callback, expected_message)
     local ok, err = pcall(callback)
