@@ -46,6 +46,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Cache Linux vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/aither-vcpkg-binary-cache
+          key: vcpkg-linux-manylinux2014-x64-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-linux-core
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -57,8 +63,10 @@ jobs:
           docker run --rm \
             --volume "${GITHUB_WORKSPACE}:/workspace" \
             --volume "${JAVA_HOME}:/opt/aither-jdk:ro" \
+            --volume "${RUNNER_TEMP}/aither-vcpkg-binary-cache:/vcpkg-binary-cache" \
             --workdir /workspace \
             --env JAVA_HOME=/opt/aither-jdk \
+            --env VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-binary-cache \
             quay.io/pypa/manylinux2014_x86_64 \
             bash -lc '
               set -euo pipefail
@@ -374,6 +382,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Cache Windows vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/aither-vcpkg-binary-cache
+          key: vcpkg-Windows-X64-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-windows-tools
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -387,6 +401,8 @@ jobs:
 
       - name: Run full Windows runtime and SDK suite
         shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\aither-vcpkg-binary-cache
         run: ./scripts/test-all.ps1
 
       - uses: actions/upload-artifact@v7
