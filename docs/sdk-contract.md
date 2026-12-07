@@ -65,7 +65,7 @@ make an otherwise undocumented method part of the supported typed API.
   invoke named operations or capability operations. The extension contract
   passes one argument table to each operation.
 
-See the [Java SDK guide](../sdks/java/README.md),
+See the [Java SDK guide](../sdks/aither-java/README.md),
 [retrieval guide](retrieval.md), [persistence guide](persistence.md), and
 [concurrency guide](concurrency.md) for implementation-specific details.
 

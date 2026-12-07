@@ -177,7 +177,7 @@ vector_store = {
 An API key is sent using Qdrant's `api-key` header and requires HTTPS except
 for loopback URLs. Keep credentials in host-managed secrets. The reproducible
 Qdrant 1.20.3 integration setup is in
-[examples/persistence/qdrant](../examples/persistence/qdrant/README.md).
+[examples/runtime/persistence/qdrant](../examples/runtime/persistence/qdrant/README.md).
 
 ## First-party SQL decision
 
@@ -194,7 +194,7 @@ add a second native database-extension packaging surface. A local Windows
 SQLite 3.53.4 / sqlite-vec 0.1.9 KNN check succeeded; custom SQLite providers
 remain possible through `module_path`. The reproducible PostgreSQL schema,
 retention, vector-ranking, and delete PoC is in
-[examples/persistence/postgres](../examples/persistence/postgres/README.md).
+[examples/runtime/persistence/postgres](../examples/runtime/persistence/postgres/README.md).
 
 This decision selects an engine, not a generic SQL compatibility layer. The
 PostgreSQL providers use [pgmoon 1.18.x](https://github.com/leafo/pgmoon).

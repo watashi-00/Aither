@@ -138,7 +138,7 @@ try {
 
     $nativeBuild = Join-Path $repoRoot "build\native"
     $benchmarkBuild = Join-Path $repoRoot "build\embedding-benchmark"
-    $javaTarget = Join-Path $repoRoot "sdks\java\target"
+    $javaTarget = Join-Path $repoRoot "sdks\aither-java\runtime\target"
     foreach ($generatedBuild in @($nativeBuild, $benchmarkBuild, $javaTarget)) {
         if (Test-Path -LiteralPath $generatedBuild) {
             Remove-Item -LiteralPath $generatedBuild -Recurse -Force
@@ -177,7 +177,7 @@ try {
     }
 
     $env:PATH = "$nativeBuild;$luaDirectory;$env:PATH"
-    $env:LUA_PATH = "$(Join-Path $repoRoot 'src\?.lua');$(Join-Path $repoRoot 'src\?\init.lua');;"
+    $env:LUA_PATH = "$(Join-Path $repoRoot 'src\?.lua');$(Join-Path $repoRoot 'src\?\init.lua');$(Join-Path $repoRoot 'tests\?.lua');$(Join-Path $repoRoot 'tests\?\init.lua');;"
     $env:LUA_CPATH = "$(Join-Path $nativeBuild 'lua\?.dll');;"
 
     $ctestListing = & $ctest.Source --test-dir $nativeBuild -N
@@ -191,11 +191,9 @@ try {
         Invoke-External $ctest.Source @("--test-dir", $nativeBuild, "--output-on-failure")
     }
 
-    $luaTestDirectory = Join-Path $repoRoot "src\tests"
-    # This test is launched by the Python worker-pool integration harness.
-    $luaTests = Get-ChildItem -LiteralPath $luaTestDirectory -Filter "*_test.lua" -File |
-        Where-Object { $_.Name -ne "worker_pool_integration_test.lua" } |
-        Sort-Object Name
+    $luaTestDirectory = Join-Path $repoRoot "tests\runtime\lua"
+    $luaTests = Get-ChildItem -LiteralPath $luaTestDirectory -Filter "*_test.lua" -File -Recurse |
+        Sort-Object FullName
     if (-not $luaTests) {
         throw "No Lua test files found in $luaTestDirectory"
     }
@@ -207,15 +205,15 @@ try {
     Write-Host "Running native worker-pool integration tests against a local fake provider..."
     $env:PYTHONDONTWRITEBYTECODE = "1"
     Invoke-External $python.Source @(
-        "-m", "unittest", "src.tests.worker_pool_integration_test"
+        "-m", "unittest", "tests.integration.python.worker_pool_integration_test"
     )
     Write-Host "Running standalone service process integration test..."
     Invoke-External $python.Source @(
-        "-m", "unittest", "src.tests.service_process_test"
+        "-m", "unittest", "tests.integration.python.service_process_test"
     )
     Write-Host "Running native TLS integration test..."
     Invoke-External $python.Source @(
-        "-m", "unittest", "src.tests.native_tls_integration_test"
+        "-m", "unittest", "tests.integration.python.native_tls_integration_test"
     )
 
     Write-Host "Building benchmark host executables..."
@@ -232,32 +230,32 @@ try {
 
     Write-Host "Packaging Java SDK and running JNI smoke test..."
     Invoke-External $maven.Source @(
-        "-B", "-f", "sdks/java/reactor/pom.xml", "clean", "install"
+        "-B", "-f", "sdks/aither-java/build/pom.xml", "clean", "install"
     )
     $exampleClasses = Join-Path $javaTarget "example-classes"
     New-Item -ItemType Directory -Force -Path $exampleClasses | Out-Null
     Invoke-External $javac.Source @(
         "-cp", (Join-Path $javaTarget "classes"),
         "-d", $exampleClasses,
-        "sdks\java\examples\io\aither\sdk\examples\ChatExample.java",
-        "sdks\java\examples\io\aither\sdk\examples\EmbeddingExample.java",
-        "sdks\java\examples\io\aither\sdk\examples\AitheronExample.java",
-        "sdks\java\examples\io\aither\sdk\examples\RetrievalExample.java"
+        "examples\sdk\aither-java\io\aither\sdk\examples\ChatExample.java",
+        "examples\sdk\aither-java\io\aither\sdk\examples\EmbeddingExample.java",
+        "examples\sdk\aither-java\io\aither\sdk\examples\AitheronExample.java",
+        "examples\sdk\aither-java\io\aither\sdk\examples\RetrievalExample.java"
     )
-    $javaClasspath = "sdks\java\target\classes;sdks\java\target\test-classes"
+    $javaClasspath = "sdks\aither-java\runtime\target\classes;sdks\aither-java\runtime\target\test-classes"
     Invoke-External $java.Source @(
         "--enable-native-access=ALL-UNNAMED",
         "-cp", $javaClasspath, "io.aither.sdk.runtime.JniBoundarySmokeTest"
     )
-    $httpJavaTarget = "sdks\java\http\target"
-    $dependencyClasspathFile = Join-Path $httpJavaTarget "test-classpath.txt"
+    $serviceClientTarget = "sdks\aither-java\service-client\target"
+    $dependencyClasspathFile = Join-Path $serviceClientTarget "test-classpath.txt"
     Invoke-External $maven.Source @(
-        "-B", "-f", "sdks/java/http/pom.xml", "dependency:build-classpath",
+        "-B", "-f", "sdks/aither-java/service-client/pom.xml", "dependency:build-classpath",
         "-Dmdep.includeScope=test",
         "-Dmdep.outputFile=target/test-classpath.txt"
     )
     $dependencyClasspath = Get-Content -LiteralPath $dependencyClasspathFile -Raw
-    $javaClasspathWithDependencies = "$httpJavaTarget\classes;$httpJavaTarget\test-classes;$javaClasspath;$dependencyClasspath"
+    $javaClasspathWithDependencies = "$serviceClientTarget\classes;$serviceClientTarget\test-classes;$javaClasspath;$dependencyClasspath"
     Invoke-External $java.Source @(
         "--enable-native-access=ALL-UNNAMED",
         "-cp", $javaClasspathWithDependencies, "io.aither.sdk.client.AitherClientSmokeTest"

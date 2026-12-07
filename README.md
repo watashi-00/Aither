@@ -42,7 +42,7 @@ Host application ────── C Shim / binding ──────┴─> A
 
 Aither keeps provider, chat, embedding, and retrieval behavior in a shared
 runtime so host-language SDKs can expose it without reimplementing the core.
-The [Java SDK](sdks/java/README.md) is the current high-level language SDK; the
+The [Java SDK](sdks/aither-java/README.md) is the current high-level language SDK; the
 generic native C Shim provides the host boundary for bindings in other
 languages. See the [public API and SDK contract](docs/sdk-contract.md) for the
 current surface inventory and compatibility policy.
@@ -145,7 +145,7 @@ runtime:stop()
 ```
 
 For a local native-transport smoke test, build the native module as described
-below, then run `lua .\examples\native_chat_ollama.lua llama3.2:latest`.
+below, then run `lua .\examples\runtime\providers\ollama\native_chat_ollama.lua llama3.2:latest`.
 
 `runtime:chat(messages, options)` accepts a dense message array with `system`,
 `user`, `assistant`, or `tool` roles. Messages are passed through to the
@@ -373,7 +373,7 @@ cmake --build .\build\native
 $env:PATH = ".\build\native;$env:PATH"
 $env:LUA_CPATH = ".\build\native\lua\?.dll;;"
 $env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
-lua .\examples\native_transport_ollama.lua nomic-embed-text:latest
+lua .\examples\runtime\providers\ollama\native_transport_ollama.lua nomic-embed-text:latest
 ```
 
 The setup script downloads the official Lua source archive and verifies its
@@ -484,7 +484,8 @@ lua -e "local Aither = require('aither'); print('Aither loaded successfully')"
 ### Run the full test suite
 
 The test scripts remove and recreate only `build/native`,
-`build/embedding-benchmark`, and `sdks/java/target`. They preserve benchmark
+`build/embedding-benchmark`, and the Java SDK's Maven `target` directories.
+They preserve benchmark
 results and cached Lua/vcpkg development files in `native/.deps/`. On first
 run, they bootstrap the repository-pinned vcpkg checkout and install OpenSSL;
 subsequent runs reuse that cache.
