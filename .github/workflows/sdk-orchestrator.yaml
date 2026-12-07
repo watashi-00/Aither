@@ -1,7 +1,6 @@
 name: SDK and Runtime CI Orchestrator
 
 on:
-  push:
   pull_request:
 
 permissions:
