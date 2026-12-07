@@ -1,0 +1,16 @@
+{
+  "name": "aither-javascript-quickstart",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js && node --check agent.js && node --check store.js && node --test"
+  },
+  "dependencies": {
+    "@aither-runtime/sdk-js": "0.3.0"
+  }
+}
