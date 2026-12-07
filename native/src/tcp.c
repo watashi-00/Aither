@@ -15,6 +15,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 #include "aither/transport_cancel.h"
 typedef SOCKET aither_socket;
 #define AITHER_INVALID_SOCKET INVALID_SOCKET
@@ -51,7 +52,6 @@ struct aither_transport_channel {
     uint32_t timeout_ms;
     uint64_t deadline_ms;
     aither_transport_cancel_token *cancel_token;
-    SSL_CTX *tls_context;
     SSL *tls_session;
 };
 
@@ -61,6 +61,70 @@ struct aither_transport_listener {
     int winsock_started;
 #endif
 };
+
+static SSL_CTX *aither_shared_tls_context;
+
+static SSL_CTX *aither_create_tls_context(void)
+{
+    SSL_CTX *context = SSL_CTX_new(TLS_client_method());
+    if (context == NULL
+        || SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION) != 1
+        || SSL_CTX_set_default_verify_paths(context) != 1) {
+        if (context != NULL) {
+            SSL_CTX_free(context);
+        }
+        return NULL;
+    }
+
+    SSL_CTX_set_verify(context, SSL_VERIFY_PEER, NULL);
+    SSL_CTX_set_options(context, SSL_OP_NO_COMPRESSION);
+    return context;
+}
+
+#ifdef _WIN32
+static INIT_ONCE aither_tls_context_once = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK aither_initialize_tls_context(
+    PINIT_ONCE once,
+    PVOID parameter,
+    PVOID *context
+)
+{
+    (void)once;
+    (void)parameter;
+    (void)context;
+    aither_shared_tls_context = aither_create_tls_context();
+    return TRUE;
+}
+
+static SSL_CTX *aither_get_tls_context(void)
+{
+    if (!InitOnceExecuteOnce(
+            &aither_tls_context_once,
+            aither_initialize_tls_context,
+            NULL,
+            NULL
+        )) {
+        return NULL;
+    }
+    return aither_shared_tls_context;
+}
+#else
+static pthread_once_t aither_tls_context_once = PTHREAD_ONCE_INIT;
+
+static void aither_initialize_tls_context(void)
+{
+    aither_shared_tls_context = aither_create_tls_context();
+}
+
+static SSL_CTX *aither_get_tls_context(void)
+{
+    if (pthread_once(&aither_tls_context_once, aither_initialize_tls_context) != 0) {
+        return NULL;
+    }
+    return aither_shared_tls_context;
+}
+#endif
 
 static int aither_poll_socket(
     aither_socket socket_handle,
@@ -867,7 +931,6 @@ aither_transport_status aither_transport_listener_accept(
     channel->timeout_ms = channel_timeout_ms;
     channel->deadline_ms = 0;
     channel->cancel_token = NULL;
-    channel->tls_context = NULL;
     channel->tls_session = NULL;
 #ifdef _WIN32
     channel->winsock_started = 1;
@@ -1070,7 +1133,6 @@ aither_transport_status aither_transport_tcp_open_with_options(
     channel->timeout_ms = timeout_ms;
     channel->deadline_ms = deadline_ms;
     channel->cancel_token = cancel_token;
-    channel->tls_context = NULL;
     channel->tls_session = NULL;
 #ifdef _WIN32
     channel->winsock_started = 1;
@@ -1106,20 +1168,13 @@ aither_transport_status aither_transport_tls_open_with_options(
         return status;
     }
 
-    channel->tls_context = SSL_CTX_new(TLS_client_method());
-    if (channel->tls_context == NULL
-        || SSL_CTX_set_min_proto_version(
-            channel->tls_context,
-            TLS1_2_VERSION
-        ) != 1
-        || SSL_CTX_set_default_verify_paths(channel->tls_context) != 1) {
+    SSL_CTX *tls_context = aither_get_tls_context();
+    if (tls_context == NULL) {
         aither_transport_channel_close(channel);
         return AITHER_TRANSPORT_TLS_ERROR;
     }
-    SSL_CTX_set_verify(channel->tls_context, SSL_VERIFY_PEER, NULL);
-    SSL_CTX_set_options(channel->tls_context, SSL_OP_NO_COMPRESSION);
 
-    channel->tls_session = SSL_new(channel->tls_context);
+    channel->tls_session = SSL_new(tls_context);
     if (channel->tls_session == NULL
         || SSL_set_fd(channel->tls_session, (int)channel->socket) != 1) {
         aither_transport_channel_close(channel);
@@ -1503,9 +1558,6 @@ void aither_transport_channel_close(aither_transport_channel *channel)
             &ignored_error
         );
         SSL_free(channel->tls_session);
-    }
-    if (channel->tls_context != NULL) {
-        SSL_CTX_free(channel->tls_context);
     }
     aither_close_socket(channel->socket);
 #ifdef _WIN32
