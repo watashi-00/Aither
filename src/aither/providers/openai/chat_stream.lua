@@ -1,5 +1,6 @@
 local JSON = require("aither.codecs.json")
 local ProviderChatStream = require("aither.providers.commons.chat_stream")
+local ProviderError = require("aither.providers.commons.provider_error")
 local ChatResponse = require("aither.providers.openai.chat_response")
 
 local ChatStream = {}
@@ -19,7 +20,10 @@ local function read_event(self)
             local event_type = decoded.type or event.type
             if event_type == "error" or event_type == "response.failed" then
                 local detail = ProviderChatStream.error_message(decoded)
-                error("OpenAI API streaming error" .. (detail and ": " .. detail or ""), 2)
+                error(ProviderError.new(
+                    "OpenAI",
+                    "OpenAI API streaming error" .. (detail and ": " .. detail or "")
+                ), 2)
             elseif event_type == "response.output_text.delta" then
                 if type(decoded.delta) ~= "string" then
                     error("OpenAI API returned an invalid text delta", 2)

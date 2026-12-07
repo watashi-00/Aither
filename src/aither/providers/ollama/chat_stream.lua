@@ -1,6 +1,7 @@
 local JSON = require("aither.codecs.json")
 local ChatResponse = require("aither.providers.ollama.chat_response")
 local ProviderChatStream = require("aither.providers.commons.chat_stream")
+local ProviderError = require("aither.providers.commons.provider_error")
 
 local ChatStream = {}
 
@@ -17,7 +18,10 @@ local function read_event(self)
                 error("Ollama API returned an invalid streaming event", 2)
             end
             if type(decoded.error) == "string" then
-                error("Ollama API returned an error: " .. decoded.error, 2)
+                error(ProviderError.new(
+                    "Ollama",
+                    "Ollama API returned an error: " .. decoded.error
+                ), 2)
             end
             if type(decoded.message) ~= "table"
                 or decoded.message.role ~= "assistant" then

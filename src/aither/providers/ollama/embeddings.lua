@@ -1,4 +1,5 @@
 local Ollama = require("aither.providers.ollama.common")
+local ProviderError = require("aither.providers.commons.provider_error")
 local Validation = require("aither.utils.validation")
 
 local OllamaEmbeddings = {}
@@ -10,6 +11,15 @@ local function response_model(response, configured_model)
         error("Ollama API returned an invalid model name", 3)
     end
     return model
+end
+
+local function validate_provider_response(response)
+    if type(response) == "table" and type(response.error) == "string" then
+        error(ProviderError.new(
+            "Ollama",
+            "Ollama API returned an error: " .. response.error
+        ), 3)
+    end
 end
 
 ---@class OllamaEmbeddingProviderOptions
@@ -29,6 +39,7 @@ function OllamaEmbeddings.new(options)
 end
 
 local function single_embedding(response, configured_model)
+    validate_provider_response(response)
     if type(response.embeddings) ~= "table"
         or type(response.embeddings[1]) ~= "table" then
         error("Ollama API returned no embedding vector", 3)
@@ -40,6 +51,7 @@ local function single_embedding(response, configured_model)
 end
 
 local function batch_embeddings(response, configured_model)
+    validate_provider_response(response)
     if type(response.embeddings) ~= "table" then
         error("Ollama API returned no embedding vectors", 3)
     end

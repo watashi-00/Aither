@@ -179,6 +179,13 @@ local function embed(input)
             retryable = true
         }), 0)
     end
+    if input == "typed-provider-failure" then
+        error(Errors.new("provider", {
+            provider = "service-test",
+            message = "sensitive embedding provider detail",
+            retryable = false
+        }), 0)
+    end
     if input == "upstream-server-error" then
         error(Errors.new("upstream_http", {
             provider = "service-test",
@@ -224,6 +231,13 @@ chat_provider.chat_stream = function(self, messages, options)
     local prompt = messages[#messages].content
     if prompt == "provider-failure" then
         error("sensitive prompt: " .. prompt)
+    end
+    if prompt == "typed-provider-failure" then
+        error(Errors.new("provider", {
+            provider = "service-test",
+            message = "sensitive chat provider detail",
+            retryable = false
+        }), 0)
     end
     if prompt == "deadline" then
         error(Errors.new("timeout", {
@@ -764,6 +778,12 @@ assert(status == 502 and response.error.code == "upstream_error")
 assert(response.error.message == "Chat provider returned an error")
 assert(not JSON.encode(response):find("provider-failure", 1, true))
 status, response = post("/v1/chat", {
+    messages = JSON.array({ { role = "user", content = "typed-provider-failure" } })
+})
+assert(status == 502 and response.error.code == "upstream_error")
+assert(response.error.message == "Chat provider returned an error")
+assert(not JSON.encode(response):find("sensitive chat provider detail", 1, true))
+status, response = post("/v1/chat", {
     messages = JSON.array({
         { role = "user", content = "upstream-server-error" }
     })
@@ -816,6 +836,18 @@ assert(status == 502 and response.error.code == "upstream_error")
 assert(response.error.message == "Embedding provider returned an error")
 assert(not response.error.message:find("simulated embedding failure", 1, true))
 assert(type(response.error.request_id) == "string")
+assert(response_headers:find(
+    "X-Request-ID: " .. response.error.request_id,
+    1,
+    true
+))
+status, response, response_headers = post(
+    "/v1/embeddings",
+    { input = "typed-provider-failure" }
+)
+assert(status == 502 and response.error.code == "upstream_error")
+assert(response.error.message == "Embedding provider returned an error")
+assert(not JSON.encode(response):find("sensitive embedding provider detail", 1, true))
 assert(response_headers:find(
     "X-Request-ID: " .. response.error.request_id,
     1,

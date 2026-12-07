@@ -1,5 +1,6 @@
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
+local ProviderError = require("aither.providers.commons.provider_error")
 local ChatResponse = {}
 
 local function valid_usage(value)
@@ -14,7 +15,10 @@ function ChatResponse.normalize(response, configured_model)
         local detail = type(response.error) == "table" and response.error.message
             or type(response.error) == "string" and response.error
             or nil
-        error("OpenAI API response failed" .. (detail and ": " .. detail or ""), 2)
+        error(ProviderError.new(
+            "OpenAI",
+            "OpenAI API response failed" .. (detail and ": " .. detail or "")
+        ), 2)
     end
 
     local output = response.output

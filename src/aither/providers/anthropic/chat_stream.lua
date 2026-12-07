@@ -1,5 +1,6 @@
 local JSON = require("aither.codecs.json")
 local ProviderChatStream = require("aither.providers.commons.chat_stream")
+local ProviderError = require("aither.providers.commons.provider_error")
 local ChatResponse = require("aither.providers.anthropic.chat_response")
 local Validation = require("aither.utils.validation")
 
@@ -25,7 +26,10 @@ local function read_event(self)
         if event_type == "ping" then
         elseif event_type == "error" then
             local detail = ProviderChatStream.error_message(decoded)
-            error("Anthropic API streaming error" .. (detail and ": " .. detail or ""), 2)
+            error(ProviderError.new(
+                "Anthropic",
+                "Anthropic API streaming error" .. (detail and ": " .. detail or "")
+            ), 2)
         elseif event_type == "message_start" then
             if type(decoded.message) ~= "table"
                 or type(decoded.message.usage) ~= "table" then
