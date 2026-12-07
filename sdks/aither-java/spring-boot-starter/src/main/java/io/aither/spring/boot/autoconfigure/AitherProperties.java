@@ -55,12 +55,16 @@ public class AitherProperties {
         boolean hasOptions = provider.options != null && !provider.options.isEmpty();
         if (provider.provider == null || provider.provider.isBlank()) {
             if (provider.model != null || hasOptions) {
-                throw new IllegalStateException(name + ".provider is required when model or options are set");
+                throw AitherConfigurationException.providerOrModelMissing(
+                    name + ".provider is required when model or options are set"
+                );
             }
             return;
         }
         if (provider.model == null || provider.model.isBlank()) {
-            throw new IllegalStateException(name + ".model is required when provider is set");
+            throw AitherConfigurationException.providerOrModelMissing(
+                name + ".model is required when provider is set"
+            );
         }
         if (provider.options != null
             && provider.options.containsKey("model")
@@ -144,9 +148,17 @@ public class AitherProperties {
         }
         if (transport == Transport.SERVICE
             && (service.uri == null || service.uri.isBlank())) {
-            throw new IllegalStateException(
-                "aither.service.uri is required when aither.transport=service"
-            );
+            throw AitherConfigurationException.serviceUriRequired();
+        }
+        if (service.ssl == null) {
+            throw new IllegalStateException("aither.service.ssl configuration must not be null");
+        }
+        if (transport != Transport.EMBEDDED
+            && service.ssl.bundle != null
+            && !service.ssl.bundle.isBlank()
+            && (service.uri == null
+                || !service.uri.regionMatches(true, 0, "https://", 0, 8))) {
+            throw AitherConfigurationException.sslBundleRequiresHttps();
         }
     }
 
@@ -621,6 +633,7 @@ public class AitherProperties {
         private String bearerTokenFile;
         private Duration connectTimeout = Duration.ofSeconds(2);
         private Duration requestTimeout = Duration.ofSeconds(30);
+        private Ssl ssl = new Ssl();
 
         /** Creates service settings with the client timeout defaults. */
         public Service() {}
@@ -637,7 +650,7 @@ public class AitherProperties {
         /**
          * Sets the service endpoint URI.
          *
-         * @param uri HTTP service endpoint
+         * @param uri HTTP or HTTPS service endpoint
          */
         public void setUri(String uri) {
             this.uri = uri;
@@ -713,6 +726,50 @@ public class AitherProperties {
          */
         public void setRequestTimeout(Duration requestTimeout) {
             this.requestTimeout = requestTimeout;
+        }
+
+        /**
+         * Returns TLS settings for HTTPS service connections.
+         *
+         * @return SSL bundle selection
+         */
+        public Ssl getSsl() {
+            return ssl;
+        }
+
+        /**
+         * Sets TLS settings for HTTPS service connections.
+         *
+         * @param ssl SSL bundle selection
+         */
+        public void setSsl(Ssl ssl) {
+            this.ssl = ssl;
+        }
+    }
+
+    /** TLS settings for the standalone service client. */
+    public static class Ssl {
+        private String bundle;
+
+        /** Creates empty TLS settings. */
+        public Ssl() {}
+
+        /**
+         * Returns the Spring SSL bundle name.
+         *
+         * @return bundle name, or {@code null}
+         */
+        public String getBundle() {
+            return bundle;
+        }
+
+        /**
+         * Selects a Spring SSL bundle.
+         *
+         * @param bundle Spring SSL bundle name
+         */
+        public void setBundle(String bundle) {
+            this.bundle = bundle;
         }
     }
 }

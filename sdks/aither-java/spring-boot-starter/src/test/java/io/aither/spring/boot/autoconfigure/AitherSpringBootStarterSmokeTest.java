@@ -8,9 +8,12 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.Bean;
 
 /** Focused executable smoke tests for the starter's transport and lifecycle behavior. */
 public final class AitherSpringBootStarterSmokeTest {
+    private static int runtimeCustomizerCalls;
+
     private AitherSpringBootStarterSmokeTest() {}
 
     public static void main(String[] args) {
@@ -87,10 +90,16 @@ public final class AitherSpringBootStarterSmokeTest {
 
     private static void embeddedRuntimeFollowsContextLifecycle() {
         SpringApplication application = application();
-        application.setDefaultProperties(Map.of("aither.transport", "embedded"));
+        application.setDefaultProperties(Map.of(
+            "aither.transport", "embedded",
+            "aither.service.ssl.bundle", "unused-bundle"
+        ));
+        int customizerCallsBefore = runtimeCustomizerCalls;
         AitherRuntime runtime;
         try (ConfigurableApplicationContext context = application.run()) {
             runtime = context.getBean(AitherRuntime.class);
+            require(runtimeCustomizerCalls == customizerCallsBefore + 1,
+                "embedded Runtime customizer was not called");
             require(runtime.isStarted(), "embedded Runtime was not started with the context");
             require(context.getBean(AitherRuntimeAccess.class).runtime().orElseThrow() == runtime,
                 "Runtime access did not return the context-owned Runtime");
@@ -108,6 +117,8 @@ public final class AitherSpringBootStarterSmokeTest {
                 context.getBean(AitherClient.class).transport() == AitherClient.Transport.EMBEDDED,
                 "auto mode did not select the available embedded Runtime"
             );
+            require(runtimeCustomizerCalls == customizerCallsBefore + 2,
+                "auto Runtime customizer was not called");
             autoRuntimeAccess = context.getBean(AitherRuntimeAccess.class);
             autoRuntime = autoRuntimeAccess.runtime().orElseThrow();
             require(autoRuntime.isStarted(), "auto Runtime was not started with the client");
@@ -143,5 +154,13 @@ public final class AitherSpringBootStarterSmokeTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration
-    static class SmokeApplication {}
+    static class SmokeApplication {
+        @Bean
+        AitherRuntimeBuilderCustomizer runtimeBuilderCustomizer() {
+            return builder -> {
+                builder.timeoutSeconds(60);
+                runtimeCustomizerCalls++;
+            };
+        }
+    }
 }

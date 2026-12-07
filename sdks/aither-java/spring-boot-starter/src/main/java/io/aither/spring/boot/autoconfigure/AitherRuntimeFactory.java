@@ -3,12 +3,27 @@ package io.aither.spring.boot.autoconfigure;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.AitherRuntimeBuilder;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 final class AitherRuntimeFactory {
     private AitherRuntimeFactory() {}
 
     static AitherRuntime build(AitherProperties properties) {
+        return build(properties, List.of());
+    }
+
+    static AitherRuntime build(
+        AitherProperties properties,
+        Iterable<AitherRuntimeBuilderCustomizer> customizers
+    ) {
+        return createBuilder(properties, customizers).build();
+    }
+
+    static AitherRuntimeBuilder createBuilder(
+        AitherProperties properties,
+        Iterable<AitherRuntimeBuilderCustomizer> customizers
+    ) {
         properties.validate();
         AitherRuntimeBuilder builder = AitherRuntime.builder()
             .timeoutSeconds(properties.getTimeoutSeconds())
@@ -68,15 +83,18 @@ final class AitherRuntimeFactory {
                 builder.concurrency(maxInFlight, maxQueued);
             }
         }
-        return builder.build();
+        for (AitherRuntimeBuilderCustomizer customizer : customizers) {
+            customizer.customize(builder);
+        }
+        return builder;
     }
 
-    static IllegalStateException embeddedUnavailable(LinkageError cause) {
+    static AitherConfigurationException embeddedUnavailable(LinkageError cause) {
         String message = "Aither embedded Runtime could not load native libraries for "
             + System.getProperty("os.name", "unknown") + "/" + System.getProperty("os.arch", "unknown")
             + ". Supported platforms are Windows x86_64 and Linux x86_64 (glibc 2.17+). "
             + "Use aither.transport=service and configure aither.service.uri on other platforms.";
-        return new IllegalStateException(message, cause);
+        return AitherConfigurationException.nativeRuntimeUnavailable(message, cause);
     }
 
     private static Map<String, Object> providerOptions(AitherProperties.Provider provider) {

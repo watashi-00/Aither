@@ -99,14 +99,48 @@ configure the embedded Runtime. Aitheron limits and concurrency settings map
 to the corresponding builder options and are validated before startup.
 
 Service properties include `aither.service.uri`, `bearer-token`,
-`bearer-token-file`, `connect-timeout`, and `request-timeout`. Configure only
-one token source. Token files are read as UTF-8 at startup, surrounding
-whitespace is removed, and their contents are never logged. The path is
-resolved relative to the application working directory.
+`bearer-token-file`, `connect-timeout`, `request-timeout`, and
+`ssl.bundle`. Configure only one token source. Token files are read as UTF-8
+at startup, surrounding whitespace is removed, and their contents are never
+logged. The path is resolved relative to the application working directory.
 
 The service URI must be an HTTP or HTTPS endpoint without credentials, query,
 or fragment. A bearer token is accepted only for HTTPS or loopback HTTP
 endpoints; remote plaintext HTTP with a token fails explicitly.
+
+Use a named Spring SSL bundle for private trust roots or client certificates:
+
+```yaml
+aither:
+  service:
+    uri: https://aither.example
+    ssl:
+      bundle: aither-client
+```
+
+Define `aither-client` under Spring Boot's `spring.ssl.bundle.*` properties.
+The selected bundle supplies the TLS context and its configured cipher suites
+and protocols; the Aither client always verifies the HTTPS hostname.
+
+Spring Boot's config-tree import can supply the token without putting it in
+application configuration. For example, mount a secret as
+`/run/secrets/aither.service.bearer-token` and import the directory:
+
+```properties
+spring.config.import=optional:configtree:/run/secrets/
+```
+
+Alternatively, set `aither.service.bearer-token-file` to the mounted secret's
+path. Both token sources are mutually exclusive. The starter trims surrounding
+whitespace from config-tree token values and token files, and never logs them.
+
+Register `AitherRuntimeBuilderCustomizer` and `AitherClientCustomizer` beans
+for settings not represented by properties. Customizers run after the
+corresponding properties are applied and follow Spring's bean ordering.
+`AitherClientCustomizer` cannot disable hostname verification or send bearer
+tokens over remote plaintext HTTP. Startup failures for missing providers or
+models, missing service URIs, unsupported native libraries, and insecure
+bearer-token transport include an actionable failure analysis.
 
 ## Validation
 

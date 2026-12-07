@@ -1,6 +1,7 @@
 package io.aither.spring.boot.autoconfigure;
 
 import io.aither.sdk.runtime.AitherRuntime;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -34,6 +35,8 @@ public class AitherAutoConfiguration {
             public void validate(Object target, Errors errors) {
                 try {
                     ((AitherProperties) target).validate();
+                } catch (AitherConfigurationException invalid) {
+                    throw invalid;
                 } catch (IllegalStateException invalid) {
                     errors.reject("aither.properties.invalid", invalid.getMessage());
                 }
@@ -44,10 +47,16 @@ public class AitherAutoConfiguration {
     @Bean(destroyMethod = "close")
     @ConditionalOnProperty(prefix = "aither", name = "transport", havingValue = "embedded")
     @ConditionalOnMissingBean(AitherRuntime.class)
-    AitherRuntime aitherRuntime(AitherProperties properties) {
+    AitherRuntime aitherRuntime(
+        AitherProperties properties,
+        ObjectProvider<AitherRuntimeBuilderCustomizer> customizers
+    ) {
         properties.validate();
         try {
-            return AitherRuntimeFactory.build(properties).start();
+            return AitherRuntimeFactory.build(
+                properties,
+                customizers.orderedStream().toList()
+            ).start();
         } catch (LinkageError unavailable) {
             throw AitherRuntimeFactory.embeddedUnavailable(unavailable);
         }

@@ -7,14 +7,20 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import javax.net.ssl.SSLParameters;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.ssl.NoSuchSslBundleException;
+import org.springframework.boot.ssl.SslBundle;
+import org.springframework.boot.ssl.SslBundles;
+import org.springframework.boot.ssl.SslOptions;
 import org.springframework.context.annotation.Bean;
 
 /** Auto-configures the optional Aither service client. */
@@ -38,18 +44,26 @@ public class AitherClientAutoConfiguration {
     AitherClient aitherClient(
         AitherProperties properties,
         ObjectProvider<AitherRuntime> runtimes,
-        AitherRuntimeAccess runtimeAccess
+        AitherRuntimeAccess runtimeAccess,
+        ObjectProvider<AitherRuntimeBuilderCustomizer> runtimeCustomizers,
+        ObjectProvider<AitherClientCustomizer> clientCustomizers,
+        ObjectProvider<SslBundles> sslBundles
     ) {
         properties.validate();
         AitherRuntime runtime = properties.getTransport() == AitherProperties.Transport.SERVICE
             ? null
             : runtimes.getIfAvailable();
+        List<AitherRuntimeBuilderCustomizer> orderedRuntimeCustomizers =
+            runtimeCustomizers.orderedStream().toList();
         AtomicReference<AitherRuntime> candidate = new AtomicReference<>();
         AitherClient client = createClient(properties, runtime, () -> {
-            AitherRuntime created = AitherRuntimeFactory.build(properties);
+            AitherRuntime created = AitherRuntimeFactory.build(
+                properties,
+                orderedRuntimeCustomizers
+            );
             candidate.set(created);
             return created;
-        });
+        }, clientCustomizers.orderedStream().toList(), sslBundles.getIfAvailable());
         if (client.transport() == AitherClient.Transport.EMBEDDED) {
             AitherRuntime selected = runtime != null ? runtime : candidate.get();
             if (selected == null) {
@@ -69,6 +83,22 @@ public class AitherClientAutoConfiguration {
         AitherRuntime runtime,
         Supplier<AitherRuntime> runtimeFactory
     ) {
+        return createClient(
+            properties,
+            runtime,
+            runtimeFactory,
+            List.of(),
+            null
+        );
+    }
+
+    static AitherClient createClient(
+        AitherProperties properties,
+        AitherRuntime runtime,
+        Supplier<AitherRuntime> runtimeFactory,
+        List<AitherClientCustomizer> customizers,
+        SslBundles sslBundles
+    ) {
         properties.validate();
         AitherProperties.Service service = properties.getService();
         AitherClient.Builder builder = AitherClient.builder()
@@ -84,33 +114,79 @@ public class AitherClientAutoConfiguration {
         if (bearerToken != null) {
             builder.bearerToken(bearerToken);
         }
+        if (properties.getTransport() != AitherProperties.Transport.EMBEDDED) {
+            configureSslBundle(service, sslBundles, builder);
+        }
+        for (AitherClientCustomizer customizer : customizers) {
+            customizer.customize(builder);
+        }
 
-        switch (properties.getTransport()) {
-            case SERVICE:
-                return builder.mode(AitherClient.Mode.SERVICE_ONLY).build();
-            case EMBEDDED:
-                if (runtime == null) {
-                    throw new IllegalStateException(
-                        "No AitherRuntime bean is available for embedded transport"
-                    );
-                }
-                return builder.mode(AitherClient.Mode.EMBEDDED_ONLY)
-                    .embeddedRuntime(runtime)
-                    .build();
-            case AUTO:
-                if (runtime != null) {
-                    return builder.mode(AitherClient.Mode.AUTO)
+        try {
+            switch (properties.getTransport()) {
+                case SERVICE:
+                    return builder.mode(AitherClient.Mode.SERVICE_ONLY).build();
+                case EMBEDDED:
+                    if (runtime == null) {
+                        throw new IllegalStateException(
+                            "No AitherRuntime bean is available for embedded transport"
+                        );
+                    }
+                    return builder.mode(AitherClient.Mode.EMBEDDED_ONLY)
                         .embeddedRuntime(runtime)
                         .build();
-                }
-                return builder.mode(AitherClient.Mode.AUTO)
-                    .embeddedRuntime(() -> createForAuto(properties, runtimeFactory))
-                    .build();
-            default:
-                throw new IllegalStateException(
-                    "Unsupported Aither transport: " + properties.getTransport()
-                );
+                case AUTO:
+                    if (runtime != null) {
+                        return builder.mode(AitherClient.Mode.AUTO)
+                            .embeddedRuntime(runtime)
+                            .build();
+                    }
+                    return builder.mode(AitherClient.Mode.AUTO)
+                        .embeddedRuntime(() -> createForAuto(properties, runtimeFactory))
+                        .build();
+                default:
+                    throw new IllegalStateException(
+                        "Unsupported Aither transport: " + properties.getTransport()
+                    );
+            }
+        } catch (IllegalArgumentException error) {
+            if ("Bearer tokens may only be sent over HTTPS or loopback HTTP"
+                .equals(error.getMessage())) {
+                throw AitherConfigurationException.insecureBearerTransport(error);
+            }
+            throw error;
         }
+    }
+
+    private static void configureSslBundle(
+        AitherProperties.Service service,
+        SslBundles sslBundles,
+        AitherClient.Builder builder
+    ) {
+        AitherProperties.Ssl ssl = service.getSsl();
+        if (ssl.getBundle() == null || ssl.getBundle().isBlank()) {
+            return;
+        }
+        if (sslBundles == null) {
+            throw AitherConfigurationException.sslBundleUnavailable(null);
+        }
+        SslBundle bundle;
+        try {
+            bundle = sslBundles.getBundle(ssl.getBundle());
+        } catch (NoSuchSslBundleException error) {
+            throw AitherConfigurationException.sslBundleUnavailable(error);
+        }
+        builder.sslContext(bundle.createSslContext());
+        SslOptions options = bundle.getOptions();
+        SSLParameters parameters = new SSLParameters();
+        String[] protocols = options.getEnabledProtocols();
+        if (protocols != null && protocols.length > 0) {
+            parameters.setProtocols(protocols);
+        }
+        String[] ciphers = options.getCiphers();
+        if (ciphers != null && ciphers.length > 0) {
+            parameters.setCipherSuites(ciphers);
+        }
+        builder.sslParameters(parameters);
     }
 
     private static AitherRuntime createForAuto(
@@ -138,7 +214,7 @@ public class AitherClientAutoConfiguration {
 
     private static String readBearerToken(AitherProperties.Service service) {
         if (service.getBearerToken() != null && !service.getBearerToken().isBlank()) {
-            return service.getBearerToken();
+            return service.getBearerToken().strip();
         }
         if (service.getBearerTokenFile() == null || service.getBearerTokenFile().isBlank()) {
             return null;
