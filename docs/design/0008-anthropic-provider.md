@@ -19,6 +19,9 @@
   multimodal content in this initial adapter.
 - The selected API version removed `temperature`, `top_p`, and `top_k`; the
   adapter must not accept or silently discard those generation options.
+- Readiness accepts model aliases through `GET /v1/models/{model_id}` and
+  verifies that the resolved response contains a model ID; aliases need not
+  equal the canonical ID returned by the API.
 
 ## Streaming and shared behavior
 

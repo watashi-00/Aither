@@ -1,5 +1,4 @@
 local JSON = require("aither.codecs.json")
-local SSE = require("aither.protocols.sse")
 local ProviderChatStream = require("aither.providers.commons.chat_stream")
 local ChatResponse = require("aither.providers.anthropic.chat_response")
 local Validation = require("aither.utils.validation")
@@ -8,19 +7,6 @@ local ChatStream = {}
 
 local function valid_index(index)
     return Validation.is_non_negative_integer(index)
-end
-
-local function error_message(value)
-    if type(value) == "table" then
-        if type(value.error) == "table" then
-            return value.error.message
-        end
-        if type(value.error) == "string" then
-            return value.error
-        end
-        return value.message
-    end
-    return nil
 end
 
 local function read_event(self)
@@ -38,7 +24,7 @@ local function read_event(self)
 
         if event_type == "ping" then
         elseif event_type == "error" then
-            local detail = error_message(decoded)
+            local detail = ProviderChatStream.error_message(decoded)
             error("Anthropic API streaming error" .. (detail and ": " .. detail or ""), 2)
         elseif event_type == "message_start" then
             if type(decoded.message) ~= "table"
@@ -134,14 +120,11 @@ local function read_event(self)
 end
 
 function ChatStream.new(response, model)
-    return ProviderChatStream.new(
+    return ProviderChatStream.new_sse(
         response,
         model,
         read_event,
         {
-            events = SSE.new(function()
-                return response:read_line()
-            end),
             blocks = {},
             partial_json = {},
             input_tokens = 0,

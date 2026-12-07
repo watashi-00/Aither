@@ -301,8 +301,11 @@ local function make_provider_transport()
                         }
                     end
                 elseif path:match("^/v1/models/") then
+                    local model_id = path:match("^/v1/models/(.+)$")
                     response = {
-                        id = path:match("^/v1/models/(.+)$")
+                        id = model_id == "anthropic-model-alias"
+                            and "claude-canonical-model-2026-01-01"
+                            or model_id
                     }
                 else
                     error("Unexpected Ollama path: " .. tostring(path))
@@ -841,6 +844,13 @@ assert(anthropic_provider:ready_async({
     timeout = 1,
     total_timeout = 1,
     _aither_transport = anthropic_transport
+}))
+local anthropic_alias_provider, _, anthropic_alias_transport =
+    make_anthropic_chat_provider("anthropic-model-alias", "test-anthropic-key")
+assert(anthropic_alias_provider:ready_async({
+    timeout = 1,
+    total_timeout = 1,
+    _aither_transport = anthropic_alias_transport
 }))
 anthropic_runtime:stop()
 

@@ -1,22 +1,8 @@
 local JSON = require("aither.codecs.json")
-local SSE = require("aither.protocols.sse")
 local ProviderChatStream = require("aither.providers.commons.chat_stream")
 local ChatResponse = require("aither.providers.openai.chat_response")
 
 local ChatStream = {}
-
-local function error_message(value)
-    if type(value) == "table" then
-        if type(value.error) == "table" then
-            return value.error.message
-        end
-        if type(value.error) == "string" then
-            return value.error
-        end
-        return value.message
-    end
-    return nil
-end
 
 local function read_event(self)
     while true do
@@ -32,7 +18,7 @@ local function read_event(self)
 
             local event_type = decoded.type or event.type
             if event_type == "error" or event_type == "response.failed" then
-                local detail = error_message(decoded)
+                local detail = ProviderChatStream.error_message(decoded)
                 error("OpenAI API streaming error" .. (detail and ": " .. detail or ""), 2)
             elseif event_type == "response.output_text.delta" then
                 if type(decoded.delta) ~= "string" then
@@ -55,15 +41,11 @@ local function read_event(self)
 end
 
 function ChatStream.new(response, model)
-    return ProviderChatStream.new(
+    return ProviderChatStream.new_sse(
         response,
         model,
         read_event,
-        {
-            events = SSE.new(function()
-                return response:read_line()
-            end)
-        },
+        {},
         "OpenAI"
     )
 end

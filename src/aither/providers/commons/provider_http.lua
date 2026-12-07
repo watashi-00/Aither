@@ -321,7 +321,7 @@ function ProviderHTTP.decode_json_response(status, body, provider_name)
     return decode_json_response(status, body, provider_name)
 end
 
-function ProviderHTTP.model_ready(config, model, path, options, provider_name)
+function ProviderHTTP.model_ready(config, _model, path, options, provider_name)
     local response = ProviderHTTP.request_json_async(
         config,
         "GET",
@@ -331,7 +331,7 @@ function ProviderHTTP.model_ready(config, model, path, options, provider_name)
         provider_name,
         math.min(config.max_response_bytes or 65536, 65536)
     )
-    return type(response.id) == "string" and response.id == model
+    return Validation.is_non_empty_string(response.id)
 end
 
 function ProviderHTTP.url_component(value)
