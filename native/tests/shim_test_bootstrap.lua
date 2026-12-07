@@ -11,6 +11,15 @@ return function()
         count = function(_, ...)
             return select("#", ...)
         end,
+        error_object = function()
+            error(setmetatable({
+                message = "structured Lua error"
+            }, {
+                __tostring = function(value)
+                    return value.message
+                end
+            }), 0)
+        end,
         deep_result = function()
             return deep_value
         end

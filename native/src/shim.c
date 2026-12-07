@@ -391,6 +391,12 @@ static aither_shim_status set_error_text(
     return set_error(error, code, message, message == NULL ? 0 : strlen(message));
 }
 
+static int stringify_lua_error(lua_State *state)
+{
+    luaL_tolstring(state, 1, NULL);
+    return 1;
+}
+
 static aither_shim_status set_lua_error(
     lua_State *state,
     aither_shim_error *error,
@@ -415,8 +421,19 @@ static aither_shim_status set_lua_error(
         ? lua_tolstring(state, -1, &message_length)
         : NULL;
     if (message == NULL) {
-        message = "Lua operation failed with a non-string error";
-        message_length = strlen(message);
+        int error_index = lua_gettop(state);
+        if (lua_checkstack(state, 2)) {
+            lua_pushcfunction(state, stringify_lua_error);
+            lua_pushvalue(state, error_index);
+            if (lua_pcall(state, 1, 1, 0) == LUA_OK
+                && lua_type(state, -1) == LUA_TSTRING) {
+                message = lua_tolstring(state, -1, &message_length);
+            }
+        }
+        if (message == NULL) {
+            message = "Lua operation failed with a non-string error";
+            message_length = strlen(message);
+        }
     }
 
     size_t operation_length = strlen(operation);
