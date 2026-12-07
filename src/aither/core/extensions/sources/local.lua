@@ -7,13 +7,14 @@ local FileSystem = require("aither.fs")
 ---@field path string
 ---@field allow_missing boolean
 local LocalSource = {}
+local Validation = require("aither.utils.validation")
 LocalSource.__index = LocalSource
 
 ---@param path string
 ---@param allow_missing boolean
 ---@return AitherLocalExtensionSource
 function LocalSource.new(path, allow_missing)
-    if type(path) ~= "string" or path:match("^%s*$") then
+    if not Validation.is_non_empty_string(path) then
         error("Local extension source path must be a non-empty string", 2)
     end
     if type(allow_missing) ~= "boolean" then

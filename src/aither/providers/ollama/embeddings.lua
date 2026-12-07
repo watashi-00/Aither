@@ -1,11 +1,12 @@
 local Ollama = require("aither.providers.ollama.common")
+local Validation = require("aither.utils.validation")
 
 local OllamaEmbeddings = {}
 OllamaEmbeddings.__index = OllamaEmbeddings
 
 local function response_model(response, configured_model)
     local model = response.model or configured_model
-    if type(model) ~= "string" or model:match("^%s*$") then
+    if not Validation.is_non_empty_string(model) then
         error("Ollama API returned an invalid model name", 3)
     end
     return model
@@ -157,7 +158,7 @@ function OllamaEmbeddings:ready_async(options)
         options,
         "Ollama embedding readiness check"
     )
-    return type(response.version) == "string" and not response.version:match("^%s*$")
+    return Validation.is_non_empty_string(response.version)
 end
 
 return OllamaEmbeddings

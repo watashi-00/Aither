@@ -1,5 +1,5 @@
 local Aither = require("aither")
-local OllamaChat = require("aither.providers.ollama_chat")
+local OllamaChat = require("aither.providers.ollama.chat")
 
 local model = arg[1]
 if type(model) ~= "string" or model == "" then

@@ -2,6 +2,7 @@ local JSON = require("aither.codecs.json")
 local OpenAI = require("aither.providers.openai.common")
 local ChatResponse = require("aither.providers.openai.chat_response")
 local ChatStream = require("aither.providers.openai.chat_stream")
+local ProviderTools = require("aither.providers.commons.tools")
 
 local OpenAIChat = {}
 OpenAIChat.__index = OpenAIChat
@@ -27,16 +28,14 @@ local function input_items(messages)
             if type(message.tool_call_id) ~= "string" or message.tool_call_id == "" then
                 error("OpenAI tool messages require a tool_call_id", 3)
             end
-            local output = message.content
-            if type(output) == "table" then
-                output = JSON.encode(output)
-            elseif type(output) ~= "string" then
-                error("OpenAI tool messages require string or JSON content", 3)
-            end
             result[#result + 1] = {
                 type = "function_call_output",
                 call_id = message.tool_call_id,
-                output = output
+                output = ProviderTools.output(
+                    message.content,
+                    "OpenAI",
+                    "tool messages"
+                )
             }
         elseif message.role == "assistant" and type(message.tool_calls) == "table" then
             if type(message.content) ~= "string" then
@@ -49,11 +48,7 @@ local function input_items(messages)
                 }
             end
             for _, call in ipairs(message.tool_calls) do
-                if type(call.id) ~= "string" or call.id == ""
-                    or type(call.name) ~= "string" or call.name == ""
-                    or type(call.arguments) ~= "table" then
-                    error("OpenAI assistant messages contain an invalid tool call", 3)
-                end
+                ProviderTools.validate_call(call, "OpenAI")
                 result[#result + 1] = {
                     type = "function_call",
                     call_id = call.id,
@@ -81,26 +76,17 @@ local function input_items(messages)
 end
 
 local function response_tools(tools)
-    if tools == nil then
+    local result = {}
+    local definitions = ProviderTools.normalize_function_definitions(tools, "OpenAI")
+    if definitions == nil then
         return nil
     end
-    if type(tools) ~= "table" then
-        error("OpenAI chat tools must be an array", 3)
-    end
-
-    local result = {}
-    for index, tool in ipairs(tools) do
-        if type(tool) ~= "table"
-            or type(tool["function"]) ~= "table"
-            or type(tool["function"].name) ~= "string"
-            or type(tool["function"].parameters) ~= "table" then
-            error("OpenAI chat received an invalid function tool", 3)
-        end
+    for index, definition in ipairs(definitions) do
         result[index] = {
             type = "function",
-            name = tool["function"].name,
-            description = tool["function"].description or "",
-            parameters = tool["function"].parameters,
+            name = definition.name,
+            description = definition.description,
+            parameters = definition.parameters,
             strict = false
         }
     end

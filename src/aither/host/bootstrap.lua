@@ -11,7 +11,20 @@ return function(config)
         end
     end
 
-    local chat_provider = create_provider(config.chat, "chat")
+    local chat_provider
+    local chat
+    if config.chat ~= nil then
+        if type(config.chat) ~= "table"
+            or type(config.chat.provider) ~= "string" then
+            error("chat provider configuration requires a provider name", 2)
+        end
+        if config.chat.module_path ~= nil then
+            chat_provider = create_provider(config.chat, "chat")
+        else
+            chat_provider = config.chat.provider
+            chat = config.chat
+        end
+    end
 
     return Aither.new({
         aitherons_enabled = config.aitherons_enabled,
@@ -23,6 +36,7 @@ return function(config)
         concurrency = config.concurrency,
         limits = config.limits,
         chat_provider = chat_provider,
+        chat = chat,
         embedding_provider = create_provider(config.embedding, "embedding"),
         vector_store = create_provider(config.vector_store, "vector_store"),
         session_store = create_provider(config.session_store, "session_store")

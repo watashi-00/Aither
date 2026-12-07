@@ -3,6 +3,7 @@ local Chat = require("aither.core.chat")
 local Hooks = require("aither.core.chat.hooks")
 local JSON = require("aither.codecs.json")
 local Schema = require("aither.schema")
+local Validation = require("aither.utils.validation")
 
 local ToolLoop = {}
 local ToolStream = {}
@@ -90,12 +91,7 @@ local function start_state(runtime, messages, options, streaming)
         if max_repairs == nil then
             max_repairs = streaming and 0 or 1
         end
-        if type(max_repairs) ~= "number"
-            or max_repairs ~= max_repairs
-            or max_repairs == math.huge
-            or max_repairs == -math.huge
-            or max_repairs % 1 ~= 0
-            or max_repairs < 0
+        if not Validation.is_non_negative_integer(max_repairs)
             or max_repairs > 65536 then
             error("max_repairs must be a non-negative integer no greater than 65536", 3)
         end
@@ -122,11 +118,7 @@ local function start_state(runtime, messages, options, streaming)
         provider_options.tools = nil
     end
     local total_timeout = provider_options.total_timeout
-    if type(total_timeout) ~= "number"
-        or total_timeout ~= total_timeout
-        or total_timeout == math.huge
-        or total_timeout == -math.huge
-        or total_timeout <= 0 then
+    if not Validation.is_finite_positive_number(total_timeout) then
         error("total_timeout must be a finite positive number", 3)
     end
 

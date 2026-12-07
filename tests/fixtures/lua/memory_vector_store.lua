@@ -1,1 +1,1 @@
-return require("aither.providers.memory_vector_store")
+return require("aither.providers.memory.vector_store")

@@ -1,6 +1,7 @@
 local FileSystem = require("aither.fs")
 
 local LuaRocksSource = {}
+local Validation = require("aither.utils.validation")
 LuaRocksSource.__index = LuaRocksSource
 
 local function join_path(directory, path)
@@ -44,7 +45,7 @@ end
 ---@param namespace string
 ---@return AitherLuarocksSource
 function LuaRocksSource.new(tree, namespace)
-    if type(tree) ~= "string" or tree:match("^%s*$") then
+    if not Validation.is_non_empty_string(tree) then
         error("LuaRocks tree path must be a non-empty string", 2)
     end
     if tree:find("?", 1, true) or tree:find(";", 1, true) then

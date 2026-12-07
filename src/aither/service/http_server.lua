@@ -1,8 +1,10 @@
 local JSON = require("aither.codecs.json")
+local Errors = require("aither.errors")
 local Metrics = require("aither.service.metrics")
 local NativeTransport = require("aither.transport.native")
 local ServiceUtils = require("aither.service.utils")
 local WorkerTransport = require("aither.transport.worker_pool")
+local Validation = require("aither.utils.validation")
 
 local HTTPServer = {}
 HTTPServer.__index = HTTPServer
@@ -45,16 +47,6 @@ local STATUS_REASONS = {
     [503] = "Service Unavailable"
 }
 
-local function is_integer(value, minimum, maximum)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-        and value >= minimum
-        and value <= maximum
-end
-
 local function error_body(code, message)
     return {
         error = {
@@ -62,13 +54,6 @@ local function error_body(code, message)
             message = message
         }
     }
-end
-
-local function is_vector_store_error(message)
-    local normalized_message = message:lower()
-    return normalized_message:find("vectorstore", 1, true) ~= nil
-        or normalized_message:find("vector store", 1, true) ~= nil
-        or normalized_message:find("vector_store_", 1, true) ~= nil
 end
 
 local function is_embedding_route(request)
@@ -82,38 +67,68 @@ local function is_chat_route(request)
         or request.path == "/v1/chat/stream"
 end
 
-local function handler_error_response(request, message)
+local function handler_error_response(request, failure)
+    if Errors.is(failure) then
+        if failure.kind == "busy" and is_chat_route(request) then
+            return 503, error_body(
+                "service_busy",
+                "The service is at its request capacity"
+            )
+        end
+        if failure.kind == "timeout" then
+            if is_chat_route(request) then
+                return 408, error_body(
+                    "request_timeout",
+                    "Chat provider operation timed out"
+                )
+            end
+            if is_embedding_route(request) then
+                return 503, error_body(
+                    "provider_unavailable",
+                    "Embedding provider is unavailable"
+                )
+            end
+        elseif failure.kind == "transport"
+            or (failure.kind == "upstream_http"
+                and type(failure.status) == "number"
+                and failure.status >= 500) then
+            if is_chat_route(request) then
+                return 503, error_body(
+                    "provider_unavailable",
+                    "Chat provider is unavailable"
+                )
+            end
+            if is_embedding_route(request) then
+                return 503, error_body(
+                    "provider_unavailable",
+                    "Embedding provider is unavailable"
+                )
+            end
+        elseif failure.kind == "upstream_http" then
+            if is_chat_route(request) then
+                return 502, error_body(
+                    "upstream_error",
+                    "Chat provider returned an error"
+                )
+            end
+            if is_embedding_route(request) then
+                return 502, error_body(
+                    "upstream_error",
+                    "Embedding provider returned an error"
+                )
+            end
+        elseif failure.kind == "vector_store" then
+            return 500, error_body(
+                "internal_error",
+                "The request could not be completed"
+            )
+        end
+    end
+
     if is_chat_route(request) then
-        local normalized_message = message:lower()
-        if normalized_message:find("queue_full", 1, true)
-            or normalized_message:find("worker pool is full", 1, true) then
-            return 503, error_body("service_busy", "The service is at its request capacity")
-        end
-        if normalized_message:find("timeout", 1, true)
-            or normalized_message:find("timed out", 1, true)
-            or normalized_message:find("deadline", 1, true) then
-            return 408, error_body("request_timeout", "Chat provider operation timed out")
-        end
-        local upstream_status = tonumber(message:match("Ollama API returned HTTP (%d+)"))
-        if (upstream_status and upstream_status >= 500)
-            or normalized_message:find("transport", 1, true)
-            or normalized_message:find("connection refused", 1, true)
-            or normalized_message:find("could not resolve", 1, true) then
-            return 503, error_body("provider_unavailable", "Chat provider is unavailable")
-        end
         return 502, error_body("upstream_error", "Chat provider returned an error")
     end
-    if is_embedding_route(request) and not is_vector_store_error(message) then
-        local upstream_status = tonumber(message:match("Ollama API returned HTTP (%d+)"))
-        local normalized_message = message:lower()
-        if (upstream_status and upstream_status >= 500)
-            or normalized_message:find("transport", 1, true)
-            or normalized_message:find("timeout", 1, true)
-            or normalized_message:find("timed out", 1, true)
-            or normalized_message:find("connection refused", 1, true)
-            or normalized_message:find("could not resolve", 1, true) then
-            return 503, error_body("provider_unavailable", "Embedding provider is unavailable")
-        end
+    if is_embedding_route(request) then
         return 502, error_body("upstream_error", "Embedding provider returned an error")
     end
     return 500, error_body("internal_error", "The request could not be completed")
@@ -212,7 +227,7 @@ local function parse_content_length(value)
         return nil
     end
     local length = tonumber(value)
-    if not length or length % 1 ~= 0 then
+    if not Validation.is_integer(length) then
         return nil
     end
     return length
@@ -503,39 +518,51 @@ function HTTPServer.new(handler, options)
     end
     normalized.service_token = options.service_token
     normalized.metrics = options.metrics or Metrics.new()
-    if type(normalized.host) ~= "string" or normalized.host:match("^%s*$") then
+    if not Validation.is_non_empty_string(normalized.host) then
         error("HTTP server host must be a non-empty string", 2)
     end
-    if not is_integer(normalized.port, 0, 65535) then
+    if not Validation.is_integer_in_range(normalized.port, 0, 65535) then
         error("HTTP server port must be an integer between 0 and 65535", 2)
     end
-    if not is_integer(normalized.backlog, 1, 1024) then
+    if not Validation.is_integer_in_range(normalized.backlog, 1, 1024) then
         error("HTTP server backlog must be an integer between 1 and 1024", 2)
     end
-    if not is_integer(normalized.accept_wait_ms, 1, 60000) then
+    if not Validation.is_integer_in_range(normalized.accept_wait_ms, 1, 60000) then
         error("HTTP server accept_wait_ms must be between 1 and 60000", 2)
     end
-    if not is_integer(normalized.request_timeout_ms, 1, 4294967295) then
+    if not Validation.is_integer_in_range(normalized.request_timeout_ms, 1, 4294967295) then
         error("HTTP server request_timeout_ms must be a positive 32-bit integer", 2)
     end
-    if not is_integer(normalized.header_timeout_ms, 1, 4294967295) then
+    if not Validation.is_integer_in_range(normalized.header_timeout_ms, 1, 4294967295) then
         error("HTTP server header_timeout_ms must be a positive 32-bit integer", 2)
     end
-    if not is_integer(normalized.max_request_bytes, 1, 16 * 1024 * 1024) then
+    if not Validation.is_integer_in_range(
+        normalized.max_request_bytes,
+        1,
+        16 * 1024 * 1024
+    ) then
         error("HTTP server max_request_bytes must be between 1 and 16 MiB", 2)
     end
-    if not is_integer(normalized.max_header_bytes, 1, 1024 * 1024) then
+    if not Validation.is_integer_in_range(
+        normalized.max_header_bytes,
+        1,
+        1024 * 1024
+    ) then
         error("HTTP server max_header_bytes must be between 1 byte and 1 MiB", 2)
     end
-    if not is_integer(normalized.max_concurrent_requests, 1, 1024) then
+    if not Validation.is_integer_in_range(
+        normalized.max_concurrent_requests,
+        1,
+        1024
+    ) then
         error("HTTP server max_concurrent_requests must be between 1 and 1024", 2)
     end
-    if not is_integer(normalized.worker_count, 1, 64)
+    if not Validation.is_integer_in_range(normalized.worker_count, 1, 64)
         or normalized.worker_count > normalized.max_concurrent_requests then
         error("HTTP server worker_count must be between 1 and max_concurrent_requests", 2)
     end
     if normalized.service_token ~= nil
-        and not ServiceUtils.is_bearer_token(normalized.service_token) then
+        and not Validation.is_bearer_token(normalized.service_token) then
         error("HTTP server service_token must be a non-empty bearer token of at most 1024 bytes", 2)
     end
     if normalized.log_format ~= "json" and normalized.log_format ~= "keyvalue" then
@@ -771,7 +798,8 @@ local function process_request(self, task)
     local handler_ok, response_status, response_body, response_headers =
         pcall(self.handler, request, WorkerTransport.new(self.worker_pool, task))
     if not handler_ok then
-        local handler_error = tostring(response_status)
+        local handler_error = response_status
+        local handler_error_message = tostring(handler_error)
         if is_chat_route(request) then
             io.stderr:write("Aither HTTP chat handler failed [", task.request_id, "]\n")
         else
@@ -779,7 +807,7 @@ local function process_request(self, task)
                 "Aither HTTP handler failed [",
                 task.request_id,
                 "]: ",
-                handler_error,
+                handler_error_message,
                 "\n"
             )
         end
@@ -787,7 +815,7 @@ local function process_request(self, task)
         response_body.error.request_id = task.request_id
         response_headers = nil
     end
-    if not is_integer(response_status, 200, 599)
+    if not Validation.is_integer_in_range(response_status, 200, 599)
         or (type(response_body) ~= "table"
             and type(response_body) ~= "string"
             and not ServiceUtils.is_stream_response(response_body)) then

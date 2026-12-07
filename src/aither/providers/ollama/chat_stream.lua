@@ -1,6 +1,6 @@
 local JSON = require("aither.codecs.json")
 local ChatResponse = require("aither.providers.ollama.chat_response")
-local ProviderChatStream = require("aither.providers.chat_stream")
+local ProviderChatStream = require("aither.providers.commons.chat_stream")
 
 local ChatStream = {}
 

@@ -1,5 +1,7 @@
 local HTTP = require("aither.protocols.http")
 local JSON = require("aither.codecs.json")
+local Errors = require("aither.errors")
+local Validation = require("aither.utils.validation")
 
 local ProviderHTTP = {}
 
@@ -25,7 +27,7 @@ function ProviderHTTP.configure(options, provider_name, settings)
     if type(options) ~= "table" then
         error(provider_name .. " options must be a table", 3)
     end
-    if type(options.model) ~= "string" or options.model:match("^%s*$") then
+    if not Validation.is_non_empty_string(options.model) then
         error(provider_name .. " requires a non-empty model", 3)
     end
 
@@ -43,8 +45,7 @@ function ProviderHTTP.configure(options, provider_name, settings)
         error(provider_name .. " base_url must not contain URL credentials", 3)
     end
     local api_key = options.api_key
-    if api_key ~= nil and (type(api_key) ~= "string"
-        or api_key:match("^%s*$")
+    if api_key ~= nil and (not Validation.is_non_empty_string(api_key)
         or api_key:find("[\r\n]")) then
         error(provider_name .. " api_key must be a non-empty single-line string", 3)
     end
@@ -66,9 +67,7 @@ function ProviderHTTP.configure(options, provider_name, settings)
     end
 
     if options.max_response_bytes ~= nil
-        and (type(options.max_response_bytes) ~= "number"
-            or options.max_response_bytes % 1 ~= 0
-            or options.max_response_bytes <= 0) then
+        and not Validation.is_positive_integer(options.max_response_bytes) then
         error(provider_name .. " max_response_bytes must be a positive integer", 3)
     end
 
@@ -95,11 +94,7 @@ local function timeout_to_milliseconds(timeout, provider_name)
     if timeout == nil then
         return 5000
     end
-    if type(timeout) ~= "number"
-        or timeout ~= timeout
-        or timeout == math.huge
-        or timeout == -math.huge
-        or timeout <= 0 then
+    if not Validation.is_finite_positive_number(timeout) then
         error(provider_name .. " timeout must be a finite positive number", 3)
     end
 
@@ -157,14 +152,49 @@ local function error_detail(body)
     return nil
 end
 
+local function transport_failure(provider_name, cause)
+    if Errors.is(cause) then
+        return cause
+    end
+    local message = tostring(cause)
+    local normalized = message:lower()
+    local is_busy = normalized:find("queue_full", 1, true) ~= nil
+        or normalized:find("worker pool is full", 1, true) ~= nil
+    local is_timeout = normalized:find("timeout", 1, true) ~= nil
+        or normalized:find("timed out", 1, true) ~= nil
+        or normalized:find("deadline", 1, true) ~= nil
+    local kind = "transport"
+    if is_timeout then
+        kind = "timeout"
+    end
+    if is_busy then
+        kind = "busy"
+    end
+    return Errors.new(kind, {
+        provider = provider_name,
+        message = message,
+        retryable = true
+    })
+end
+
+local function call_transport(provider_name, callback)
+    local ok, response = pcall(callback)
+    if not ok then
+        error(transport_failure(provider_name, response), 0)
+    end
+    return response
+end
+
 local function decode_json_response(status, body, provider_name)
     local decoded_ok, decoded_body = pcall(JSON.decode, body)
     if status < 200 or status >= 300 then
-        error(
-            provider_name .. " API returned HTTP " .. status
+        error(Errors.new("upstream_http", {
+            provider = provider_name,
+            status = status,
+            message = provider_name .. " API returned HTTP " .. status
                 .. (error_detail(body) or ""),
-            3
-        )
+            retryable = status >= 500
+        }), 3)
     end
     if not decoded_ok then
         error(provider_name .. " API returned invalid JSON: " .. tostring(decoded_body), 3)
@@ -176,7 +206,7 @@ local function decode_json_response(status, body, provider_name)
     return decoded_body
 end
 
-local function read_and_close(response)
+local function read_and_close(response, provider_name)
     local body_ok, body = pcall(function()
         return response:read_all()
     end)
@@ -184,31 +214,52 @@ local function read_and_close(response)
         response:close()
     end)
     if not body_ok then
+        local failure = transport_failure(provider_name, body)
         if not close_ok then
-            error(
-                tostring(body) .. "; failed to close HTTP response: "
-                    .. tostring(close_error),
-                3
-            )
+            failure.message = tostring(failure) .. "; failed to close HTTP response: "
+                .. tostring(close_error)
         end
-        error(body, 3)
+        error(failure, 3)
     end
     if not close_ok then
-        error(close_error, 3)
+        error(transport_failure(provider_name, close_error), 3)
     end
     return body
 end
 
+local function stream_response(response, provider_name)
+    return {
+        status = response.status,
+        read_line = function(_, ...)
+            local ok, line, read_status = pcall(response.read_line, response, ...)
+            if not ok then
+                error(transport_failure(provider_name, line), 0)
+            end
+            return line, read_status
+        end,
+        close = function(_, ...)
+            local ok, result = pcall(response.close, response, ...)
+            if not ok then
+                error(transport_failure(provider_name, result), 0)
+            end
+            return result
+        end
+    }
+end
+
 function ProviderHTTP.request_json(config, method, path, payload, options, provider_name)
     local body = payload and JSON.encode(payload) or ""
-    local response = HTTP.request(
-        config.transport,
-        config.base_url .. path,
-        method,
-        headers_for(config, payload ~= nil),
-        body,
-        request_options(config, options, provider_name)
-    )
+    local http_options = request_options(config, options, provider_name)
+    local response = call_transport(provider_name, function()
+        return HTTP.request(
+            config.transport,
+            config.base_url .. path,
+            method,
+            headers_for(config, payload ~= nil),
+            body,
+            http_options
+        )
+    end)
     return decode_json_response(response.status, response.body, provider_name)
 end
 
@@ -230,37 +281,40 @@ function ProviderHTTP.request_json_async(
     end
 
     local body = payload and JSON.encode(payload) or ""
-    local response = HTTP.open_stream(
-        options._aither_transport,
-        config.base_url .. path,
-        method,
-        headers_for(config, payload ~= nil),
-        body,
-        request_options(config, options, provider_name, response_limit)
-    )
-    local response_body = read_and_close(response)
+    local http_options = request_options(config, options, provider_name, response_limit)
+    local response = call_transport(provider_name, function()
+        return HTTP.open_stream(
+            options._aither_transport,
+            config.base_url .. path,
+            method,
+            headers_for(config, payload ~= nil),
+            body,
+            http_options
+        )
+    end)
+    local response_body = read_and_close(response, provider_name)
     return decode_json_response(response.status, response_body, provider_name)
 end
 
 function ProviderHTTP.open_stream(config, path, payload, options, provider_name)
-    local response = HTTP.open_stream(
-        options and options._aither_transport or config.transport,
-        config.base_url .. path,
-        "POST",
-        headers_for(config, true),
-        JSON.encode(payload),
-        request_options(config, options, provider_name)
-    )
+    local http_options = request_options(config, options, provider_name)
+    local body = JSON.encode(payload)
+    local response = call_transport(provider_name, function()
+        return HTTP.open_stream(
+            options and options._aither_transport or config.transport,
+            config.base_url .. path,
+            "POST",
+            headers_for(config, true),
+            body,
+            http_options
+        )
+    end)
     if response.status >= 200 and response.status < 300 then
-        return response
+        return stream_response(response, provider_name)
     end
 
-    local body = read_and_close(response)
-    error(
-        provider_name .. " API returned HTTP " .. response.status
-            .. (error_detail(body) or ""),
-        3
-    )
+    local body = read_and_close(response, provider_name)
+    decode_json_response(response.status, body, provider_name)
 end
 
 function ProviderHTTP.decode_json_response(status, body, provider_name)

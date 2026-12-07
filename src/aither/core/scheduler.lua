@@ -1,5 +1,6 @@
 local Scheduler = {}
 local ProviderQueues = require("aither.core.scheduler.provider_queue")
+local Validation = require("aither.utils.validation")
 
 ---@alias AitherSchedulerTaskState "QUEUED"|"WAITING_IO"|"CANCELLING"|"SUCCEEDED"|"FAILED"|"CANCELLED"|"TIMED_OUT"
 
@@ -39,16 +40,8 @@ local ProviderQueues = require("aither.core.scheduler.provider_queue")
 local RuntimeScheduler = {}
 RuntimeScheduler.__index = RuntimeScheduler
 
-local function is_integer(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-end
-
 local function validate_positive_integer(value, name)
-    if not is_integer(value) or value <= 0 then
+    if not Validation.is_positive_integer(value) then
         error(name .. " must be a positive integer", 3)
     end
 end
@@ -69,7 +62,7 @@ end
 ---@return integer
 local function now_ms(self)
     local value = self.clock()
-    if not is_integer(value) or value < 0 then
+    if not Validation.is_non_negative_integer(value) then
         error("scheduler clock must return a non-negative integer", 3)
     end
     return value
@@ -218,7 +211,7 @@ function Scheduler.new(options)
         error("scheduler options must be a table", 2)
     end
     validate_positive_integer(options.max_in_flight, "max_in_flight")
-    if not is_integer(options.max_queued) or options.max_queued < 0 then
+    if not Validation.is_non_negative_integer(options.max_queued) then
         error("max_queued must be a non-negative integer", 2)
     end
     local provider_limits = options.provider_limits or {}

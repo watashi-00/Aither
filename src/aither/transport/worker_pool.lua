@@ -1,4 +1,5 @@
 local WorkerTransport = {}
+local Validation = require("aither.utils.validation")
 
 local DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
@@ -66,7 +67,7 @@ local function new_channel(
     end
 
     function channel:receive(capacity)
-        if type(capacity) ~= "number" or capacity % 1 ~= 0 or capacity <= 0 then
+        if not Validation.is_positive_integer(capacity) then
             error("Asynchronous transport receive capacity must be positive", 2)
         end
         while self.offset > #self.buffer and not self.terminal do

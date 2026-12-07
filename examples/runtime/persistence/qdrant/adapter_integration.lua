@@ -1,5 +1,5 @@
 local HTTP = require("aither.protocols.http")
-local QdrantVectorStore = require("aither.providers.qdrant_vector_store")
+local QdrantVectorStore = require("aither.providers.qdrant.vector_store")
 local Socket = require("socket")
 
 math.randomseed(os.time() + math.floor(os.clock() * 1000000))

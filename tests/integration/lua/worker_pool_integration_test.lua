@@ -1,5 +1,5 @@
 local Aither = require("aither")
-local OllamaChat = require("aither.providers.ollama_chat")
+local OllamaChat = require("aither.providers.ollama.chat")
 local NativeTransport = require("aither.transport.native")
 
 local port = assert(tonumber(os.getenv("AITHER_TEST_HTTP_PORT")))

@@ -1,4 +1,5 @@
 local JSON = {}
+local Validation = require("aither.utils.validation")
 local ARRAY_METATABLE = {
     __aither_array = true
 }
@@ -345,9 +346,7 @@ function JSON.encode(value)
         local maximum = 0
         if is_array then
             for key in pairs(current) do
-                if type(key) ~= "number"
-                    or key % 1 ~= 0
-                    or key < 1 then
+                if not Validation.is_positive_integer(key) then
                     error("JSON arrays must have positive integer keys", 0)
                 end
                 count = count + 1
@@ -357,18 +356,8 @@ function JSON.encode(value)
                 error("JSON arrays must be dense", 0)
             end
         elseif next(current) ~= nil then
-            is_array = true
-            for key in pairs(current) do
-                if type(key) ~= "number"
-                    or key % 1 ~= 0
-                    or key < 1 then
-                    is_array = false
-                    break
-                end
-                count = count + 1
-                maximum = math.max(maximum, key)
-            end
-            is_array = is_array and count == maximum
+            is_array, count = Validation.is_dense_array(current)
+            maximum = count or 0
         end
 
         local result

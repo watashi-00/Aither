@@ -1,12 +1,9 @@
 local JSON = require("aither.codecs.json")
+local Validation = require("aither.utils.validation")
 local ChatResponse = {}
 
 local function valid_usage(value)
-    return type(value) == "number"
-        and value >= 0
-        and value % 1 == 0
-        and value ~= math.huge
-        and value == value
+    return Validation.is_non_negative_integer(value)
 end
 
 function ChatResponse.normalize(response, configured_model)
@@ -56,7 +53,7 @@ function ChatResponse.normalize(response, configured_model)
     end
 
     local model = response.model or configured_model
-    if type(model) ~= "string" or model:match("^%s*$") then
+    if not Validation.is_non_empty_string(model) then
         error("Anthropic API returned an invalid model name", 2)
     end
 

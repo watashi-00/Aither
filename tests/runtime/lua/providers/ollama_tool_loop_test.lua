@@ -1,6 +1,6 @@
 local Aither = require("aither")
 local JSON = require("aither.codecs.json")
-local OllamaChat = require("aither.providers.ollama_chat")
+local OllamaChat = require("aither.providers.ollama.chat")
 
 local function chunked_response(chunks)
     local response = {

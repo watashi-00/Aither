@@ -1,13 +1,14 @@
 local Aither = require("aither")
+local Errors = require("aither.errors")
 local JSON = require("aither.codecs.json")
 local HTTPServer = require("aither.service.http_server")
 local Routes = require("aither.service.routes")
 local Metrics = require("aither.service.metrics")
-local MemoryVectorStore = require("aither.providers.memory_vector_store")
+local MemoryVectorStore = require("aither.providers.memory.vector_store")
 local NativeTransport = require("aither.transport.native")
 local HTTP = require("aither.protocols.http")
-local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
-local OllamaChat = require("aither.providers.ollama_chat")
+local OllamaEmbeddings = require("aither.providers.ollama.embeddings")
+local OllamaChat = require("aither.providers.ollama.chat")
 
 local delayed_embedding_started
 local provider_ready = true
@@ -172,10 +173,19 @@ local function embed(input)
         error("simulated embedding failure")
     end
     if input == "provider-unavailable" then
-        error("Asynchronous transport failed: connection refused")
+        error(Errors.new("transport", {
+            provider = "service-test",
+            message = "connection refused",
+            retryable = true
+        }), 0)
     end
     if input == "upstream-server-error" then
-        error("Ollama API returned HTTP 503")
+        error(Errors.new("upstream_http", {
+            provider = "service-test",
+            status = 503,
+            message = "OpenAI embedding provider API returned HTTP 503",
+            retryable = true
+        }), 0)
     end
     if input == "different-dimension" then
         return {
@@ -216,10 +226,26 @@ chat_provider.chat_stream = function(self, messages, options)
         error("sensitive prompt: " .. prompt)
     end
     if prompt == "deadline" then
-        error("HTTP request exceeded total_timeout_ms")
+        error(Errors.new("timeout", {
+            provider = "service-test",
+            message = "request deadline exceeded",
+            retryable = true
+        }), 0)
+    end
+    if prompt == "upstream-server-error" then
+        error(Errors.new("upstream_http", {
+            provider = "service-test",
+            status = 503,
+            message = "Anthropic chat provider API returned HTTP 503",
+            retryable = true
+        }), 0)
     end
     if prompt == "queue-full" then
-        error("Could not submit transport request: QUEUE_FULL")
+        error(Errors.new("busy", {
+            provider = "service-test",
+            message = "request queue is full",
+            retryable = true
+        }), 0)
     end
     if prompt == "stream-failure" then
         local event_number = 0
@@ -737,6 +763,12 @@ status, response = post("/v1/chat", {
 assert(status == 502 and response.error.code == "upstream_error")
 assert(response.error.message == "Chat provider returned an error")
 assert(not JSON.encode(response):find("provider-failure", 1, true))
+status, response = post("/v1/chat", {
+    messages = JSON.array({
+        { role = "user", content = "upstream-server-error" }
+    })
+})
+assert(status == 503 and response.error.code == "provider_unavailable")
 status, response = post("/v1/chat", {
     messages = JSON.array({ { role = "user", content = "deadline" } })
 })

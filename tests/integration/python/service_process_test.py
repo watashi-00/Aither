@@ -206,9 +206,10 @@ class ServiceProcessTest(unittest.TestCase):
         config_loader = (
             'local config = require("aither.service.main").load_config()\n'
             "local embedding = config.runtime.embedding\n"
-            'assert(embedding.mode == "cloud")\n'
-            'assert(embedding.base_url == "https://ollama.com")\n'
-            'assert(embedding.api_key == "process-test-secret")\n'
+            'local provider = require("aither.providers.ollama.embeddings").new(embedding)\n'
+            'assert(provider.mode == "cloud")\n'
+            'assert(provider.base_url == "https://ollama.com")\n'
+            'assert(provider.api_key == "process-test-secret")\n'
         )
         with tempfile.TemporaryDirectory(prefix="aither-service-config-test-") as directory:
             secret_path = Path(directory) / "embedding-api-key"
@@ -261,9 +262,10 @@ class ServiceProcessTest(unittest.TestCase):
             "local chat = config.runtime.chat\n"
             'assert(chat.provider == "ollama")\n'
             'assert(chat.model == "config-test-chat-model")\n'
-            'assert(chat.mode == "cloud")\n'
-            'assert(chat.base_url == "https://ollama.com")\n'
-            'assert(chat.api_key == "process-test-chat-secret")\n'
+            'local provider = require("aither.providers.ollama.chat").new(chat)\n'
+            'assert(provider.mode == "cloud")\n'
+            'assert(provider.base_url == "https://ollama.com")\n'
+            'assert(provider.api_key == "process-test-chat-secret")\n'
         )
         with tempfile.TemporaryDirectory(
             prefix="aither-service-chat-config-test-"
@@ -981,7 +983,7 @@ return {
                 """
 return {
     new = function(options)
-        if options.model ~= "process-test-model" or options.mode ~= "local" then
+        if options.model ~= "process-test-model" then
             error("Default embedding provider options were not merged")
         end
         return {
@@ -1270,7 +1272,7 @@ return {
             vector_path.write_text(
                 """
 local JSON = require("aither.codecs.json")
-local MemoryVectorStore = require("aither.providers.memory_vector_store")
+local MemoryVectorStore = require("aither.providers.memory.vector_store")
 
 return {
     new = function(options)

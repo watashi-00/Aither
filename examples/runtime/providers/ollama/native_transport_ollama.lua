@@ -1,5 +1,5 @@
 local Aither = require("aither")
-local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
+local OllamaEmbeddings = require("aither.providers.ollama.embeddings")
 
 local model = arg[1]
 if type(model) ~= "string" or model == "" then

@@ -1,6 +1,7 @@
 local HTTP = require("aither.protocols.http")
 local HTTPRequest = require("aither.protocols.http.request")
 local JSON = require("aither.codecs.json")
+local Validation = require("aither.utils.validation")
 
 local QdrantVectorStore = {}
 local DEFAULT_BASE_URL = "http://127.0.0.1:6333"
@@ -9,71 +10,42 @@ local DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 local UUID_NAMESPACE_DNS = "6ba7b8109dad11d180b400c04fd430c8"
 local HEX_DIGITS = "0123456789abcdef"
 
-local function is_finite_number(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-end
-
-local function is_positive_integer(value)
-    return is_finite_number(value)
-        and value % 1 == 0
-        and value > 0
-end
-
 local function validate_dense_array(value, label)
     if type(value) ~= "table" then
         error(label .. " must be a dense array", 3)
     end
-    local length = #value
-    local count = 0
-    for index in pairs(value) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1
-            or index > length then
-            error(label .. " must be a dense array", 3)
-        end
-        count = count + 1
-    end
-    if count ~= length then
+    local is_dense, length = Validation.is_dense_array(value)
+    if not is_dense then
         error(label .. " must be a dense array", 3)
     end
     return length
 end
 
 local function validate_vector(vector, dimensions)
-    if type(vector) ~= "table" or #vector ~= dimensions then
+    if type(vector) ~= "table" then
         error("Qdrant VectorStore vector has an invalid dimension", 3)
     end
-    local count = 0
+    local is_dense, vector_dimensions = Validation.is_dense_array(vector)
+    if not is_dense or vector_dimensions ~= dimensions then
+        error("Qdrant VectorStore vector has an invalid dimension", 3)
+    end
     local magnitude_squared = 0
-    for index, value in pairs(vector) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1
-            or index > dimensions
-            or not is_finite_number(value) then
+    for index = 1, dimensions do
+        local value = vector[index]
+        if not Validation.is_finite_number(value) then
             error("Qdrant VectorStore vector must be a dense finite numeric array", 3)
         end
-        count = count + 1
         magnitude_squared = magnitude_squared + value * value
     end
-    if count ~= dimensions then
-        error("Qdrant VectorStore vector must be a dense finite numeric array", 3)
-    end
-    if not is_finite_number(magnitude_squared) or magnitude_squared == 0 then
+    if not Validation.is_finite_number(magnitude_squared) or magnitude_squared == 0 then
         error("Qdrant VectorStore cosine vectors must have a finite non-zero magnitude", 3)
     end
 end
 
 local function validate_document(document)
     if type(document) ~= "table"
-        or type(document.id) ~= "string"
-        or document.id:match("^%s*$")
-        or type(document.text) ~= "string"
-        or document.text:match("^%s*$") then
+        or not Validation.is_non_empty_string(document.id)
+        or not Validation.is_non_empty_string(document.text) then
         error("Qdrant VectorStore requires a document with non-empty id and text", 3)
     end
     if document.metadata ~= nil and type(document.metadata) ~= "table" then
@@ -99,7 +71,7 @@ local function validate_timeout(value, fallback, label)
     if value == nil then
         value = fallback
     end
-    if not is_finite_number(value) or value <= 0 then
+    if not Validation.is_finite_positive_number(value) then
         error(label .. " must be a finite positive number", 3)
     end
     local milliseconds = math.ceil(value * 1000)
@@ -131,7 +103,7 @@ local function new_operation_context(store, call_options)
         error("Qdrant transport must provide monotonic_ms", 3)
     end
     local started_at_ms = store.transport.monotonic_ms()
-    if not is_finite_number(started_at_ms) then
+    if not Validation.is_finite_number(started_at_ms) then
         error("Qdrant transport returned an invalid monotonic timestamp", 3)
     end
     return {
@@ -298,7 +270,7 @@ function QdrantVectorStore.new(options)
         or not options.collection:match("^[A-Za-z0-9_-]+$") then
         error("Qdrant collection must contain only letters, digits, underscores, and hyphens", 2)
     end
-    if not is_positive_integer(options.dimensions) then
+    if not Validation.is_positive_integer(options.dimensions) then
         error("Qdrant VectorStore dimensions must be a positive integer", 2)
     end
     if options.dimensions > 65536 then
@@ -307,7 +279,7 @@ function QdrantVectorStore.new(options)
 
     local base_url, target = normalize_base_url(options.base_url or DEFAULT_BASE_URL)
     if options.api_key ~= nil
-        and (type(options.api_key) ~= "string" or options.api_key:match("^%s*$")) then
+        and not Validation.is_non_empty_string(options.api_key) then
         error("Qdrant api_key must be a non-empty string when provided", 2)
     end
     if options.api_key and target.scheme ~= "https" and not is_loopback(target.host) then
@@ -325,7 +297,7 @@ function QdrantVectorStore.new(options)
     end
     local max_response_bytes = options.max_response_bytes
         or DEFAULT_MAX_RESPONSE_BYTES
-    if not is_positive_integer(max_response_bytes) then
+    if not Validation.is_positive_integer(max_response_bytes) then
         error("Qdrant max_response_bytes must be a positive integer", 2)
     end
 
@@ -371,8 +343,7 @@ function QdrantVectorStore.new(options)
         for index = 1, count do
             local entry = entries[index]
             if type(entry) ~= "table"
-                or type(entry.model) ~= "string"
-                or entry.model:match("^%s*$")
+                or not Validation.is_non_empty_string(entry.model)
                 or entry.dimensions ~= store.dimensions then
                 error(
                     "Qdrant VectorStore entry must include a model and match the configured dimensions",
@@ -411,13 +382,12 @@ function QdrantVectorStore.new(options)
 
     function provider:search(vector, call_options)
         if type(call_options) ~= "table"
-            or not is_positive_integer(call_options.limit) then
+            or not Validation.is_positive_integer(call_options.limit) then
             error("Qdrant VectorStore search limit must be a positive integer", 2)
         end
         validate_vector(vector, store.dimensions)
         if call_options.model ~= nil
-            and (type(call_options.model) ~= "string"
-                or call_options.model:match("^%s*$")) then
+            and not Validation.is_non_empty_string(call_options.model) then
             error("Qdrant VectorStore search model must be a non-empty string", 2)
         end
         if call_options.dimensions ~= nil
@@ -461,7 +431,7 @@ function QdrantVectorStore.new(options)
             if type(payload) ~= "table"
                 or type(payload.aither_document_id) ~= "string"
                 or type(payload.document_text) ~= "string"
-                or not is_finite_number(point.score) then
+                or not Validation.is_finite_number(point.score) then
                 error("Qdrant API returned an invalid search point", 2)
             end
             local metadata = payload.metadata or {}
@@ -493,7 +463,7 @@ function QdrantVectorStore.new(options)
         local seen_ids = {}
         for index = 1, count do
             local document_id = document_ids[index]
-            if type(document_id) ~= "string" or document_id:match("^%s*$") then
+            if not Validation.is_non_empty_string(document_id) then
                 error("Qdrant VectorStore document ID must be a non-empty string", 2)
             end
             if seen_ids[document_id] then
@@ -520,9 +490,7 @@ function QdrantVectorStore.new(options)
             context
         )
         local deleted_count = count_result.result and count_result.result.count
-        if not is_finite_number(deleted_count)
-            or deleted_count % 1 ~= 0
-            or deleted_count < 0
+        if not Validation.is_non_negative_integer(deleted_count)
             or deleted_count > count then
             error("Qdrant API returned an invalid point count", 2)
         end

@@ -1,5 +1,13 @@
 local JSON = require("aither.codecs.json")
 local Schema = require("aither.schema")
+local Validation = require("aither.utils.validation")
+
+local is_dense, length = Validation.is_dense_array({ "first", "second" })
+assert(is_dense and length == 2)
+assert(not Validation.is_dense_array({ [1] = "first", [3] = "third" }))
+assert(not Validation.is_dense_array({ key = "value" }))
+local is_empty_dense, empty_length = Validation.is_dense_array({})
+assert(is_empty_dense and empty_length == 0)
 
 local schema = {
     type = "object",

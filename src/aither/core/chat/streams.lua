@@ -1,3 +1,5 @@
+local Validation = require("aither.utils.validation")
+
 local ChatStreams = {}
 
 ---@class AitherChatStreamRecord
@@ -45,7 +47,7 @@ end
 ---@param id integer
 ---@return AitherChatStreamEvent?
 function Streams:next(id)
-    if type(id) ~= "number" or id % 1 ~= 0 or id < 1 then
+    if not Validation.is_positive_integer(id) then
         error("Chat stream identifier must be a positive integer", 2)
     end
     local record = self.active[id]

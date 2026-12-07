@@ -1,4 +1,5 @@
 local JSON = require("aither.codecs.json")
+local Errors = require("aither.errors")
 local Utils = require("aither.service.utils")
 
 local ChatCommon = {}
@@ -123,16 +124,22 @@ function ChatCommon.open_stream(runtime, messages, options, transport)
     })
 end
 
-function ChatCommon.classify_failure(message)
-    local normalized = tostring(message):lower()
-    if normalized:find("timeout", 1, true)
-        or normalized:find("timed out", 1, true)
-        or normalized:find("deadline", 1, true) then
+function ChatCommon.traceback_error(failure)
+    if Errors.is(failure) then
+        return failure
+    end
+    return debug.traceback(tostring(failure), 2)
+end
+
+function ChatCommon.classify_failure(failure)
+    if Errors.is(failure, "timeout") then
         return "timed_out"
     end
-    if normalized:find("queue_full", 1, true)
-        or normalized:find("worker pool is full", 1, true) then
+    if Errors.is(failure, "busy") then
         return "busy"
+    end
+    if Errors.is(failure) then
+        return "error"
     end
     return "error"
 end
@@ -153,15 +160,12 @@ local function error_event(message)
     elseif result == "busy" then
         code = "service_busy"
         public_message = "The service is at its request capacity"
-    else
-        local normalized = tostring(message):lower()
-        if normalized:find("transport", 1, true)
-            or normalized:find("connection refused", 1, true)
-            or normalized:find("could not resolve", 1, true)
-            or normalized:find("http 5", 1, true) then
-            code = "provider_unavailable"
-            public_message = "Chat provider is unavailable"
-        end
+    elseif Errors.is(message, "transport")
+        or (Errors.is(message, "upstream_http")
+            and type(message.status) == "number"
+            and message.status >= 500) then
+        code = "provider_unavailable"
+        public_message = "Chat provider is unavailable"
     end
     return result, {
         error = {

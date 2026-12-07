@@ -1,21 +1,13 @@
 ---@class Config: AitherConfig
 local Config = {}
 Config.__index = Config
+local Validation = require("aither.utils.validation")
 
 local DEFAULT_MAX_MEMORY_BYTES = 64 * 1024 * 1024
 local DEFAULT_MAX_INSTRUCTIONS_PER_CALL = 10000000
 local DEFAULT_MAX_TOOL_STEPS = 8
 local DEFAULT_MAX_TOOL_RESULT_BYTES = 65536
 local MAX_SAFE_INTEGER = 9007199254740991
-
-local function is_positive_integer(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-        and value > 0
-end
 
 local function validate_limits(limits)
     if limits == nil then
@@ -33,7 +25,8 @@ local function validate_limits(limits)
     for _, key in ipairs({ "max_memory_bytes", "max_instructions_per_call" }) do
         local value = limits[key]
         if value ~= nil
-            and (not is_positive_integer(value) or value > MAX_SAFE_INTEGER) then
+            and (not Validation.is_positive_integer(value)
+                or value > MAX_SAFE_INTEGER) then
             return false, "limits." .. key .. " must be a positive safe integer"
         end
     end
@@ -47,31 +40,26 @@ local function validate_concurrency(config)
     if type(config) ~= "table" then
         return false, "concurrency must be a table"
     end
-    if not is_positive_integer(config.max_in_flight) then
+    if not Validation.is_positive_integer(config.max_in_flight) then
         return false, "concurrency.max_in_flight must be a positive integer"
     end
     if config.max_in_flight > 65536 then
         return false, "concurrency.max_in_flight must not exceed 65536"
     end
-    if type(config.max_queued) ~= "number"
-        or config.max_queued ~= config.max_queued
-        or config.max_queued == math.huge
-        or config.max_queued == -math.huge
-        or config.max_queued % 1 ~= 0
-        or config.max_queued < 0 then
+    if not Validation.is_non_negative_integer(config.max_queued) then
         return false, "concurrency.max_queued must be a non-negative integer"
     end
     if config.max_queued > 65536 - config.max_in_flight then
         return false, "concurrency.max_in_flight + max_queued must not exceed 65536"
     end
     if config.worker_count ~= nil
-        and (not is_positive_integer(config.worker_count)
+        and (not Validation.is_positive_integer(config.worker_count)
             or config.worker_count > 64
             or config.worker_count > config.max_in_flight) then
         return false, "concurrency.worker_count must be a positive integer no greater than 64 and max_in_flight"
     end
     if config.max_pending_events ~= nil
-        and not is_positive_integer(config.max_pending_events) then
+        and not Validation.is_positive_integer(config.max_pending_events) then
         return false, "concurrency.max_pending_events must be a positive integer"
     end
     if config.max_pending_events ~= nil and config.max_pending_events > 65536 then
@@ -85,7 +73,7 @@ local function validate_concurrency(config)
             if type(provider) ~= "string" or provider == "" then
                 return false, "concurrency.provider_limits keys must be non-empty strings"
             end
-            if not is_positive_integer(limit) then
+            if not Validation.is_positive_integer(limit) then
                 return false, "concurrency provider limits must be positive integers"
             end
         end
@@ -149,13 +137,11 @@ function Config.validate(config)
     end
     local max_resident_aitherons = config.max_resident_aitherons
     if max_resident_aitherons ~= nil
-        and (type(max_resident_aitherons) ~= "number"
-            or max_resident_aitherons % 1 ~= 0
-            or max_resident_aitherons <= 0) then
+        and not Validation.is_positive_integer(max_resident_aitherons) then
         return false, "max_resident_aitherons must be a positive integer"
     end
     if config.max_aitheron_history_turns ~= nil
-        and not is_positive_integer(config.max_aitheron_history_turns) then
+        and not Validation.is_positive_integer(config.max_aitheron_history_turns) then
         return false, "max_aitheron_history_turns must be a positive integer"
     end
 
@@ -168,20 +154,12 @@ function Config.validate(config)
         return false, limits_error
     end
 
-    if type(config.timeout) ~= "number"
-        or config.timeout ~= config.timeout
-        or config.timeout == math.huge
-        or config.timeout == -math.huge
-        or config.timeout <= 0 then
+    if not Validation.is_finite_positive_number(config.timeout) then
         return false, "timeout must be a finite positive number"
     end
 
     if config.total_timeout ~= nil
-        and (type(config.total_timeout) ~= "number"
-            or config.total_timeout ~= config.total_timeout
-            or config.total_timeout == math.huge
-            or config.total_timeout == -math.huge
-            or config.total_timeout <= 0) then
+        and not Validation.is_finite_positive_number(config.total_timeout) then
         return false, "total_timeout must be a finite positive number"
     end
 
@@ -191,12 +169,12 @@ function Config.validate(config)
     end
 
     if config.max_tool_steps ~= nil
-        and (not is_positive_integer(config.max_tool_steps)
+        and (not Validation.is_positive_integer(config.max_tool_steps)
             or config.max_tool_steps > 65536) then
         return false, "max_tool_steps must be a positive integer no greater than 65536"
     end
     if config.max_tool_result_bytes ~= nil
-        and (not is_positive_integer(config.max_tool_result_bytes)
+        and (not Validation.is_positive_integer(config.max_tool_result_bytes)
             or config.max_tool_result_bytes > 16777216) then
         return false, "max_tool_result_bytes must be a positive integer no greater than 16777216"
     end
@@ -210,8 +188,7 @@ function Config.validate(config)
                 return false, "tools.allow must be a list of tool names"
             end
             for index, name in ipairs(config.tools.allow) do
-                if type(name) ~= "string"
-                    or name:match("^%s*$")
+                if not Validation.is_non_empty_string(name)
                     or name ~= config.tools.allow[index] then
                     return false, "tools.allow must contain only non-empty strings"
                 end

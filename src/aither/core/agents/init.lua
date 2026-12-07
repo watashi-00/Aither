@@ -2,6 +2,7 @@ local Chat = require("aither.core.chat")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local AgentChatStream = require("aither.core.agents.chat_stream")
 local JSON = require("aither.codecs.json")
+local Validation = require("aither.utils.validation")
 
 local Agents = {}
 local AgentManager = {}
@@ -123,9 +124,7 @@ local function copy_history(history, max_turns)
     local length = #history
     local count = 0
     for index in pairs(history) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1
+        if not Validation.is_positive_integer(index)
             or index > length then
             error("SessionStore.load returned an invalid message array", 3)
         end
@@ -166,18 +165,8 @@ local function copy_history(history, max_turns)
             if type(tool_messages) ~= "table" then
                 error("SessionStore.load returned invalid tool messages", 3)
             end
-            local count = 0
-            local maximum_index = 0
-            for message_index in pairs(tool_messages) do
-                if type(message_index) ~= "number"
-                    or message_index % 1 ~= 0
-                    or message_index < 1 then
-                    error("SessionStore.load returned invalid tool messages", 3)
-                end
-                count = count + 1
-                maximum_index = math.max(maximum_index, message_index)
-            end
-            if count ~= maximum_index then
+            local is_dense = Validation.is_dense_array(tool_messages)
+            if not is_dense then
                 error("SessionStore.load returned invalid tool messages", 3)
             end
             for _, tool_message in ipairs(tool_messages) do
@@ -199,16 +188,14 @@ end
 ---@return integer aitheron_id
 function AgentManager:create(config)
     if type(config) ~= "table"
-        or type(config.name) ~= "string"
-        or config.name:match("^%s*$") then
+        or not Validation.is_non_empty_string(config.name) then
         error("Aitheron requires a non-empty name", 2)
     end
     if config.instructions ~= nil and type(config.instructions) ~= "string" then
         error("Agent instructions must be a string", 2)
     end
     if config.session_id ~= nil
-        and (type(config.session_id) ~= "string"
-            or config.session_id:match("^%s*$")) then
+        and not Validation.is_non_empty_string(config.session_id) then
         error("Aitheron session_id must be a non-empty string", 2)
     end
     if self.session_store and config.session_id == nil then
@@ -446,7 +433,7 @@ function AgentManager:delete_session(session_id)
     if not self.session_store then
         error("Aitheron session deletion requires a configured session_store", 2)
     end
-    if type(session_id) ~= "string" or session_id:match("^%s*$") then
+    if not Validation.is_non_empty_string(session_id) then
         error("Aitheron session_id must be a non-empty string", 2)
     end
     if self.active_session_ids[session_id] then

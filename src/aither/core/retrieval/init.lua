@@ -1,37 +1,18 @@
 local Embeddings = require("aither.core.embeddings")
+local Errors = require("aither.errors")
+local Validation = require("aither.utils.validation")
 
 local Retrieval = {}
-
-local function is_positive_integer(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-        and value % 1 == 0
-        and value > 0
-end
 
 local function validate_dense_array(values, name)
     if type(values) ~= "table" then
         error(name .. " must be an array", 3)
     end
 
-    local count = 0
-    local maximum_index = 0
-    for index in pairs(values) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1 then
-            error(name .. " must be a dense array", 3)
-        end
-        count = count + 1
-        maximum_index = math.max(maximum_index, index)
-    end
-
-    if count ~= maximum_index then
+    local is_dense, count = Validation.is_dense_array(values)
+    if not is_dense then
         error(name .. " must be a dense array", 3)
     end
-
     return count
 end
 
@@ -43,10 +24,10 @@ local function validate_document(document, index)
     if type(document) ~= "table" then
         error(label .. " must be a table", 3)
     end
-    if type(document.id) ~= "string" or document.id:match("^%s*$") then
+    if not Validation.is_non_empty_string(document.id) then
         error(label .. " id must be a non-empty string", 3)
     end
-    if type(document.text) ~= "string" or document.text:match("^%s*$") then
+    if not Validation.is_non_empty_string(document.text) then
         error(label .. " text must be a non-empty string", 3)
     end
     if document.metadata ~= nil and type(document.metadata) ~= "table" then
@@ -90,7 +71,7 @@ local function validate_document_ids(document_ids)
     local seen_ids = {}
     for index = 1, count do
         local id = document_ids[index]
-        if type(id) ~= "string" or id:match("^%s*$") then
+        if not Validation.is_non_empty_string(id) then
             error("Document ID at index " .. index .. " must be a non-empty string", 3)
         end
         if seen_ids[id] then
@@ -119,18 +100,38 @@ local function upsert_embeddings(config, normalized_documents, embeddings)
         }
     end
 
-    local success, failure = require_vector_store(config):upsert(entries, {
+    local vector_store = require_vector_store(config)
+    local ok, success, failure = pcall(vector_store.upsert, vector_store, entries, {
         timeout = config.timeout,
         total_timeout = config.total_timeout
     })
-    if success == false then
-        if failure == "VECTOR_STORE_DIMENSION_MISMATCH"
-            or failure == "VECTOR_STORE_CAPACITY_EXCEEDED" then
-            error(failure, 2)
+    if not ok then
+        local message = tostring(success)
+        local code
+        if message:find("VECTOR_STORE_DIMENSION_MISMATCH", 1, true) then
+            code = "dimension_mismatch"
+        elseif message:find("VECTOR_STORE_CAPACITY_EXCEEDED", 1, true) then
+            code = "capacity_exceeded"
         end
-        error("VectorStore upsert failed" .. (
-            type(failure) == "string" and ": " .. failure or ""
-        ), 2)
+        error(Errors.new("vector_store", {
+            operation = "upsert",
+            code = code,
+            message = message
+        }), 0)
+    end
+    if success == false then
+        local code
+        if failure == "VECTOR_STORE_DIMENSION_MISMATCH" then
+            code = "dimension_mismatch"
+        elseif failure == "VECTOR_STORE_CAPACITY_EXCEEDED" then
+            code = "capacity_exceeded"
+        end
+        error(Errors.new("vector_store", {
+            operation = "upsert",
+            code = code,
+            message = "VectorStore upsert failed"
+                .. (failure ~= nil and ": " .. tostring(failure) or "")
+        }), 2)
     end
     return count
 end
@@ -150,10 +151,7 @@ local function validate_search_results(results, limit)
 
         local document = validate_document(result.document, index)
         local score = result.score
-        if type(score) ~= "number"
-            or score ~= score
-            or score == math.huge
-            or score == -math.huge then
+        if not Validation.is_finite_number(score) then
             error("VectorStore result score at index " .. index .. " must be finite", 3)
         end
 
@@ -167,13 +165,20 @@ local function validate_search_results(results, limit)
 end
 
 local function retrieve_with_embedding(config, embedding, options)
-    local results = require_vector_store(config):search(embedding.vector, {
+    local vector_store = require_vector_store(config)
+    local ok, results = pcall(vector_store.search, vector_store, embedding.vector, {
         limit = options.limit,
         timeout = config.timeout,
         total_timeout = config.total_timeout,
         model = embedding.model,
         dimensions = embedding.dimensions
     })
+    if not ok then
+        error(Errors.new("vector_store", {
+            operation = "search",
+            message = tostring(results)
+        }), 0)
+    end
     return validate_search_results(results, options.limit)
 end
 
@@ -232,21 +237,24 @@ function Retrieval.delete_documents(config, document_ids)
         error("Configured VectorStore does not support document deletion", 2)
     end
 
-    local deleted, failure = vector_store:delete(normalized_ids, {
+    local ok, deleted, failure = pcall(vector_store.delete, vector_store, normalized_ids, {
         timeout = config.timeout,
         total_timeout = config.total_timeout
     })
-    if deleted == false then
-        error("VectorStore delete failed" .. (
-            type(failure) == "string" and ": " .. failure or ""
-        ), 2)
+    if not ok then
+        error(Errors.new("vector_store", {
+            operation = "delete",
+            message = tostring(deleted)
+        }), 0)
     end
-    if type(deleted) ~= "number"
-        or deleted ~= deleted
-        or deleted == math.huge
-        or deleted == -math.huge
-        or deleted % 1 ~= 0
-        or deleted < 0
+    if deleted == false then
+        error(Errors.new("vector_store", {
+            operation = "delete",
+            message = "VectorStore delete failed"
+                .. (failure ~= nil and ": " .. tostring(failure) or "")
+        }), 2)
+    end
+    if not Validation.is_non_negative_integer(deleted)
         or deleted > #normalized_ids then
         error("VectorStore delete must return a valid deleted-document count", 2)
     end
@@ -258,7 +266,8 @@ end
 ---@param options AitherVectorStoreSearchOptions
 ---@return AitherVectorSearchResult[]
 function Retrieval.retrieve(config, query, options)
-    if type(options) ~= "table" or not is_positive_integer(options.limit) then
+    if type(options) ~= "table"
+        or not Validation.is_positive_integer(options.limit) then
         error("Retrieval options.limit must be a positive integer", 2)
     end
 
@@ -273,7 +282,8 @@ end
 ---@param transport AitherTransport
 ---@return AitherVectorSearchResult[]
 function Retrieval.retrieve_async(config, query, options, transport)
-    if type(options) ~= "table" or not is_positive_integer(options.limit) then
+    if type(options) ~= "table"
+        or not Validation.is_positive_integer(options.limit) then
         error("Retrieval options.limit must be a positive integer", 3)
     end
 

@@ -26,9 +26,9 @@
 - Accumulate content blocks across `content_block_start`, `content_block_delta`,
   and `content_block_stop`; emit text deltas and normalize the final message at
   `message_stop`.
-- Reuse `aither.providers.provider_http` for provider-neutral configuration,
-  authentication-header assembly, deadlines, cancellation, HTTP errors, JSON,
-  and response closing.
+- Reuse `aither.providers.commons.provider_http` for provider-neutral
+  configuration, authentication-header assembly, deadlines, cancellation, HTTP
+  errors, JSON, and response closing.
 - Reuse a provider-neutral chat-stream lifecycle wrapper for close/error
   handling. Keep request mapping, content-block accumulation, stop-reason
   mapping, and usage normalization specific to Anthropic.

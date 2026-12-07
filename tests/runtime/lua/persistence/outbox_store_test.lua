@@ -1,6 +1,6 @@
 local Aither = require("aither")
 local HostBootstrap = require("aither.host.bootstrap")
-local OutboxStore = require("aither.providers.outbox_store")
+local OutboxStore = require("aither.providers.commons.outbox_store")
 
 local function new_path()
     local path = os.tmpname()

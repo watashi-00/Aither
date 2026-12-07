@@ -1,7 +1,8 @@
 local Embeddings = {}
+local Validation = require("aither.utils.validation")
 
 local function validate_input(input, index)
-    if type(input) ~= "string" or input:match("^%s*$") then
+    if not Validation.is_non_empty_string(input) then
         local position = index and (" at index " .. index) or ""
         error("Embedding input" .. position .. " must be a non-empty string", 3)
     end
@@ -17,32 +18,19 @@ local function normalize_response(response)
         error("Embedding provider returned an empty vector", 3)
     end
 
-    local entries = 0
-    for index in pairs(response.vector) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1
-            or index > dimensions then
-            error("Embedding provider returned an invalid vector shape", 3)
-        end
-        entries = entries + 1
-    end
-
-    if entries ~= dimensions then
+    local is_dense, entries = Validation.is_dense_array(response.vector)
+    if not is_dense or entries ~= dimensions then
         error("Embedding provider returned an invalid vector shape", 3)
     end
 
     for index = 1, dimensions do
         local value = response.vector[index]
-        if type(value) ~= "number"
-            or value ~= value
-            or value == math.huge
-            or value == -math.huge then
+        if not Validation.is_finite_number(value) then
             error("Embedding provider returned an invalid vector value at index " .. index, 3)
         end
     end
 
-    if type(response.model) ~= "string" or response.model:match("^%s*$") then
+    if not Validation.is_non_empty_string(response.model) then
         error("Embedding provider must return a non-empty model name", 3)
     end
 
@@ -58,19 +46,8 @@ local function validate_inputs(inputs)
         error("Embedding inputs must be an array", 3)
     end
 
-    local count = 0
-    local maximum_index = 0
-    for index in pairs(inputs) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1 then
-            error("Embedding inputs must be a dense array", 3)
-        end
-        count = count + 1
-        maximum_index = math.max(maximum_index, index)
-    end
-
-    if count ~= maximum_index then
+    local is_dense, count = Validation.is_dense_array(inputs)
+    if not is_dense then
         error("Embedding inputs must be a dense array", 3)
     end
 
@@ -86,19 +63,8 @@ local function validate_batch_responses(responses, expected_count)
         error("Embedding provider must return one response per input", 3)
     end
 
-    local count = 0
-    local maximum_index = 0
-    for index in pairs(responses) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1 then
-            error("Embedding provider returned an invalid batch shape", 3)
-        end
-        count = count + 1
-        maximum_index = math.max(maximum_index, index)
-    end
-
-    if count ~= expected_count or maximum_index ~= expected_count then
+    local is_dense, count = Validation.is_dense_array(responses)
+    if not is_dense or count ~= expected_count then
         error("Embedding provider must return one response per input", 3)
     end
 end

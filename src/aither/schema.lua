@@ -1,4 +1,5 @@
 local JSON = require("aither.codecs.json")
+local Validation = require("aither.utils.validation")
 
 local Schema = {}
 
@@ -12,29 +13,12 @@ local VALID_TYPES = {
     string = true
 }
 
-local function is_finite_number(value)
-    return type(value) == "number"
-        and value == value
-        and value ~= math.huge
-        and value ~= -math.huge
-end
-
 local function dense_array_length(value)
     if type(value) ~= "table" or value == JSON.null then
         return nil
     end
-    local count = 0
-    local maximum_index = 0
-    for index in pairs(value) do
-        if type(index) ~= "number"
-            or index % 1 ~= 0
-            or index < 1 then
-            return nil
-        end
-        count = count + 1
-        maximum_index = math.max(maximum_index, index)
-    end
-    if count ~= maximum_index then
+    local is_dense, count = Validation.is_dense_array(value)
+    if not is_dense then
         return nil
     end
     return count
@@ -59,11 +43,13 @@ local function validate_schema(schema, active)
             active[schema] = nil
             return false, "minimum and maximum require a numeric schema type"
         end
-        if schema.minimum ~= nil and not is_finite_number(schema.minimum) then
+        if schema.minimum ~= nil
+            and not Validation.is_finite_number(schema.minimum) then
             active[schema] = nil
             return false, "schema.minimum must be a finite number"
         end
-        if schema.maximum ~= nil and not is_finite_number(schema.maximum) then
+        if schema.maximum ~= nil
+            and not Validation.is_finite_number(schema.maximum) then
             active[schema] = nil
             return false, "schema.maximum must be a finite number"
         end
@@ -163,10 +149,10 @@ local function matches_type(value, schema_type)
             or (dense_array_length(value) or 0) > 0
     end
     if schema_type == "integer" then
-        return is_finite_number(value) and value % 1 == 0
+        return Validation.is_integer(value)
     end
     if schema_type == "number" then
-        return is_finite_number(value)
+        return Validation.is_finite_number(value)
     end
     return type(value) == schema_type
 end

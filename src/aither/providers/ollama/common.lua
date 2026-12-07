@@ -1,4 +1,4 @@
-local ProviderHTTP = require("aither.providers.provider_http")
+local ProviderHTTP = require("aither.providers.commons.provider_http")
 
 local Ollama = {}
 
@@ -12,9 +12,20 @@ function Ollama.configure(options, provider_name)
         error(provider_name .. " options must be a table", 3)
     end
 
-    local mode = options.mode or "local"
+    local mode = options.mode
+    if mode == nil then
+        mode = type(options.base_url) == "string"
+            and options.base_url:match("^https://")
+            and "cloud"
+            or "local"
+    end
     if not DEFAULT_BASE_URLS[mode] then
         error("Ollama mode must be 'local' or 'cloud'", 3)
+    end
+    if mode == "cloud"
+        and type(options.base_url) == "string"
+        and not options.base_url:match("^https://") then
+        error("Ollama Cloud base_url must use HTTPS", 3)
     end
     if mode == "cloud" and not options.api_key then
         error("Ollama Cloud requires an api_key", 3)

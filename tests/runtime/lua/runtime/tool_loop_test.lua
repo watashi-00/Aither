@@ -1,6 +1,6 @@
 local Aither = require("aither")
 local JSON = require("aither.codecs.json")
-local MemorySessionStore = require("aither.providers.memory_session_store")
+local MemorySessionStore = require("aither.providers.memory.session_store")
 local ChatCommon = require("aither.service.handlers.chat_common")
 
 local function assert_error(callback, expected)

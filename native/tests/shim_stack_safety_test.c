@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define TEST_NESTING_DEPTH 64
 #define TEST_ARGUMENT_COUNT 512
@@ -340,6 +341,20 @@ int main(int argc, char **argv)
         goto cleanup;
     }
     aither_shim_value_clear(&result);
+
+    if (aither_shim_invoke(
+            shim,
+            "error_object",
+            NULL,
+            NULL,
+            &error
+        ) != AITHER_SHIM_LUA_ERROR
+        || error.message == NULL
+        || strcmp(error.message, "error_object: structured Lua error") != 0) {
+        fprintf(stderr, "Shim did not stringify a structured Lua error\n");
+        goto cleanup;
+    }
+    aither_shim_error_clear(&error);
 
     if (aither_shim_invoke(
             shim,

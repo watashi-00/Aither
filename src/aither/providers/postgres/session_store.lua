@@ -1,5 +1,6 @@
 local JSON = require("aither.codecs.json")
 local Common = require("aither.providers.postgres.common")
+local Validation = require("aither.utils.validation")
 
 local PostgresSessionStore = {}
 
@@ -34,7 +35,7 @@ end
 
 local function validate_idempotency_key(options)
     local key = options.idempotency_key
-    if key ~= nil and (type(key) ~= "string" or key:match("^%s*$")) then
+    if key ~= nil and not Validation.is_non_empty_string(key) then
         error("SessionStore idempotency_key must be a non-empty string", 3)
     end
     return key
@@ -147,18 +148,8 @@ function PostgresSessionStore.new(options)
             if type(tool_messages) ~= "table" then
                 error("PostgreSQL SessionStore tool messages must be an array", 2)
             end
-            local count = 0
-            local maximum_index = 0
-            for index in pairs(tool_messages) do
-                if type(index) ~= "number"
-                    or index % 1 ~= 0
-                    or index < 1 then
-                    error("PostgreSQL SessionStore tool messages must be a dense array", 2)
-                end
-                count = count + 1
-                maximum_index = math.max(maximum_index, index)
-            end
-            if count ~= maximum_index then
+            local is_dense, count = Validation.is_dense_array(tool_messages)
+            if not is_dense then
                 error("PostgreSQL SessionStore tool messages must be a dense array", 2)
             end
             if count > 0 then

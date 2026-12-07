@@ -178,7 +178,7 @@ local function make_transport(options)
     return transport, state
 end
 
-local QdrantVectorStore = require("aither.providers.qdrant_vector_store")
+local QdrantVectorStore = require("aither.providers.qdrant.vector_store")
 local transport, state = make_transport()
 local store = QdrantVectorStore.new({
     base_url = "https://qdrant.test:6333",
