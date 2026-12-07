@@ -4,7 +4,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
     <name>Aither Java SDK</name>
     <description>Java SDK for the embeddable Aither AI Runtime.</description>
     <url>https://github.com/watashi-00/Aither</url>

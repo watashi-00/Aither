@@ -17,9 +17,11 @@ The Java SDK is split into installable artifacts and one Maven aggregator:
 - [`service-client/`](./service-client/) contains the optional HTTP client,
   published on Maven Central as `aither-service-client`.
 - [`spring-boot-starter/`](./spring-boot-starter/) contains optional Spring Boot
-  auto-configuration; its artifact is not yet published to Maven Central.
+  auto-configuration, published on Maven Central as
+  `aither-spring-boot-starter` starting with version `0.3.0`.
 - [`spring-ai/`](./spring-ai/) contains optional Spring AI chat and embedding
-  adapters; its artifact is not yet published to Maven Central.
+  adapters, published on Maven Central as `aither-spring-ai` starting with
+  version `0.3.0`.
 - [`build/`](./build/) contains the Maven aggregator that builds all modules
   together.
 
@@ -59,14 +61,14 @@ as `hasNext()` may block while waiting for provider output. `isStarted()` and
 
 ## Maven dependency
 
-Version `0.2.0` of the core SDK is published on Maven Central. Add this
+Version `0.3.0` of the core SDK is published on Maven Central. Add this
 dependency to a Maven project:
 
 ```xml
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 ```
 
@@ -78,30 +80,29 @@ standalone HTTP client, also add:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 ```
 
-## Spring Boot integration (source preview)
+## Spring Boot integration
 
 The optional `aither-spring-boot-starter` artifact targets Spring Boot 4.2.0
 and Java 17 or newer. The Spring modules are present in this repository but
-were not published to Maven Central with version `0.2.0` at the time of this
-release. The dependencies below resolve when building the complete Maven
-aggregator locally; they will not resolve from Central until those modules are
-published. The starter does not add Spring dependencies to applications unless
-they already use Spring Boot:
+are published to Maven Central starting with version `0.3.0`. The dependencies
+below also resolve when building the complete Maven aggregator locally. The
+starter does not add Spring dependencies to applications unless they already
+use Spring Boot:
 
 ```xml
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-spring-boot-starter</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 ```
 
@@ -637,7 +638,7 @@ command.
 
 The local Windows build produces the `aither-sdk`,
 `aither-service-client`, `aither-spring-boot-starter`, and `aither-spring-ai`
-JARs at version `0.2.0`. Only the core SDK JAR contains native Runtime assets;
+JARs at version `0.3.0`. Only the core SDK JAR contains native Runtime assets;
 the other artifacts depend on it without duplicating those assets. The release
 workflow combines the Windows and Linux native bundles in the core JAR.
 Examples and test fixtures stay outside the published JARs.

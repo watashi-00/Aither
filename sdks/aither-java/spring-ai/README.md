@@ -10,8 +10,8 @@ versions on applications.
 | Dependency | Version | Scope |
 | --- | --- | --- |
 | Java | 17 or newer | Required |
-| `aither-spring-boot-starter` | 0.2.0 | Required |
-| `aither-service-client` | 0.2.0 | Required by the module |
+| `aither-spring-boot-starter` | 0.3.0 | Required |
+| `aither-service-client` | 0.3.0 | Required by the module |
 | Spring Boot | 4.2.0 | Optional |
 | Spring AI | 2.1.0 | Optional |
 
@@ -24,7 +24,7 @@ API and retry artifacts alongside this module:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-spring-ai</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 <dependency>
     <groupId>org.springframework.ai</groupId>

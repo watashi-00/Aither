@@ -1,11 +1,12 @@
 # Artifact Publishing (Maintainers)
 
-The Java core and service-client artifacts are published as
-`io.github.watashi-00:aither-sdk` and `aither-service-client`. The Spring Boot
-and Spring AI modules are present in source but were not published to Maven
-Central with version `0.2.0`. The JavaScript/TypeScript SDK is published as
-`@aither-runtime/sdk-js`. Publishing is a maintainer-only operation; public SDK
-READMEs contain consumer installation and usage instructions.
+The Java release includes four Maven Central artifacts:
+`io.github.watashi-00:aither-sdk`, `aither-service-client`,
+`aither-spring-boot-starter`, and `aither-spring-ai`. The Spring modules are
+first included in the `0.3.0` release. The JavaScript/TypeScript SDK is
+published to npm as `@aither-runtime/sdk-js`. Publishing is a maintainer-only
+operation; public SDK READMEs contain consumer installation and usage
+instructions.
 
 ## Safe validation
 
@@ -59,13 +60,13 @@ files.
 ## Publish a release
 
 For an npm-only release, push a `npm-vMAJOR.MINOR.PATCH` tag, for example
-`npm-v0.2.0`, after CI passes. This builds and validates the npm package, then
+`npm-v0.3.0`, after CI passes. This builds and validates the npm package, then
 publishes it using `NPM_TOKEN`; it does not publish the Java artifacts or
 Docker image. Check that the npm version is available before creating the tag;
 published npm versions cannot be overwritten.
 
 For a full release, publish a GitHub Release with a `vMAJOR.MINOR.PATCH` tag,
-for example `v0.1.0`. The release workflows build and validate the packages
+for example `v0.3.0`. The release workflows build and validate the packages
 first. The `maven-central` environment approval is then required before the
 Java publish job runs `mvn deploy`; the npm publish job uses `NPM_TOKEN`, and
 the matching `v*.*.*` tag publishes the Docker image.

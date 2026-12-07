@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/watashi-00/Aither/actions/workflows/sdk-orchestrator.yaml/badge.svg?branch=main)](https://github.com/watashi-00/Aither/actions/workflows/sdk-orchestrator.yaml)
 [![Latest release](https://img.shields.io/github/v/release/watashi-00/Aither)](https://github.com/watashi-00/Aither/releases)
-[![Maven Central 0.2.0](https://img.shields.io/badge/Maven_Central-0.2.0-blue?logo=apachemaven)](https://repo.maven.apache.org/maven2/io/github/watashi-00/aither-sdk/0.2.0/aither-sdk-0.2.0.pom)
+[![Maven Central 0.3.0](https://img.shields.io/badge/Maven_Central-0.3.0-blue?logo=apachemaven)](https://repo.maven.apache.org/maven2/io/github/watashi-00/aither-sdk/0.3.0/aither-sdk-0.3.0.pom)
 
 Aither embeds chat, streaming, embeddings, and retrieval in host applications
 through one shared Runtime. Use the typed **Java** or **TypeScript/JavaScript**
@@ -34,7 +34,7 @@ Add the published SDK to your `pom.xml`:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.2.0</version>
+    <version>0.3.0</version>
 </dependency>
 ```
 
@@ -171,10 +171,11 @@ command and limitations are documented in
 
 ## Project status and roadmap
 
-Aither is in early development. The Java SDK and service client are published
-as `0.2.0`; the JavaScript SDK is published as `0.2.0`. Public 0.x APIs may
-change incompatibly before 1.0. The scheduler control-plane prototype is
-experimental; see the [concurrency guide](docs/concurrency.md) for its limits.
+Aither is in early development. The 0.3.0 release includes the Java SDK,
+service client, Spring Boot and Spring AI modules, and the JavaScript SDK.
+Public 0.x APIs may change incompatibly before 1.0. The scheduler
+control-plane prototype is experimental; see the
+[concurrency guide](docs/concurrency.md) for its limits.
 Supported SDK platforms are listed in the [Java guide](sdks/aither-java/README.md)
 and [JavaScript guide](sdks/aither-js/README.md).
 
