@@ -42,10 +42,19 @@ Host application ────── C Shim / binding ──────┴─> A
 
 Aither keeps provider, chat, embedding, and retrieval behavior in a shared
 runtime so host-language SDKs can expose it without reimplementing the core.
-The [Java SDK](sdks/aither-java/README.md) is the current high-level language SDK; the
-generic native C Shim provides the host boundary for bindings in other
-languages. See the [public API and SDK contract](docs/sdk-contract.md) for the
-current surface inventory and compatibility policy.
+The [Java SDK](sdks/aither-java/README.md) and
+[JavaScript/TypeScript SDK](sdks/aither-js/README.md) bundle the complete
+native Runtime for their supported platforms. Consumers do not need to install
+Lua, OpenSSL, a compiler, or separate Aither native libraries. See the
+[public API and SDK contract](docs/sdk-contract.md) for the current surface
+inventory and compatibility policy.
+
+## Licensing
+
+Aither is distributed under the Apache License 2.0; see [LICENSE](LICENSE).
+The bundled Lua runtime is separately licensed under MIT; its notice is in
+[LUA-LICENSE.txt](LUA-LICENSE.txt). SDK artifacts also include the applicable
+third-party notices alongside their bundled native libraries.
 
 ## Community
 

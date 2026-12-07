@@ -457,13 +457,19 @@ and the native libraries required by the SDK. At startup, the SDK extracts
 these resources to a temporary directory, loads the native dependencies, and
 points the embedded Lua VM at the extracted Runtime. Application code does not
 need to set `java.library.path` or `aither.home`.
+The core JAR includes Aither's Apache-2.0 license and Lua's MIT license under
+`META-INF/`; the optional service-client JAR includes Aither's license too.
 Because the JVM keeps native libraries loaded for the process lifetime, the
 SDK removes extraction directories from exited processes on the next startup;
 it leaves active or unmarked directories untouched.
 
 The SDK bundles **Windows x86_64** and **Linux x86_64 (glibc 2.17+)** native
 libraries. Linux builds use a Lua 5.5 shared library built against the same
-glibc baseline. Examples are not packaged.
+glibc baseline. Consumers need a supported JDK and operating system, but do
+not need to install Lua, OpenSSL, a C compiler, or separate Aither native
+libraries. Examples are not packaged. The optional `aither-service-client`
+uses the embedded bundle transitively when configured for embedded mode; its
+service-only mode does not initialize the native Runtime.
 
 ## Build and package on Windows
 
