@@ -198,7 +198,8 @@ jobs:
             aither_transport_test \
             aither_transport_pool_test \
             aither_shim_stack_safety_test \
-            aither_shim_resource_limits_test
+            aither_shim_resource_limits_test \
+            aither_fs_native
 
       - name: Run sanitized native tests
         env:
