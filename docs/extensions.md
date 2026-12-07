@@ -1,7 +1,7 @@
 # Aither Extensions
 
-Aither Extensions are trusted Lua packages that can be loaded into a running
-Runtime. The package is a directory on the host filesystem. After an Aither
+Aither Extensions are trusted Lua packages that can be loaded into a Runtime.
+The package is a directory on the host filesystem. After an Aither
 release includes the generic extension loader, adding an extension does not
 require recompiling the C Shim or SDK.
 
@@ -123,16 +123,45 @@ local runtime = Aither.new({
 })
 ```
 
-Extensions can register providers before `runtime:start()`:
+Extensions that register providers, tools, or hooks must be loaded before
+`runtime:start()`:
 
 ```lua
-initialize = function(runtime, config)
-    runtime:register_provider("acme.chat", {
-        new = function(options)
-            return require("acme.chat").new(options)
-        end
-    })
-end
+return {
+    initialize = function(runtime)
+        runtime:register_provider("acme.chat", {
+            new = function(options)
+                return require("acme.chat").new(options)
+            end
+        })
+        return {}
+    end
+}
+```
+
+The host loads the extension while the Runtime is `CREATED`, then starts it:
+
+```lua
+local runtime = Aither.new(config)
+runtime:load_extension("/path/to/extension/manifest.lua")
+runtime:start()
+```
+
+The extension's `initialize` and optional `start` callbacks run during loading.
+When loading before `runtime:start()`, those callbacks should limit themselves
+to registration and setup that does not require a running Runtime.
+
+The same initialization point can register hooks:
+
+```lua
+return {
+    initialize = function(runtime)
+        runtime:use_hook("before_provider", function(messages)
+            -- Return replacement messages when needed.
+        end)
+        return {}
+    end
+}
 ```
 
 Tools are registered on the Runtime and denied unless the host allows their
@@ -150,9 +179,13 @@ runtime:register_tool({
 })
 ```
 
-Both registries freeze when `runtime:start()` completes. Registration afterward
-returns `registry_frozen`. Registry names must match
+The provider and tool registries, along with hook registration, freeze when
+`runtime:start()` completes. Registration afterward returns `registry_frozen`.
+Registry names must match
 `^[a-z][a-z0-9_.%-]{0,63}$`.
+
+Extensions that do not register providers, tools, or hooks may also be loaded
+after the Runtime starts.
 
 Registry errors use short codes:
 
@@ -204,10 +237,84 @@ assistant response. Session stores may accept these intermediate messages as
 the optional fifth `tool_messages` argument to `append_turn`; the built-in
 memory, PostgreSQL, and outbox stores preserve them.
 
+## Hooks
+
+Register hooks before `runtime:start()`. They run synchronously in registration
+order under `limits.max_instructions_per_call`. Each hook receives a deep copy
+of its input, so mutating it does not change the Runtime's messages or history.
+
+```lua
+runtime:use_hook("before_provider", function(messages)
+    local copy = {}
+    for index, message in ipairs(messages) do
+        copy[index] = message
+    end
+    copy[#copy + 1] = { role = "system", content = "Use concise answers." }
+    return copy
+end)
+
+runtime:use_hook("after_provider", function(response)
+    -- Observe a copy of the provider response.
+end)
+```
+
+`before_provider` may return replacement messages. `before_tool` receives a
+copy of the tool arguments and a second context argument containing the tool
+name; it may return replacement arguments. Both `before_*` points can return
+`{ abort = "reason" }` to fail the execution. A failure or instruction-limit
+exhaustion in a `before_*` hook fails closed with `hook_failed` or
+`hook_aborted`. `after_provider` and `after_tool` are observers; their errors do
+not change the result and are available through `runtime:hook_errors()`.
+`hook_errors()` retains the most recent 128 errors. `after_tool` receives the
+tool name, arguments, result, and short error code.
+
+Hooks are trusted extension code, not a sandbox. `before_provider` can inspect
+the full message history, including tool results; `after_provider` can inspect
+the provider response. Tool hooks can inspect the arguments and results for
+their calls. Hook error records contain only the hook point, registration
+index, and a generic error code, not the thrown message or chat data.
+
+## Structured output
+
+The host can request validated JSON output per chat call:
+
+```lua
+local response = runtime:chat(messages, {
+    response_format = {
+        type = "json_schema",
+        schema = {
+            type = "object",
+            properties = {
+                answer = { type = "string" },
+                confidence = { type = "number", minimum = 0, maximum = 1 }
+            },
+            required = { "answer", "confidence" },
+            additionalProperties = false
+        }
+    }
+})
+print(response.parsed.answer)
+```
+
+The provider must declare `supports_structured_output = true`; otherwise the
+call fails before contacting it. The Ollama adapter sends the schema using its
+`format` field. The supported schema subset includes `type`, `properties`,
+`required`, `items`, `enum`, numeric `minimum`/`maximum`, and boolean
+`additionalProperties`.
+
+Non-streaming calls retry invalid JSON or schema results once by default, using
+a corrective user message. Set `max_repairs` to change this count; exhausted
+repairs fail with `invalid_structured_output`. Streaming calls do not repair;
+their completed event contains `response.parsed`, and `max_repairs` must be
+zero. The schema is a host-side chat option and is not accepted by the
+standalone service API.
+
 ## Loading one extension
 
 `load_extension` takes the path to the extension's `manifest.lua` file, not
-just its containing directory. Load it after starting the Runtime:
+just its containing directory. Load it before starting the Runtime when it
+registers providers, tools, or hooks. An extension that only adds operations
+can also be loaded after the Runtime starts:
 
 ```lua
 runtime:start()

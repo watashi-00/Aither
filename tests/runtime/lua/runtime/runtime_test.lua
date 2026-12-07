@@ -646,8 +646,15 @@ local extension_runtime = Aither.new({
 })
 local extension_manifest_path = "examples/runtime/extensions/echo/manifest.lua"
 assert_error(function()
-    extension_runtime:load_extension(extension_manifest_path)
-end, "RUNNING")
+    extension_runtime:load_extension(extension_manifest_path, { prefix = 42 })
+end, "prefix must be a string")
+local extension_info = extension_runtime:load_extension(
+    extension_manifest_path,
+    { prefix = "lua:" }
+)
+assert(extension_info.name == "example.echo")
+assert(extension_info.version == "1.0.0")
+assert(extension_info.state == "STARTED")
 extension_runtime:start()
 assert_error(function()
     extension_runtime:load_extension("examples/runtime/extensions/missing/manifest.lua")
@@ -658,18 +665,8 @@ assert_error(function()
     )
 end, "Error while loading extension manifest")
 assert_error(function()
-    extension_runtime:load_extension(extension_manifest_path, { prefix = 42 })
-end, "prefix must be a string")
-assert_error(function()
     extension_runtime:load_extension("examples/runtime/extensions/echo")
 end, "manifest.lua")
-local extension_info = extension_runtime:load_extension(
-    extension_manifest_path,
-    { prefix = "lua:" }
-)
-assert(extension_info.name == "example.echo")
-assert(extension_info.version == "1.0.0")
-assert(extension_info.state == "STARTED")
 local extension_result = extension_runtime:invoke_extension(
     "example.echo",
     "echo",
