@@ -11,6 +11,22 @@ return function(config)
         end
     end
 
+    local chat_provider
+    local chat_options
+    if type(config.chat) == "table"
+        and type(config.chat.provider) == "string"
+        and config.chat.provider == "ollama" then
+        chat_options = {}
+        for key, value in pairs(config.chat) do
+            if key ~= "provider" and key ~= "module_path" then
+                chat_options[key] = value
+            end
+        end
+        chat_provider = "ollama"
+    else
+        chat_provider = create_provider(config.chat, "chat")
+    end
+
     return Aither.new({
         aitherons_enabled = config.aitherons_enabled,
         max_resident_aitherons = config.max_resident_aitherons,
@@ -20,7 +36,8 @@ return function(config)
         total_timeout = config.total_timeout or config.timeout or 90,
         concurrency = config.concurrency,
         limits = config.limits,
-        chat_provider = create_provider(config.chat, "chat"),
+        chat_provider = chat_provider,
+        chat = chat_options,
         embedding_provider = create_provider(config.embedding, "embedding"),
         vector_store = create_provider(config.vector_store, "vector_store"),
         session_store = create_provider(config.session_store, "session_store")

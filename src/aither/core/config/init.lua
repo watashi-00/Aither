@@ -113,6 +113,8 @@ function Config.new(config)
     self.vector_store = config.vector_store
     self.session_store = config.session_store
     self.chat_provider = config.chat_provider
+    self.chat = config.chat
+    self.tools = config.tools
     self.concurrency = config.concurrency
     self.limits = {
         max_memory_bytes = config.limits and config.limits.max_memory_bytes
@@ -183,6 +185,27 @@ function Config.validate(config)
         return false, concurrency_error
     end
 
+    if config.tools ~= nil then
+        if type(config.tools) ~= "table" then
+            return false, "tools must be a table"
+        end
+        if config.tools.allow ~= nil then
+            if type(config.tools.allow) ~= "table" then
+                return false, "tools.allow must be a list of tool names"
+            end
+            for index, name in ipairs(config.tools.allow) do
+                if type(name) ~= "string"
+                    or name:match("^%s*$")
+                    or name ~= config.tools.allow[index] then
+                    return false, "tools.allow must contain only non-empty strings"
+                end
+            end
+            if rawlen(config.tools.allow) ~= #config.tools.allow then
+                return false, "tools.allow must be a dense array"
+            end
+        end
+    end
+
     if config.embedding_provider ~= nil
         and (type(config.embedding_provider) ~= "table"
             or (type(config.embedding_provider.embed) ~= "function"
@@ -240,10 +263,16 @@ function Config.validate(config)
         end
     end
 
+    if type(config.chat_provider) == "string"
+        and config.chat ~= nil
+        and type(config.chat) ~= "table" then
+        return false, "chat must be a table when chat_provider is a registered name"
+    end
     if config.chat_provider ~= nil
+        and type(config.chat_provider) ~= "string"
         and (type(config.chat_provider) ~= "table"
             or type(config.chat_provider.chat) ~= "function") then
-        return false, "chat_provider must expose a chat function"
+        return false, "chat_provider must be a registered name or expose a chat function"
     end
     if config.chat_provider ~= nil
         and config.chat_provider.chat_stream ~= nil
