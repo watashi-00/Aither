@@ -10,5 +10,6 @@
     <modules>
         <module>../runtime</module>
         <module>../service-client</module>
+        <module>../spring-boot-starter</module>
     </modules>
 </project>

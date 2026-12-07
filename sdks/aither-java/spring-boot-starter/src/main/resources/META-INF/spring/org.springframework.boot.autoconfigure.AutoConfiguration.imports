@@ -1,0 +1,2 @@
+io.aither.spring.boot.autoconfigure.AitherAutoConfiguration
+io.aither.spring.boot.autoconfigure.AitherClientAutoConfiguration
