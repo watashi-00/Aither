@@ -519,6 +519,14 @@ return {
                 self.assertIn("event: completed\n", stream_text)
 
                 status, _, body = post("/v1/embeddings", {
+                    "input": "aither runtime embedding",
+                })
+                single_embedding = json.loads(body)["embedding"]
+                self.assertEqual(status, 200)
+                self.assertEqual(single_embedding["model"], "e2e-embedding-model")
+                self.assertEqual(single_embedding["dimensions"], 4)
+
+                status, _, body = post("/v1/embeddings", {
                     "inputs": ["aither runtime embedding", "security"],
                 })
                 embedding_response = json.loads(body)
