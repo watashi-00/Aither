@@ -80,6 +80,7 @@ jobs:
         env:
           VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/aither-vcpkg-binary-cache
         run: |
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           $env:VCPKG_ROOT = Join-Path $env:RUNNER_TEMP "aither-vcpkg"
           git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
           if ($LASTEXITCODE -ne 0) {

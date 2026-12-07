@@ -60,6 +60,7 @@ jobs:
       - name: Build native libraries against glibc 2.17
         shell: bash
         run: |
+          mkdir -p "${RUNNER_TEMP}/aither-vcpkg-binary-cache"
           docker run --rm \
             --volume "${GITHUB_WORKSPACE}:/workspace" \
             --volume "${JAVA_HOME}:/opt/aither-jdk:ro" \
@@ -403,7 +404,9 @@ jobs:
         shell: pwsh
         env:
           VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\aither-vcpkg-binary-cache
-        run: ./scripts/test-all.ps1
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          ./scripts/test-all.ps1
 
       - uses: actions/upload-artifact@v7
         with:
