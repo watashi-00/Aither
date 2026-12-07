@@ -24,9 +24,10 @@ a new source root or test suite needs a CI update.
 
 To validate a release bundle without publishing, run the **Publish Java SDK and
 Spring modules** or **Publish JavaScript SDK to npm** workflow with
-`workflow_dispatch`. They build the Windows and Linux native bundles, package
-and smoke-test the artifacts. Native build artifacts exchanged between GitHub
-Actions jobs expire after one day.
+`workflow_dispatch`, leaving `publish_release` unchecked (the default). They
+build the Windows and Linux native bundles, package and smoke-test the
+artifacts. Native build artifacts exchanged between GitHub Actions jobs expire
+after one day.
 The Java validation job also compiles both Spring example applications; the
 Maven deploy order is `aither-sdk`, `aither-service-client`,
 `aither-spring-boot-starter`, then `aither-spring-ai`.
@@ -71,11 +72,18 @@ first. The `maven-central` environment approval is then required before the
 Java publish job runs `mvn deploy`; the npm publish job uses `NPM_TOKEN`, and
 the matching `v*.*.*` tag publishes the Docker image.
 
+To publish manually from the Actions interface, select the Java, npm, or Docker
+publish workflow and set `publish_release` to `true`. Enter the package/image
+version as `MAJOR.MINOR.PATCH` without a `v` prefix. Java publication still
+requires approval in the `maven-central` environment. Check registry
+availability first: published npm and Maven versions cannot be overwritten.
+
 GitHub requires reusable workflows to be stored directly in
 `.github/workflows`; subdirectories are unsupported. The orchestrator calls
 `sdk-aither-java.yaml` and `sdk-aither-js.yaml`, while the small
-`publish-*.yml` entry points call the corresponding `reusable-publish-*.yml`
-files.
+Java and npm `publish-*.yml` entry points call their corresponding
+`reusable-publish-*.yml` workflows. Docker publishing runs directly in
+`publish-docker.yml`.
 
 For current requirements, see Sonatype's [namespace verification
 guide](https://central.sonatype.org/register/namespace/),

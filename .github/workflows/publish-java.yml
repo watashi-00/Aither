@@ -4,6 +4,16 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish artifacts to Maven Central after validation.
+        required: false
+        type: boolean
+        default: false
+      release_version:
+        description: MAJOR.MINOR.PATCH version; required when publishing.
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -15,6 +25,9 @@ concurrency:
 jobs:
   publish:
     uses: ./.github/workflows/reusable-publish-java.yml
+    with:
+      publish_release: ${{ inputs.publish_release || false }}
+      release_version: ${{ inputs.release_version || '' }}
     secrets:
       CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
       CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}

@@ -2,6 +2,17 @@ name: Publish JavaScript SDK to npm
 
 on:
   workflow_call:
+    inputs:
+      publish_release:
+        description: Publish the package after validation.
+        required: false
+        type: boolean
+        default: false
+      release_version:
+        description: MAJOR.MINOR.PATCH version to publish.
+        required: false
+        type: string
+        default: ""
     secrets:
       NPM_TOKEN:
         required: false
@@ -40,6 +51,9 @@ jobs:
       - name: Set package version
         id: release
         working-directory: sdks/aither-js
+        env:
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
@@ -54,8 +68,14 @@ jobs:
               exit 1
             fi
             version="${GITHUB_REF_NAME#npm-v}"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$PUBLISH_RELEASE" == "true" ]]; then
+            version="$RELEASE_VERSION"
           else
             version="$(node -p "require('./package.json').version")"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release version must use MAJOR.MINOR.PATCH."
+            exit 1
           fi
           current_version="$(node -p "require('./package.json').version")"
           if [[ "$version" != "$current_version" ]]; then
@@ -110,7 +130,7 @@ jobs:
           retention-days: 1
 
   publish:
-    if: github.event_name == 'release' || (github.event_name == 'push' && startsWith(github.ref_name, 'npm-v'))
+    if: github.event_name == 'release' || (github.event_name == 'push' && startsWith(github.ref_name, 'npm-v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     needs: pack
     runs-on: ubuntu-22.04
     steps:

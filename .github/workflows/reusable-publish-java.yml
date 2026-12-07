@@ -2,6 +2,17 @@ name: Publish Java SDK and service client
 
 on:
   workflow_call:
+    inputs:
+      publish_release:
+        description: Publish artifacts after validation.
+        required: false
+        type: boolean
+        default: false
+      release_version:
+        description: MAJOR.MINOR.PATCH version to publish.
+        required: false
+        type: string
+        default: ""
     secrets:
       CENTRAL_USERNAME:
         required: false
@@ -243,6 +254,9 @@ jobs:
 
       - name: Set release version from tag
         id: release
+        env:
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
@@ -251,13 +265,19 @@ jobs:
               exit 1
             fi
             version="${GITHUB_REF_NAME#v}"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$PUBLISH_RELEASE" == "true" ]]; then
+            version="$RELEASE_VERSION"
           else
             version="$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("sdks/aither-java/runtime/pom.xml").getroot().find("{http://maven.apache.org/POM/4.0.0}version").text)')"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release version must use MAJOR.MINOR.PATCH."
+            exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Set Maven version
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
         run: |
           mvn -B -f sdks/aither-java/runtime/pom.xml \
             org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
@@ -337,7 +357,7 @@ jobs:
           done
 
   publish:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     needs: validate-package
     runs-on: ubuntu-22.04
     environment: maven-central
@@ -368,13 +388,23 @@ jobs:
           gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
 
       - name: Set Maven release version
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
         shell: bash
         run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Release tag must use vMAJOR.MINOR.PATCH."
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Release tag must use vMAJOR.MINOR.PATCH."
+              exit 1
+            fi
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$RELEASE_VERSION"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release version must use MAJOR.MINOR.PATCH."
             exit 1
           fi
-          version="${GITHUB_REF_NAME#v}"
           mvn -B -f sdks/aither-java/runtime/pom.xml \
             org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
             "-DnewVersion=$version" \
