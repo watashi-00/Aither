@@ -111,6 +111,7 @@ target_link_libraries(aither_transport_native
 set_target_properties(aither_transport_native PROPERTIES
     PREFIX ""
     OUTPUT_NAME "_native"
+    ARCHIVE_OUTPUT_NAME "aither_transport_native"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/transport"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/transport"
 )
@@ -145,6 +146,7 @@ target_link_libraries(aither_fs_native
 set_target_properties(aither_fs_native PROPERTIES
     PREFIX ""
     OUTPUT_NAME "_native"
+    ARCHIVE_OUTPUT_NAME "aither_fs_native"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/fs"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lua/aither/fs"
 )
@@ -237,7 +239,12 @@ if(AITHER_BUILD_NODE_API_ADDON)
                 "Set AITHER_NODE_LIBRARY to node.lib from the matching Node.js headers package."
             )
         endif()
-        target_link_libraries(aither_napi PRIVATE "${AITHER_NODE_LIBRARY}" ws2_32)
+        target_link_libraries(aither_napi PRIVATE
+            OpenSSL::SSL
+            OpenSSL::Crypto
+            "${AITHER_NODE_LIBRARY}"
+            ws2_32
+        )
     endif()
 
     set_target_properties(aither_napi PROPERTIES
