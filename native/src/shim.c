@@ -7,6 +7,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,11 +16,24 @@
 #endif
 
 #define AITHER_SHIM_MAX_VALUE_DEPTH 64
+#define AITHER_SHIM_DEFAULT_MAX_MEMORY_BYTES ((size_t)64 * 1024 * 1024)
+#define AITHER_SHIM_DEFAULT_MAX_INSTRUCTIONS UINT64_C(10000000)
+#define AITHER_SHIM_INSTRUCTION_INTERVAL 1000
+#define AITHER_SHIM_MAX_SAFE_INTEGER 9007199254740991.0
+
+typedef struct {
+    size_t bytes_in_use;
+    size_t max_bytes;
+    int limit_exceeded;
+} memory_limit;
 
 struct aither_shim {
     lua_State *state;
     int runtime_reference;
     int invoke_callback_reference;
+    memory_limit memory;
+    uint64_t max_instructions;
+    uint64_t instructions;
 };
 
 typedef struct {
@@ -45,6 +59,279 @@ typedef void (*protected_entry_callback)(void *userdata);
 
 static int initialize_runtime_protected(lua_State *state);
 static int invoke_protected(lua_State *state);
+static void instruction_limit_hook(lua_State *state, lua_Debug *debug);
+static aither_shim_status set_error_text(
+    aither_shim_error *error,
+    aither_shim_status code,
+    const char *message
+);
+
+static void *bounded_lua_allocator(
+    void *userdata,
+    void *pointer,
+    size_t old_size,
+    size_t new_size
+)
+{
+    memory_limit *limit = (memory_limit *)userdata;
+    if (pointer == NULL) {
+        old_size = 0;
+    }
+    size_t retained_size = old_size <= limit->bytes_in_use
+        ? limit->bytes_in_use - old_size
+        : 0;
+    if (new_size == 0) {
+        free(pointer);
+        limit->bytes_in_use = retained_size;
+        return NULL;
+    }
+    if (retained_size > limit->max_bytes
+        || new_size > limit->max_bytes - retained_size) {
+        limit->limit_exceeded = 1;
+        return NULL;
+    }
+
+    void *allocation = realloc(pointer, new_size);
+    if (allocation != NULL) {
+        limit->bytes_in_use = retained_size + new_size;
+    }
+    return allocation;
+}
+
+static aither_shim *shim_from_state(lua_State *state)
+{
+    return *(aither_shim **)lua_getextraspace(state);
+}
+
+static void reset_instruction_budget(aither_shim *shim, lua_State *state)
+{
+    shim->instructions = 0;
+    lua_sethook(
+        state,
+        instruction_limit_hook,
+        LUA_MASKCOUNT,
+        AITHER_SHIM_INSTRUCTION_INTERVAL
+    );
+}
+
+static void instruction_limit_hook(lua_State *state, lua_Debug *debug)
+{
+    (void)debug;
+    aither_shim *shim = shim_from_state(state);
+    if (shim == NULL) {
+        return;
+    }
+
+    shim->instructions += AITHER_SHIM_INSTRUCTION_INTERVAL;
+    if (shim->instructions > shim->max_instructions) {
+        luaL_error(state, "%s", "limit_exceeded: instructions");
+    }
+}
+
+static const aither_shim_value *object_field(
+    const aither_shim_value *object,
+    const char *key
+)
+{
+    if (object == NULL || object->type != AITHER_SHIM_VALUE_OBJECT) {
+        return NULL;
+    }
+    for (size_t index = 0; index < object->as.object.count; index++) {
+        const aither_shim_entry *entry = &object->as.object.entries[index];
+        if (entry->key != NULL && strcmp(entry->key, key) == 0) {
+            return entry->value;
+        }
+    }
+    return NULL;
+}
+
+static int parse_limit_number(
+    const aither_shim_value *value,
+    const char *name,
+    double default_value,
+    double *out_value,
+    aither_shim_error *error
+)
+{
+    if (value == NULL) {
+        *out_value = default_value;
+        return 1;
+    }
+    if (value->type != AITHER_SHIM_VALUE_NUMBER
+        || !isfinite(value->as.number)
+        || value->as.number < 1
+        || value->as.number > AITHER_SHIM_MAX_SAFE_INTEGER
+        || value->as.number != (double)(uint64_t)value->as.number) {
+        char message[128];
+        (void)snprintf(message, sizeof(message), "limits.%s must be a positive safe integer", name);
+        set_error_text(error, AITHER_SHIM_INVALID_ARGUMENT, message);
+        return 0;
+    }
+    *out_value = value->as.number;
+    return 1;
+}
+
+static int read_resource_limits(
+    const aither_shim_options *options,
+    memory_limit *memory,
+    uint64_t *max_instructions,
+    aither_shim_error *error
+)
+{
+    const aither_shim_value *host_config = options->host_config;
+    if (host_config != NULL && host_config->type != AITHER_SHIM_VALUE_OBJECT) {
+        set_error_text(
+            error,
+            AITHER_SHIM_INVALID_ARGUMENT,
+            "host configuration root must be an object"
+        );
+        return 0;
+    }
+
+    const aither_shim_value *limits = object_field(host_config, "limits");
+    if (limits != NULL && limits->type != AITHER_SHIM_VALUE_OBJECT) {
+        set_error_text(error, AITHER_SHIM_INVALID_ARGUMENT, "limits must be a table");
+        return 0;
+    }
+    double max_memory_bytes = 0;
+    double max_instruction_count = 0;
+    if (!parse_limit_number(
+            object_field(limits, "max_memory_bytes"),
+            "max_memory_bytes",
+            (double)AITHER_SHIM_DEFAULT_MAX_MEMORY_BYTES,
+            &max_memory_bytes,
+            error
+        )
+        || !parse_limit_number(
+            object_field(limits, "max_instructions_per_call"),
+            "max_instructions_per_call",
+            (double)AITHER_SHIM_DEFAULT_MAX_INSTRUCTIONS,
+            &max_instruction_count,
+            error
+        )) {
+        return 0;
+    }
+    if (max_memory_bytes > (double)SIZE_MAX) {
+        set_error_text(
+            error,
+            AITHER_SHIM_INVALID_ARGUMENT,
+            "limits.max_memory_bytes exceeds the platform limit"
+        );
+        return 0;
+    }
+
+    memory->max_bytes = (size_t)max_memory_bytes;
+    *max_instructions = (uint64_t)max_instruction_count;
+    return 1;
+}
+
+static int coroutine_create_limited(lua_State *state)
+{
+    luaL_checktype(state, 1, LUA_TFUNCTION);
+    aither_shim *shim = shim_from_state(state);
+    lua_State *thread = lua_newthread(state);
+    *(aither_shim **)lua_getextraspace(thread) = shim;
+    lua_pushvalue(state, 1);
+    lua_xmove(state, thread, 1);
+    reset_instruction_budget(shim, thread);
+    return 1;
+}
+
+static int coroutine_resume_limited(lua_State *state)
+{
+    luaL_checktype(state, 1, LUA_TTHREAD);
+    aither_shim *shim = shim_from_state(state);
+    lua_State *thread = lua_tothread(state, 1);
+    if (thread == state) {
+        lua_pushboolean(state, 0);
+        lua_pushliteral(state, "cannot resume a running coroutine");
+        return 2;
+    }
+    int argument_count = lua_gettop(state) - 1;
+    lua_xmove(state, thread, argument_count);
+    reset_instruction_budget(shim, thread);
+
+    int result_count = 0;
+    int resume_status = lua_resume(thread, state, argument_count, &result_count);
+    if (resume_status == LUA_OK || resume_status == LUA_YIELD) {
+        lua_pushboolean(state, 1);
+        lua_xmove(thread, state, result_count);
+        return result_count + 1;
+    }
+
+    lua_pushboolean(state, 0);
+    if (lua_gettop(thread) > 0) {
+        lua_xmove(thread, state, 1);
+    } else {
+        lua_pushliteral(state, "coroutine resume failed");
+    }
+    return 2;
+}
+
+static int wrapped_coroutine_resume_limited(lua_State *state)
+{
+    aither_shim *shim = shim_from_state(state);
+    lua_State *thread = lua_tothread(state, lua_upvalueindex(1));
+    int argument_count = lua_gettop(state);
+    lua_xmove(state, thread, argument_count);
+    reset_instruction_budget(shim, thread);
+
+    int result_count = 0;
+    int resume_status = lua_resume(thread, state, argument_count, &result_count);
+    if (resume_status == LUA_OK || resume_status == LUA_YIELD) {
+        lua_xmove(thread, state, result_count);
+        return result_count;
+    }
+
+    if (lua_gettop(thread) > 0) {
+        lua_xmove(thread, state, 1);
+    } else {
+        lua_pushliteral(state, "coroutine resume failed");
+    }
+    return lua_error(state);
+}
+
+static int coroutine_wrap_limited(lua_State *state)
+{
+    luaL_checktype(state, 1, LUA_TFUNCTION);
+    aither_shim *shim = shim_from_state(state);
+    lua_State *thread = lua_newthread(state);
+    *(aither_shim **)lua_getextraspace(thread) = shim;
+    lua_pushvalue(state, 1);
+    lua_xmove(state, thread, 1);
+    reset_instruction_budget(shim, thread);
+    lua_pushcclosure(state, wrapped_coroutine_resume_limited, 1);
+    return 1;
+}
+
+static int reject_debug_sethook(lua_State *state)
+{
+    return luaL_error(state, "%s", "debug.sethook is disabled by the Aither Shim");
+}
+
+static int install_resource_hooks(lua_State *state)
+{
+    lua_getglobal(state, "coroutine");
+    if (!lua_istable(state, -1)) {
+        lua_pop(state, 1);
+        return 0;
+    }
+    lua_pushcfunction(state, coroutine_create_limited);
+    lua_setfield(state, -2, "create");
+    lua_pushcfunction(state, coroutine_resume_limited);
+    lua_setfield(state, -2, "resume");
+    lua_pushcfunction(state, coroutine_wrap_limited);
+    lua_setfield(state, -2, "wrap");
+    lua_pop(state, 1);
+
+    lua_getglobal(state, "debug");
+    if (lua_istable(state, -1)) {
+        lua_pushcfunction(state, reject_debug_sethook);
+        lua_setfield(state, -2, "sethook");
+    }
+    lua_pop(state, 1);
+    return 1;
+}
 
 static void reset_stack(lua_State *state)
 {
@@ -112,6 +399,14 @@ static aither_shim_status set_lua_error(
 )
 {
     if (lua_status == LUA_ERRMEM) {
+        aither_shim *shim = shim_from_state(state);
+        if (shim != NULL && shim->memory.limit_exceeded) {
+            return set_error_text(
+                error,
+                AITHER_SHIM_OUT_OF_MEMORY,
+                "limit_exceeded: memory"
+            );
+        }
         return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, "Lua ran out of memory");
     }
 
@@ -665,6 +960,14 @@ static int initialize_runtime_protected(lua_State *state)
     }
 
     luaL_openlibs(state);
+    if (!install_resource_hooks(state)) {
+        context->status = set_error_text(
+            context->error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua coroutine library is unavailable"
+        );
+        return 0;
+    }
     if (!prepend_package_path(state, "path", context->options->lua_path)
         || !prepend_package_path(state, "cpath", context->options->lua_cpath)) {
         context->status = set_error_text(
@@ -776,17 +1079,34 @@ static aither_shim_status create_shim(
         );
     }
 
+    memory_limit memory = { 0 };
+    uint64_t max_instructions = 0;
+    if (!read_resource_limits(options, &memory, &max_instructions, out_error)) {
+        return out_error == NULL ? AITHER_SHIM_INVALID_ARGUMENT : out_error->code;
+    }
+
     aither_shim *shim = (aither_shim *)calloc(1, sizeof(*shim));
     if (shim == NULL) {
         return set_error_text(out_error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
     }
+    shim->memory = memory;
+    shim->max_instructions = max_instructions;
     shim->state = allocator == NULL
-        ? luaL_newstate()
+        ? lua_newstate(bounded_lua_allocator, &shim->memory, 0u)
         : lua_newstate(allocator, allocator_userdata, 0u);
     if (shim->state == NULL) {
+        aither_shim_status status = shim->memory.limit_exceeded
+            ? set_error_text(
+                out_error,
+                AITHER_SHIM_OUT_OF_MEMORY,
+                "limit_exceeded: memory"
+            )
+            : set_error_text(out_error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
         free(shim);
-        return set_error_text(out_error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+        return status;
     }
+    *(aither_shim **)lua_getextraspace(shim->state) = shim;
+    reset_instruction_budget(shim, shim->state);
 
     create_context context = {
         .options = options,
@@ -816,6 +1136,13 @@ static aither_shim_status create_shim(
                 out_error,
                 status,
                 "Lua Runtime initialization failed"
+            );
+        }
+        if (status != AITHER_SHIM_OK && shim->memory.limit_exceeded) {
+            status = set_error_text(
+                out_error,
+                AITHER_SHIM_OUT_OF_MEMORY,
+                "limit_exceeded: memory"
             );
         }
     }
@@ -993,7 +1320,16 @@ aither_shim_status aither_shim_invoke(
 
     lua_State *state = shim->state;
     reset_stack(state);
+    shim->memory.limit_exceeded = 0;
+    reset_instruction_budget(shim, state);
     if (!lua_checkstack(state, 2)) {
+        if (shim->memory.limit_exceeded) {
+            return set_error_text(
+                out_error,
+                AITHER_SHIM_OUT_OF_MEMORY,
+                "limit_exceeded: memory"
+            );
+        }
         return set_error_text(
             out_error,
             AITHER_SHIM_OUT_OF_MEMORY,
@@ -1026,6 +1362,15 @@ aither_shim_status aither_shim_invoke(
         return status;
     }
     if (context.status != AITHER_SHIM_OK) {
+        if (shim->memory.limit_exceeded) {
+            context.status = set_error_text(
+                out_error,
+                AITHER_SHIM_OUT_OF_MEMORY,
+                "limit_exceeded: memory"
+            );
+            reset_stack(state);
+            return context.status;
+        }
         if (out_error != NULL && out_error->code == AITHER_SHIM_OK) {
             context.status = set_error_text(
                 out_error,

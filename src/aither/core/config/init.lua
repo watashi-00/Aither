@@ -2,6 +2,10 @@
 local Config = {}
 Config.__index = Config
 
+local DEFAULT_MAX_MEMORY_BYTES = 64 * 1024 * 1024
+local DEFAULT_MAX_INSTRUCTIONS_PER_CALL = 10000000
+local MAX_SAFE_INTEGER = 9007199254740991
+
 local function is_positive_integer(value)
     return type(value) == "number"
         and value == value
@@ -9,6 +13,29 @@ local function is_positive_integer(value)
         and value ~= -math.huge
         and value % 1 == 0
         and value > 0
+end
+
+local function validate_limits(limits)
+    if limits == nil then
+        return true
+    end
+    if type(limits) ~= "table" then
+        return false, "limits must be a table"
+    end
+
+    for key in pairs(limits) do
+        if key ~= "max_memory_bytes" and key ~= "max_instructions_per_call" then
+            return false, "limits contains an unsupported option: " .. tostring(key)
+        end
+    end
+    for _, key in ipairs({ "max_memory_bytes", "max_instructions_per_call" }) do
+        local value = limits[key]
+        if value ~= nil
+            and (not is_positive_integer(value) or value > MAX_SAFE_INTEGER) then
+            return false, "limits." .. key .. " must be a positive safe integer"
+        end
+    end
+    return true
 end
 
 local function validate_concurrency(config)
@@ -87,6 +114,13 @@ function Config.new(config)
     self.session_store = config.session_store
     self.chat_provider = config.chat_provider
     self.concurrency = config.concurrency
+    self.limits = {
+        max_memory_bytes = config.limits and config.limits.max_memory_bytes
+            or DEFAULT_MAX_MEMORY_BYTES,
+        max_instructions_per_call = config.limits
+            and config.limits.max_instructions_per_call
+            or DEFAULT_MAX_INSTRUCTIONS_PER_CALL
+    }
 
     return self
 end
@@ -120,6 +154,11 @@ function Config.validate(config)
 
     if type(config.debug) ~= "boolean" then
         return false, "debug must be a boolean"
+    end
+
+    local limits_valid, limits_error = validate_limits(config.limits)
+    if not limits_valid then
+        return false, limits_error
     end
 
     if type(config.timeout) ~= "number"
@@ -226,6 +265,7 @@ end
 ---@field aitherons_enabled boolean? Enables logical Aitheron management; disabled by default.
 ---@field debug boolean
 ---@field concurrency AitherConcurrencyOptions?
+---@field limits AitherRuntimeLimits?
 ---@field embedding_provider AitherEmbeddingModel?
 ---@field vector_store AitherVectorStore?
 ---@field session_store AitheronSessionStore?
@@ -236,6 +276,10 @@ end
 ---@field max_pending_events integer?
 ---@field worker_count integer? Defaults to min(4, max_in_flight).
 ---@field provider_limits table<string, integer>?
+
+---@class AitherRuntimeLimits
+---@field max_memory_bytes integer? Defaults to 67108864 bytes per Lua state.
+---@field max_instructions_per_call integer? Defaults to 10000000 instructions.
 
 ---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
 

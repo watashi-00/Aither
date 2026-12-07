@@ -268,6 +268,32 @@ only be loaded once per Runtime. On `Runtime.stop()`, Aither calls each loaded
 extension's optional `shutdown(instance, runtime)` hook in reverse load order
 and reports shutdown failures.
 
+## Runtime resource limits
+
+The native Shim enforces finite Lua-state memory and instruction limits. Set
+them through the host configuration:
+
+```lua
+limits = {
+    max_memory_bytes = 67108864,
+    max_instructions_per_call = 10000000
+}
+```
+
+Both values must be positive safe integers; zero does not disable a limit.
+Defaults are 64 MiB for the Lua state and 10,000,000 Lua instructions per
+entry. The instruction hook checks every 1,000 instructions. A
+`coroutine.resume` starts a fresh instruction budget, while memory is accounted
+for across the lifetime of the Lua state. Exceeding either limit fails the
+current Shim call with `limit_exceeded: memory` or
+`limit_exceeded: instructions`; the Shim can be used again afterward.
+
+These quotas apply when the Runtime is created through the native Shim. They
+do not sandbox Lua code, limit native C allocations, or interrupt time spent
+inside blocking C functions or I/O. The Shim disables `debug.sethook` so Lua
+code cannot remove the instruction limit. Direct Lua Runtime use without the
+native Shim validates these settings but does not enforce them.
+
 ## Scope and trust
 
 The extension API supports Lua packages, local and LuaRocks sources, dependency

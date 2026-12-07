@@ -205,6 +205,30 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/shim_test_bootstrap.lua"
     )
     set_tests_properties(shim_stack_safety PROPERTIES TIMEOUT 15)
+
+    add_executable(aither_shim_resource_limits_test
+        tests/shim_resource_limits_test.c
+        src/shim.c
+    )
+
+    target_include_directories(aither_shim_resource_limits_test
+        PRIVATE include ${LUA_INCLUDE_DIR}
+    )
+
+    target_compile_features(aither_shim_resource_limits_test PRIVATE c_std_99)
+    target_link_libraries(aither_shim_resource_limits_test PRIVATE ${LUA_LIBRARIES})
+
+    add_test(
+        NAME shim_resource_limits
+        COMMAND aither_shim_resource_limits_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/shim_limits_test_bootstrap.lua"
+            "tests/fixtures/lua/resource_limit_chat_provider.lua"
+            "${CMAKE_BINARY_DIR}/lua/?${CMAKE_SHARED_MODULE_SUFFIX}"
+    )
+    set_tests_properties(shim_resource_limits PROPERTIES
+        TIMEOUT 15
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+    )
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
