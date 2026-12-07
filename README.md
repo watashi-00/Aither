@@ -17,94 +17,10 @@ host-language APIs.
 Aither connects to local or cloud model providers. It does not ship model
 weights, require a Python sidecar, or replace your model server.
 
-## Quickstart
-
-Both examples use [Ollama](https://ollama.com/) and the `llama3.2:latest` model.
-Install and start Ollama, then download the model:
-
-```sh
-ollama pull llama3.2:latest
-```
-
-### Java
-
-Add the published SDK to your `pom.xml`:
-
-```xml
-<dependency>
-    <groupId>io.github.watashi-00</groupId>
-    <artifactId>aither-sdk</artifactId>
-    <version>0.3.0</version>
-</dependency>
-```
-
-Stream a response:
-
-```java
-import io.aither.sdk.chat.ChatMessage;
-import io.aither.sdk.chat.ChatStreamEvent;
-import io.aither.sdk.runtime.AitherRuntime;
-import io.aither.sdk.runtime.ChatStream;
-import java.util.List;
-
-try (AitherRuntime runtime = AitherRuntime.builder()
-    .chatProvider("ollama", "llama3.2:latest")
-    .timeoutSeconds(90)
-    .build()
-    .start()) {
-    try (ChatStream stream = runtime.chatStream(
-        List.of(ChatMessage.user("What does Aither do?"))
-    )) {
-        for (ChatStreamEvent event : stream) {
-            if (event.type().equals("delta")) {
-                System.out.print(event.content());
-            } else if (event.type().equals("completed")) {
-                System.out.println();
-            }
-        }
-    }
-}
-```
-
-### TypeScript / JavaScript
-
-Install the SDK from npm:
-
-```sh
-npm install @aither-runtime/sdk-js
-```
-
-Start the Runtime and consume its async stream:
-
-```ts
-import { createRuntime, type ChatMessage } from "@aither-runtime/sdk-js";
-
-const runtime = await createRuntime({
-  chat: { provider: "ollama", model: "llama3.2:latest" },
-  timeout: 90
-});
-const messages: ChatMessage[] = [
-  { role: "user", content: "What does Aither do?" }
-];
-
-try {
-  await runtime.start();
-  const stream = await runtime.chatStream(messages, {}, {});
-  for await (const event of stream) {
-    if (event.type === "delta") {
-      process.stdout.write(event.content);
-    } else {
-      process.stdout.write("\n");
-    }
-  }
-} finally {
-  await runtime.close();
-}
-```
-
-The Java and JavaScript SDKs include their native Runtime dependencies for
+The Java and JavaScript SDKs bundle their native Runtime dependencies for
 Windows and Linux x86_64. App developers do not need to install Lua, OpenSSL,
-CMake, or a compiler. See each SDK guide for platform requirements and the
+CMake, or a compiler. See the [Java and JavaScript quickstarts](examples/quickstart/README.md),
+the [SDK guides](#documentation), and the
 [source-build guide](docs/BUILDING.md) for contributor setup.
 
 ## How it fits
@@ -191,6 +107,7 @@ or join [Discussions](https://github.com/watashi-00/Aither/discussions).
 
 ## Documentation
 
+- [Runnable quickstarts](examples/quickstart/README.md)
 - [Java SDK](sdks/aither-java/README.md) · [JavaScript/TypeScript SDK](sdks/aither-js/README.md)
 - [Provider guide](docs/providers.md) · [Public API and compatibility](docs/sdk-contract.md)
 - [Persistence](docs/persistence.md) · [Retrieval](docs/retrieval.md) · [Standalone service](docs/service.md)

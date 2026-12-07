@@ -152,5 +152,5 @@ calling thread.
 
 The module is part of the Java Maven reactor. It is compiled against the
 Spring AI 2.1.0 and Spring Boot 4.2.0 BOMs and the repository's Java CI matrix.
-Runnable examples are available under
-[`examples/spring/`](../../../examples/spring/).
+See the [Java quickstart](../../../examples/quickstart/java/README.md) for a
+consumer project using the published Maven artifact.

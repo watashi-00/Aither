@@ -4,7 +4,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.3.0</version>
+    <version>0.3.1</version>
     <name>Aither Java Service Client</name>
     <description>Optional HTTP client for the standalone Aither service.</description>
     <url>https://github.com/watashi-00/Aither</url>
@@ -93,6 +93,7 @@
                 <configuration>
                     <publishingServerId>central</publishingServerId>
                     <autoPublish>true</autoPublish>
+                    <waitUntil>published</waitUntil>
                     <deploymentName>${project.artifactId}-${project.version}</deploymentName>
                 </configuration>
             </plugin>

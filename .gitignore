@@ -31,6 +31,9 @@
 
 # JavaScript dependencies
 **/node_modules/
+/examples/quickstart/web/dist/
+/examples/quickstart/javascript/data/
+/examples/quickstart/java/data/
 /sdks/aither-js/prebuilds/
 /sdks/aither-js/runtime/
 /sdks/aither-js/LICENSE

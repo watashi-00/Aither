@@ -255,3 +255,17 @@ jobs:
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
         run: deno test --no-check --allow-ffi --allow-read --allow-env tests
+
+      - name: Validate JavaScript quickstart with the published SDK
+        if: matrix.runtime == 'node' && matrix.node-version == '22'
+        working-directory: examples/quickstart/javascript
+        run: |
+          npm ci
+          npm run check
+
+      - name: Build shared quickstart web application
+        if: matrix.runtime == 'node' && matrix.node-version == '22'
+        working-directory: examples/quickstart/web
+        run: |
+          npm ci
+          npm run check

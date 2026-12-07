@@ -72,6 +72,11 @@ dependency to a Maven project:
 </dependency>
 ```
 
+The source tree is being prepared for version `0.3.1`, which adds a public
+builder option for increasing the Lua instruction budget when large provider
+responses (such as embeddings) need more decoding work. This release has not
+yet been published to Maven Central.
+
 Maven Central is enabled by default; no additional repository declaration is
 needed. This core artifact does not depend on Jackson. To use the optional
 standalone HTTP client, also add:
@@ -194,7 +199,7 @@ transports. Chat currently requires embedded transport; remote chat depends on
 the future service chat route and client. There is no default provider or
 model. See the [Spring AI module README](./spring-ai/README.md) for dependency
 versions, configuration, capability and error matrices, and the
-[Spring examples](../../examples/spring/).
+[Java quickstart](../../examples/quickstart/java/README.md).
 
 | Spring AI API | Synchronous | Asynchronous | Streaming |
 | --- | --- | --- | --- |
@@ -531,12 +536,8 @@ the Aitheron API only when the host needs retained conversation history. The
 generic `invoke(method, arguments...)` method remains available for custom Lua
 Runtime extensions.
 
-The separate [`ChatExample`](../../examples/sdk/aither-java/io/aither/sdk/examples/ChatExample.java),
-[`EmbeddingExample`](../../examples/sdk/aither-java/io/aither/sdk/examples/EmbeddingExample.java), and
-[`AitheronExample`](../../examples/sdk/aither-java/io/aither/sdk/examples/AitheronExample.java) demonstrate the
-independent capabilities. `scripts/test-all.ps1` and `scripts/test-all.sh`
-compile all three examples as part of validation. The examples require a local
-Ollama instance and their corresponding models to run.
+For a runnable consumer project using the published artifact, see the
+[Java quickstart](../../examples/quickstart/java/README.md).
 
 Load multiple Lua extensions through the typed SDK API. Source configuration,
 selection, and extension-specific settings use a fluent builder rather than
@@ -665,19 +666,12 @@ glibc 2.17-compatible environment; `.github/workflows/runtime.yaml` uses
 manylinux2014 to check that baseline. The Spring modules are built and
 installed alongside the SDK.
 
-## Run the examples
+## Run SDK smoke tests
 
-Examples live outside the SDK JAR and are compiled separately:
+After `mvn -B -f sdks/aither-java/build/pom.xml clean install`, run the JNI
+smoke test from the repository root:
 
 ```powershell
-New-Item -ItemType Directory -Force .\sdks\aither-java\runtime\target\examples | Out-Null
-javac -cp .\sdks\aither-java\runtime\target\classes `
-  -d .\sdks\aither-java\runtime\target\examples `
-  .\examples\sdk\aither-java\io\aither\sdk\examples\ChatExample.java
-java --enable-native-access=ALL-UNNAMED `
-  -cp ".\sdks\aither-java\runtime\target\classes;.\sdks\aither-java\runtime\target\examples" `
-  io.aither.sdk.examples.ChatExample "Say hello briefly."
-
 java --enable-native-access=ALL-UNNAMED `
   -cp ".\sdks\aither-java\runtime\target\classes;.\sdks\aither-java\runtime\target\test-classes" `
   io.aither.sdk.runtime.JniBoundarySmokeTest

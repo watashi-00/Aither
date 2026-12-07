@@ -43,11 +43,11 @@ jobs:
             java:
               - 'sdks/aither-java/**'
               - 'sdks/test-fixtures/**'
-              - 'examples/sdk/aither-java/**/*.java'
-              - 'examples/spring/**'
+              - 'examples/quickstart/java/**'
             js:
               - 'sdks/aither-js/**'
-              - 'examples/sdk/aither-js/**'
+              - 'examples/quickstart/javascript/**'
+              - 'examples/quickstart/web/**'
             workflow:
               - '.github/workflows/**'
               - '.github/actions/**'

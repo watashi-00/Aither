@@ -1,5 +1,0 @@
-aither:
-  transport: embedded
-  embedding:
-    provider: ollama
-    model: nomic-embed-text:latest

@@ -121,16 +121,8 @@ cmake --build build/embedding-benchmark --parallel
 
 echo "Packaging Java SDK and running JNI smoke test..."
 mvn -B -f sdks/aither-java/build/pom.xml clean install
-echo "Compiling Spring example applications..."
-mvn -B -f examples/spring/aither-client/pom.xml compile
-mvn -B -f examples/spring/aither-spring-ai/pom.xml compile
-mkdir -p sdks/aither-java/runtime/target/example-classes
-javac -cp sdks/aither-java/runtime/target/classes \
-    -d sdks/aither-java/runtime/target/example-classes \
-    examples/sdk/aither-java/io/aither/sdk/examples/ChatExample.java \
-    examples/sdk/aither-java/io/aither/sdk/examples/EmbeddingExample.java \
-    examples/sdk/aither-java/io/aither/sdk/examples/AitheronExample.java \
-    examples/sdk/aither-java/io/aither/sdk/examples/RetrievalExample.java
+echo "Compiling the Java consumer quickstart..."
+mvn -B -f examples/quickstart/java/pom.xml compile
 java --enable-native-access=ALL-UNNAMED \
     -cp "sdks/aither-java/runtime/target/classes:sdks/aither-java/runtime/target/test-classes" \
     io.aither.sdk.runtime.JniBoundarySmokeTest

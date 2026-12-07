@@ -17,8 +17,8 @@ also runs on JDK 17, 21, and 25, while JavaScript runs on Node.js 22/24 and Bun
 on Linux and Windows. Java-only and JavaScript-only changes run their
 respective SDK workflow on both operating systems. Documentation-only changes
 do not run build or test suites. CI does not run `mvn deploy` or submit a
-deployment to Maven Central. Java and JavaScript examples follow their SDK
-workflow; standalone examples do not trigger the full core suite. Filters
+deployment to Maven Central. Java and JavaScript quickstarts follow their SDK
+workflow; runtime persistence PoCs do not trigger the full core suite. Filters
 target source roots, so new files within those roots are included automatically;
 a new source root or test suite needs a CI update.
 
@@ -28,8 +28,8 @@ Spring modules** or **Publish JavaScript SDK to npm** workflow with
 build the Windows and Linux native bundles, package and smoke-test the
 artifacts. Native build artifacts exchanged between GitHub Actions jobs expire
 after one day.
-The Java validation job also compiles both Spring example applications; the
-Maven deploy order is `aither-sdk`, `aither-service-client`,
+The Java validation job also compiles the published-artifact Java quickstart;
+the Maven deploy order is `aither-sdk`, `aither-service-client`,
 `aither-spring-boot-starter`, then `aither-spring-ai`.
 
 ## Configure publishing
@@ -75,7 +75,9 @@ the matching `v*.*.*` tag publishes the Docker image.
 To publish manually from the Actions interface, select the Java, npm, or Docker
 publish workflow and set `publish_release` to `true`. Enter the package/image
 version as `MAJOR.MINOR.PATCH` without a `v` prefix. Java publication still
-requires approval in the `maven-central` environment. Check registry
+requires approval in the `maven-central` environment. Select `all` to publish
+the four Java artifacts, or `spring-only` to recover a release where
+`aither-sdk` and `aither-service-client` were already published. Check registry
 availability first: published npm and Maven versions cannot be overwritten.
 
 GitHub requires reusable workflows to be stored directly in
