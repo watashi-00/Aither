@@ -108,8 +108,8 @@ for extensions should be treated as stable; internal module paths may change.
 
 ## Providers and tools
 
-Providers can be selected by name. The built-in Ollama chat provider is
-registered as `ollama`:
+Providers can be selected by name. The built-in Ollama and OpenAI chat
+providers are registered as `ollama` and `openai`:
 
 ```lua
 local runtime = Aither.new({
@@ -326,8 +326,9 @@ print(response.parsed.answer)
 ```
 
 The provider must declare `supports_structured_output = true`; otherwise the
-call fails before contacting it. The Ollama adapter sends the schema using its
-`format` field. The supported schema subset includes `type`, `properties`,
+call fails before contacting it. The Ollama adapter sends the schema using its `format` field; OpenAI uses the
+Responses API `text.format` field. The supported schema subset includes
+`type`, `properties`,
 `required`, `items`, `enum`, numeric `minimum`/`maximum`, and boolean
 `additionalProperties`.
 

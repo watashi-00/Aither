@@ -9,9 +9,9 @@
 The Runtime has named provider registries per capability, currently including
 chat, embeddings, and persistence. Chat providers return a normalized response
 and may declare optional support for tools, structured output, and worker
-transport. Ollama is the only built-in chat and embedding provider. Its shared
-HTTP helper handles transport details while each adapter maps its own API
-payloads.
+transport. Ollama and OpenAI provide built-in chat and embedding adapters. A
+provider-neutral HTTP helper handles transport details while each adapter maps
+its own API payloads.
 
 Extensions receive the live Runtime during initialization and lifecycle
 callbacks. They are trusted Lua code in the Runtime's Lua state, not a
@@ -40,6 +40,7 @@ callbacks.
    erases API-specific behavior; extract common code from demonstrated
    duplication and verify it through provider conformance tests.
 4. Implement OpenAI chat and embeddings as separate capability adapters.
+   OpenAI chat uses the Responses API; embeddings use the Embeddings API.
    Implement Anthropic chat in the initial provider scope; do not imply
    Anthropic embedding support. Record endpoint and API-version choices in
    provider-specific design notes before implementation.

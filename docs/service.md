@@ -369,6 +369,11 @@ characters. An HTTPS base URL defaults the Ollama provider to cloud mode when
 `AITHER_SERVICE_OPERATION_TIMEOUT_SECONDS` (default `30`) to configure
 Runtime operations.
 
+Set `AITHER_EMBEDDING_PROVIDER=openai` to use OpenAI embeddings. Its base URL
+defaults to `https://api.openai.com/v1`; provide `AITHER_EMBEDDING_API_KEY` or
+`AITHER_EMBEDDING_API_KEY_FILE`. The provider uses the OpenAI Embeddings API
+and reorders batch results to match the input order.
+
 Chat is optional. Set `AITHER_CHAT_MODEL` to enable it. When set,
 `AITHER_CHAT_PROVIDER` defaults to `ollama` and `AITHER_CHAT_BASE_URL` defaults
 to `http://127.0.0.1:11434`; these select the provider and endpoint, not the
@@ -378,6 +383,12 @@ selects a trusted custom provider module when using a custom provider name.
 An HTTPS base URL defaults the bundled Ollama provider to cloud mode when
 `mode` is not explicitly configured. The chat and embedding providers may be
 configured independently.
+
+Set `AITHER_CHAT_PROVIDER=openai` to use OpenAI chat. Its base URL defaults to
+`https://api.openai.com/v1`; provide `AITHER_CHAT_API_KEY` or
+`AITHER_CHAT_API_KEY_FILE`. The provider uses the Responses API for text chat,
+streaming, function tools, and JSON Schema output. Multimodal chat and
+OpenAI-hosted built-in tools are not currently exposed by the Runtime adapter.
 
 The service also reads `AITHER_SERVICE_PORT`,
 `AITHER_SERVICE_BACKLOG` (default `512`, maximum `1024`),

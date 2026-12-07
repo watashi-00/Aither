@@ -2,11 +2,17 @@ local PROVIDERS = {
     chat = {
         ollama = function()
             return require("aither.providers.ollama_chat")
+        end,
+        openai = function()
+            return require("aither.providers.openai_chat")
         end
     },
     embedding = {
         ollama = function()
             return require("aither.providers.ollama_embeddings")
+        end,
+        openai = function()
+            return require("aither.providers.openai_embeddings")
         end
     },
     vector_store = {

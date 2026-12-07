@@ -49,8 +49,8 @@ The synchronous APIs remain available:
 - Each Aitheron can have one active chat stream, but this does not provide
   concurrent provider I/O within one Runtime.
 
-The Lua Runtime also has an active worker-pool path for Ollama Aitheron chat
-streams. It uses a fixed native worker pool and resumes Lua coroutines only
+The Lua Runtime also has an active worker-pool path for Ollama and OpenAI
+Aitheron chat streams. It uses a fixed native worker pool and resumes Lua coroutines only
 when the owner thread calls `poll_executions()`. Workers perform network I/O only;
 they never access Lua state or Aitheron history. Synchronous Java APIs and
 pull-based streams remain blocking. The Java SDK exposes this worker path only
@@ -197,8 +197,8 @@ executions or undrained events remain. Aitherons with scheduled work cannot be
 chatted with, cleared, or destroyed until that work reaches a terminal state.
 
 The Runtime also exposes an active stream API for providers that explicitly
-support the worker transport. The current implementation enables it for
-`OllamaChat` over HTTP or HTTPS:
+support the worker transport. The built-in Ollama and OpenAI chat adapters
+enable it over HTTP or HTTPS:
 
 ```lua
 local execution_id, error_code = runtime:submit_aitheron_chat_stream(

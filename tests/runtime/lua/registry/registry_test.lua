@@ -102,4 +102,23 @@ host_runtime:start()
 assert(host_runtime.config.chat_provider.model == "host-registry-model")
 host_runtime:stop()
 
+local openai_runtime = HostBootstrap({
+    debug = false,
+    timeout = 3,
+    chat = {
+        provider = "openai",
+        model = "host-openai-chat-model"
+    },
+    embedding = {
+        provider = "openai",
+        model = "host-openai-embedding-model"
+    }
+})
+assert(openai_runtime.config.chat_provider.model == "host-openai-chat-model")
+assert(openai_runtime.config.embedding_provider.model == "host-openai-embedding-model")
+assert(openai_runtime.config.chat_provider.base_url == "https://api.openai.com/v1")
+assert(openai_runtime.config.embedding_provider.base_url == "https://api.openai.com/v1")
+openai_runtime:start()
+openai_runtime:stop()
+
 print("Registry tests passed")

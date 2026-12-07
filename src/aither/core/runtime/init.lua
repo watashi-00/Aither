@@ -159,6 +159,12 @@ function Runtime.new(config)
             return require("aither.providers.ollama_chat").new(options)
         end }
     )
+    self.provider_registry:register(
+        "openai",
+        { new = function(options)
+            return require("aither.providers.openai_chat").new(options)
+        end }
+    )
     if type(self.config.chat_provider) == "string" then
         local provider_entry = self.provider_registry:get(self.config.chat_provider)
         if type(provider_entry.new) ~= "function" then

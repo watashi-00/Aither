@@ -2,6 +2,8 @@ local Aither = require("aither")
 local JSON = require("aither.codecs.json")
 local OllamaChat = require("aither.providers.ollama_chat")
 local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
+local OpenAIChat = require("aither.providers.openai_chat")
+local OpenAIEmbeddings = require("aither.providers.openai_embeddings")
 
 local function assert_error(callback, expected_message)
     local ok, err = pcall(callback)
@@ -19,7 +21,7 @@ local function make_http_response(status, body)
     }, "\r\n")
 end
 
-local function make_ollama_transport()
+local function make_provider_transport()
     local state = {
         requests = {}
     }
@@ -33,10 +35,11 @@ local function make_ollama_transport()
             send = function(_, bytes)
                 local path = bytes:match("^%u+ ([^ ]+) HTTP/")
                 local body = bytes:match("\r\n\r\n(.*)$")
-                local payload = JSON.decode(body)
+                local payload = body ~= "" and JSON.decode(body) or {}
                 local request = {
                     path = path,
                     payload = payload,
+                    authorization = bytes:match("\r\nAuthorization: ([^\r\n]+)"),
                     timeout_ms = timeout_ms
                 }
                 state.requests[#state.requests + 1] = request
@@ -73,11 +76,111 @@ local function make_ollama_transport()
                         model = payload.model,
                         embeddings = embeddings
                     }
+                elseif path == "/v1/responses" then
+                    local last_user_message
+                    for _, item in ipairs(payload.input) do
+                        if item.role == "user" then
+                            last_user_message = item.content
+                        end
+                    end
+                    if payload.stream then
+                        local stream_response = {
+                            id = "resp-conformance",
+                            model = payload.model,
+                            status = "completed",
+                            output = {
+                                {
+                                    type = "message",
+                                    role = "assistant",
+                                    content = {
+                                        { type = "output_text", text = "streamed" }
+                                    }
+                                }
+                            },
+                            usage = {
+                                input_tokens = 1,
+                                output_tokens = 1,
+                                total_tokens = 2
+                            }
+                        }
+                        response = table.concat({
+                            "event: response.output_text.delta",
+                            'data: {"type":"response.output_text.delta","delta":"streamed"}',
+                            "",
+                            "event: response.completed",
+                            'data: {"type":"response.completed","response":'
+                                .. JSON.encode(stream_response) .. "}",
+                            "",
+                            ""
+                        }, "\r\n")
+                    elseif type(payload.tools) == "table" and #payload.tools > 0 then
+                        response = {
+                            id = "resp-conformance",
+                            model = payload.model,
+                            status = "completed",
+                            output = {
+                                {
+                                    type = "function_call",
+                                    call_id = "call-openai",
+                                    name = payload.tools[1].name,
+                                    arguments = '{"query":"weather"}'
+                                }
+                            }
+                        }
+                    else
+                        response = {
+                            id = "resp-conformance",
+                            model = payload.model,
+                            status = "completed",
+                            output = {
+                                {
+                                    type = "message",
+                                    role = "assistant",
+                                    content = {
+                                        {
+                                            type = "output_text",
+                                            text = "reply:" .. (last_user_message or "tool")
+                                        }
+                                    }
+                                }
+                            },
+                            usage = {
+                                input_tokens = 2,
+                                output_tokens = 3,
+                                total_tokens = 5
+                            }
+                        }
+                    end
+                elseif path == "/v1/embeddings" then
+                    local data = {}
+                    for index = #payload.input, 1, -1 do
+                        data[#data + 1] = {
+                            index = index - 1,
+                            embedding = { #payload.input[index], 0.5 }
+                        }
+                    end
+                    response = {
+                        model = payload.model,
+                        data = data
+                    }
+                elseif path:match("^/v1/models/") then
+                    response = {
+                        id = path:match("^/v1/models/(.+)$")
+                    }
                 else
                     error("Unexpected Ollama path: " .. tostring(path))
                 end
 
-                response_bytes = make_http_response("200", JSON.encode(response))
+                local response_body = state.response_override
+                local response_status = state.response_status or "200"
+                if response_body then
+                    state.response_override = nil
+                    state.response_status = nil
+                else
+                    response_body = type(response) == "string"
+                        and response or JSON.encode(response)
+                end
+                response_bytes = make_http_response(response_status, response_body)
             end,
             receive = function(_, capacity, receive_timeout_ms)
                 assert(receive_timeout_ms <= timeout_ms)
@@ -141,7 +244,7 @@ local function make_fake_chat_provider(model)
 end
 
 local function make_ollama_chat_provider(model)
-    local transport, state = make_ollama_transport()
+    local transport, state = make_provider_transport()
     local provider = OllamaChat.new({
         model = model,
         transport = transport
@@ -151,6 +254,31 @@ local function make_ollama_chat_provider(model)
         local request = state.last_request
         return request.payload.messages, request.payload, request
     end
+end
+
+local function make_openai_chat_provider(model, api_key)
+    local transport, state = make_provider_transport()
+    local provider = OpenAIChat.new({
+        model = model,
+        base_url = "http://127.0.0.1:11434/v1",
+        api_key = api_key,
+        transport = transport
+    })
+
+    return provider, function()
+        local request = state.last_request
+        return request.payload.input, request.payload, request
+    end, state, transport
+end
+
+local function make_openai_stream_provider(model)
+    local transport, state = make_provider_transport()
+    local provider = OpenAIChat.new({
+        model = model,
+        base_url = "http://127.0.0.1:11434/v1",
+        transport = transport
+    })
+    return provider, state, transport
 end
 
 local function run_chat_conformance(name, provider_factory, model)
@@ -182,7 +310,10 @@ local function run_chat_conformance(name, provider_factory, model)
     assert(#messages == 2, name .. ": messages were not passed to the provider")
     assert(messages[2].content == "hello", name .. ": input order/content changed")
     if request then
-        assert(request.payload.options.temperature == 0.25, name .. ": generation option was lost")
+        local temperature = request.payload.options
+            and request.payload.options.temperature
+            or request.payload.temperature
+        assert(temperature == 0.25, name .. ": generation option was lost")
         assert(request.timeout_ms == 3000, name .. ": configured timeout was not applied")
     else
         assert(options.timeout == 3, name .. ": configured timeout was not applied")
@@ -230,7 +361,7 @@ local function make_fake_embedding_provider(model)
 end
 
 local function make_ollama_embedding_provider(model)
-    local transport, state = make_ollama_transport()
+    local transport, state = make_provider_transport()
     local provider = OllamaEmbeddings.new({
         model = model,
         transport = transport
@@ -239,6 +370,19 @@ local function make_ollama_embedding_provider(model)
     return provider, function()
         return state.requests
     end, "native"
+end
+
+local function make_openai_embedding_provider(model)
+    local transport, state = make_provider_transport()
+    local provider = OpenAIEmbeddings.new({
+        model = model,
+        base_url = "http://127.0.0.1:11434/v1",
+        transport = transport
+    })
+
+    return provider, function()
+        return state.requests
+    end, "openai"
 end
 
 local function run_embedding_conformance(name, provider_factory, model)
@@ -267,6 +411,11 @@ local function run_embedding_conformance(name, provider_factory, model)
         assert(calls[1].payload.input == "single", "Ollama: single input shape changed")
         assert(calls[2].payload.input[1] == "first", "Ollama: first batch input changed")
         assert(calls[2].payload.input[2] == "second-longer", "Ollama: second batch input changed")
+    elseif batch_mode == "openai" then
+        assert(#calls == 2, "OpenAI: batch should use one native request")
+        assert(calls[1].payload.input[1] == "single", "OpenAI: single input shape changed")
+        assert(calls[2].payload.input[1] == "first", "OpenAI: first batch input changed")
+        assert(calls[2].payload.input[2] == "second-longer", "OpenAI: second batch input changed")
     else
         assert(batch_mode == "sequential", name .. ": unexpected batch mode")
         assert(#calls == 3, "fake provider: batch should fall back to single embeddings")
@@ -278,10 +427,97 @@ end
 
 run_chat_conformance("fake provider", make_fake_chat_provider, "fake-chat-model")
 run_chat_conformance("Ollama", make_ollama_chat_provider, "ollama-chat-model")
+run_chat_conformance("OpenAI", make_openai_chat_provider, "openai-chat-model")
 run_embedding_conformance("fake provider", make_fake_embedding_provider, "fake-embedding-model")
 run_embedding_conformance("Ollama", make_ollama_embedding_provider, "ollama-embedding-model")
+run_embedding_conformance("OpenAI", make_openai_embedding_provider, "openai-embedding-model")
 
-local async_transport, async_transport_state = make_ollama_transport()
+local openai_stream_provider, openai_stream_state, openai_stream_transport =
+    make_openai_stream_provider("openai-stream-model")
+local openai_stream = openai_stream_provider:chat_stream({
+    { role = "user", content = "stream" }
+}, {
+    options = { temperature = 0.2 }
+})
+local first_stream_event = openai_stream:next()
+assert(first_stream_event.type == "delta")
+assert(first_stream_event.content == "streamed")
+local completed_stream_event = openai_stream:next()
+assert(completed_stream_event.type == "completed")
+assert(completed_stream_event.response.message.content == "streamed")
+assert(openai_stream:next() == nil)
+assert(openai_stream_state.last_request.payload.store == false)
+assert(openai_stream_state.last_request.payload.temperature == 0.2)
+
+local tool_provider, tool_state = make_openai_stream_provider("openai-tool-model")
+local tool_response = tool_provider:chat({
+    {
+        role = "assistant",
+        content = "",
+        tool_calls = {
+            {
+                id = "call-input",
+                name = "lookup",
+                arguments = { query = "weather" }
+            }
+        }
+    },
+    {
+        role = "tool",
+        tool_call_id = "call-input",
+        content = { temperature = 20 }
+    }
+}, {
+    tools = {
+        {
+            type = "function",
+            ["function"] = {
+                name = "lookup",
+                description = "Look up a value",
+                parameters = { type = "object" }
+            }
+        }
+    },
+    response_format = {
+        type = "json_schema",
+        schema = { type = "object" }
+    },
+    options = { max_output_tokens = 42 }
+})
+assert(tool_response.message.tool_calls[1].id == "call-openai")
+assert(tool_response.message.tool_calls[1].name == "lookup")
+assert(tool_response.message.tool_calls[1].arguments.query == "weather")
+local tool_payload = tool_state.last_request.payload
+assert(tool_payload.input[1].type == "function_call")
+assert(tool_payload.input[2].type == "function_call_output")
+assert(tool_payload.input[2].output == '{"temperature":20}')
+assert(tool_payload.tools[1].name == "lookup")
+assert(tool_payload.text.format.name == "aither_response")
+assert(tool_payload.max_output_tokens == 42)
+
+local readiness_provider = make_openai_stream_provider("openai-readiness-model")
+assert(readiness_provider:ready_async({
+    timeout = 1,
+    total_timeout = 1,
+    _aither_transport = openai_stream_transport
+}))
+
+local keyed_provider, keyed_observe = make_openai_chat_provider(
+    "openai-keyed-model",
+    "test-api-key"
+)
+keyed_provider:chat({ { role = "user", content = "auth" } })
+local _, _, keyed_request = keyed_observe()
+assert(keyed_request.authorization == "Bearer test-api-key")
+
+local error_provider, _, error_state = make_openai_chat_provider("openai-error-model")
+error_state.response_override = '{"error":{"message":"invalid API key"}}'
+error_state.response_status = "401"
+assert_error(function()
+    error_provider:chat({ { role = "user", content = "auth" } })
+end, "OpenAI chat provider API returned HTTP 401: invalid API key")
+
+local async_transport, async_transport_state = make_provider_transport()
 local async_embedding_provider = OllamaEmbeddings.new({
     model = "ollama-async-embedding-model",
     transport = async_transport
@@ -303,6 +539,45 @@ assert(async_embedding.model == "ollama-async-embedding-model")
 assert(async_embedding.vector[1] == #"async-input")
 assert(#async_transport_state.requests == 1)
 async_runtime:stop()
+
+local async_openai_transport, async_openai_state = make_provider_transport()
+local async_openai_provider = OpenAIEmbeddings.new({
+    model = "openai-async-embedding-model",
+    base_url = "http://127.0.0.1:11434/v1",
+    transport = async_openai_transport
+})
+local async_openai_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    embedding_provider = async_openai_provider
+})
+async_openai_runtime:start()
+local async_openai_embedding
+local async_openai_coroutine = coroutine.create(function()
+    async_openai_embedding =
+        async_openai_runtime:embed_async("async-openai-input", async_openai_transport)
+end)
+local async_openai_ok, async_openai_error = coroutine.resume(async_openai_coroutine)
+assert(async_openai_ok, tostring(async_openai_error))
+assert(coroutine.status(async_openai_coroutine) == "dead")
+assert(async_openai_embedding.model == "openai-async-embedding-model")
+assert(async_openai_embedding.vector[1] == #"async-openai-input")
+assert(#async_openai_state.requests == 1)
+local async_openai_batch
+local async_openai_batch_coroutine = coroutine.create(function()
+    async_openai_batch = async_openai_runtime:embed_many_async(
+        { "async-first", "async-second" },
+        async_openai_transport
+    )
+end)
+local async_batch_ok, async_batch_error = coroutine.resume(async_openai_batch_coroutine)
+assert(async_batch_ok, tostring(async_batch_error))
+assert(coroutine.status(async_openai_batch_coroutine) == "dead")
+assert(#async_openai_batch == 2)
+assert(async_openai_batch[1].vector[1] == #"async-first")
+assert(async_openai_batch[2].vector[1] == #"async-second")
+assert(#async_openai_state.requests == 2)
+async_openai_runtime:stop()
 
 local non_streaming_provider = make_fake_chat_provider("no-stream-model")
 local non_streaming_runtime = Aither.new({

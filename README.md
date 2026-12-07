@@ -17,7 +17,7 @@ chat and embeddings. Logical agents add independent, in-memory chat histories.
 - Pull-based chat streaming.
 - An embedding API with normalized provider results.
 - A local-only standalone HTTP service for chat, embeddings, indexing, and retrieval.
-- Ollama adapters for embeddings and chat.
+- Ollama and OpenAI adapters for chat and embeddings.
 - Trusted Lua extensions that can be loaded at runtime without extension-specific
   native changes.
 - Lua access and a native C host binding to the same runtime.
@@ -247,11 +247,11 @@ persistent memory remain future capabilities.
 
 ## Provider capabilities
 
-| Capability | Core contract | Bundled Ollama adapter |
-| --- | --- | --- |
-| Chat | `chat` is required; `chat_stream` is optional. | Supports completion, pull-based streaming, and native worker transport for asynchronous execution. |
-| Embeddings | `embed` is required; `embed_many` is optional. The Runtime falls back to ordered sequential calls when native batching is absent. | Supports single and native batch embeddings. |
-| Aitherons | Opt-in Runtime feature built on a chat provider; it is not a separate provider or model. | Uses the same chat and streaming capabilities as the configured chat adapter. |
+| Capability | Core contract | Bundled Ollama adapter | Bundled OpenAI adapter |
+| --- | --- | --- | --- |
+| Chat | `chat` is required; `chat_stream` is optional. | Supports completion, pull-based streaming, and native worker transport for asynchronous execution. | Supports Responses API completion, streaming, function tools, structured output, and native worker transport. |
+| Embeddings | `embed` is required; `embed_many` is optional. The Runtime falls back to ordered sequential calls when native batching is absent. | Supports single and native batch embeddings. | Supports single and native batch embeddings; responses are restored to input order. |
+| Aitherons | Opt-in Runtime feature built on a chat provider; it is not a separate provider or model. | Uses the same chat and streaming capabilities as the configured chat adapter. | Uses the same chat and streaming capabilities as the configured chat adapter. |
 
 Streaming callers can close a request and configure operation and total
 deadlines. Prompt cancellation depends on the active transport honoring the
@@ -259,6 +259,34 @@ cancellation token. Asynchronous worker execution is available only for chat
 providers that advertise native worker transport support. Custom adapters
 implement only the capabilities they support; unsupported optional operations
 fail explicitly.
+
+## OpenAI provider
+
+The OpenAI adapters use the Responses API for text chat and the Embeddings API
+for vectors. Chat supports streaming, Runtime function tools, and structured
+output. Pass API credentials from the host rather than embedding them in source:
+
+```lua
+local Aither = require("aither")
+local OpenAIChat = require("aither.providers.openai_chat")
+local OpenAIEmbeddings = require("aither.providers.openai_embeddings")
+
+-- api_key is supplied by the host's secret manager.
+local runtime = Aither.new({
+    debug = false,
+    chat_provider = OpenAIChat.new({
+        model = "your-chat-model",
+        api_key = api_key
+    }),
+    embedding_provider = OpenAIEmbeddings.new({
+        model = "your-embedding-model",
+        api_key = api_key
+    })
+})
+```
+
+The initial chat adapter accepts text messages only; multimodal inputs and
+OpenAI-hosted built-in tools are not currently exposed.
 
 ## Ollama provider
 
