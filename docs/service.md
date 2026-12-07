@@ -52,9 +52,10 @@ propagate to the caller without a second request through another transport.
 The VM service binds to `127.0.0.1` by default. Docker may bind inside its
 container, but the supplied Compose configuration publishes the host port on
 `127.0.0.1` only. Requests must use a `Host` value of `localhost`,
-`127.0.0.1`, or `[::1]` with the exact service port. M2 does not provide TLS,
-remote exposure, or a chat endpoint; do not expose the service directly to an
-untrusted network.
+`127.0.0.1`, or `[::1]` with the exact service port. The service listener
+remains plain HTTP and is not intended for direct remote exposure; do not
+expose it directly to an untrusted network. The service does not yet provide a
+chat endpoint.
 
 The VM deployment accepts an optional bearer token configured through
 `AITHER_SERVICE_TOKEN` or `AITHER_SERVICE_TOKEN_FILE` (set exactly one).
@@ -62,13 +63,42 @@ Docker deployment requires one unless `AITHER_SERVICE_ALLOW_NO_AUTH=1` is
 explicitly set. `/healthz` and `/readyz` remain public for health checks; all
 other routes require `Authorization: Bearer <token>` when a token is configured.
 The Java service client sends a bearer token only over HTTPS or loopback HTTP.
-Its current release does not provide HTTPS support, so it rejects bearer tokens
-for remote plaintext HTTP endpoints.
+It supports HTTPS with the JVM's standard certificate and hostname
+verification. Supply an `SSLContext` to trust private certificate roots and
+optional `SSLParameters` to tune TLS; hostname verification remains enabled.
+Bearer tokens are rejected for remote plaintext HTTP endpoints.
 The Compose file mounts a Docker secret at `/run/secrets/aither_service_token`.
 Set `AITHER_SERVICE_SECRET_FILE` on the host to the path of a file containing
 the token; ensure the file is readable by container UID `10001`. Do not put
 tokens in the repository or service config module. The Java HTTP client can
 send the token with `AitherClient.builder().bearerToken(token)`.
+
+### TLS through a reverse proxy
+
+`deploy/docker/compose.proxy.yaml` adds a Caddy reverse proxy to the base
+Compose deployment. Caddy reaches the service over the private Compose network
+and explicitly rewrites `Host` to `127.0.0.1:<service-port>`, the loopback
+address and exact backend port required by the service. The base Compose file
+publishes the backend port on host loopback only; the proxy adds its HTTPS
+port. The service requires a file-backed token.
+
+Start the example with:
+
+```bash
+docker compose \
+  -f deploy/docker/compose.yaml \
+  -f deploy/docker/compose.proxy.yaml \
+  up --build
+```
+
+By default, the proxy is published on `127.0.0.1:8443` and uses Caddy's
+internal CA for `localhost`. The Java client can connect to
+`https://localhost:8443`; configure its `SSLContext` to trust that CA. For
+remote clients, set `AITHER_PROXY_HOST` to the service's DNS name and
+`AITHER_PROXY_BIND` to the intended interface, then replace `tls internal` in
+`deploy/docker/Caddyfile` with production certificate configuration or
+distribute and trust the private CA. Do not publish the backend port beyond
+host loopback; keep the service token enabled.
 
 The service writes one request log line with a request ID, a bounded route
 label, an HTTP status, and a duration. `AITHER_LOG_FORMAT=json` (the default)

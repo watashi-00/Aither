@@ -20,12 +20,15 @@ the service's existing host validation or exposing an unauthenticated listener.
 Recommend **TLS at a trusted reverse proxy** for this milestone. Do not add a
 TLS server listener or non-loopback VM bind in this change.
 
-The deployment keeps the Aither service on its loopback listener. A reverse
-proxy terminates HTTPS, forwards to the loopback HTTP endpoint, and rewrites
-the upstream `Host` header to `127.0.0.1:<service-port>` (or another currently
-accepted loopback name with the exact port). The service bearer token remains
-required for protected routes. The proxy must not expose the backend listener
-directly.
+The VM deployment keeps the Aither service on its loopback listener. A
+reverse proxy terminates HTTPS, forwards to the HTTP endpoint, and rewrites the
+upstream `Host` header to `127.0.0.1:<service-port>` (or another currently
+accepted loopback name with the exact port). For Docker, the service binds
+inside its container network; Compose publishes the backend port on host
+loopback only, and the proxy reaches it over the private Compose network while
+rewriting `Host` to the accepted loopback value. The service bearer token
+remains required for protected routes. The proxy must not expose the backend
+listener directly.
 
 The Java client may accept `https` service URIs and use the JDK's standard
 certificate and hostname verification. An optional caller-supplied
@@ -35,7 +38,8 @@ only over HTTPS or to a loopback HTTP endpoint. Continue rejecting bearer
 tokens over non-loopback plaintext HTTP.
 
 Document a reverse-proxy and Compose example with HTTPS at the proxy, a
-file-backed service token, and a loopback-only backend. Keep the warning in
+file-backed service token, and a backend port published only on host loopback.
+Keep the warning in
 `docs/service.md` that the service must not be exposed directly to an
 untrusted network. A later listener-TLS proposal is a separate decision and
 must define certificate/key handling, minimum TLS version, allowed hosts,
@@ -47,8 +51,8 @@ bind policy, and fail-closed behavior before implementation.
    service but expands native transport, certificate lifecycle, and bind
    policy scope. It is not required for a proxy-terminated first release.
 2. **TLS at a trusted reverse proxy (recommended).** Uses established proxy
-   certificate handling while leaving the service loopback-only. Requires
-   correct upstream `Host` rewriting and trusted proxy configuration.
+   certificate handling and limits backend publication to host loopback.
+   Requires correct upstream `Host` rewriting and trusted proxy configuration.
 3. **Continue HTTP only.** Avoids TLS work but does not support a remote
    Java client securely.
 
@@ -71,7 +75,7 @@ bind policy, and fail-closed behavior before implementation.
 - Verify bearer tokens are rejected for non-loopback `http` URIs and accepted
   for HTTPS and loopback HTTP.
 - Verify the documented proxy's upstream `Host` rewriting satisfies current
-  host validation and that the backend remains loopback-only.
+  host validation and that the backend is not published remotely.
 - Add configuration tests proving TLS cannot be disabled through an insecure
   client option.
 

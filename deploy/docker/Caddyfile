@@ -1,0 +1,7 @@
+{$AITHER_PROXY_HOST:localhost} {
+    tls internal
+
+    reverse_proxy aither-service:{$AITHER_SERVICE_PORT:8080} {
+        header_up Host 127.0.0.1:{$AITHER_SERVICE_PORT:8080}
+    }
+}

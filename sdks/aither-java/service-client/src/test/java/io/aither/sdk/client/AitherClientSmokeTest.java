@@ -3,6 +3,8 @@ package io.aither.sdk.client;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
@@ -16,6 +18,8 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +30,11 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.TrustManagerFactory;
 
 public final class AitherClientSmokeTest {
     private AitherClientSmokeTest() {}
@@ -148,6 +157,7 @@ public final class AitherClientSmokeTest {
             testServiceOnly(serviceUri, requestCount, requestIdHeader);
             testBearerToken(serviceUri, authorizationHeader, requestIdHeader);
             testBearerTokenSecurityPolicy();
+            testHttpsServiceClient();
             testSharedEmbeddedRuntime();
             testServiceOnlyFailsWhenUnavailable();
             testAutoFallsBackWhenShimIsUnavailable(serviceUri);
@@ -333,6 +343,135 @@ public final class AitherClientSmokeTest {
             () -> AitherClient.builder().requestId("invalid\nrequest-id"),
             "safe identifier characters"
         );
+    }
+
+    private static void testHttpsServiceClient() throws Exception {
+        char[] password = "test-only-password".toCharArray();
+        Path temporaryDirectory = Files.createTempDirectory("aither-client-tls-test-");
+        Path keyStorePath = temporaryDirectory.resolve("server.p12");
+        Path keytoolOutput = temporaryDirectory.resolve("keytool-output.txt");
+        HttpsServer server = null;
+        try {
+            generateTestKeyStore(keyStorePath, keytoolOutput, password);
+            KeyStore keyStore = KeyStore.getInstance("PKCS12");
+            try (var input = Files.newInputStream(keyStorePath)) {
+                keyStore.load(input, password);
+            }
+
+            KeyManagerFactory keyManagers = KeyManagerFactory.getInstance(
+                KeyManagerFactory.getDefaultAlgorithm()
+            );
+            keyManagers.init(keyStore, password);
+            SSLContext serverContext = SSLContext.getInstance("TLS");
+            serverContext.init(keyManagers.getKeyManagers(), null, new SecureRandom());
+
+            KeyStore trustStore = KeyStore.getInstance("PKCS12");
+            trustStore.load(null, password);
+            trustStore.setCertificateEntry(
+                "aither-test",
+                keyStore.getCertificate("aither-test")
+            );
+            TrustManagerFactory trustManagers = TrustManagerFactory.getInstance(
+                TrustManagerFactory.getDefaultAlgorithm()
+            );
+            trustManagers.init(trustStore);
+            SSLContext trustedClientContext = SSLContext.getInstance("TLS");
+            trustedClientContext.init(null, trustManagers.getTrustManagers(), new SecureRandom());
+
+            AtomicReference<String> authorizationHeader = new AtomicReference<>();
+            server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.setHttpsConfigurator(new HttpsConfigurator(serverContext));
+            server.createContext("/healthz", exchange -> {
+                authorizationHeader.set(
+                    exchange.getRequestHeaders().getFirst("Authorization")
+                );
+                byte[] body = "{\"status\":\"ok\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                try (var output = exchange.getResponseBody()) {
+                    output.write(body);
+                }
+            });
+            server.start();
+
+            int port = server.getAddress().getPort();
+            SSLParameters parameters = new SSLParameters();
+            parameters.setEndpointIdentificationAlgorithm(null);
+            String token = "tls-client-smoke-token";
+            try (AitherClient client = AitherClient.builder()
+                .mode(AitherClient.Mode.SERVICE_ONLY)
+                .serviceUri("https://localhost:" + port)
+                .bearerToken(token)
+                .sslContext(trustedClientContext)
+                .sslParameters(parameters)
+                .build()) {
+                check(client.health(), "HTTPS service accepts a trusted certificate");
+                check(("Bearer " + token).equals(authorizationHeader.get()),
+                    "HTTPS service requests include bearer authorization");
+            }
+
+            try (AitherClient client = AitherClient.builder()
+                .mode(AitherClient.Mode.SERVICE_ONLY)
+                .serviceUri("https://localhost:" + port)
+                .build()) {
+                expectTlsFailure(client::health, "untrusted HTTPS certificate is rejected");
+            }
+
+            try (AitherClient client = AitherClient.builder()
+                .mode(AitherClient.Mode.SERVICE_ONLY)
+                .serviceUri("https://127.0.0.1:" + port)
+                .sslContext(trustedClientContext)
+                .sslParameters(parameters)
+                .build()) {
+                expectTlsFailure(client::health, "HTTPS hostname mismatch is rejected");
+            }
+        } finally {
+            if (server != null) {
+                server.stop(0);
+            }
+            Files.deleteIfExists(keyStorePath);
+            Files.deleteIfExists(keytoolOutput);
+            Files.deleteIfExists(temporaryDirectory);
+        }
+    }
+
+    private static void generateTestKeyStore(
+        Path keyStorePath,
+        Path commandOutput,
+        char[] password
+    ) throws Exception {
+        String executable = System.getProperty("os.name").startsWith("Windows")
+            ? "keytool.exe"
+            : "keytool";
+        Path keytool = Path.of(System.getProperty("java.home"), "bin", executable);
+        Process process = new ProcessBuilder(
+            keytool.toString(),
+            "-genkeypair",
+            "-alias", "aither-test",
+            "-keyalg", "RSA",
+            "-keysize", "2048",
+            "-validity", "2",
+            "-dname", "CN=localhost",
+            "-ext", "SAN=dns:localhost",
+            "-storetype", "PKCS12",
+            "-keystore", keyStorePath.toString(),
+            "-storepass", new String(password),
+            "-keypass", new String(password),
+            "-noprompt"
+        )
+            .redirectErrorStream(true)
+            .redirectOutput(commandOutput.toFile())
+            .start();
+        if (!process.waitFor(30, TimeUnit.SECONDS)) {
+            process.destroyForcibly().waitFor();
+            throw new IOException("Timed out generating the HTTPS smoke-test certificate");
+        }
+        if (process.exitValue() != 0) {
+            throw new IOException(
+                "Could not generate the HTTPS smoke-test certificate: "
+                    + Files.readString(commandOutput, StandardCharsets.UTF_8)
+            );
+        }
     }
 
     private static void testSharedEmbeddedRuntime() {
@@ -546,5 +685,19 @@ public final class AitherClientSmokeTest {
             return;
         }
         throw new AssertionError("Expected IllegalStateException");
+    }
+
+    private static void expectTlsFailure(Runnable action, String description) {
+        try {
+            action.run();
+        } catch (RuntimeException error) {
+            for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                if (cause instanceof SSLException) {
+                    return;
+                }
+            }
+            throw new AssertionError("Expected TLS failure: " + description, error);
+        }
+        throw new AssertionError("Expected TLS failure: " + description);
     }
 }

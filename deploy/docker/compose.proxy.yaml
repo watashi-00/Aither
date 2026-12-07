@@ -1,0 +1,20 @@
+services:
+  aither-proxy:
+    image: caddy:2.10.2-alpine
+    environment:
+      AITHER_PROXY_HOST: ${AITHER_PROXY_HOST:-localhost}
+      AITHER_SERVICE_PORT: ${AITHER_SERVICE_PORT:-8080}
+    depends_on:
+      aither-service:
+        condition: service_started
+    ports:
+      - "${AITHER_PROXY_BIND:-127.0.0.1}:${AITHER_PROXY_PORT:-8443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy-data:
+  caddy-config:

@@ -61,10 +61,10 @@ and newer may require the following JVM option for embedded JNI access:
 --enable-native-access=ALL-UNNAMED
 ```
 
-The service client currently accepts HTTP endpoints, so bearer tokens can
-currently be used only with loopback HTTP. Remote plaintext HTTP with a token
-is rejected; HTTPS service transport is not available until the separate TLS
-phase.
+The service client accepts HTTP and HTTPS endpoints. Bearer tokens are allowed
+only over HTTPS or loopback HTTP; remote plaintext HTTP with a token is
+rejected. HTTPS uses standard JVM certificate and hostname verification, with
+an optional `SSLContext` for private trust roots.
 
 ## Configuration
 

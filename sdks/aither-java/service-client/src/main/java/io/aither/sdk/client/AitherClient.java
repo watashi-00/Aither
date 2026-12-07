@@ -25,10 +25,12 @@ import java.util.Objects;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 
 /**
  * Synchronous client for the local Aither Runtime, using the embedded Shim or standalone
- * HTTP service.
+ * HTTP(S) service.
  *
  * <p>Operations may run concurrently. Closing the client waits for in-flight
  * operations to finish and rejects operations that begin afterward.</p>
@@ -112,7 +114,7 @@ public final class AitherClient implements AutoCloseable {
             embeddedRuntime = null;
             ownsEmbeddedRuntime = false;
             transport = Transport.SERVICE;
-            httpClient = createHttpClient(builder.connectTimeout);
+            httpClient = createHttpClient(builder);
             return;
         }
         if (mode == Mode.EMBEDDED_ONLY) {
@@ -153,7 +155,7 @@ public final class AitherClient implements AutoCloseable {
                 embeddedRuntime = null;
                 ownsEmbeddedRuntime = false;
                 transport = Transport.SERVICE;
-                httpClient = createHttpClient(builder.connectTimeout);
+                httpClient = createHttpClient(builder);
                 return;
             }
             embeddedRuntime = startedRuntime;
@@ -168,7 +170,7 @@ public final class AitherClient implements AutoCloseable {
         embeddedRuntime = null;
         ownsEmbeddedRuntime = false;
         transport = Transport.SERVICE;
-        httpClient = createHttpClient(builder.connectTimeout);
+        httpClient = createHttpClient(builder);
     }
 
     public static Builder builder() {
@@ -615,11 +617,50 @@ public final class AitherClient implements AutoCloseable {
         }
     }
 
-    private static HttpClient createHttpClient(Duration connectTimeout) {
-        return HttpClient.newBuilder()
-            .connectTimeout(connectTimeout)
-            .version(HttpClient.Version.HTTP_1_1)
-            .build();
+    private static HttpClient createHttpClient(Builder builder) {
+        HttpClient.Builder httpClientBuilder = HttpClient.newBuilder()
+            .connectTimeout(builder.connectTimeout)
+            .version(HttpClient.Version.HTTP_1_1);
+        if (builder.sslContext != null) {
+            httpClientBuilder.sslContext(builder.sslContext);
+        }
+        SSLParameters sslParameters = builder.sslParameters == null
+            ? new SSLParameters()
+            : copySslParameters(builder.sslParameters);
+        sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
+        return httpClientBuilder.sslParameters(sslParameters).build();
+    }
+
+    private static SSLParameters copySslParameters(SSLParameters source) {
+        SSLParameters copy = new SSLParameters();
+        String[] cipherSuites = source.getCipherSuites();
+        if (cipherSuites != null) {
+            copy.setCipherSuites(cipherSuites.clone());
+        }
+        String[] protocols = source.getProtocols();
+        if (protocols != null) {
+            copy.setProtocols(protocols.clone());
+        }
+        copy.setAlgorithmConstraints(source.getAlgorithmConstraints());
+        copy.setEndpointIdentificationAlgorithm(
+            source.getEndpointIdentificationAlgorithm()
+        );
+        if (source.getNeedClientAuth()) {
+            copy.setNeedClientAuth(true);
+        } else if (source.getWantClientAuth()) {
+            copy.setWantClientAuth(true);
+        }
+        copy.setUseCipherSuitesOrder(source.getUseCipherSuitesOrder());
+        if (source.getServerNames() != null) {
+            copy.setServerNames(new ArrayList<>(source.getServerNames()));
+        }
+        if (source.getSNIMatchers() != null) {
+            copy.setSNIMatchers(new ArrayList<>(source.getSNIMatchers()));
+        }
+        copy.setEnableRetransmissions(source.getEnableRetransmissions());
+        copy.setMaximumPacketSize(source.getMaximumPacketSize());
+        copy.setApplicationProtocols(source.getApplicationProtocols().clone());
+        return copy;
     }
 
     private static AitherRuntime createStartedRuntime(
@@ -731,6 +772,8 @@ public final class AitherClient implements AutoCloseable {
         private Duration requestTimeout = Duration.ofSeconds(30);
         private String bearerToken;
         private String requestId;
+        private SSLContext sslContext;
+        private SSLParameters sslParameters;
 
         private Builder() {}
 
@@ -741,7 +784,10 @@ public final class AitherClient implements AutoCloseable {
 
         public Builder serviceUri(URI serviceUri) {
             Objects.requireNonNull(serviceUri, "serviceUri");
-            if (!"http".equalsIgnoreCase(serviceUri.getScheme())
+            String scheme = serviceUri.getScheme();
+            boolean supportedScheme = "http".equalsIgnoreCase(scheme)
+                || "https".equalsIgnoreCase(scheme);
+            if (!supportedScheme
                 || serviceUri.getHost() == null
                 || serviceUri.getUserInfo() != null
                 || serviceUri.getQuery() != null
@@ -752,7 +798,7 @@ public final class AitherClient implements AutoCloseable {
                 || serviceUri.getPort() == 0
                 || serviceUri.getPort() > 65535) {
                 throw new IllegalArgumentException(
-                    "Service URI must be an HTTP endpoint without credentials, query, or fragment"
+                    "Service URI must be an HTTP or HTTPS endpoint without credentials, query, or fragment"
                 );
             }
             this.serviceUri = serviceUri;
@@ -796,6 +842,30 @@ public final class AitherClient implements AutoCloseable {
 
         public Builder requestTimeout(Duration requestTimeout) {
             this.requestTimeout = requirePositiveDuration(requestTimeout, "requestTimeout");
+            return this;
+        }
+
+        /**
+         * Configures the SSL context used for HTTPS service connections.
+         *
+         * @param sslContext SSL context with the desired trust roots and optional client keys
+         * @return this builder
+         */
+        public Builder sslContext(SSLContext sslContext) {
+            this.sslContext = Objects.requireNonNull(sslContext, "sslContext");
+            return this;
+        }
+
+        /**
+         * Configures TLS parameters; HTTPS hostname verification is always enabled.
+         *
+         * @param sslParameters TLS parameters to copy
+         * @return this builder
+         */
+        public Builder sslParameters(SSLParameters sslParameters) {
+            this.sslParameters = copySslParameters(
+                Objects.requireNonNull(sslParameters, "sslParameters")
+            );
             return this;
         }
 

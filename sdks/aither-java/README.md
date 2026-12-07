@@ -118,10 +118,10 @@ require this JVM option for the embedded JNI Runtime:
 --enable-native-access=ALL-UNNAMED
 ```
 
-The service client currently accepts HTTP endpoints, so bearer tokens can
-currently be used only with loopback HTTP. Remote plaintext HTTP with a token
-is rejected; HTTPS service transport will be available after the separate TLS
-phase.
+The service client accepts HTTP and HTTPS endpoints. Bearer tokens are allowed
+only over HTTPS or loopback HTTP; remote plaintext HTTP with a token is
+rejected. HTTPS uses standard JVM certificate and hostname verification, with
+an optional `SSLContext` for private trust roots.
 Configuration keys and lifecycle details are documented in the
 [starter README](./spring-boot-starter/README.md).
 
@@ -352,10 +352,12 @@ The HTTP client supports optional request correlation with
 `AitherClient.builder().requestId("request-123")`; a `ServiceException` exposes
 the service response's `X-Request-ID` through `requestId()`. Bearer
 authentication via `AitherClient.builder().bearerToken(token)` is allowed only
-over HTTPS or loopback HTTP. This release accepts HTTP endpoints but does not
-provide TLS, so it rejects bearer tokens for remote plaintext HTTP. The client
-does not provide chat. Keep bearer tokens in a secret store rather than source
-control.
+over HTTPS or loopback HTTP. HTTPS uses the JVM's standard certificate and
+hostname verification; `AitherClient.builder().sslContext(context)` can supply
+private trust roots, and `sslParameters(...)` cannot disable hostname
+verification. Remote plaintext HTTP with a bearer token is rejected. The
+client does not provide chat. Keep bearer tokens in a secret store rather than
+source control.
 See [docs/service.md](../../docs/service.md) for routes, limits, and the
 declarative Docker/Compose deployment.
 
