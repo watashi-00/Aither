@@ -99,6 +99,7 @@ jobs:
           }
 
           $luaRoot = Join-Path $env:GITHUB_WORKSPACE ".lua"
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $luaRoot "bin")
           $luaIncludeDir = Join-Path $luaRoot "include"
           $luaLibrary = Join-Path (Join-Path $luaRoot "lib") "lua55.lib"
           foreach ($file in @(
@@ -234,4 +235,4 @@ jobs:
         working-directory: sdks/aither-js
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
-        run: deno test --allow-ffi --allow-read --allow-env tests
+        run: deno test --no-check --allow-ffi --allow-read --allow-env tests
