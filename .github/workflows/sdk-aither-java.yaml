@@ -28,6 +28,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Download Linux native SDK resources
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-native-ci
+          path: build/native
+
+      - name: Download Windows native SDK resources
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-native-ci
+          path: build/native
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
