@@ -79,3 +79,66 @@ jobs:
           java --enable-native-access=ALL-UNNAMED `
             -cp $classpath `
             io.aither.sdk.client.AitherClientSmokeTest --service-only
+
+      - name: Prepare Spring Boot starter test classpath on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mvn -B -f sdks/aither-java/spring-boot-starter/pom.xml \
+            dependency:build-classpath \
+            -Dmdep.includeScope=test \
+            -Dmdep.outputFile=target/test-classpath.txt
+
+      - name: Prepare Spring Boot starter test classpath on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $arguments = @(
+            "-B",
+            "-f", "sdks/aither-java/spring-boot-starter/pom.xml",
+            "dependency:build-classpath",
+            "-Dmdep.includeScope=test",
+            "-Dmdep.outputFile=target/test-classpath.txt"
+          )
+          & mvn @arguments
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not prepare the Spring Boot starter test classpath."
+          }
+
+      - name: Run Spring Boot starter service smoke test on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          java --enable-native-access=ALL-UNNAMED \
+            -cp "sdks/aither-java/spring-boot-starter/target/classes:sdks/aither-java/spring-boot-starter/target/test-classes:$(<sdks/aither-java/spring-boot-starter/target/test-classpath.txt)" \
+            io.aither.spring.boot.autoconfigure.AitherSpringBootStarterSmokeTest --service-only
+
+      - name: Run Spring Boot starter embedded smoke test on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          java --enable-native-access=ALL-UNNAMED \
+            -cp "sdks/aither-java/spring-boot-starter/target/classes:sdks/aither-java/spring-boot-starter/target/test-classes:$(<sdks/aither-java/spring-boot-starter/target/test-classpath.txt)" \
+            io.aither.spring.boot.autoconfigure.AitherSpringBootStarterSmokeTest --embedded
+
+      - name: Run Spring Boot starter service smoke test on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dependencies = Get-Content `
+            "sdks\aither-java\spring-boot-starter\target\test-classpath.txt" -Raw
+          $classpath = "sdks\aither-java\spring-boot-starter\target\classes;sdks\aither-java\spring-boot-starter\target\test-classes;$dependencies"
+          java --enable-native-access=ALL-UNNAMED `
+            -cp $classpath `
+            io.aither.spring.boot.autoconfigure.AitherSpringBootStarterSmokeTest --service-only
+
+      - name: Run Spring Boot starter embedded smoke test on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dependencies = Get-Content `
+            "sdks\aither-java\spring-boot-starter\target\test-classpath.txt" -Raw
+          $classpath = "sdks\aither-java\spring-boot-starter\target\classes;sdks\aither-java\spring-boot-starter\target\test-classes;$dependencies"
+          java --enable-native-access=ALL-UNNAMED `
+            -cp $classpath `
+            io.aither.spring.boot.autoconfigure.AitherSpringBootStarterSmokeTest --embedded

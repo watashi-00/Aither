@@ -9,14 +9,16 @@ not need Jackson.
 
 ## Maven modules
 
-The Java SDK is split into two installable artifacts and one Maven aggregator:
+The Java SDK is split into installable artifacts and one Maven aggregator:
 
 - [`runtime/`](./runtime/) contains the embedded Runtime API and JNI bridge,
   published as `aither-sdk`. Its Java and native sources live under
   `runtime/src/`.
 - [`service-client/`](./service-client/) contains the optional HTTP client,
   published as `aither-service-client`.
-- [`build/`](./build/) contains the Maven aggregator that builds both modules
+- [`spring-boot-starter/`](./spring-boot-starter/) contains optional Spring Boot
+  auto-configuration, published as `aither-spring-boot-starter`.
+- [`build/`](./build/) contains the Maven aggregator that builds all modules
   together.
 
 ## Java API layout
@@ -32,6 +34,7 @@ handles, capability values, configuration, and the optional service client:
 | `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values, document deletion, and VectorStore configuration |
 | `io.aither.sdk.service` | `AitherServiceDeployment` | Declarative deployment settings; does not launch a service |
 | `io.aither.sdk.client` | `AitherClient` | Optional synchronous HTTP/embedded client from `aither-service-client` |
+| `io.aither.spring.boot.autoconfigure` | `AitherProperties` and auto-configuration | Optional Spring Boot integration |
 
 Records such as `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, and
 `VectorSearchResult` are immutable data values. Types ending in `Config` or
@@ -76,6 +79,49 @@ standalone HTTP client, also add:
     <version>0.2.0</version>
 </dependency>
 ```
+
+## Spring Boot integration
+
+The optional `aither-spring-boot-starter` artifact targets Spring Boot 4.2.0
+and Java 17 or newer. It does not add Spring dependencies to applications
+unless they already use Spring Boot. Add the starter and, when injecting
+`AitherClient`, the optional service-client artifact:
+
+```xml
+<dependency>
+    <groupId>io.github.watashi-00</groupId>
+    <artifactId>aither-spring-boot-starter</artifactId>
+    <version>0.2.0</version>
+</dependency>
+<dependency>
+    <groupId>io.github.watashi-00</groupId>
+    <artifactId>aither-service-client</artifactId>
+    <version>0.2.0</version>
+</dependency>
+```
+
+Set `aither.transport` to `embedded`, `service`, or `auto` (the default).
+`embedded` creates an `AitherRuntime` bean and closes it with the application
+context. `service` creates only the HTTP client and never initializes the
+native Runtime. `auto` tries the embedded Runtime first and selects service
+transport only when native linkage fails and `aither.service.uri` is set;
+provider or request failures never trigger a transport switch. The auto-mode
+client owns and closes its embedded Runtime with the context.
+
+The embedded binaries currently support Windows x86_64 and Linux x86_64 with
+glibc 2.17 or newer. Use `service` on other platforms. JDK 24 and newer may
+require this JVM option for the embedded JNI Runtime:
+
+```text
+--enable-native-access=ALL-UNNAMED
+```
+
+The service client currently accepts HTTP endpoints, so bearer tokens can
+currently be used only with loopback HTTP. Remote plaintext HTTP with a token
+is rejected; HTTPS service transport will be available after the separate TLS
+phase.
+Configuration keys and lifecycle details are documented in the
+[starter README](./spring-boot-starter/README.md).
 
 Chat and embeddings are independent capabilities: configure only the provider
 the host intends to call. Neither provider loads or contacts a model until its
