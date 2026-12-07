@@ -155,6 +155,52 @@ static int transport_channel_receive(lua_State *state)
     return 1;
 }
 
+static int transport_channel_try_receive(lua_State *state)
+{
+    lua_transport_channel *channel = check_channel(state, 1);
+    lua_Integer capacity = luaL_optinteger(
+        state,
+        2,
+        DEFAULT_RECEIVE_CAPACITY
+    );
+    if (capacity <= 0 || (uintmax_t)capacity > (uintmax_t)SIZE_MAX) {
+        return luaL_argerror(state, 2, "capacity must be a positive size");
+    }
+
+    uint8_t *buffer = (uint8_t *)malloc((size_t)capacity);
+    if (buffer == NULL) {
+        return luaL_error(state, "could not allocate transport receive buffer");
+    }
+
+    size_t received = 0;
+    aither_transport_status status = aither_transport_channel_try_receive(
+        channel->channel,
+        buffer,
+        (size_t)capacity,
+        &received
+    );
+    if (status == AITHER_TRANSPORT_EOF) {
+        free(buffer);
+        lua_pushnil(state);
+        return 1;
+    }
+    if (status == AITHER_TRANSPORT_TIMEOUT) {
+        free(buffer);
+        lua_pushnil(state);
+        lua_pushliteral(state, "pending");
+        return 2;
+    }
+    if (status != AITHER_TRANSPORT_OK) {
+        free(buffer);
+        return luaL_error(state, "transport receive failed: %s",
+            aither_transport_status_name(status));
+    }
+
+    lua_pushlstring(state, (const char *)buffer, received);
+    free(buffer);
+    return 1;
+}
+
 static int transport_channel_close(lua_State *state)
 {
     lua_transport_channel *channel = (lua_transport_channel *)luaL_checkudata(
@@ -737,6 +783,7 @@ static int transport_pool_gc(lua_State *state)
 static const luaL_Reg channel_methods[] = {
     { "send", transport_channel_send },
     { "receive", transport_channel_receive },
+    { "try_receive", transport_channel_try_receive },
     { "close", transport_channel_close },
     { NULL, NULL }
 };

@@ -1,6 +1,7 @@
 ---@class AitherTransportChannel
 ---@field send fun(self: AitherTransportChannel, bytes: string, timeout_ms: integer|nil)
 ---@field receive fun(self: AitherTransportChannel, capacity: integer|nil, timeout_ms: integer|nil): string|nil
+---@field try_receive fun(self: AitherTransportChannel, capacity: integer|nil): string|nil, "pending"|nil
 ---@field close fun(self: AitherTransportChannel)
 
 ---@class AitherTransportListener
