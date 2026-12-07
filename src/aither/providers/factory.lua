@@ -1,7 +1,8 @@
 local CATALOG = require("aither.providers.catalog")
+local ProviderContracts = require("aither.providers.contracts")
 local Validation = require("aither.utils.validation")
 
-local ProviderRegistry = {}
+local ProviderFactory = {}
 
 local function resolve_custom_module(config, capability)
     if config.module_path == nil then
@@ -48,7 +49,21 @@ local function provider_options(config)
     return options
 end
 
-function ProviderRegistry.prepare(config, capability)
+local function close_invalid_store(provider)
+    if type(provider) ~= "table" or type(provider.close) ~= "function" then
+        return nil
+    end
+    local ok, result, close_error = pcall(provider.close, provider)
+    if not ok then
+        return tostring(result)
+    end
+    if result == false or (result == nil and close_error ~= nil) then
+        return tostring(close_error or "provider close returned false")
+    end
+    return nil
+end
+
+function ProviderFactory.prepare(config, capability)
     if config == nil then
         return nil
     end
@@ -81,33 +96,68 @@ function ProviderRegistry.prepare(config, capability)
     }
 end
 
-function ProviderRegistry.instantiate(spec, entry, capability)
+function ProviderFactory.instantiate(spec, entry, capability)
     local provider_module = spec.module or entry
     if type(provider_module) ~= "table"
         or type(provider_module.new) ~= "function" then
-        error("registry_invalid_entry: provider '" .. spec.name .. "' must expose new", 2)
+        error("provider_factory_invalid_entry: provider '"
+            .. spec.name .. "' must expose new", 2)
     end
 
-    local store = provider_module.new(spec.options)
+    local provider = provider_module.new(spec.options)
+    local valid, contract_error = ProviderContracts.validate(capability, provider)
+    if not valid then
+        local close_error
+        if capability == "vector_store" or capability == "session_store" then
+            close_error = close_invalid_store(provider)
+        end
+        local message = "Provider factory '" .. spec.name .. "' returned an invalid "
+            .. capability .. " instance: " .. contract_error
+        if close_error then
+            message = message .. "; close failed: " .. close_error
+        end
+        error(
+            message,
+            2
+        )
+    end
     if spec.write_policy ~= "outbox" then
-        return store
+        return provider
     end
 
     local kind = capability == "session_store" and "session" or "vector"
     local ok, wrapped = pcall(function()
         return require("aither.providers.commons.outbox_store").new(
             kind,
-            store,
+            provider,
             spec.outbox
         )
     end)
     if not ok then
-        if type(store) == "table" and type(store.close) == "function" then
-            pcall(store.close, store)
+        local close_error = close_invalid_store(provider)
+        local message = tostring(wrapped)
+        if close_error then
+            message = message .. "; provider close failed: " .. close_error
         end
-        error(tostring(wrapped), 2)
+        error(message, 2)
+    end
+    local wrapped_valid, wrapped_error =
+        ProviderContracts.validate(capability, wrapped)
+    if not wrapped_valid then
+        local close_target = type(wrapped) == "table"
+            and type(wrapped.close) == "function" and wrapped or provider
+        local close_error = close_invalid_store(close_target)
+        local message = "Persistence outbox returned an invalid " .. capability
+            .. " instance: " .. wrapped_error
+        if close_error then
+            message = message .. "; close failed: " .. close_error
+        end
+        error(
+            message,
+            2
+        )
     end
     return wrapped
 end
 
-return ProviderRegistry
+return ProviderFactory

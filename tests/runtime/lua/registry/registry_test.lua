@@ -8,6 +8,29 @@ local function assert_error(callback, expected)
     assert(tostring(err):find(expected, 1, true), tostring(err))
 end
 
+local function assert_factory_rejects(capability, instance, expected)
+    local config = {
+        debug = false,
+        timeout = 3
+    }
+    if capability == "chat" then
+        config.chat = { provider = "test.invalid-factory" }
+    else
+        config[capability] = { provider = "test.invalid-factory" }
+    end
+
+    local runtime = HostBootstrap(config)
+    runtime:register_provider("test.invalid-factory", {
+        new = function()
+            return instance
+        end
+    }, capability)
+    assert_error(function()
+        runtime:start()
+    end, expected)
+    assert(runtime:status() == "CREATED")
+end
+
 local provider_registry = Registry.new("provider")
 provider_registry:register("zeta", { new = function() end })
 provider_registry:register("alpha", { new = function() end })
@@ -52,6 +75,51 @@ assert_error(function()
 end, "registry_frozen")
 
 runtime:stop()
+
+assert_factory_rejects("chat", nil, "chat_provider must be a table")
+assert_factory_rejects(
+    "chat",
+    {},
+    "chat_provider must expose a chat function"
+)
+assert_factory_rejects(
+    "embedding",
+    {},
+    "embedding_provider must expose embed or embed_async"
+)
+local invalid_vector_store_closed = false
+assert_factory_rejects(
+    "vector_store",
+    {
+        upsert = function() end,
+        close = function()
+            invalid_vector_store_closed = true
+        end
+    },
+    "vector_store must expose upsert and search functions"
+)
+assert(invalid_vector_store_closed)
+assert_factory_rejects(
+    "session_store",
+    { load = function() end },
+    "session_store must expose load, append_turn, clear, and delete functions"
+)
+assert_factory_rejects(
+    "chat",
+    {
+        chat = function() end,
+        supports_tools = "true"
+    },
+    "chat_provider.supports_tools must be a boolean when provided"
+)
+assert_factory_rejects(
+    "chat",
+    {
+        chat = function() end,
+        supports_structured_output = 1
+    },
+    "chat_provider.supports_structured_output must be a boolean when provided"
+)
 
 local extension_provider_runtime = HostBootstrap({
     debug = false,

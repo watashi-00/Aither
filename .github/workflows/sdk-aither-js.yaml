@@ -37,6 +37,12 @@ jobs:
           - os: windows-2022
             runtime: bun
             node-version: "22"
+          - os: ubuntu-22.04
+            runtime: deno
+            node-version: "22"
+          - os: windows-2022
+            runtime: deno
+            node-version: "22"
     steps:
       - uses: actions/checkout@v7
 
@@ -46,6 +52,11 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         if: matrix.runtime == 'bun'
+
+      - uses: denoland/setup-deno@v2
+        if: matrix.runtime == 'deno'
+        with:
+          deno-version: v2.x
 
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
@@ -230,3 +241,17 @@ jobs:
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
         run: bun test
+
+      - name: Smoke-test Node-API addon with Deno
+        if: matrix.runtime == 'deno'
+        working-directory: sdks/aither-js
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
+        run: deno eval --allow-ffi --allow-read --allow-env "import { NapiAdapter } from './bridge/napi/index.js'; new NapiAdapter(); console.log('Aither N-API loaded');"
+
+      - name: Test with Deno
+        if: matrix.runtime == 'deno'
+        working-directory: sdks/aither-js
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
+        run: deno test --no-check --allow-ffi --allow-read --allow-env tests

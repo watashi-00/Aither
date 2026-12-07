@@ -1,6 +1,7 @@
 ---@class Config: AitherConfig
 local Config = {}
 Config.__index = Config
+local ProviderContracts = require("aither.providers.contracts")
 local Validation = require("aither.utils.validation")
 
 local DEFAULT_MAX_MEMORY_BYTES = 64 * 1024 * 1024
@@ -214,60 +215,23 @@ function Config.validate(config)
         end
     end
 
-    if config.embedding_provider ~= nil
-        and (type(config.embedding_provider) ~= "table"
-            or (type(config.embedding_provider.embed) ~= "function"
-                and type(config.embedding_provider.embed_async) ~= "function")) then
-        return false, "embedding_provider must expose embed or embed_async"
-    end
-    if config.embedding_provider ~= nil
-        and config.embedding_provider.embed_many ~= nil
-        and type(config.embedding_provider.embed_many) ~= "function" then
-        return false, "embedding_provider.embed_many must be a function when provided"
-    end
-    if config.embedding_provider ~= nil
-        and config.embedding_provider.embed_async ~= nil
-        and type(config.embedding_provider.embed_async) ~= "function" then
-        return false, "embedding_provider.embed_async must be a function when provided"
-    end
-    if config.embedding_provider ~= nil
-        and config.embedding_provider.embed_many_async ~= nil
-        and type(config.embedding_provider.embed_many_async) ~= "function" then
-        return false, "embedding_provider.embed_many_async must be a function when provided"
-    end
-    if config.embedding_provider ~= nil
-        and config.embedding_provider.ready_async ~= nil
-        and type(config.embedding_provider.ready_async) ~= "function" then
-        return false, "embedding_provider.ready_async must be a function when provided"
-    end
-    if config.embedding_provider ~= nil
-        and config.embedding_provider.supports_worker_transport ~= nil
-        and type(config.embedding_provider.supports_worker_transport) ~= "boolean" then
-        return false, "embedding_provider.supports_worker_transport must be a boolean when provided"
-    end
-
-    if config.vector_store ~= nil
-        and (type(config.vector_store) ~= "table"
-            or type(config.vector_store.upsert) ~= "function"
-            or type(config.vector_store.search) ~= "function") then
-        return false, "vector_store must expose upsert and search functions"
-    end
-    if config.vector_store ~= nil
-        and config.vector_store.close ~= nil
-        and type(config.vector_store.close) ~= "function" then
-        return false, "vector_store.close must be a function when provided"
-    end
-    if config.session_store ~= nil then
-        if type(config.session_store) ~= "table"
-            or type(config.session_store.load) ~= "function"
-            or type(config.session_store.append_turn) ~= "function"
-            or type(config.session_store.clear) ~= "function"
-            or type(config.session_store.delete) ~= "function" then
-            return false, "session_store must expose load, append_turn, clear, and delete functions"
-        end
-        if config.session_store.close ~= nil
-            and type(config.session_store.close) ~= "function" then
-            return false, "session_store.close must be a function when provided"
+    local provider_fields = {
+        embedding = "embedding_provider",
+        vector_store = "vector_store",
+        session_store = "session_store"
+    }
+    for _, capability in ipairs({
+        "embedding",
+        "vector_store",
+        "session_store"
+    }) do
+        local provider = config[provider_fields[capability]]
+        if provider ~= nil then
+            local valid, contract_error =
+                ProviderContracts.validate(capability, provider)
+            if not valid then
+                return false, contract_error
+            end
         end
     end
 
@@ -276,21 +240,12 @@ function Config.validate(config)
         and type(config.chat) ~= "table" then
         return false, "chat must be a table when chat_provider is a registered name"
     end
-    if config.chat_provider ~= nil
-        and type(config.chat_provider) ~= "string"
-        and (type(config.chat_provider) ~= "table"
-            or type(config.chat_provider.chat) ~= "function") then
-        return false, "chat_provider must be a registered name or expose a chat function"
-    end
-    if type(config.chat_provider) == "table"
-        and config.chat_provider.supports_tools ~= nil
-        and type(config.chat_provider.supports_tools) ~= "boolean" then
-        return false, "chat_provider.supports_tools must be a boolean when provided"
-    end
-    if config.chat_provider ~= nil
-        and config.chat_provider.chat_stream ~= nil
-        and type(config.chat_provider.chat_stream) ~= "function" then
-        return false, "chat_provider.chat_stream must be a function when provided"
+    if config.chat_provider ~= nil and type(config.chat_provider) ~= "string" then
+        local valid, contract_error =
+            ProviderContracts.validate("chat", config.chat_provider)
+        if not valid then
+            return false, contract_error
+        end
     end
 
     return true

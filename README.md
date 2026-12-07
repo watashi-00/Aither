@@ -448,12 +448,13 @@ supplies a Runtime method name and an array of arguments, and the Shim converts
 between typed C values and Lua values. Supported values are null, booleans,
 finite numbers, UTF-8 strings, arrays, and string-keyed objects.
 `src/aither/host/bootstrap.lua` is the shared factory used by the C host and
-delegates provider lookup and construction to
-`src/aither/providers/registry.lua`. The C host example passes model names
-through host configuration and invokes Runtime methods without any
-model-specific C API. This boundary is an in-process C ABI, not a host/runtime
-network protocol. Calls on one Shim handle must be serialized by the host;
-invoke `stop` before destroying a started Runtime.
+forwards provider configuration to Runtime. Runtime delegates provider
+construction to `src/aither/providers/factory.lua`; dynamic provider
+registration remains in `src/aither/registry.lua`. The C host example passes
+model names through host configuration and invokes Runtime methods without
+any model-specific C API. This boundary is an in-process C ABI, not a
+host/runtime network protocol. Calls on one Shim handle must be serialized by
+the host; invoke `stop` before destroying a started Runtime.
 
 The public API is in `native/include/aither/shim.h`. Input values are borrowed;
 returned values and errors are owned by the caller and released with
