@@ -84,6 +84,8 @@ callbacks.
   Runtime start, and unresolved provider names fail during startup.
 - Built-in provider capabilities have one catalog source, and structured
   upstream errors retain their category and status through service responses.
+- Provider factories validate each constructed instance against its capability
+  contract before Runtime preparation or startup can continue.
 - Provider-specific modules have clear directory ownership; shared provider
   infrastructure remains isolated in `providers/commons/`.
 - SDK and extension documentation must identify which event and callback
@@ -116,5 +118,5 @@ callbacks.
 
 - [SDK contract](../sdk-contract.md)
 - [Extension guide](../extensions.md)
-- [Provider registry](../../src/aither/providers/registry.lua)
+- [Provider factory](../../src/aither/providers/factory.lua)
 - [Runtime provider and tool contracts](../../src/aither/core/config/init.lua)

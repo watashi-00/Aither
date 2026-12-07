@@ -263,11 +263,19 @@ if(AITHER_BUILD_NODE_API_ADDON)
                 "Set AITHER_NODE_LIBRARY to node.lib from the matching Node.js headers package."
             )
         endif()
+        target_sources(aither_napi PRIVATE
+            src/win_delay_load_hook.c
+        )
         target_link_libraries(aither_napi PRIVATE
             OpenSSL::SSL
             OpenSSL::Crypto
             "${AITHER_NODE_LIBRARY}"
+            delayimp
             ws2_32
+        )
+        target_link_options(aither_napi PRIVATE
+            "/DELAYLOAD:node.exe"
+            "/IGNORE:4199"
         )
     endif()
 

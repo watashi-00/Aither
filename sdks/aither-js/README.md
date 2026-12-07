@@ -215,10 +215,18 @@ documents those separate deployment and client surfaces.
 
 ## Runtime and native adapter support
 
-The SDK currently supports Node.js 22 or newer and Bun on Linux and Windows
-x86_64, using the same Node-API addon. Deno is not currently supported because
-its native-addon compatibility is unresolved. Node.js 22 or newer is required
-to build the addon; CI validates Node.js 22/24 and Bun.
+The SDK supports Node.js 22 or newer, Bun, and Deno 2.x on Linux and Windows
+x86_64, using the same Node-API addon. On Windows, the addon delay-loads
+`node.exe` and resolves Node-API symbols from the host process. Node.js 22 or
+newer is required to build the addon; CI validates Node.js 22/24, Bun, and
+Deno 2.x.
+
+Run the Deno tests from this directory with the native permissions required by
+the addon:
+
+```bash
+deno test --no-check --allow-ffi --allow-read --allow-env tests
+```
 
 `NapiAdapter` looks for the addon in this order:
 
