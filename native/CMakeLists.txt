@@ -180,6 +180,31 @@ set_target_properties(aither_shim PROPERTIES
     WINDOWS_EXPORT_ALL_SYMBOLS ON
 )
 
+if(BUILD_TESTING)
+    add_executable(aither_shim_stack_safety_test
+        tests/shim_stack_safety_test.c
+        src/shim.c
+    )
+
+    target_include_directories(aither_shim_stack_safety_test
+        PRIVATE include tests ${LUA_INCLUDE_DIR}
+    )
+
+    target_compile_definitions(aither_shim_stack_safety_test
+        PRIVATE AITHER_SHIM_TESTING
+    )
+
+    target_compile_features(aither_shim_stack_safety_test PRIVATE c_std_99)
+    target_link_libraries(aither_shim_stack_safety_test PRIVATE ${LUA_LIBRARIES})
+
+    add_test(
+        NAME shim_stack_safety
+        COMMAND aither_shim_stack_safety_test
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/shim_test_bootstrap.lua"
+    )
+    set_tests_properties(shim_stack_safety PROPERTIES TIMEOUT 15)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_target_properties(aither_shim PROPERTIES
         BUILD_WITH_INSTALL_RPATH TRUE
