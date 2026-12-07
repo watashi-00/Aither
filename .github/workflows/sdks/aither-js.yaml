@@ -1,0 +1,152 @@
+name: Aither JavaScript SDK CI
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime-compatibility:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            runtime: node
+            node-version: "22"
+          - os: ubuntu-22.04
+            runtime: node
+            node-version: "24"
+          - os: windows-2022
+            runtime: node
+            node-version: "22"
+          - os: windows-2022
+            runtime: node
+            node-version: "24"
+          - os: ubuntu-22.04
+            runtime: bun
+            node-version: "22"
+          - os: windows-2022
+            runtime: bun
+            node-version: "22"
+          - os: ubuntu-22.04
+            runtime: deno
+            node-version: "22"
+          - os: windows-2022
+            runtime: deno
+            node-version: "22"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.runtime == 'bun'
+
+      - uses: denoland/setup-deno@v2
+        if: matrix.runtime == 'deno'
+
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev cmake ninja-build
+          bash native/scripts/setup_lua_linux.sh
+          cmake -S native -B build/native -G Ninja \
+            -DBUILD_TESTING=OFF \
+            -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
+            -DLUA_LIBRARIES:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+
+      - uses: step-security/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+
+      - uses: leafo/gh-actions-lua@v13
+        if: runner.os == 'Windows'
+        with:
+          luaVersion: "5.5.1"
+
+      - name: Install Windows native dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:VCPKG_ROOT = Join-Path $env:RUNNER_TEMP "aither-vcpkg"
+          git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not clone vcpkg."
+          }
+          git -C $env:VCPKG_ROOT checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not check out the pinned vcpkg revision."
+          }
+          & (Join-Path $env:VCPKG_ROOT "bootstrap-vcpkg.bat") -disableMetrics
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not bootstrap vcpkg."
+          }
+          & (Join-Path $env:VCPKG_ROOT "vcpkg.exe") install openssl:x64-windows
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not install OpenSSL for Windows."
+          }
+
+          $luaRoot = Join-Path $env:GITHUB_WORKSPACE ".lua"
+          $luaIncludeDir = Join-Path $luaRoot "include"
+          $luaLibrary = Join-Path (Join-Path $luaRoot "lib") "lua55.lib"
+          foreach ($file in @(
+            (Join-Path $luaIncludeDir "lua.h"),
+            $luaLibrary
+          )) {
+            if (-not (Test-Path -LiteralPath $file)) {
+              throw "Lua setup did not produce required file: $file"
+            }
+          }
+
+          cmake -S native -B build/native -G Ninja `
+            -DCMAKE_C_COMPILER=cl `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            -DBUILD_TESTING=OFF `
+            "-DLUA_INCLUDE_DIR:PATH=$luaIncludeDir" `
+            "-DLUA_LIBRARY:FILEPATH=$luaLibrary"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Native CMake configuration failed."
+          }
+
+      - name: Install JavaScript SDK dependencies
+        working-directory: sdks/aither-js
+        run: npm ci
+
+      - name: Build shared Node-API addon
+        working-directory: sdks/aither-js
+        run: npm run build:native
+
+      - name: Build native Lua modules
+        run: cmake --build build/native --target aither_transport_native aither_fs_native
+
+      - name: Type-check public SDK
+        working-directory: sdks/aither-js
+        run: npm run typecheck
+
+      - name: Test with Node.js
+        if: matrix.runtime == 'node'
+        working-directory: sdks/aither-js
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
+        run: npm test
+
+      - name: Test with Bun
+        if: matrix.runtime == 'bun'
+        working-directory: sdks/aither-js
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
+        run: bun test
+
+      - name: Test with Deno
+        if: matrix.runtime == 'deno'
+        working-directory: sdks/aither-js
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
+        run: deno test --allow-ffi --allow-read --allow-env tests

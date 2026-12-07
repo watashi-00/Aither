@@ -6,13 +6,17 @@ usage instructions.
 
 ## Safe validation
 
-The regular CI selects tests by changed paths. Runtime Lua changes run the Lua
-runtime suite and Java SDK/JNI tests on Java 17, 21, and 25. Native changes run
-the Lua suite and Java SDK/JNI tests; Java SDK changes run the Java tests. Changes
-limited to documentation do not run the native build or test suites. Workflow
-changes run all CI checks. CI does not run `mvn deploy` or submit a deployment
-to Maven Central. Filters target source roots, so new files within those roots
-are included automatically; a new source root or test suite needs a CI update.
+The SDK orchestrator selects reusable workflows by changed paths. Changes to
+the runtime core, native code, tests, or CI workflows run the complete runtime
+suite and every SDK workflow. The runtime suite covers Linux and Windows; Java
+also runs on JDK 17, 21, and 25, while JavaScript runs on Node.js 22/24, Bun,
+and Deno on Linux and Windows. Java-only and JavaScript-only changes run their
+respective SDK workflow on both operating systems. Documentation-only changes
+do not run build or test suites. CI does not run `mvn deploy` or submit a
+deployment to Maven Central. Java and JavaScript examples follow their SDK
+workflow; standalone examples do not trigger the full core suite. Filters
+target source roots, so new files within those roots are included automatically;
+a new source root or test suite needs a CI update.
 
 To validate the complete release bundle before the MVP, run the **Publish Java
 SDK** workflow with `workflow_dispatch`. It builds the Windows and Linux native

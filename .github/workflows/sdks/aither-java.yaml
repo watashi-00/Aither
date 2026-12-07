@@ -1,0 +1,59 @@
+name: Aither Java SDK CI
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  java-compatibility:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            java-version: "17"
+          - os: ubuntu-22.04
+            java-version: "21"
+          - os: ubuntu-22.04
+            java-version: "25"
+          - os: windows-2022
+            java-version: "17"
+          - os: windows-2022
+            java-version: "21"
+          - os: windows-2022
+            java-version: "25"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java-version }}
+
+      - name: Package Java SDK modules
+        run: mvn -B -f sdks/aither-java/build/pom.xml clean install
+
+      - name: Prepare service-client test classpath
+        run: mvn -B -f sdks/aither-java/service-client/pom.xml dependency:build-classpath -Dmdep.includeScope=test -Dmdep.outputFile=target/test-classpath.txt
+
+      - name: Run Java client smoke test on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          java --enable-native-access=ALL-UNNAMED \
+            -cp "sdks/aither-java/service-client/target/classes:sdks/aither-java/service-client/target/test-classes:sdks/aither-java/runtime/target/classes:$(<sdks/aither-java/service-client/target/test-classpath.txt)" \
+            io.aither.sdk.client.AitherClientSmokeTest
+
+      - name: Run Java client smoke test on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dependencies = Get-Content `
+            "sdks\aither-java\service-client\target\test-classpath.txt" -Raw
+          $classpath = "sdks\aither-java\service-client\target\classes;sdks\aither-java\service-client\target\test-classes;sdks\aither-java\runtime\target\classes;$dependencies"
+          java --enable-native-access=ALL-UNNAMED `
+            -cp $classpath `
+            io.aither.sdk.client.AitherClientSmokeTest

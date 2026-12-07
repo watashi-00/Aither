@@ -509,7 +509,7 @@ mvn -f sdks/aither-java/build/pom.xml clean install
 
 The resulting JAR includes the Linux `.so` files under
 `META-INF/aither/native/linux-x86_64`. The Linux native build should use a
-glibc 2.17-compatible environment; `.github/workflows/linux-native.yml` uses
+glibc 2.17-compatible environment; `.github/workflows/runtime.yaml` uses
 manylinux2014 to check that baseline.
 
 ## Run the examples

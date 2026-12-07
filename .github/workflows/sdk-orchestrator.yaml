@@ -1,0 +1,74 @@
+name: SDK and Runtime CI Orchestrator
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-22.04
+    outputs:
+      core: ${{ steps.filter.outputs.core }}
+      java: ${{ steps.filter.outputs.java }}
+      js: ${{ steps.filter.outputs.js }}
+      workflow: ${{ steps.filter.outputs.workflow }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          base: >-
+            ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref
+                || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before)
+                || github.event.repository.default_branch }}
+          filters: |
+            core:
+              - 'src/aither/**'
+              - 'tests/**'
+              - 'native/**'
+              - 'CMakeLists.txt'
+              - 'scripts/**'
+              - 'benchmarks/**'
+              - 'extensions/**'
+              - 'deploy/docker/**'
+              - 'sdks/aither-java/runtime/src/main/c/**'
+              - '.github/workflows/**'
+              - '.github/actions/**'
+            java:
+              - 'sdks/aither-java/**'
+              - 'sdks/test-fixtures/**'
+              - 'examples/sdk/aither-java/**/*.java'
+            js:
+              - 'sdks/aither-js/**'
+              - 'examples/sdk/aither-js/**'
+            workflow:
+              - '.github/workflows/**'
+              - '.github/actions/**'
+
+  runtime:
+    needs: changes
+    if: needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
+    uses: ./.github/workflows/runtime.yaml
+    permissions:
+      contents: read
+
+  aither-java:
+    needs: changes
+    if: needs.changes.outputs.java == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
+    uses: ./.github/workflows/sdks/aither-java.yaml
+    permissions:
+      contents: read
+
+  aither-js:
+    needs: changes
+    if: needs.changes.outputs.js == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
+    uses: ./.github/workflows/sdks/aither-js.yaml
+    permissions:
+      contents: read

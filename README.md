@@ -2,7 +2,7 @@
 
 ## An embeddable AI runtime for applications
 
-[![CI](https://github.com/watashi-00/Aither/actions/workflows/linux-native.yml/badge.svg?branch=main)](https://github.com/watashi-00/Aither/actions/workflows/linux-native.yml)
+[![CI](https://github.com/watashi-00/Aither/actions/workflows/sdk-orchestrator.yaml/badge.svg?branch=main)](https://github.com/watashi-00/Aither/actions/workflows/sdk-orchestrator.yaml)
 [![Latest release](https://img.shields.io/github/v/release/watashi-00/Aither)](https://github.com/watashi-00/Aither/releases)
 
 Aither is a runtime embedded into host applications to make it easier to
