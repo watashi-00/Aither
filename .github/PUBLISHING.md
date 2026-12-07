@@ -1,7 +1,8 @@
-# Maven Central Publishing (Maintainers)
+# Artifact Publishing (Maintainers)
 
-The Java SDK is published as `io.github.watashi-00:aither-sdk`. These are
-maintainer-only steps; the public SDK README contains consumer installation and
+The Java SDK is published as `io.github.watashi-00:aither-sdk`; the
+JavaScript/TypeScript SDK is published as `@aither-runtime/sdk-js`. These are
+maintainer-only steps; the public SDK READMEs contain consumer installation and
 usage instructions.
 
 ## Safe validation
@@ -18,10 +19,11 @@ workflow; standalone examples do not trigger the full core suite. Filters
 target source roots, so new files within those roots are included automatically;
 a new source root or test suite needs a CI update.
 
-To validate the complete release bundle before the MVP, run the **Publish Java
-SDK** workflow with `workflow_dispatch`. It builds the Windows and Linux native
-bundles, assembles and tests the JAR, but skips the publish job. Native build
-artifacts exchanged between GitHub Actions jobs expire after one day.
+To validate a release bundle without publishing, run the **Publish Java SDK**
+or **Publish JavaScript SDK to npm** workflow with `workflow_dispatch`. They
+build the Windows and Linux native bundles, package and smoke-test the artifacts.
+Native build artifacts exchanged between GitHub Actions jobs expire after one
+day.
 
 ## Configure publishing
 
@@ -44,12 +46,28 @@ artifacts exchanged between GitHub Actions jobs expire after one day.
 5. Create a GitHub Environment named `maven-central` and configure a required
    reviewer for jobs using it.
 
+For npm publishing, create a GitHub Actions secret named `NPM_TOKEN` containing
+an npm access token authorized to publish `@aither-runtime/sdk-js`. The token
+is used only by the npm publish job; never put it in source control or workflow
+files.
+
 ## Publish a release
 
-After the MVP is ready, publish a GitHub Release with a `vMAJOR.MINOR.PATCH`
-tag, for example `v0.1.0`. The workflow builds and validates the package first.
-The `maven-central` environment approval is then required before the publish
-job runs `mvn deploy`. No CI or manual validation run publishes to Central.
+For an npm-only release, push a `npm-vMAJOR.MINOR.PATCH` tag, for example
+`npm-v0.1.0`, after CI passes. This builds and validates the npm package, then
+publishes it using `NPM_TOKEN`; it does not publish the Java artifacts or
+Docker image. Check that the npm version is available before creating the tag;
+published npm versions cannot be overwritten.
+
+For a full release, publish a GitHub Release with a `vMAJOR.MINOR.PATCH` tag,
+for example `v0.1.0`. The release workflows build and validate the packages
+first. The `maven-central` environment approval is then required before the
+Java publish job runs `mvn deploy`; the npm publish job uses `NPM_TOKEN`, and
+the matching `v*.*.*` tag publishes the Docker image.
+
+GitHub registers event-triggered workflow entry points from the top level of
+`.github/workflows`. The small `publish-*.yml` entry points call reusable
+release workflows stored under `.github/workflows/releases/`.
 
 For current requirements, see Sonatype's [namespace verification
 guide](https://central.sonatype.org/register/namespace/),

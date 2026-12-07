@@ -2,6 +2,12 @@ name: Aither JavaScript SDK CI
 
 on:
   workflow_call:
+    inputs:
+      package_prebuilds:
+        description: Stage platform binaries for the npm release workflow.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -125,6 +131,85 @@ jobs:
 
       - name: Build native Lua modules
         run: cmake --build build/native --target aither_transport_native aither_fs_native
+
+      - name: Stage Windows npm prebuild
+        if: inputs.package_prebuilds && matrix.runtime == 'node' && matrix.node-version == '22' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $platformRoot = Join-Path $env:GITHUB_WORKSPACE "sdks\aither-js\prebuilds\win32-x64"
+          $luaTransport = Join-Path $platformRoot "lua\aither\transport"
+          $luaFilesystem = Join-Path $platformRoot "lua\aither\fs"
+          New-Item -ItemType Directory -Force -Path $luaTransport, $luaFilesystem | Out-Null
+
+          $requiredFiles = @(
+            "aither_napi.node",
+            "aither_shim.dll",
+            "lua\aither\transport\_native.dll",
+            "lua\aither\fs\_native.dll"
+          )
+          foreach ($file in $requiredFiles) {
+            $source = Join-Path (Join-Path $env:GITHUB_WORKSPACE "build\native") $file
+            if (-not (Test-Path -LiteralPath $source)) {
+              throw "Missing Windows npm prebuild input: $source"
+            }
+            Copy-Item -LiteralPath $source -Destination (Join-Path $platformRoot $file)
+          }
+
+          $luaRuntime = Join-Path $env:GITHUB_WORKSPACE ".lua\bin\lua55.dll"
+          if (-not (Test-Path -LiteralPath $luaRuntime)) {
+            throw "Missing Lua runtime DLL: $luaRuntime"
+          }
+          Copy-Item -LiteralPath $luaRuntime -Destination $platformRoot
+
+          $nativeRoot = Join-Path $env:GITHUB_WORKSPACE "build\native"
+          $sslDlls = Get-ChildItem -LiteralPath $nativeRoot -Filter "libssl*.dll"
+          $cryptoDlls = Get-ChildItem -LiteralPath $nativeRoot -Filter "libcrypto*.dll"
+          if (-not $sslDlls -or -not $cryptoDlls) {
+            throw "Windows npm prebuild is missing OpenSSL runtime DLLs."
+          }
+          Copy-Item -LiteralPath $sslDlls.FullName -Destination $platformRoot
+          Copy-Item -LiteralPath $cryptoDlls.FullName -Destination $platformRoot
+
+          $opensslLicense = Join-Path `
+            $env:RUNNER_TEMP `
+            "aither-vcpkg\installed\x64-windows\share\openssl\copyright"
+          if (-not (Test-Path -LiteralPath $opensslLicense)) {
+            throw "Missing OpenSSL license: $opensslLicense"
+          }
+          Copy-Item -LiteralPath $opensslLicense `
+            -Destination (Join-Path $platformRoot "OPENSSL-LICENSE.txt")
+
+      - name: Stage Linux npm prebuild
+        if: inputs.package_prebuilds && matrix.runtime == 'node' && matrix.node-version == '22' && runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          platform_root="sdks/aither-js/prebuilds/linux-x64"
+          mkdir -p "$platform_root/lua/aither/transport" "$platform_root/lua/aither/fs"
+          cp build/native/aither_napi.node "$platform_root/"
+          cp build/native/libaither_shim.so "$platform_root/"
+          cp native/.deps/lua-5.5.1/liblua5.5.so.0 "$platform_root/"
+          cp build/native/lua/aither/transport/_native.so "$platform_root/lua/aither/transport/"
+          cp build/native/lua/aither/fs/_native.so "$platform_root/lua/aither/fs/"
+          cp /usr/lib/x86_64-linux-gnu/libssl.so.3 "$platform_root/"
+          cp /usr/lib/x86_64-linux-gnu/libcrypto.so.3 "$platform_root/"
+          cp /usr/share/doc/libssl3/copyright "$platform_root/OPENSSL-LICENSE.txt"
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.package_prebuilds && matrix.runtime == 'node' && matrix.node-version == '22' && runner.os == 'Windows'
+        with:
+          name: npm-prebuild-win32-x64
+          path: sdks/aither-js/prebuilds
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.package_prebuilds && matrix.runtime == 'node' && matrix.node-version == '22' && runner.os == 'Linux'
+        with:
+          name: npm-prebuild-linux-x64
+          path: sdks/aither-js/prebuilds
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Type-check public SDK
         working-directory: sdks/aither-js

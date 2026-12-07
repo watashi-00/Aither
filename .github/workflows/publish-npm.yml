@@ -1,0 +1,22 @@
+name: Publish JavaScript SDK to npm
+
+on:
+  release:
+    types: [published]
+  push:
+    tags:
+      - "npm-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-npm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    uses: ./.github/workflows/releases/publish-npm.yml
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

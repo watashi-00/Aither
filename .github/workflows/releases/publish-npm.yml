@@ -1,0 +1,143 @@
+name: Publish JavaScript SDK to npm
+
+on:
+  workflow_call:
+    secrets:
+      NPM_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/sdks/aither-js.yaml
+    with:
+      package_prebuilds: true
+    permissions:
+      contents: read
+
+  pack:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-prebuild-win32-x64
+          path: sdks/aither-js/prebuilds
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-prebuild-linux-x64
+          path: sdks/aither-js/prebuilds
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Set package version
+        id: release
+        working-directory: sdks/aither-js
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Release tag must use vMAJOR.MINOR.PATCH."
+              exit 1
+            fi
+            version="${GITHUB_REF_NAME#v}"
+          elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^npm-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "npm-only tag must use npm-vMAJOR.MINOR.PATCH."
+              exit 1
+            fi
+            version="${GITHUB_REF_NAME#npm-v}"
+          else
+            version="$(node -p "require('./package.json').version")"
+          fi
+          current_version="$(node -p "require('./package.json').version")"
+          if [[ "$version" != "$current_version" ]]; then
+            npm version "$version" --no-git-tag-version --ignore-scripts
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Stage bundled Runtime sources and license
+        working-directory: sdks/aither-js
+        run: node ./scripts/prepare-package.js
+
+      - name: Validate npm package contents
+        working-directory: sdks/aither-js
+        run: npm pack --dry-run
+
+      - name: Create npm tarball
+        id: pack
+        working-directory: sdks/aither-js
+        shell: bash
+        run: |
+          output_directory="$RUNNER_TEMP/aither-npm-package"
+          mkdir -p "$output_directory"
+          npm pack --json --ignore-scripts --pack-destination "$output_directory" > "$RUNNER_TEMP/npm-pack.json"
+          filename="$(node -e 'const fs = require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/npm-pack.json")"
+          echo "filename=$filename" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-test the packed npm package
+        shell: bash
+        run: |
+          set -euo pipefail
+          tarball="$RUNNER_TEMP/aither-npm-package/${{ steps.pack.outputs.filename }}"
+          install_root="$RUNNER_TEMP/aither-npm-smoke"
+          npm install --prefix "$install_root" "$tarball"
+          cd "$install_root"
+          node --input-type=module -e '
+            import { createRuntime } from "@aither-runtime/sdk-js";
+            const runtime = await createRuntime({
+              chat: { provider: "ollama", model: "llama3.2:latest" }
+            });
+            try {
+              await runtime.start();
+            } finally {
+              await runtime.close();
+            }
+          '
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aither-npm-package
+          path: ${{ runner.temp }}/aither-npm-package/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: github.event_name == 'release' || (github.event_name == 'push' && startsWith(github.ref_name, 'npm-v'))
+    needs: pack
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+          scope: "@aither-runtime"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: aither-npm-package
+          path: npm-artifact
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$NODE_AUTH_TOKEN" ]]; then
+            echo "Missing GitHub Actions secret NPM_TOKEN."
+            exit 1
+          fi
+          tarball="$(find npm-artifact -maxdepth 1 -name '*.tgz' -print -quit)"
+          if [[ -z "$tarball" ]]; then
+            echo "The validated npm tarball was not downloaded."
+            exit 1
+          fi
+          npm publish "$tarball" --access public --registry=https://registry.npmjs.org
