@@ -1,58 +1,13 @@
-name: Aither Runtime and Java SDK CI
+name: Aither Runtime and Native CI
 
 on:
-  push:
-  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
-  pull-requests: read
 
 jobs:
-  changes:
-    runs-on: ubuntu-22.04
-    outputs:
-      runtime: ${{ steps.filter.outputs.runtime }}
-      native: ${{ steps.filter.outputs.native }}
-      java: ${{ steps.filter.outputs.java }}
-      workflow: ${{ steps.filter.outputs.workflow }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          base: >-
-            ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref
-                || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before)
-                || github.event.repository.default_branch }}
-          filters: |
-            runtime:
-              - 'src/**'
-              - 'tests/**'
-              - 'aither'
-              - 'examples/**/*.lua'
-              - 'extensions/**'
-            native:
-              - 'native/**'
-              - 'CMakeLists.txt'
-              - 'examples/**/*.c'
-              - 'sdks/aither-java/runtime/src/main/c/**'
-            java:
-              - 'sdks/aither-java/**'
-              - 'sdks/test-fixtures/**'
-              - 'examples/sdk/aither-java/**/*.java'
-            workflow:
-              - '.github/workflows/**'
-              - '.github/actions/**'
-              - 'scripts/**'
-              - 'deploy/docker/**'
-
   shim-safety:
-    needs: changes
-    if: needs.changes.outputs.native == 'true' || needs.changes.outputs.workflow == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -83,8 +38,6 @@ jobs:
           ctest --test-dir build/shim-safety --output-on-failure -R shim_stack_safety
 
   linux-native:
-    needs: changes
-    if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -158,8 +111,7 @@ jobs:
           retention-days: 1
 
   lua-runtime-tests:
-    needs: [changes, linux-native]
-    if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.native == 'true' || needs.changes.outputs.workflow == 'true'
+    needs: linux-native
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -200,8 +152,6 @@ jobs:
         run: python3 -m unittest tests.integration.python.native_tls_integration_test
 
   native-sanitizers:
-    needs: [changes]
-    if: needs.changes.outputs.native == 'true' || needs.changes.outputs.workflow == 'true'
     runs-on: ubuntu-22.04
     continue-on-error: ${{ matrix.allow_failure }}
     strategy:
@@ -251,8 +201,6 @@ jobs:
         run: ctest --test-dir build/native-sanitized --output-on-failure
 
   docker-service:
-    needs: [changes]
-    if: needs.changes.outputs.workflow == 'true' || needs.changes.outputs.runtime == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -382,8 +330,7 @@ jobs:
           grep -q 'aither_http_in_flight' "$test_config/metrics.txt"
 
   java-compatibility:
-    needs: [changes, linux-native]
-    if: needs.changes.outputs.runtime == 'true' || needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
+    needs: linux-native
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -415,3 +362,23 @@ jobs:
           java --enable-native-access=ALL-UNNAMED \
             -cp "sdks/aither-java/service-client/target/classes:sdks/aither-java/service-client/target/test-classes:sdks/aither-java/runtime/target/classes:$(<sdks/aither-java/service-client/target/test-classpath.txt)" \
             io.aither.sdk.client.AitherClientSmokeTest
+
+  windows-runtime:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: step-security/msvc-dev-cmd@v1
+
+      - uses: leafo/gh-actions-lua@v13
+        with:
+          luaVersion: "5.5.1"
+
+      - name: Run full Windows runtime and SDK suite
+        shell: pwsh
+        run: ./scripts/test-all.ps1

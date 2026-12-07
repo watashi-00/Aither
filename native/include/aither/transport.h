@@ -110,6 +110,14 @@ aither_transport_status aither_transport_channel_receive(
     size_t *received
 );
 
+/* Reads available TCP data without waiting; TIMEOUT means no data is ready. */
+aither_transport_status aither_transport_channel_try_receive(
+    aither_transport_channel *channel,
+    uint8_t *buffer,
+    size_t capacity,
+    size_t *received
+);
+
 /* Closes the socket and releases the channel. */
 void aither_transport_channel_close(aither_transport_channel *channel);
 

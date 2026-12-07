@@ -5,6 +5,24 @@ local port = listener:port()
 assert(port > 0 and port <= 65535)
 assert(listener:accept(1, 1000) == nil)
 
+local direct_client = NativeTransport.open_tcp("127.0.0.1", port, 1000)
+local direct_channel = listener:accept(1000, 1000)
+assert(direct_channel, "timed out accepting a direct test connection")
+local pending_data, pending_status = direct_channel:try_receive(64)
+assert(pending_data == nil and pending_status == "pending")
+direct_client:send("nonblocking-listener-test", 1000)
+local direct_data
+local direct_status
+local direct_deadline = NativeTransport.monotonic_ms() + 2000
+repeat
+    direct_data, direct_status = direct_channel:try_receive(64)
+until direct_data ~= nil
+    or direct_status ~= "pending"
+    or NativeTransport.monotonic_ms() >= direct_deadline
+assert(direct_data == "nonblocking-listener-test", "nonblocking receive missed available data")
+direct_channel:close()
+direct_client:close()
+
 local pool = NativeTransport.new_worker_pool(1, 1, 8)
 local request_id, submit_error = pool:submit(
     "127.0.0.1",

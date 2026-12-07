@@ -98,13 +98,14 @@ local function bad_request(status, code, message)
     return nil, status, error_body(code, message)
 end
 
-local function receive_chunk(channel, timeout_ms)
-    local ok, chunk = pcall(
-        channel.receive,
-        channel,
-        8192,
-        timeout_ms
-    )
+local function receive_chunk(channel, timeout_ms, capacity)
+    local receive = channel.try_receive or channel.receive
+    local ok, chunk, read_status
+    if receive == channel.try_receive then
+        ok, chunk, read_status = pcall(receive, channel, capacity or 8192)
+    else
+        ok, chunk, read_status = pcall(receive, channel, capacity or 8192, timeout_ms)
+    end
     if not ok then
         local message = tostring(chunk)
         local normalized_message = message:lower()
@@ -113,6 +114,9 @@ local function receive_chunk(channel, timeout_ms)
             return nil, "pending"
         end
         error(message, 0)
+    end
+    if read_status == "pending" then
+        return nil, "pending"
     end
     return chunk
 end
@@ -750,7 +754,7 @@ end
 
 local function reject_overload(self, rejection)
     local channel = rejection.channel
-    local receive_ok, received = pcall(channel.receive, channel, 16384, 1)
+    local receive_ok, received = pcall(receive_chunk, channel, 1, 16384)
 
     local ok, failure = pcall(function()
         write_response(

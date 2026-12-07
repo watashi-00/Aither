@@ -30,6 +30,11 @@ public final class AitherClientSmokeTest {
     private AitherClientSmokeTest() {}
 
     public static void main(String[] args) throws Exception {
+        boolean serviceOnly = args.length == 1 && args[0].equals("--service-only");
+        if (args.length > 1 || (args.length == 1 && !serviceOnly)) {
+            throw new IllegalArgumentException("Expected optional --service-only argument");
+        }
+
         ObjectMapper mapper = new ObjectMapper();
         AtomicInteger requestCount = new AtomicInteger();
         AtomicReference<String> authorizationHeader = new AtomicReference<>();
@@ -119,7 +124,9 @@ public final class AitherClientSmokeTest {
             testServiceOnlyFailsWhenUnavailable();
             testAutoFallsBackWhenShimIsUnavailable(serviceUri);
             testEmbeddedOnlyDoesNotFallback(serviceUri, requestCount);
-            testAutoDoesNotFallbackOnRuntimeErrors(serviceUri, requestCount);
+            if (!serviceOnly) {
+                testAutoDoesNotFallbackOnRuntimeErrors(serviceUri, requestCount);
+            }
             testCloseWaitsForInFlightOperation();
             System.out.println("Java AitherClient smoke tests passed");
         } finally {

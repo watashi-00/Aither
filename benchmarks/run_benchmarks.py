@@ -1224,7 +1224,7 @@ def main() -> int:
             "python": sys.version,
             "langchain_ollama": importlib.metadata.version("langchain-ollama"),
             "ollama_python": importlib.metadata.version("ollama"),
-            "ollama_cli": run_command(["ollama", "--version"]),
+            "ollama_cli": optional_command(["ollama", "--version"]),
             "ollama_active_before": optional_command(["ollama", "ps"]),
             "lua": run_command(["lua", "-v"]),
             "cmake": run_command(["cmake", "--version"]).splitlines()[0],

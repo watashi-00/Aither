@@ -1,0 +1,12 @@
+import { AitherRuntime } from "./core/runtime.js";
+import { NapiAdapter } from "../bridge/napi/index.js";
+
+export { AitherError, AitherRuntime, ChatStream } from "./core/index.js";
+export { NapiAdapter } from "../bridge/napi/index.js";
+
+export async function createRuntime(hostConfiguration, options = {}) {
+  const { adapter, ...nodeOptions } = options;
+  return AitherRuntime.create(hostConfiguration, {
+    adapter: adapter ?? new NapiAdapter(nodeOptions)
+  });
+}

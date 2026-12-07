@@ -29,6 +29,13 @@
 *.class
 *.jar
 
+# JavaScript dependencies
+**/node_modules/
+/sdks/aither-js/prebuilds/
+/sdks/aither-js/runtime/
+/sdks/aither-js/LICENSE
+/sdks/aither-js/LUA-LICENSE.txt
+
 # IDE metadata
 .idea/
 .classpath

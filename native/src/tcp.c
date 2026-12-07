@@ -1418,6 +1418,71 @@ aither_transport_status aither_transport_channel_receive(
     return AITHER_TRANSPORT_OK;
 }
 
+aither_transport_status aither_transport_channel_try_receive(
+    aither_transport_channel *channel,
+    uint8_t *buffer,
+    size_t capacity,
+    size_t *received
+)
+{
+    if (channel == NULL || buffer == NULL || capacity == 0 || received == NULL
+        || channel->tls_session != NULL) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    *received = 0;
+    if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+        return AITHER_TRANSPORT_CANCELLED;
+    }
+
+#ifdef _WIN32
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(channel->socket, &readable);
+    struct timeval no_wait = { 0, 0 };
+    int ready = select(0, &readable, NULL, NULL, &no_wait);
+    if (ready == SOCKET_ERROR) {
+        return AITHER_TRANSPORT_IO_ERROR;
+    }
+    if (ready == 0) {
+        return AITHER_TRANSPORT_TIMEOUT;
+    }
+    int result = recv(
+        channel->socket,
+        (char *)buffer,
+        capacity > INT_MAX ? INT_MAX : (int)capacity,
+        0
+    );
+    if (result == SOCKET_ERROR) {
+        int error_code = WSAGetLastError();
+        if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+            return AITHER_TRANSPORT_CANCELLED;
+        }
+        return error_code == WSAEWOULDBLOCK
+            ? AITHER_TRANSPORT_TIMEOUT
+            : AITHER_TRANSPORT_IO_ERROR;
+    }
+#else
+    ssize_t result = recv(channel->socket, buffer, capacity, MSG_DONTWAIT);
+    if (result < 0) {
+        if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+            return AITHER_TRANSPORT_CANCELLED;
+        }
+        return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK
+            ? AITHER_TRANSPORT_TIMEOUT
+            : AITHER_TRANSPORT_IO_ERROR;
+    }
+#endif
+
+    if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+        return AITHER_TRANSPORT_CANCELLED;
+    }
+    if (result == 0) {
+        return AITHER_TRANSPORT_EOF;
+    }
+    *received = (size_t)result;
+    return AITHER_TRANSPORT_OK;
+}
+
 void aither_transport_channel_close(aither_transport_channel *channel)
 {
     if (channel == NULL) {

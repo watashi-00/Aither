@@ -1,0 +1,53 @@
+{
+  "name": "@aither-runtime/sdk-js",
+  "version": "0.1.0",
+  "description": "Self-contained JavaScript SDK for the embeddable Aither Runtime.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/watashi-00/Aither.git",
+    "directory": "sdks/aither-js"
+  },
+  "homepage": "https://github.com/watashi-00/Aither/tree/main/sdks/aither-js",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "bridge/",
+    "prebuilds/",
+    "runtime/",
+    "sdk-js/",
+    "sdk-ts/",
+    "LICENSE",
+    "LUA-LICENSE.txt",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./sdk-ts/index.d.ts",
+      "import": "./sdk-js/index.js"
+    },
+    "./core": {
+      "types": "./sdk-ts/core.d.ts",
+      "import": "./sdk-js/core/index.js"
+    },
+    "./adapters/napi": {
+      "types": "./bridge/napi/index.d.ts",
+      "import": "./bridge/napi/index.js"
+    }
+  },
+  "scripts": {
+    "build:native": "node ./scripts/build-native.js",
+    "test": "node --test",
+    "typecheck": "tsc --noEmit",
+    "test:all": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "node-gyp": "^11.4.2",
+    "typescript": "^5.8.3"
+  }
+}
