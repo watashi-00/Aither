@@ -1,6 +1,7 @@
 local JSON = require("aither.codecs.json")
 
 local Utils = {}
+local STREAM_RESPONSE_METATABLE = {}
 
 function Utils.error_response(status, code, message, headers)
     return status, {
@@ -45,6 +46,26 @@ function Utils.decode_object(request)
         return nil, "Request body must be a JSON object"
     end
     return value
+end
+
+function Utils.stream_response(stream, headers)
+    if type(stream) ~= "table"
+        or type(stream.next) ~= "function"
+        or type(stream.close) ~= "function" then
+        error("Streaming responses require a stream with next and close methods", 2)
+    end
+    if headers ~= nil and type(headers) ~= "table" then
+        error("Streaming response headers must be a table", 2)
+    end
+    return setmetatable({
+        stream = stream,
+        headers = headers or {}
+    }, STREAM_RESPONSE_METATABLE)
+end
+
+function Utils.is_stream_response(value)
+    return type(value) == "table"
+        and getmetatable(value) == STREAM_RESPONSE_METATABLE
 end
 
 return Utils

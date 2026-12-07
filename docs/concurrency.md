@@ -57,6 +57,11 @@ pull-based streams remain blocking. The Java SDK exposes this worker path only
 through `Aitheron.chatAsync(...)` and `chatWithOptionsAsync(...)`, which return
 `CompletableFuture` values.
 
+The standalone service also uses its bounded native worker pool for stateless
+chat requests. It advances the Runtime's pull-based chat stream on the Lua
+owner thread, uses the worker transport for provider I/O, and closes the stream
+when the HTTP response is cancelled or the client disconnects.
+
 ## Recommended execution model
 
 Use one owner thread per Lua state and cooperative scheduling for many

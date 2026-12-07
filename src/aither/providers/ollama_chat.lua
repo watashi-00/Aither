@@ -13,6 +13,15 @@ local PROVIDER_OPTIONS = {
     options = true
 }
 
+local SERVICE_OPTION_ALLOWLIST = {
+    temperature = true,
+    top_p = true,
+    top_k = true,
+    seed = true,
+    num_predict = true,
+    stop = true
+}
+
 local function build_payload(model, messages, options, stream)
     local payload = {
         model = model,
@@ -41,6 +50,7 @@ end
 function OllamaChat.new(options)
     local config = Ollama.configure(options, "Ollama chat provider")
     config.supports_worker_transport = true
+    config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
     return setmetatable(config, OllamaChat)
 end
 
@@ -84,6 +94,22 @@ function OllamaChat:chat_stream(messages, options)
         "Ollama chat provider"
     )
     return ChatStream.new(response, self.model)
+end
+
+---@param options table
+---@return boolean
+function OllamaChat:ready_async(options)
+    options = options or {}
+    if type(options) ~= "table" then
+        error("Chat readiness options must be a table", 2)
+    end
+    local response = Ollama.get_json_async(
+        self,
+        "/api/version",
+        options,
+        "Ollama chat readiness check"
+    )
+    return type(response.version) == "string" and not response.version:match("^%s*$")
 end
 
 return OllamaChat

@@ -11,7 +11,7 @@ from 1.0; it does not promise backward compatibility for 0.x.
 | Lua Runtime | `require("aither").new(config)` creates the shared Runtime. Its documented API covers lifecycle, chat and streaming, embeddings, retrieval and indexing, persistence status, extensions, and opt-in Aitherons. |
 | Native C Shim | `native/include/aither/shim.h` defines a generic host boundary, not a second typed SDK. It currently reports `AITHER_SHIM_ABI_VERSION` 1. |
 | Java SDK | `io.aither.sdk.*` provides typed embedded-Runtime APIs, including session persistence, document deletion, and lifecycle inspection. `io.aither.sdk.internal.*` is implementation detail. The optional `aither-service-client` artifact provides `AitherClient`, service health/readiness checks, and persistence status. |
-| Standalone HTTP service | A narrower `/v1` API for health, embeddings, indexing, retrieval, metrics, and persistence status. It is not equivalent to the embedded Runtime API and currently has no chat route. |
+| Standalone HTTP service | A narrower `/v1` API for health, stateless text chat, embeddings, indexing, retrieval, metrics, and persistence status. Chat is available when the host configures a worker-transport-capable provider. |
 | Lua extensions | Extension manifests declare an `aither_api` compatibility range; the current extension contract uses API major version 1. |
 
 These are separate compatibility surfaces. A version for one surface does not
@@ -23,14 +23,15 @@ extension contract is in [extensions.md](extensions.md).
 
 | Capability | Lua Runtime | Native C Shim | Java typed API | Standalone HTTP |
 | --- | --- | --- | --- | --- |
-| Chat and streaming | Yes | Generic Runtime dispatch | Yes; pull-based | Not exposed |
+| Chat and streaming | Yes | Generic Runtime dispatch | Yes; pull-based | Yes; stateless text chat, JSON and SSE |
 | Embeddings and batches | Yes | Generic Runtime dispatch | Yes | Yes |
 | Indexing and retrieval | Yes, including delete when the store supports it | Generic Runtime dispatch | Index, retrieve, and delete are typed | Index and retrieve |
 | Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Not exposed |
 | Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Status route; no retry route |
 | Extensions | Load, inspect capabilities, and invoke operations | Generic Runtime dispatch | Load and invoke operations | No extension invocation route |
 
-The standalone HTTP routes for these operations are `POST /v1/embeddings`,
+The standalone HTTP routes for these operations are `POST /v1/chat`,
+`POST /v1/chat/stream`, `POST /v1/embeddings`,
 `POST /v1/documents/index`, `POST /v1/retrieve`, and
 `GET /v1/persistence`. Health and metrics endpoints are operational routes;
 their request and response details are in [service.md](service.md).
@@ -54,6 +55,11 @@ make an otherwise undocumented method part of the supported typed API.
   fields can pass through. The normalized response contains an assistant
   message and model, with finish reason and usage when available. Stateless
   chat uses only the history supplied for that request.
+- **HTTP chat:** the service accepts stateless plain-text messages with
+  `system`, `user`, or `assistant` roles. It does not accept tool calls,
+  multimodal content, provider/model selection, or internal `_aither_*`
+  options. Generation options are restricted to the configured provider's
+  service allowlist.
 - **Embeddings:** a result contains a model name and a dense vector of finite
   numbers. Batch embedding preserves input order, returns an empty list for
   empty input, and fails the whole operation if an item fails. The Runtime

@@ -255,6 +255,58 @@ class ServiceProcessTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("cannot both be set", result.stderr)
 
+    def test_chat_environment_secrets_and_https_mode(self):
+        config_loader = (
+            'local config = require("aither.service.main").load_config()\n'
+            "local chat = config.runtime.chat\n"
+            'assert(chat.provider == "ollama")\n'
+            'assert(chat.model == "config-test-chat-model")\n'
+            'assert(chat.mode == "cloud")\n'
+            'assert(chat.base_url == "https://ollama.com")\n'
+            'assert(chat.api_key == "process-test-chat-secret")\n'
+        )
+        with tempfile.TemporaryDirectory(
+            prefix="aither-service-chat-config-test-"
+        ) as directory:
+            secret_path = Path(directory) / "chat-api-key"
+            secret_path.write_text("process-test-chat-secret\n", encoding="utf-8")
+            base_environment = service_test_environment()
+            base_environment["AITHER_EMBEDDING_MODEL"] = "config-test-model"
+            base_environment["AITHER_CHAT_MODEL"] = "config-test-chat-model"
+            base_environment["AITHER_CHAT_BASE_URL"] = "https://ollama.com"
+
+            for variable, value in (
+                ("AITHER_CHAT_API_KEY", "process-test-chat-secret"),
+                ("AITHER_CHAT_API_KEY_FILE", str(secret_path)),
+            ):
+                environment = base_environment.copy()
+                environment[variable] = value
+                result = subprocess.run(
+                    ["lua", "-e", config_loader],
+                    cwd=ROOT,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            environment = base_environment.copy()
+            environment["AITHER_CHAT_API_KEY"] = "process-test-chat-secret"
+            environment["AITHER_CHAT_API_KEY_FILE"] = str(secret_path)
+            result = subprocess.run(
+                ["lua", "-e", config_loader],
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cannot both be set", result.stderr)
+
     def test_service_config_rejects_unknown_top_level_keys(self):
         with tempfile.TemporaryDirectory(prefix="aither-service-config-test-") as directory:
             config_path = Path(directory) / "service-config.lua"
