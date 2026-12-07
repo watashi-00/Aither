@@ -151,6 +151,35 @@ The extension's `initialize` and optional `start` callbacks run during loading.
 When loading before `runtime:start()`, those callbacks should limit themselves
 to registration and setup that does not require a running Runtime.
 
+## Runtime access from extensions
+
+An extension receives the live Runtime object in its lifecycle callbacks. It
+is not a reduced Runtime facade: extension code can call documented public
+Runtime methods when the Runtime is in a state that permits the operation.
+For example, an extension operation can call `runtime:chat`,
+`runtime:embed`, `runtime:index_documents`, or `runtime:retrieve`. Calls that
+require a running Runtime cannot be made during initialization, which occurs
+before the host starts it.
+
+The extension access paths are:
+
+| Runtime capability | Extension access |
+| --- | --- |
+| Chat, embeddings, indexing, retrieval, Aitherons, and persistence | Call the corresponding documented Runtime methods on the Runtime object. |
+| Provider registration | Call `runtime:register_provider` during initialization, before `runtime:start()`. |
+| Tool registration | Call `runtime:register_tool` before start; the host must also allow the tool through `tools.allow`. |
+| Provider and tool hooks | Call `runtime:use_hook` before start. Hooks run only at their documented hook points; they are not general event listeners. |
+| Extension operations and declared capabilities | The host invokes them with `runtime:invoke_extension` or `runtime:invoke_extension_capability`. |
+| Chat and tool events | Consume events from a specific Lua chat stream or inspect `runtime:tool_events()`. Events are not broadcast to all extensions. |
+
+Extensions are trusted code in the Runtime's Lua state and are not sandboxed.
+Manifest `provides` declarations describe extension operations; they do not
+grant or restrict access to Runtime methods. Tool permissions are different:
+the host must explicitly allow a registered tool. Only documented public
+Runtime methods are a supported extension contract; internal module paths can
+change. The standalone HTTP service does not expose extension invocation or
+internal tool events.
+
 The same initialization point can register hooks:
 
 ```lua
