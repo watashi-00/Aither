@@ -44,6 +44,7 @@ jobs:
               - 'sdks/aither-java/**'
               - 'sdks/test-fixtures/**'
               - 'examples/sdk/aither-java/**/*.java'
+              - 'examples/spring/**'
             js:
               - 'sdks/aither-js/**'
               - 'examples/sdk/aither-js/**'

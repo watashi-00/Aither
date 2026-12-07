@@ -6,6 +6,15 @@ for `AitherRuntime` and `AitherClient`. It targets Spring Boot 4.2.0 and Java
 managed against the Spring Boot 4.2.0 BOM used to build the starter.
 Applications remain in control of their Spring dependency versions.
 
+## Dependency versions
+
+| Dependency | Version | Scope |
+| --- | --- | --- |
+| Java | 17 or newer | Required |
+| `aither-sdk` | 0.2.0 | Required |
+| `aither-service-client` | 0.2.0 | Optional; required for `AitherClient` |
+| Spring Boot | 4.2.0 | Optional |
+
 ## Dependencies
 
 Add the starter and the optional service client when the application needs an

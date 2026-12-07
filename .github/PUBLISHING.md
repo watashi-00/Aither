@@ -1,17 +1,18 @@
 # Artifact Publishing (Maintainers)
 
-The Java SDK is published as `io.github.watashi-00:aither-sdk`; the
-JavaScript/TypeScript SDK is published as `@aither-runtime/sdk-js`. These are
-maintainer-only steps; the public SDK READMEs contain consumer installation and
-usage instructions.
+The Java SDK modules are published as `io.github.watashi-00:aither-sdk`,
+`aither-service-client`, `aither-spring-boot-starter`, and `aither-spring-ai`.
+The JavaScript/TypeScript SDK is published as `@aither-runtime/sdk-js`. These
+are maintainer-only steps; the public SDK READMEs contain consumer installation
+and usage instructions.
 
 ## Safe validation
 
 The SDK orchestrator selects reusable workflows by changed paths. Changes to
 the runtime core, native code, tests, or CI workflows run the complete runtime
 suite and every SDK workflow. The runtime suite covers Linux and Windows; Java
-also runs on JDK 17, 21, and 25, while JavaScript runs on Node.js 22/24, Bun,
-and Deno on Linux and Windows. Java-only and JavaScript-only changes run their
+also runs on JDK 17, 21, and 25, while JavaScript runs on Node.js 22/24 and Bun
+on Linux and Windows. Java-only and JavaScript-only changes run their
 respective SDK workflow on both operating systems. Documentation-only changes
 do not run build or test suites. CI does not run `mvn deploy` or submit a
 deployment to Maven Central. Java and JavaScript examples follow their SDK
@@ -19,11 +20,14 @@ workflow; standalone examples do not trigger the full core suite. Filters
 target source roots, so new files within those roots are included automatically;
 a new source root or test suite needs a CI update.
 
-To validate a release bundle without publishing, run the **Publish Java SDK**
-or **Publish JavaScript SDK to npm** workflow with `workflow_dispatch`. They
-build the Windows and Linux native bundles, package and smoke-test the artifacts.
-Native build artifacts exchanged between GitHub Actions jobs expire after one
-day.
+To validate a release bundle without publishing, run the **Publish Java SDK and
+Spring modules** or **Publish JavaScript SDK to npm** workflow with
+`workflow_dispatch`. They build the Windows and Linux native bundles, package
+and smoke-test the artifacts. Native build artifacts exchanged between GitHub
+Actions jobs expire after one day.
+The Java validation job also compiles both Spring example applications; the
+Maven deploy order is `aither-sdk`, `aither-service-client`,
+`aither-spring-boot-starter`, then `aither-spring-ai`.
 
 ## Configure publishing
 

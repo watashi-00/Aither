@@ -36,6 +36,11 @@ jobs:
       - name: Package Java SDK modules
         run: mvn -B -f sdks/aither-java/build/pom.xml clean install
 
+      - name: Compile Spring example applications
+        run: |
+          mvn -B -f examples/spring/aither-client/pom.xml compile
+          mvn -B -f examples/spring/aither-spring-ai/pom.xml compile
+
       - name: Prepare service-client test classpath on Linux
         if: runner.os == 'Linux'
         shell: bash

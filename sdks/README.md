@@ -39,3 +39,7 @@ applicable notices for bundled third-party runtimes and libraries.
 The optional Java service client depends on the Java Runtime SDK for embedded
 mode. In service-only mode, it uses the HTTP API and does not initialize native
 libraries.
+
+Optional Spring Boot and Spring AI integrations are published as separate Java
+artifacts. They do not add Spring dependencies to the base Java SDK; see the
+[Java SDK guide](aither-java/README.md) for configuration and examples.

@@ -5,6 +5,16 @@ adapters for the Aither Java SDK. It targets Spring Boot 4.2.0, Spring AI 2.1.0,
 and Java 17 or newer. Spring dependencies are optional and do not impose
 versions on applications.
 
+## Dependency versions
+
+| Dependency | Version | Scope |
+| --- | --- | --- |
+| Java | 17 or newer | Required |
+| `aither-spring-boot-starter` | 0.2.0 | Required |
+| `aither-service-client` | 0.2.0 | Required by the module |
+| Spring Boot | 4.2.0 | Optional |
+| Spring AI | 2.1.0 | Optional |
+
 ## Dependencies
 
 Import the Spring Boot and Spring AI BOMs in the application and add the model
@@ -113,7 +123,34 @@ underlying `ChatEventStream`.
 The module does not retry requests. It classifies service statuses for the
 Spring AI retry infrastructure; embedded provider failures are non-transient.
 
+## Capability matrix
+
+| Capability | Embedded transport | Service transport | Notes |
+| --- | --- | --- | --- |
+| `EmbeddingModel` | Supported | Supported | Synchronous; inputs are batched in groups of at most 64. |
+| `ChatModel.call` | Supported | Not supported | Stateless text-only requests. |
+| `ChatModel.stream` | Supported | Not supported | Emits delta chunks and a final metadata chunk. |
+| Async chat or embeddings | Not exposed | Not exposed | Use synchronous calls or chat streaming. |
+| `VectorStore` | Not implemented | Not implemented | Planned for a later phase after the service delete route. |
+| Chat memory / session memory | Not implemented | Not implemented | Aither and Spring AI session semantics differ. |
+| Tool calling and multimodal content | Not supported | Not supported | Unsupported content fails explicitly. |
+
+## Synchronous, asynchronous, and streaming APIs
+
+| Spring API | Synchronous | Asynchronous | Streaming |
+| --- | --- | --- | --- |
+| `EmbeddingModel` | `call`, `embed`, `embed(List<String>)` | Not exposed | Not applicable |
+| `ChatModel` | `call(Prompt)` | Not exposed | `stream(Prompt)` returns `Flux<ChatResponse>` |
+| `VectorStore` | Not implemented | Not implemented | Not applicable |
+
+Chat stream reads use Reactor's bounded elastic scheduler because the embedded
+Runtime serializes native operations on its owner thread. Cancelling the Flux
+closes the underlying stream. Embeddings and synchronous chat calls block the
+calling thread.
+
 ## Validation
 
 The module is part of the Java Maven reactor. It is compiled against the
 Spring AI 2.1.0 and Spring Boot 4.2.0 BOMs and the repository's Java CI matrix.
+Runnable examples are available under
+[`examples/spring/`](../../../examples/spring/).

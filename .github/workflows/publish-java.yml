@@ -1,4 +1,4 @@
-name: Publish Java SDK and service client
+name: Publish Java SDK and Spring modules
 
 on:
   release:

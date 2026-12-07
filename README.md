@@ -47,7 +47,9 @@ The [Java SDK](sdks/aither-java/README.md) and
 native Runtime for their supported platforms. Consumers do not need to install
 Lua, OpenSSL, a compiler, or separate Aither native libraries. See the
 [public API and SDK contract](docs/sdk-contract.md) for the current surface
-inventory and compatibility policy.
+inventory and compatibility policy. The Java SDK also offers optional,
+separately packaged Spring Boot and Spring AI integrations; these do not add
+Spring dependencies to the base SDK.
 
 ## Licensing
 

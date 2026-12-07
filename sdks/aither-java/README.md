@@ -18,6 +18,8 @@ The Java SDK is split into installable artifacts and one Maven aggregator:
   published as `aither-service-client`.
 - [`spring-boot-starter/`](./spring-boot-starter/) contains optional Spring Boot
   auto-configuration, published as `aither-spring-boot-starter`.
+- [`spring-ai/`](./spring-ai/) contains optional Spring AI chat and embedding
+  adapters, published as `aither-spring-ai`.
 - [`build/`](./build/) contains the Maven aggregator that builds all modules
   together.
 
@@ -174,6 +176,27 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 the provider's native batch operation when available, otherwise it falls back
 to sequential single-text embeddings. A failed input fails the whole batch;
 an empty input list returns an empty list.
+
+## Spring AI integration
+
+The optional `aither-spring-ai` artifact targets Spring AI 2.1.0, Spring Boot
+4.2.0, and Java 17 or newer. It provides synchronous embeddings and
+synchronous and streaming chat through Spring AI's `EmbeddingModel` and
+`ChatModel` APIs. It does not add Spring dependencies to the base SDK.
+
+The adapter uses the shared Runtime and `AitherClient` managed by
+`aither-spring-boot-starter`. Embeddings support embedded and service
+transports. Chat currently requires embedded transport; remote chat depends on
+the future service chat route and client. There is no default provider or
+model. See the [Spring AI module README](./spring-ai/README.md) for dependency
+versions, configuration, capability and error matrices, and the
+[Spring examples](../../examples/spring/).
+
+| Spring AI API | Synchronous | Asynchronous | Streaming |
+| --- | --- | --- | --- |
+| `EmbeddingModel` | Supported | Not exposed | Not applicable |
+| `ChatModel` | Supported | Not exposed | Supported via `Flux<ChatResponse>` |
+| `VectorStore` | Not implemented | Not implemented | Not applicable |
 
 ## Aitheron sessions and persistence
 
@@ -583,9 +606,9 @@ The SDK bundles **Windows x86_64** and **Linux x86_64 (glibc 2.17+)** native
 libraries. Linux builds use a Lua 5.5 shared library built against the same
 glibc baseline. Consumers need a supported JDK and operating system, but do
 not need to install Lua, OpenSSL, a C compiler, or separate Aither native
-libraries. Examples are not packaged. The optional `aither-service-client`
-uses the embedded bundle transitively when configured for embedded mode; its
-service-only mode does not initialize the native Runtime.
+libraries. Examples are not packaged. The optional service client and Spring
+integration modules use the embedded bundle transitively through `aither-sdk`;
+service-only client mode does not initialize the native Runtime.
 
 ## Build and package on Windows
 
@@ -607,11 +630,12 @@ If CMake cannot locate the DLL beside `lua.exe`, add
 `-DAITHER_LUA_RUNTIME_LIBRARY="C:\Path\To\Lua\lua55.dll"` to the configure
 command.
 
-The local Windows build produces `aither-sdk-0.2.0.jar` with its Windows DLLs
-and Lua Runtime assets, plus `aither-service-client-0.2.0.jar`. The client
-artifact depends on the core SDK and Jackson but contains no native runtime
-assets. The release workflow combines the Windows and Linux native bundles in
-the core JAR. Examples and test fixtures stay outside both JARs.
+The local Windows build produces the `aither-sdk`,
+`aither-service-client`, `aither-spring-boot-starter`, and `aither-spring-ai`
+JARs at version `0.2.0`. Only the core SDK JAR contains native Runtime assets;
+the other artifacts depend on it without duplicating those assets. The release
+workflow combines the Windows and Linux native bundles in the core JAR.
+Examples and test fixtures stay outside the published JARs.
 
 ## Build and package on Linux
 
@@ -629,10 +653,11 @@ cmake --build build/native
 mvn -f sdks/aither-java/build/pom.xml clean install
 ```
 
-The resulting JAR includes the Linux `.so` files under
+The resulting core JAR includes the Linux `.so` files under
 `META-INF/aither/native/linux-x86_64`. The Linux native build should use a
 glibc 2.17-compatible environment; `.github/workflows/runtime.yaml` uses
-manylinux2014 to check that baseline.
+manylinux2014 to check that baseline. The Spring modules are built and
+installed alongside the SDK.
 
 ## Run the examples
 
