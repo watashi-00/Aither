@@ -602,15 +602,24 @@ static napi_value create_runtime(napi_env env, napi_callback_info info)
     return result;
 }
 
+static bool invoke_returns_value(const invoke_work *work)
+{
+    return strcmp(work->method, "start") != 0
+        && strcmp(work->method, "stop") != 0;
+}
+
 static void execute_invoke(napi_env env, void *data)
 {
     invoke_work *work = (invoke_work *)data;
+    aither_shim_value *result = invoke_returns_value(work)
+        ? &work->result
+        : NULL;
     (void)env;
     work->status = aither_shim_invoke(
         work->handle->shim,
         work->method,
         &work->arguments,
-        &work->result,
+        result,
         &work->error
     );
 }
@@ -643,6 +652,9 @@ static void complete_invoke(napi_env env, napi_status status, void *data)
         napi_create_string_utf8(env, status_code(work->status), NAPI_AUTO_LENGTH, &code);
         napi_set_named_property(env, error, "code", code);
         napi_reject_deferred(env, work->deferred, error);
+    } else if (!invoke_returns_value(work)) {
+        napi_get_undefined(env, &value);
+        napi_resolve_deferred(env, work->deferred, value);
     } else if (convert_output(env, &work->result, &value)) {
         napi_resolve_deferred(env, work->deferred, value);
     } else {

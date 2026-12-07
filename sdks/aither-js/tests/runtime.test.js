@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AitherRuntime, createRuntime } from "@aither/runtime";
+import { AitherRuntime, createRuntime } from "@aither-runtime/sdk-js";
 import { AitherRuntime as CoreRuntime } from "../sdk-js/core/runtime.js";
 
 function createAdapter(overrides = {}) {

@@ -1,9 +1,28 @@
 {
-  "name": "@aither/runtime",
+  "name": "@aither-runtime/sdk-js",
   "version": "0.1.0",
-  "private": true,
-  "description": "JavaScript SDK for the embeddable Aither Runtime.",
+  "description": "Self-contained JavaScript SDK for the embeddable Aither Runtime.",
   "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/watashi-00/Aither.git",
+    "directory": "sdks/aither-js"
+  },
+  "homepage": "https://github.com/watashi-00/Aither/tree/main/sdks/aither-js",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "bridge/",
+    "prebuilds/",
+    "runtime/",
+    "sdk-js/",
+    "sdk-ts/",
+    "LICENSE",
+    "LUA-LICENSE.txt",
+    "README.md"
+  ],
   "engines": {
     "node": ">=22"
   },

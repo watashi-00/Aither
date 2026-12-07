@@ -4,24 +4,42 @@ The JavaScript SDK embeds the Aither Runtime in a Node-API native addon and
 provides an asynchronous JavaScript API for chat, embeddings, indexing,
 retrieval, and Lua extensions. The JavaScript implementation is shared with
 TypeScript through declaration files; TypeScript does not use a separate
-runtime implementation.
-
-The package is currently private and is not published to npm. The instructions
-below build and test it from this repository.
+runtime implementation. The public npm package is
+[`@aither-runtime/sdk-js`](https://www.npmjs.com/package/@aither-runtime/sdk-js).
 
 ## Package layout
 
-- [`native/`](./native/) contains the shared Node-API addon source.
+- The npm package includes the JavaScript API, TypeScript declarations, and
+  shared Lua Runtime sources.
 - [`bridge/napi/`](./bridge/napi/) loads the addon and adapts it to the shared
   JavaScript runtime.
 - [`sdk-js/`](./sdk-js/) contains the JavaScript API and runtime lifecycle.
 - [`sdk-ts/`](./sdk-ts/) contains TypeScript declarations for that API.
-- The addon and native libraries are generated under the repository's
-  `build/native/` directory.
+- Published tarballs include the Node-API addon, C Shim, Lua 5.5 runtime,
+  native Lua modules, and OpenSSL runtime libraries for Windows and Linux
+  x86_64. The native source in the repository's `native/` directory is not
+  needed by consumers. The published package includes Aither's Apache-2.0
+  `LICENSE` and Lua's MIT `LUA-LICENSE.txt`.
 
-The package exports the full API from `@aither/runtime`, the runtime-only
-surface from `@aither/runtime/core`, and the native bridge from
-`@aither/runtime/adapters/napi`.
+The package exports the full API from `@aither-runtime/sdk-js`, the runtime-only
+surface from `@aither-runtime/sdk-js/core`, and the native bridge from
+`@aither-runtime/sdk-js/adapters/napi`.
+
+## Install
+
+Install the package from npm:
+
+```bash
+npm install @aither-runtime/sdk-js
+```
+
+The package bundles the complete native runtime for Windows x86_64 and Linux
+x86_64; the Linux prebuild is built and tested on Ubuntu 22.04. Other operating
+systems and architectures are not included yet. Consumers need the supported
+JavaScript runtime and operating system, but do not need to install Lua,
+OpenSSL, CMake, a C compiler, or separate Aither native libraries. The package
+does not include model weights or a model provider; configure a provider
+available to the host.
 
 ## Public API
 
@@ -48,8 +66,9 @@ The `AitherRuntime` methods are grouped by capability:
 `vector_store`, and `session_store` provider configurations, plus Runtime
 options such as `timeout`, `total_timeout`, and `concurrency`. The host selects
 the provider and model; the SDK does not bundle model weights or start a model
-server. See the [public API and SDK contract](../../docs/sdk-contract.md) and
-[retrieval guide](../../docs/retrieval.md) for shared semantics.
+server. See the [public API and SDK contract](https://github.com/watashi-00/Aither/blob/main/docs/sdk-contract.md)
+and [retrieval guide](https://github.com/watashi-00/Aither/blob/main/docs/retrieval.md)
+for shared semantics.
 
 ## Create and use a Runtime
 
@@ -57,7 +76,7 @@ Runtime operations are asynchronous. Create the Runtime, start it before
 calling capabilities, and always close it to release native resources:
 
 ```js
-import { createRuntime } from "@aither/runtime";
+import { createRuntime } from "@aither-runtime/sdk-js";
 
 const runtime = await createRuntime({
   chat: { provider: "ollama", model: "llama3.2:latest" },
@@ -84,7 +103,7 @@ try {
 The same declarations can be used from TypeScript:
 
 ```ts
-import { createRuntime, type ChatMessage } from "@aither/runtime";
+import { createRuntime, type ChatMessage } from "@aither-runtime/sdk-js";
 
 async function ask() {
   const messages: ChatMessage[] = [
@@ -188,7 +207,7 @@ The SDK also exposes `loadExtension`, `loadExtensions`,
 `invokeExtension`, `extensionCapabilities`, and
 `invokeExtensionCapability`. Extensions are trusted Lua code, not sandboxed;
 only load code from sources the host trusts. See the
-[extensions guide](../../docs/extensions.md).
+[extensions guide](https://github.com/watashi-00/Aither/blob/main/docs/extensions.md).
 
 The current JavaScript SDK is for the embedded Runtime. It does not launch a
 standalone service or provide an HTTP service client. The typed Java SDK
@@ -207,14 +226,21 @@ run.
 
 1. `nativeAddonPath` passed to `createRuntime`.
 2. The `AITHER_NODE_ADDON` environment variable.
-3. `build/native/aither_napi.node` in the repository.
+3. The package's prebuilt addon for the current OS and architecture.
+4. `build/native/aither_napi.node` in the repository, for development.
 
 Its other path options are `bootstrapPath`, `runtimeSourcePath`, `luaPath`,
-`luaCPath`, and `luaNativePath`. By default, the adapter uses the repository's
-`src/aither/host/bootstrap.lua`, Lua sources under `src/`, and native Lua
-modules under `build/native/lua/`.
+`luaCPath`, and `luaNativePath`. In an installed package, the adapter uses the
+bundled `runtime/src/` Lua sources and platform-specific native Lua modules.
+When used from the repository, it falls back to `src/` and `build/native/lua/`.
+On Windows, the adapter adds the selected native bundle directory to the
+process DLL search path so its bundled Lua and OpenSSL dependencies resolve
+without a separately configured `PATH`.
 
 ## Build from source
+
+The following native build tools are for SDK contributors. Applications
+installing the npm package do not need them.
 
 The native project requires Lua 5.5 development files, OpenSSL 1.1.1 or newer,
 CMake 3.20 or newer, and a C toolchain. The build script uses `node-gyp` to
@@ -292,7 +318,6 @@ Then build and run the SDK checks:
 ```powershell
 Set-Location sdks\aither-js
 $repoRoot = (Resolve-Path ..\..).Path
-$env:PATH = "$repoRoot\build\native;$env:PATH"
 npm ci
 npm run build:native
 cmake --build ..\..\build\native --target aither_transport_native aither_fs_native
@@ -300,8 +325,7 @@ npm run test:all
 ```
 
 `build:native` produces `build/native/aither_napi.node`. The Windows test
-process must also be able to find `lua55.dll` and the native libraries from
-`build/native`.
+process uses the native adapter's DLL search-path setup for `build/native`.
 
 ## Test with supported JavaScript runtimes
 

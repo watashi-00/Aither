@@ -6,6 +6,11 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const repositoryRoot = path.resolve(packageRoot, "../..");
+const platformPrebuild = path.join(
+  packageRoot,
+  "prebuilds",
+  `${process.platform}-${process.arch}`
+);
 
 export class NapiAdapter {
   #native;
@@ -59,6 +64,7 @@ function loadNativeAddon(configuredPath) {
   const candidates = [
     configuredPath,
     process.env.AITHER_NODE_ADDON,
+    path.join(platformPrebuild, "aither_napi.node"),
     path.join(repositoryRoot, "build", "native", "aither_napi.node")
   ].filter(Boolean);
   const addonPath = candidates.find((candidate) => existsSync(candidate));
@@ -68,6 +74,7 @@ function loadNativeAddon(configuredPath) {
         + "or set AITHER_NODE_ADDON."
     );
   }
+  addWindowsDllSearchDirectory(addonPath);
   try {
     return require(addonPath);
   } catch (error) {
@@ -77,10 +84,33 @@ function loadNativeAddon(configuredPath) {
   }
 }
 
+function addWindowsDllSearchDirectory(addonPath) {
+  if (process.platform !== "win32") {
+    return;
+  }
+
+  const nativeDirectory = path.dirname(path.resolve(addonPath));
+  const pathEntries = (process.env.PATH ?? "").split(path.delimiter);
+  if (pathEntries.some((entry) =>
+    path.resolve(entry).toLowerCase() === nativeDirectory.toLowerCase()
+  )) {
+    return;
+  }
+  process.env.PATH = [nativeDirectory, process.env.PATH].filter(Boolean).join(path.delimiter);
+}
+
 function runtimePaths(options) {
   const extension = process.platform === "win32" ? ".dll" : ".so";
-  const source = options.runtimeSourcePath ?? path.join(repositoryRoot, "src");
-  const native = options.luaNativePath ?? path.join(repositoryRoot, "build", "native", "lua");
+  const bundledSource = path.join(packageRoot, "runtime", "src");
+  const source = options.runtimeSourcePath
+    ?? (existsSync(path.join(bundledSource, "aither", "host", "bootstrap.lua"))
+      ? bundledSource
+      : path.join(repositoryRoot, "src"));
+  const bundledNative = path.join(platformPrebuild, "lua");
+  const native = options.luaNativePath
+    ?? (existsSync(bundledNative)
+      ? bundledNative
+      : path.join(repositoryRoot, "build", "native", "lua"));
   return {
     bootstrapPath: options.bootstrapPath
       ?? path.join(source, "aither", "host", "bootstrap.lua"),

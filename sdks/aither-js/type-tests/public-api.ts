@@ -3,7 +3,7 @@ import {
   createRuntime,
   type ChatMessage,
   type RuntimeAdapter
-} from "@aither/runtime";
+} from "@aither-runtime/sdk-js";
 
 const adapter: RuntimeAdapter<{ id: number }> = {
   create: async () => ({ id: 1 }),

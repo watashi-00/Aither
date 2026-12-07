@@ -10,6 +10,12 @@ import { AitherRuntime } from "../sdk-js/core/runtime.js";
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repositoryRoot = path.resolve(packageRoot, "../..");
 const addonPath = path.join(repositoryRoot, "build", "native", "aither_napi.node");
+const bundledAddonPath = path.join(
+  packageRoot,
+  "prebuilds",
+  `${process.platform}-${process.arch}`,
+  "aither_napi.node"
+);
 const bootstrapPath = path.join(
   packageRoot,
   "tests",
@@ -53,5 +59,26 @@ test("Node-API bridge converts values through the native Shim", {
     if (runtime.status !== "closed") {
       await runtime.close();
     }
+  }
+});
+
+test("Node-API bridge loads the bundled platform addon by default", {
+  skip: !existsSync(bundledAddonPath)
+}, () => {
+  new NapiAdapter();
+});
+
+test("Node-API bridge starts the bundled Runtime without external native paths", {
+  skip: !existsSync(addonPath) && !existsSync(bundledAddonPath)
+}, async () => {
+  const runtime = await AitherRuntime.create({
+    chat: { provider: "ollama", model: "llama3.2:latest" }
+  }, { adapter: new NapiAdapter() });
+
+  try {
+    await runtime.start();
+    assert.equal(runtime.status, "running");
+  } finally {
+    await runtime.close();
   }
 });
