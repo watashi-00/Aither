@@ -75,11 +75,13 @@ callbacks.
 
 ## Test plan
 
-- Add a provider conformance suite for normalized chat responses, streaming,
-  tool calls, structured output negotiation, errors, cancellation, and
-  deadlines.
+- Extend the existing provider conformance suite for normalized chat
+  responses, streaming, tool calls, structured output negotiation, errors,
+  cancellation, and deadlines.
 - Add embedding conformance cases for single and batch responses, ordering,
   dimensions, and provider errors.
+- Test shared SSE parsing for event names, multi-line data, IDs, comments,
+  empty data, and incomplete final events.
 - Use deterministic local fake endpoints for protocol tests; live credentials
   and provider services are optional and must not be required by CI.
 - Verify extensions can register providers, tools, and hooks before Runtime
