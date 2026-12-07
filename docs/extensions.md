@@ -106,6 +106,64 @@ The Java SDK and the C host configure the bundled Runtime paths automatically.
 Although internal Aither Lua modules may be importable, only APIs documented
 for extensions should be treated as stable; internal module paths may change.
 
+## Providers and tools
+
+Providers can be selected by name. The built-in Ollama chat provider is
+registered as `ollama`:
+
+```lua
+local runtime = Aither.new({
+    debug = false,
+    timeout = 30,
+    chat_provider = "ollama",
+    chat = {
+        model = "llama3.2",
+        base_url = "http://127.0.0.1:11434"
+    }
+})
+```
+
+Extensions can register providers before `runtime:start()`:
+
+```lua
+initialize = function(runtime, config)
+    runtime:register_provider("acme.chat", {
+        new = function(options)
+            return require("acme.chat").new(options)
+        end
+    })
+end
+```
+
+Tools are registered on the Runtime and denied unless the host allows their
+name in `tools.allow`:
+
+```lua
+runtime:register_tool({
+    name = "get_time",
+    description = "Get the current time",
+    input_schema = { type = "object" },
+    handler = function(arguments)
+        return os.date("!%Y-%m-%dT%H:%M:%SZ")
+    end,
+    timeout = 1
+})
+```
+
+Both registries freeze when `runtime:start()` completes. Registration afterward
+returns `registry_frozen`. Registry names must match
+`^[a-z][a-z0-9_.%-]{0,63}$`.
+
+Registry errors use short codes:
+
+| Code | Meaning |
+| --- | --- |
+| `registry_duplicate` | A name is already registered. |
+| `registry_invalid_name` | The name has an invalid format. |
+| `registry_invalid_entry` | A provider or tool entry is invalid. |
+| `registry_unknown` | The requested name is not registered; the message lists available names. |
+| `registry_frozen` | Registration was attempted after the Runtime started. |
+
 ## Loading one extension
 
 `load_extension` takes the path to the extension's `manifest.lua` file, not
@@ -113,7 +171,6 @@ just its containing directory. Load it after starting the Runtime:
 
 ```lua
 runtime:start()
--- O argumento aponta para o arquivo manifest.lua.
 runtime:load_extension(
     "/path/to/my-application/extensions/com-acme-greeting/manifest.lua",
     { prefix = "Hello, " }

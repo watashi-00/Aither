@@ -7,6 +7,7 @@ local Agents = require("aither.core.agents")
 local Extensions = require("aither.core.extensions")
 local Scheduler = require("aither.core.scheduler")
 local Executions = require("aither.core.runtime.executions")
+local Registry = require("aither.registry")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -138,6 +139,21 @@ function Runtime.new(config)
     local self = setmetatable({}, Runtime)
     self.config = Config.new(config)
     self.state = RuntimeState.CREATED
+    self.provider_registry = Registry.new("provider")
+    self.tool_registry = Registry.new("tool")
+    self.provider_registry:register(
+        "ollama",
+        { new = function(options)
+            return require("aither.providers.ollama_chat").new(options)
+        end }
+    )
+    if type(self.config.chat_provider) == "string" then
+        local provider_entry = self.provider_registry:get(self.config.chat_provider)
+        if type(provider_entry.new) ~= "function" then
+            error("registry_invalid_entry: provider '" .. self.config.chat_provider .. "' must expose new", 2)
+        end
+        self.config.chat_provider = provider_entry.new(self.config.chat or {})
+    end
     self.aitherons = nil
     if self.config.aitherons_enabled then
         self.aitherons = Agents.new(
@@ -216,6 +232,8 @@ function Runtime:start()
         error("Runtime can only be started from CREATED state", 2)
     end
 
+    self.provider_registry:freeze()
+    self.tool_registry:freeze()
     self.state = RuntimeState.RUNNING
     self:retry_persistence()
     return self
@@ -248,6 +266,87 @@ end
 ---@return AitherWorkerPoolStats
 function Runtime:concurrency_diagnostics()
     return Executions.concurrency_diagnostics(self)
+end
+
+function Runtime:register_provider(name, entry)
+    if self.state ~= RuntimeState.CREATED then
+        error("registry_frozen: provider registry is frozen", 2)
+    end
+    return self.provider_registry:register(name, entry)
+end
+
+function Runtime:list_providers()
+    return self.provider_registry:list()
+end
+
+function Runtime:register_tool(tool)
+    if self.state ~= RuntimeState.CREATED then
+        error("registry_frozen: tool registry is frozen", 2)
+    end
+    if type(tool) ~= "table" then
+        error("registry_invalid_entry: tool must be a table", 2)
+    end
+    if type(tool.name) ~= "string" then
+        error("registry_invalid_entry: tool name must be a string", 2)
+    end
+    if type(tool.handler) ~= "function" then
+        error("registry_invalid_entry: tool '" .. tool.name .. "' requires a handler function", 2)
+    end
+    if type(tool.input_schema) ~= "table"
+        or tool.input_schema.type ~= "object" then
+        error("registry_invalid_entry: tool '" .. tool.name .. "' input_schema must have type = 'object'", 2)
+    end
+    if tool.timeout ~= nil
+        and (type(tool.timeout) ~= "number"
+            or tool.timeout ~= tool.timeout
+            or tool.timeout == math.huge
+            or tool.timeout == -math.huge
+            or tool.timeout <= 0) then
+        error("registry_invalid_entry: tool '" .. tool.name .. "' timeout must be positive", 2)
+    end
+    if tool.timeout == nil then
+        tool.timeout = 30000
+    end
+    if tool.permissions ~= nil then
+        if type(tool.permissions) ~= "table" then
+            error("registry_invalid_entry: tool '" .. tool.name .. "' permissions must be a list", 2)
+        end
+        for index, permission in ipairs(tool.permissions) do
+            if type(permission) ~= "string" or permission:match("^%s*$") then
+                error("registry_invalid_entry: tool '" .. tool.name .. "' permissions[" .. tostring(index) .. "] must be a non-empty string", 2)
+            end
+        end
+        if rawlen(tool.permissions) ~= #tool.permissions then
+            error("registry_invalid_entry: tool '" .. tool.name .. "' permissions must be a dense array", 2)
+        end
+    else
+        tool.permissions = {}
+    end
+    local allowed = self.config.tools and self.config.tools.allow
+    if type(allowed) == "table" then
+        tool.allowed = false
+        for _, name in ipairs(allowed) do
+            if name == tool.name then
+                tool.allowed = true
+                break
+            end
+        end
+    else
+        tool.allowed = false
+    end
+    return self.tool_registry:register(tool.name, tool)
+end
+
+function Runtime:list_tools()
+    local names = self.tool_registry:list()
+    local allowed = {}
+    for _, name in ipairs(names) do
+        local tool = self.tool_registry:get(name)
+        if tool.allowed then
+            allowed[#allowed + 1] = name
+        end
+    end
+    return allowed
 end
 
 ---@param id integer
