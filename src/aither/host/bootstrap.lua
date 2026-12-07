@@ -19,6 +19,7 @@ return function(config)
         timeout = config.timeout or 90,
         total_timeout = config.total_timeout or config.timeout or 90,
         concurrency = config.concurrency,
+        limits = config.limits,
         chat_provider = create_provider(config.chat, "chat"),
         embedding_provider = create_provider(config.embedding, "embedding"),
         vector_store = create_provider(config.vector_store, "vector_store"),

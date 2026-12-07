@@ -30,12 +30,16 @@ jobs:
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined" \
             -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
             -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
-          cmake --build build/shim-safety --target aither_shim_stack_safety_test
+          cmake --build build/shim-safety --target \
+            aither_shim_stack_safety_test \
+            aither_shim_resource_limits_test \
+            aither_fs_native
 
           export LD_LIBRARY_PATH="$PWD/native/.deps/lua-5.5.1${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1"
           export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
-          ctest --test-dir build/shim-safety --output-on-failure -R shim_stack_safety
+          ctest --test-dir build/shim-safety --output-on-failure \
+            -R "shim_(stack_safety|resource_limits)"
 
   linux-native:
     runs-on: ubuntu-22.04
