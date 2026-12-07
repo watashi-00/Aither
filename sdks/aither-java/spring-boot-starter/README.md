@@ -104,10 +104,9 @@ one token source. Token files are read as UTF-8 at startup, surrounding
 whitespace is removed, and their contents are never logged. The path is
 resolved relative to the application working directory.
 
-The service URI must be an HTTP endpoint without credentials, query, or
-fragment. Until HTTPS support is implemented, a bearer token is accepted only
-for loopback HTTP endpoints; remote plaintext HTTP with a token fails
-explicitly.
+The service URI must be an HTTP or HTTPS endpoint without credentials, query,
+or fragment. A bearer token is accepted only for HTTPS or loopback HTTP
+endpoints; remote plaintext HTTP with a token fails explicitly.
 
 ## Validation
 
