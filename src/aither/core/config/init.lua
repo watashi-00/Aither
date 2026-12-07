@@ -427,6 +427,7 @@ end
 ---@class AitherChatModel
 ---@field supports_worker_transport? boolean
 ---@field supports_tools? boolean
+---@field supports_structured_output? boolean
 ---@field service_option_allowlist? table<string, true>
 ---@field ready_async? fun(self: AitherChatModel, options: table): boolean
 ---@field chat fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelResponse
@@ -459,6 +460,7 @@ end
 ---@field total_tokens number?
 
 ---@class AitherChatResponse : AitherChatModelResponse
+---@field parsed any?
 
 ---@class AitherChatStreamEvent
 ---@field type "delta"|"completed"|"tool_call_started"|"tool_call_finished"

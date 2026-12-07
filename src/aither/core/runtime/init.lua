@@ -9,6 +9,8 @@ local Scheduler = require("aither.core.scheduler")
 local Executions = require("aither.core.runtime.executions")
 local Registry = require("aither.registry")
 local ToolLoop = require("aither.core.chat.tool_loop")
+local Hooks = require("aither.core.chat.hooks")
+local Schema = require("aither.schema")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -31,6 +33,8 @@ local ToolLoop = require("aither.core.chat.tool_loop")
 ---@field retrieve_async fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions, transport: AitherTransport): AitherVectorSearchResult[]
 ---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
 ---@field chat_stream fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatStream
+---@field use_hook fun(self: AitherRuntime, point: string, callback: function): AitherRuntime
+---@field hook_errors fun(self: AitherRuntime): table[]
 ---@field register_stream_cancel_token fun(self: AitherRuntime, token_id: integer, token: userdata)
 ---@field unregister_stream_cancel_token fun(self: AitherRuntime, token_id: integer)
 ---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
@@ -142,6 +146,13 @@ function Runtime.new(config)
     self.state = RuntimeState.CREATED
     self.provider_registry = Registry.new("provider")
     self.tool_registry = Registry.new("tool")
+    self.hooks = {
+        before_provider = {},
+        after_provider = {},
+        before_tool = {},
+        after_tool = {}
+    }
+    self.hook_error_records = {}
     self.provider_registry:register(
         "ollama",
         { new = function(options)
@@ -291,6 +302,24 @@ function Runtime:list_providers()
     return self.provider_registry:list()
 end
 
+function Runtime:use_hook(point, callback)
+    if self.state ~= RuntimeState.CREATED then
+        error("registry_frozen: hooks are frozen", 2)
+    end
+    if type(point) ~= "string" or self.hooks[point] == nil then
+        error("Invalid hook point: " .. tostring(point), 2)
+    end
+    if type(callback) ~= "function" then
+        error("Hook callback must be a function", 2)
+    end
+    self.hooks[point][#self.hooks[point] + 1] = callback
+    return self
+end
+
+function Runtime:hook_errors()
+    return Hooks.errors(self)
+end
+
 function Runtime:register_tool(tool)
     if self.state ~= RuntimeState.CREATED then
         error("registry_frozen: tool registry is frozen", 2)
@@ -307,6 +336,14 @@ function Runtime:register_tool(tool)
     if type(tool.input_schema) ~= "table"
         or tool.input_schema.type ~= "object" then
         error("registry_invalid_entry: tool '" .. tool.name .. "' input_schema must have type = 'object'", 2)
+    end
+    local schema_valid, schema_error = Schema.validate(tool.input_schema)
+    if not schema_valid then
+        error(
+            "registry_invalid_entry: tool '" .. tool.name .. "' input_schema: "
+                .. schema_error,
+            2
+        )
     end
     if tool.timeout ~= nil
         and (type(tool.timeout) ~= "number"
@@ -606,8 +643,8 @@ end
 ---@param config table?
 ---@return table
 function Runtime:load_extension(manifest_path, config)
-    if self.state ~= RuntimeState.RUNNING then
-        error("Runtime must be RUNNING to load an extension", 2)
+    if self.state ~= RuntimeState.CREATED and self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be CREATED or RUNNING to load an extension", 2)
     end
     return self.extensions:load(manifest_path, config)
 end
@@ -615,8 +652,8 @@ end
 ---@param options table
 ---@return table[]
 function Runtime:load_extensions(options)
-    if self.state ~= RuntimeState.RUNNING then
-        error("Runtime must be RUNNING to load extensions", 2)
+    if self.state ~= RuntimeState.CREATED and self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be CREATED or RUNNING to load extensions", 2)
     end
     return self.extensions:load_all(options)
 end

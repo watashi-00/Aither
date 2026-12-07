@@ -200,4 +200,47 @@ assert(stream_second.messages[3].role == "tool")
 assert(stream_second.messages[3].content == "12:00 UTC")
 stream_runtime:stop()
 
+local structured_schema = {
+    type = "object",
+    properties = { answer = { type = "string" } },
+    required = { "answer" },
+    additionalProperties = false
+}
+local structured_transport, structured_state = make_transport({
+    {
+        model = "qwen3:latest",
+        message = {
+            role = "assistant",
+            content = '{"answer":"structured"}'
+        },
+        done = true,
+        done_reason = "stop"
+    }
+}, false)
+local structured_runtime = Aither.new({
+    debug = false,
+    timeout = 5,
+    chat_provider = OllamaChat.new({
+        model = "qwen3:latest",
+        transport = structured_transport
+    })
+})
+structured_runtime:start()
+local structured_response = structured_runtime:chat({
+    { role = "user", content = "Return structured data." }
+}, {
+    response_format = {
+        type = "json_schema",
+        schema = structured_schema
+    }
+})
+assert(structured_response.parsed.answer == "structured")
+local structured_request = JSON.decode(
+    structured_state.requests[1]:match("\r\n\r\n(.*)$")
+)
+assert(structured_request.format.type == "object")
+assert(structured_request.format.properties.answer.type == "string")
+assert(structured_request.format.additionalProperties == false)
+structured_runtime:stop()
+
 print("Ollama tool loop tests passed")

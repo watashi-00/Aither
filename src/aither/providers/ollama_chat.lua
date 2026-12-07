@@ -62,6 +62,9 @@ local function build_payload(model, messages, options, stream)
             payload[name] = options[name]
         end
     end
+    if options.response_format ~= nil then
+        payload.format = options.response_format.schema
+    end
     return payload
 end
 
@@ -79,6 +82,7 @@ function OllamaChat.new(options)
     local config = Ollama.configure(options, "Ollama chat provider")
     config.supports_worker_transport = true
     config.supports_tools = true
+    config.supports_structured_output = true
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
     return setmetatable(config, OllamaChat)
 end

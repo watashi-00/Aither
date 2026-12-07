@@ -48,7 +48,10 @@ local function validate_options(options, allowlist)
 
     local normalized = {}
     for name, value in pairs(options) do
-        if type(name) ~= "string" or allowlist[name] ~= true then
+        if type(name) ~= "string"
+            or name == "response_format"
+            or name == "max_repairs"
+            or allowlist[name] ~= true then
             return nil, "options contains an unsupported key"
         end
         normalized[name] = value
