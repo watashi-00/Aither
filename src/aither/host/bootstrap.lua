@@ -15,14 +15,15 @@ return function(config)
     local chat_options
     if type(config.chat) == "table"
         and type(config.chat.provider) == "string"
-        and config.chat.provider == "ollama" then
+        and (config.chat.provider == "ollama" or config.chat.provider == "openai")
+        and config.chat.module_path == nil then
         chat_options = {}
         for key, value in pairs(config.chat) do
             if key ~= "provider" and key ~= "module_path" then
                 chat_options[key] = value
             end
         end
-        chat_provider = "ollama"
+        chat_provider = config.chat.provider
     else
         chat_provider = create_provider(config.chat, "chat")
     end

@@ -141,18 +141,21 @@ local function default_config()
     local embedding
     if model and not model:match("^%s*$") then
         local provider = environment("AITHER_EMBEDDING_PROVIDER", "ollama")
+        local default_base_url = provider == "openai"
+            and "https://api.openai.com/v1"
+            or "http://127.0.0.1:11434"
         local base_url = environment(
             "AITHER_EMBEDDING_BASE_URL",
-            "http://127.0.0.1:11434"
+            default_base_url
         )
         embedding = {
             provider = provider,
             model = model,
-            mode = provider == "ollama" and base_url:match("^https://")
-                and "cloud"
-                or "local",
             base_url = base_url
         }
+        if provider == "ollama" then
+            embedding.mode = base_url:match("^https://") and "cloud" or "local"
+        end
         local module_path = environment("AITHER_EMBEDDING_MODULE", nil)
         if module_path then
             embedding.module_path = module_path
@@ -163,18 +166,21 @@ local function default_config()
     local chat
     if chat_model and not chat_model:match("^%s*$") then
         local provider = environment("AITHER_CHAT_PROVIDER", "ollama")
+        local default_base_url = provider == "openai"
+            and "https://api.openai.com/v1"
+            or "http://127.0.0.1:11434"
         local base_url = environment(
             "AITHER_CHAT_BASE_URL",
-            "http://127.0.0.1:11434"
+            default_base_url
         )
         chat = {
             provider = provider,
             model = chat_model,
-            mode = provider == "ollama" and base_url:match("^https://")
-                and "cloud"
-                or "local",
             base_url = base_url
         }
+        if provider == "ollama" then
+            chat.mode = base_url:match("^https://") and "cloud" or "local"
+        end
         local module_path = environment("AITHER_CHAT_MODULE", nil)
         if module_path then
             chat.module_path = module_path
