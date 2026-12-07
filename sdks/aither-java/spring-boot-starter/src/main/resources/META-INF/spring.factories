@@ -1,0 +1,2 @@
+org.springframework.boot.diagnostics.FailureAnalyzer=\
+io.aither.spring.boot.autoconfigure.AitherFailureAnalyzer

@@ -8,8 +8,11 @@ import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.PersistenceStatus;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -22,10 +25,12 @@ import java.util.Objects;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 
 /**
  * Synchronous client for the local Aither Runtime, using the embedded Shim or standalone
- * HTTP service.
+ * HTTP(S) service.
  *
  * <p>Operations may run concurrently. Closing the client waits for in-flight
  * operations to finish and rejects operations that begin afterward.</p>
@@ -46,11 +51,18 @@ public final class AitherClient implements AutoCloseable {
     public static final class ServiceException extends RuntimeException {
         private final int statusCode;
         private final String errorCode;
+        private final String requestId;
 
-        private ServiceException(int statusCode, String errorCode, String message) {
+        private ServiceException(
+            int statusCode,
+            String errorCode,
+            String message,
+            String requestId
+        ) {
             super(message);
             this.statusCode = statusCode;
             this.errorCode = errorCode;
+            this.requestId = requestId;
         }
 
         public int statusCode() {
@@ -59,6 +71,15 @@ public final class AitherClient implements AutoCloseable {
 
         public String errorCode() {
             return errorCode;
+        }
+
+        /**
+         * Returns the service request ID when the response included one.
+         *
+         * @return response request ID, or {@code null} when the header was absent
+         */
+        public String requestId() {
+            return requestId;
         }
     }
 
@@ -70,10 +91,12 @@ public final class AitherClient implements AutoCloseable {
     private final Mode mode;
     private final Transport transport;
     private final AitherRuntime embeddedRuntime;
+    private final boolean ownsEmbeddedRuntime;
     private final URI serviceUri;
     private final HttpClient httpClient;
     private final Duration requestTimeout;
     private final String bearerToken;
+    private final String requestId;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock(true);
     private boolean closed;
@@ -83,21 +106,37 @@ public final class AitherClient implements AutoCloseable {
         serviceUri = builder.serviceUri;
         requestTimeout = builder.requestTimeout;
         bearerToken = builder.bearerToken;
+        requestId = builder.requestId;
 
         if (mode == Mode.SERVICE_ONLY) {
             requireServiceUri(serviceUri);
+            validateBearerTokenTransport(serviceUri, bearerToken);
             embeddedRuntime = null;
+            ownsEmbeddedRuntime = false;
             transport = Transport.SERVICE;
-            httpClient = createHttpClient(builder.connectTimeout);
+            httpClient = createHttpClient(builder);
             return;
         }
         if (mode == Mode.EMBEDDED_ONLY) {
-            if (builder.embeddedRuntimeFactory == null) {
+            if (builder.sharedEmbeddedRuntime != null) {
+                embeddedRuntime = requireStartedRuntime(builder.sharedEmbeddedRuntime);
+                ownsEmbeddedRuntime = false;
+            } else if (builder.embeddedRuntimeFactory != null) {
+                embeddedRuntime = createStartedRuntime(builder.embeddedRuntimeFactory);
+                ownsEmbeddedRuntime = true;
+            } else {
                 throw new IllegalStateException(
-                    "EMBEDDED_ONLY requires an embedded Runtime factory"
+                    "EMBEDDED_ONLY requires an embedded Runtime or Runtime factory"
                 );
             }
-            embeddedRuntime = createStartedRuntime(builder.embeddedRuntimeFactory);
+            transport = Transport.EMBEDDED;
+            httpClient = null;
+            return;
+        }
+
+        if (builder.sharedEmbeddedRuntime != null) {
+            embeddedRuntime = requireStartedRuntime(builder.sharedEmbeddedRuntime);
+            ownsEmbeddedRuntime = false;
             transport = Transport.EMBEDDED;
             httpClient = null;
             return;
@@ -112,21 +151,26 @@ public final class AitherClient implements AutoCloseable {
                     throw unavailable;
                 }
                 requireServiceUri(serviceUri);
+                validateBearerTokenTransport(serviceUri, bearerToken);
                 embeddedRuntime = null;
+                ownsEmbeddedRuntime = false;
                 transport = Transport.SERVICE;
-                httpClient = createHttpClient(builder.connectTimeout);
+                httpClient = createHttpClient(builder);
                 return;
             }
             embeddedRuntime = startedRuntime;
+            ownsEmbeddedRuntime = true;
             transport = Transport.EMBEDDED;
             httpClient = null;
             return;
         }
 
         requireServiceUri(serviceUri);
+        validateBearerTokenTransport(serviceUri, bearerToken);
         embeddedRuntime = null;
+        ownsEmbeddedRuntime = false;
         transport = Transport.SERVICE;
-        httpClient = createHttpClient(builder.connectTimeout);
+        httpClient = createHttpClient(builder);
     }
 
     public static Builder builder() {
@@ -140,6 +184,38 @@ public final class AitherClient implements AutoCloseable {
     /** Returns the transport selected once when this client was built. */
     public Transport transport() {
         return transport;
+    }
+
+    /**
+     * Checks whether the standalone service is live.
+     *
+     * @return {@code true} when the service reports {@code ok}
+     */
+    public boolean health() {
+        return withOpenClient(() -> serviceStatus("/healthz", "ok"));
+    }
+
+    /**
+     * Checks whether the standalone service can accept embedding requests.
+     *
+     * @return {@code true} when the service reports {@code ready}
+     */
+    public boolean ready() {
+        return withOpenClient(() -> serviceStatus("/readyz", "ready"));
+    }
+
+    /**
+     * Returns persistence status from the selected transport.
+     *
+     * @return immutable statuses keyed by store capability
+     */
+    public Map<String, PersistenceStatus> persistenceStatus() {
+        return withOpenClient(() -> {
+            if (transport == Transport.EMBEDDED) {
+                return embeddedRuntime.persistenceStatus();
+            }
+            return readPersistenceStatuses(get("/v1/persistence"));
+        });
     }
 
     public Embedding embed(String input) {
@@ -283,7 +359,7 @@ public final class AitherClient implements AutoCloseable {
                 return;
             }
             closed = true;
-            if (embeddedRuntime != null) {
+            if (embeddedRuntime != null && ownsEmbeddedRuntime) {
                 embeddedRuntime.close();
             }
         } finally {
@@ -299,17 +375,31 @@ public final class AitherClient implements AutoCloseable {
             throw new IllegalStateException("Could not encode Aither service request", error);
         }
 
+        HttpRequest request = requestBuilder(path)
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(requestBody))
+            .build();
+        return send(request);
+    }
+
+    private JsonNode get(String path) {
+        return send(requestBuilder(path).GET().build());
+    }
+
+    private HttpRequest.Builder requestBuilder(String path) {
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(serviceUri.resolve(path))
             .timeout(requestTimeout)
-            .header("Content-Type", "application/json")
             .header("Accept", "application/json");
         if (bearerToken != null) {
             requestBuilder.header("Authorization", "Bearer " + bearerToken);
         }
-        HttpRequest request = requestBuilder
-            .POST(HttpRequest.BodyPublishers.ofByteArray(requestBody))
-            .build();
+        if (requestId != null) {
+            requestBuilder.header("X-Request-ID", requestId);
+        }
+        return requestBuilder;
+    }
 
+    private JsonNode send(HttpRequest request) {
         HttpResponse<byte[]> response;
         try {
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
@@ -328,7 +418,8 @@ public final class AitherClient implements AutoCloseable {
                 throw new ServiceException(
                     response.statusCode(),
                     "http_error",
-                    "Aither service returned HTTP " + response.statusCode()
+                    "Aither service returned HTTP " + response.statusCode(),
+                    response.headers().firstValue("X-Request-ID").orElse(null)
                 );
             }
             throw new IllegalStateException("Aither service returned invalid JSON", error);
@@ -344,12 +435,97 @@ public final class AitherClient implements AutoCloseable {
             String message = errorMessage != null && errorMessage.isTextual()
                 ? errorMessage.textValue()
                 : "Aither service returned HTTP " + response.statusCode();
-            throw new ServiceException(response.statusCode(), code, message);
+            throw new ServiceException(
+                response.statusCode(),
+                code,
+                message,
+                response.headers().firstValue("X-Request-ID").orElse(null)
+            );
         }
         if (responseBody == null || !responseBody.isObject()) {
             throw new IllegalStateException("Aither service response must be a JSON object");
         }
         return responseBody;
+    }
+
+    private boolean serviceStatus(String path, String expectedStatus) {
+        if (transport != Transport.SERVICE) {
+            throw new IllegalStateException(
+                "Health checks are only available for the service transport"
+            );
+        }
+        JsonNode response = get(path);
+        JsonNode status = response.get("status");
+        if (status == null || !status.isTextual()
+            || !expectedStatus.equals(status.textValue())) {
+            throw new IllegalStateException(
+                "Aither service returned an invalid status from " + path
+            );
+        }
+        return true;
+    }
+
+    private Map<String, PersistenceStatus> readPersistenceStatuses(JsonNode response) {
+        JsonNode stores = requireObjectField(response, "stores");
+        Map<String, PersistenceStatus> statuses = new LinkedHashMap<>();
+        var entries = stores.fields();
+        while (entries.hasNext()) {
+            Map.Entry<String, JsonNode> entry = entries.next();
+            if (entry.getKey().isBlank()) {
+                throw new IllegalStateException(
+                    "Aither service returned a blank persistence capability"
+                );
+            }
+            JsonNode status = entry.getValue();
+            if (!status.isObject()) {
+                throw new IllegalStateException(
+                    "Aither service returned an invalid persistence status"
+                );
+            }
+            long pending = requireNonNegativeLong(status, "pending");
+            long failed = requireNonNegativeLong(status, "failed");
+            if (failed > pending) {
+                throw new IllegalStateException(
+                    "Aither service returned inconsistent persistence counts"
+                );
+            }
+            statuses.put(
+                entry.getKey(),
+                new PersistenceStatus(
+                    pending,
+                    failed,
+                    optionalPositiveLong(status, "oldest_pending_sequence"),
+                    requireNonNegativeLong(status, "bytes"),
+                    optionalPositiveLong(status, "max_bytes")
+                )
+            );
+        }
+        return Map.copyOf(statuses);
+    }
+
+    private static long requireNonNegativeLong(JsonNode object, String field) {
+        JsonNode value = object.get(field);
+        if (value == null || !value.isIntegralNumber()
+            || !value.canConvertToLong() || value.longValue() < 0) {
+            throw new IllegalStateException(
+                "Aither service returned an invalid persistence field '" + field + "'"
+            );
+        }
+        return value.longValue();
+    }
+
+    private static Long optionalPositiveLong(JsonNode object, String field) {
+        JsonNode value = object.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isIntegralNumber() || !value.canConvertToLong()
+            || value.longValue() <= 0) {
+            throw new IllegalStateException(
+                "Aither service returned an invalid persistence field '" + field + "'"
+            );
+        }
+        return value.longValue();
     }
 
     private Embedding readEmbedding(JsonNode value) {
@@ -441,11 +617,50 @@ public final class AitherClient implements AutoCloseable {
         }
     }
 
-    private static HttpClient createHttpClient(Duration connectTimeout) {
-        return HttpClient.newBuilder()
-            .connectTimeout(connectTimeout)
-            .version(HttpClient.Version.HTTP_1_1)
-            .build();
+    private static HttpClient createHttpClient(Builder builder) {
+        HttpClient.Builder httpClientBuilder = HttpClient.newBuilder()
+            .connectTimeout(builder.connectTimeout)
+            .version(HttpClient.Version.HTTP_1_1);
+        if (builder.sslContext != null) {
+            httpClientBuilder.sslContext(builder.sslContext);
+        }
+        SSLParameters sslParameters = builder.sslParameters == null
+            ? new SSLParameters()
+            : copySslParameters(builder.sslParameters);
+        sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
+        return httpClientBuilder.sslParameters(sslParameters).build();
+    }
+
+    private static SSLParameters copySslParameters(SSLParameters source) {
+        SSLParameters copy = new SSLParameters();
+        String[] cipherSuites = source.getCipherSuites();
+        if (cipherSuites != null) {
+            copy.setCipherSuites(cipherSuites.clone());
+        }
+        String[] protocols = source.getProtocols();
+        if (protocols != null) {
+            copy.setProtocols(protocols.clone());
+        }
+        copy.setAlgorithmConstraints(source.getAlgorithmConstraints());
+        copy.setEndpointIdentificationAlgorithm(
+            source.getEndpointIdentificationAlgorithm()
+        );
+        if (source.getNeedClientAuth()) {
+            copy.setNeedClientAuth(true);
+        } else if (source.getWantClientAuth()) {
+            copy.setWantClientAuth(true);
+        }
+        copy.setUseCipherSuitesOrder(source.getUseCipherSuitesOrder());
+        if (source.getServerNames() != null) {
+            copy.setServerNames(new ArrayList<>(source.getServerNames()));
+        }
+        if (source.getSNIMatchers() != null) {
+            copy.setSNIMatchers(new ArrayList<>(source.getSNIMatchers()));
+        }
+        copy.setEnableRetransmissions(source.getEnableRetransmissions());
+        copy.setMaximumPacketSize(source.getMaximumPacketSize());
+        copy.setApplicationProtocols(source.getApplicationProtocols().clone());
+        return copy;
     }
 
     private static AitherRuntime createStartedRuntime(
@@ -471,6 +686,77 @@ public final class AitherClient implements AutoCloseable {
         }
     }
 
+    private static AitherRuntime requireStartedRuntime(AitherRuntime runtime) {
+        Objects.requireNonNull(runtime, "runtime");
+        if (!runtime.isStarted() || runtime.isClosed()) {
+            throw new IllegalStateException(
+                "A supplied embedded Runtime must already be started and open"
+            );
+        }
+        return runtime;
+    }
+
+    private static void validateBearerTokenTransport(URI serviceUri, String bearerToken) {
+        if (bearerToken == null
+            || "https".equalsIgnoreCase(serviceUri.getScheme())
+            || ("http".equalsIgnoreCase(serviceUri.getScheme())
+                && isLoopbackHost(serviceUri.getHost()))) {
+            return;
+        }
+        throw new IllegalArgumentException(
+            "Bearer tokens may only be sent over HTTPS or loopback HTTP"
+        );
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        if (host == null) {
+            return false;
+        }
+        String normalized = host;
+        if (normalized.startsWith("[") && normalized.endsWith("]")) {
+            normalized = normalized.substring(1, normalized.length() - 1);
+        }
+        if (normalized.equalsIgnoreCase("localhost")) {
+            return true;
+        }
+        if (normalized.indexOf(':') >= 0) {
+            try {
+                return InetAddress.getByName(normalized).isLoopbackAddress();
+            } catch (UnknownHostException error) {
+                return false;
+            }
+        }
+        String[] octets = normalized.split("\\.", -1);
+        if (octets.length != 4) {
+            return false;
+        }
+        int firstOctet = -1;
+        for (int index = 0; index < octets.length; index++) {
+            String octet = octets[index];
+            if (octet.isEmpty() || octet.length() > 3
+                || (octet.length() > 1 && octet.charAt(0) == '0')) {
+                return false;
+            }
+            for (int digit = 0; digit < octet.length(); digit++) {
+                if (octet.charAt(digit) < '0' || octet.charAt(digit) > '9') {
+                    return false;
+                }
+            }
+            try {
+                int value = Integer.parseInt(octet);
+                if (value < 0 || value > 255) {
+                    return false;
+                }
+                if (index == 0) {
+                    firstOctet = value;
+                }
+            } catch (NumberFormatException error) {
+                return false;
+            }
+        }
+        return firstOctet == 127;
+    }
+
     private static void requireServiceUri(URI uri) {
         if (uri == null) {
             throw new IllegalStateException("Aither service URI is required for this mode");
@@ -481,9 +767,13 @@ public final class AitherClient implements AutoCloseable {
         private Mode mode = Mode.AUTO;
         private URI serviceUri;
         private Supplier<AitherRuntime> embeddedRuntimeFactory;
+        private AitherRuntime sharedEmbeddedRuntime;
         private Duration connectTimeout = Duration.ofSeconds(2);
         private Duration requestTimeout = Duration.ofSeconds(30);
         private String bearerToken;
+        private String requestId;
+        private SSLContext sslContext;
+        private SSLParameters sslParameters;
 
         private Builder() {}
 
@@ -494,7 +784,10 @@ public final class AitherClient implements AutoCloseable {
 
         public Builder serviceUri(URI serviceUri) {
             Objects.requireNonNull(serviceUri, "serviceUri");
-            if (!"http".equalsIgnoreCase(serviceUri.getScheme())
+            String scheme = serviceUri.getScheme();
+            boolean supportedScheme = "http".equalsIgnoreCase(scheme)
+                || "https".equalsIgnoreCase(scheme);
+            if (!supportedScheme
                 || serviceUri.getHost() == null
                 || serviceUri.getUserInfo() != null
                 || serviceUri.getQuery() != null
@@ -505,7 +798,7 @@ public final class AitherClient implements AutoCloseable {
                 || serviceUri.getPort() == 0
                 || serviceUri.getPort() > 65535) {
                 throw new IllegalArgumentException(
-                    "Service URI must be an HTTP endpoint without credentials, query, or fragment"
+                    "Service URI must be an HTTP or HTTPS endpoint without credentials, query, or fragment"
                 );
             }
             this.serviceUri = serviceUri;
@@ -526,6 +819,19 @@ public final class AitherClient implements AutoCloseable {
          */
         public Builder embeddedRuntime(Supplier<AitherRuntime> runtimeFactory) {
             this.embeddedRuntimeFactory = Objects.requireNonNull(runtimeFactory, "runtimeFactory");
+            sharedEmbeddedRuntime = null;
+            return this;
+        }
+
+        /**
+         * Uses an already-started Runtime without taking ownership of its lifecycle.
+         *
+         * @param runtime started Runtime owned by the caller
+         * @return this builder
+         */
+        public Builder embeddedRuntime(AitherRuntime runtime) {
+            sharedEmbeddedRuntime = Objects.requireNonNull(runtime, "runtime");
+            embeddedRuntimeFactory = null;
             return this;
         }
 
@@ -536,6 +842,30 @@ public final class AitherClient implements AutoCloseable {
 
         public Builder requestTimeout(Duration requestTimeout) {
             this.requestTimeout = requirePositiveDuration(requestTimeout, "requestTimeout");
+            return this;
+        }
+
+        /**
+         * Configures the SSL context used for HTTPS service connections.
+         *
+         * @param sslContext SSL context with the desired trust roots and optional client keys
+         * @return this builder
+         */
+        public Builder sslContext(SSLContext sslContext) {
+            this.sslContext = Objects.requireNonNull(sslContext, "sslContext");
+            return this;
+        }
+
+        /**
+         * Configures TLS parameters; HTTPS hostname verification is always enabled.
+         *
+         * @param sslParameters TLS parameters to copy
+         * @return this builder
+         */
+        public Builder sslParameters(SSLParameters sslParameters) {
+            this.sslParameters = copySslParameters(
+                Objects.requireNonNull(sslParameters, "sslParameters")
+            );
             return this;
         }
 
@@ -554,6 +884,24 @@ public final class AitherClient implements AutoCloseable {
                 throw new IllegalArgumentException("bearerToken must use the HTTP bearer-token format");
             }
             this.bearerToken = bearerToken;
+            return this;
+        }
+
+        /**
+         * Sets the optional {@code X-Request-ID} header sent with service requests.
+         *
+         * @param requestId request correlation identifier
+         * @return this builder
+         */
+        public Builder requestId(String requestId) {
+            Objects.requireNonNull(requestId, "requestId");
+            if (requestId.length() > 128
+                || !requestId.matches("[A-Za-z0-9._:-]+")) {
+                throw new IllegalArgumentException(
+                    "requestId must contain 1 to 128 safe identifier characters"
+                );
+            }
+            this.requestId = requestId;
             return this;
         }
 

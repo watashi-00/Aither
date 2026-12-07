@@ -10,8 +10,8 @@ from 1.0; it does not promise backward compatibility for 0.x.
 | --- | --- |
 | Lua Runtime | `require("aither").new(config)` creates the shared Runtime. Its documented API covers lifecycle, chat and streaming, embeddings, retrieval and indexing, persistence status, extensions, and opt-in Aitherons. |
 | Native C Shim | `native/include/aither/shim.h` defines a generic host boundary, not a second typed SDK. It currently reports `AITHER_SHIM_ABI_VERSION` 1. |
-| Java SDK | `io.aither.sdk.*` provides typed embedded-Runtime APIs. `io.aither.sdk.internal.*` is implementation detail. The optional `aither-service-client` artifact provides `AitherClient`. |
-| Standalone HTTP service | A narrower `/v1` API for health, embeddings, indexing, retrieval, metrics, and persistence status. It is not equivalent to the embedded Runtime API and currently has no chat route. |
+| Java SDK | `io.aither.sdk.*` provides typed embedded-Runtime APIs, including session persistence, document deletion, and lifecycle inspection. `io.aither.sdk.internal.*` is implementation detail. The optional `aither-service-client` artifact provides `AitherClient`, service health/readiness checks, and persistence status. |
+| Standalone HTTP service | A narrower `/v1` API for health, stateless text chat, embeddings, indexing, retrieval, metrics, and persistence status. Chat is available when the host configures a worker-transport-capable provider. |
 | Lua extensions | Extension manifests declare an `aither_api` compatibility range; the current extension contract uses API major version 1. |
 
 These are separate compatibility surfaces. A version for one surface does not
@@ -23,13 +23,15 @@ extension contract is in [extensions.md](extensions.md).
 
 | Capability | Lua Runtime | Native C Shim | Java typed API | Standalone HTTP |
 | --- | --- | --- | --- | --- |
-| Chat and streaming | Yes | Generic Runtime dispatch | Yes; pull-based | Not exposed |
+| Chat and streaming | Yes | Generic Runtime dispatch | Yes; pull-based | Yes; stateless text chat, JSON and SSE |
 | Embeddings and batches | Yes | Generic Runtime dispatch | Yes | Yes |
-| Indexing and retrieval | Yes, including delete when the store supports it | Generic Runtime dispatch | Index and retrieve are typed; no typed delete method | Index and retrieve |
-| Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons; no typed SessionStore configuration | Not exposed |
+| Indexing and retrieval | Yes, including delete when the store supports it | Generic Runtime dispatch | Index, retrieve, and delete are typed | Index and retrieve |
+| Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Not exposed |
+| Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Status route; no retry route |
 | Extensions | Load, inspect capabilities, and invoke operations | Generic Runtime dispatch | Load and invoke operations | No extension invocation route |
 
-The standalone HTTP routes for these operations are `POST /v1/embeddings`,
+The standalone HTTP routes for these operations are `POST /v1/chat`,
+`POST /v1/chat/stream`, `POST /v1/embeddings`,
 `POST /v1/documents/index`, `POST /v1/retrieve`, and
 `GET /v1/persistence`. Health and metrics endpoints are operational routes;
 their request and response details are in [service.md](service.md).
@@ -45,12 +47,19 @@ make an otherwise undocumented method part of the supported typed API.
   bundle model weights. Lua and Java configure chat, embedding, and storage
   providers independently. Provider-specific options are passed through to
   their providers; a `SessionStore` and `VectorStore` are independent
-  capabilities.
+  capabilities. Java requires a stable `sessionId` when its `SessionStore` is
+  configured. Option keys beginning with `_aither_` are reserved for Runtime
+  internals and rejected by the typed Java option APIs.
 - **Chat:** messages use `system`, `user`, `assistant`, or `tool` roles.
   Content may be text or provider-supported structured content; provider
   fields can pass through. The normalized response contains an assistant
   message and model, with finish reason and usage when available. Stateless
   chat uses only the history supplied for that request.
+- **HTTP chat:** the service accepts stateless plain-text messages with
+  `system`, `user`, or `assistant` roles. It does not accept tool calls,
+  multimodal content, provider/model selection, or internal `_aither_*`
+  options. Generation options are restricted to the configured provider's
+  service allowlist.
 - **Embeddings:** a result contains a model name and a dense vector of finite
   numbers. Batch embedding preserves input order, returns an empty list for
   empty input, and fails the whole operation if an item fails. The Runtime
@@ -59,7 +68,14 @@ make an otherwise undocumented method part of the supported typed API.
 - **Retrieval:** documents require non-empty IDs and text and may include
   metadata. Search results preserve adapter ranking order and have finite,
   adapter-defined scores; score scales are not comparable across stores.
-  Invalid data and adapter failures are errors, not empty-result fallbacks.
+  Java's `deleteDocuments` returns the count confirmed by the VectorStore; a
+  queued outbox delete returns zero until remote confirmation. Invalid data
+  and adapter failures are errors, not empty-result fallbacks.
+- **Persistence:** Java exposes immutable `PersistenceStatus` records keyed by
+  capability and provider retry result maps. A store appears only when it
+  implements the relevant status or retry operation. The Java service client
+  returns typed persistence status from either its embedded Runtime or the
+  standalone service.
 - **Extensions:** manifests declare an `aither_api` range. The Runtime can
   load one or more trusted Lua extensions, report declared capabilities, and
   invoke named operations or capability operations. The extension contract
@@ -78,17 +94,21 @@ See the [Java SDK guide](../sdks/aither-java/README.md),
   host supplies a stable `session_id`; destroying the resident Aitheron does
   not delete that session, and deleting an active session is rejected.
 - A chat stream produces `delta` events followed by a `completed` event with
-  the normalized response. Lua and Java expose pull-based streams; reads can
-  block. Closing a stream requests cancellation and discards an incomplete
+  the normalized response. Lua and Java expose pull-based streams; Java's
+  `ChatStream` implements the `ChatEventStream` abstraction. Reads can block.
+  Closing a stream requests cancellation and discards an incomplete
   Aitheron turn. Prompt cancellation depends on the active provider transport
   honoring cancellation.
 - `timeout` limits an individual transport operation. `total_timeout` limits
   the whole provider request and defaults to `timeout`; both are expressed in
   seconds in the Lua and Java configurations.
 - Calls on one C Shim handle must be serialized by the host. The Java embedded
-  Runtime routes Lua operations through an owner executor. The service client
-  documents its own thread safety; that guarantee does not automatically apply
-  to other clients. Thread-safety guarantees are surface-specific.
+  Runtime routes Lua operations through an owner executor; `isStarted()` and
+  `isClosed()` are read-only lifecycle observations. The service client can
+  share an already-started Runtime without taking ownership of its lifecycle.
+  Service health and readiness checks require the service transport. The
+  client documents its own thread safety; that guarantee does not automatically
+  apply to other clients. Thread-safety guarantees are surface-specific.
 
 ## C Shim value and ownership rules
 

@@ -44,6 +44,7 @@ jobs:
               - 'sdks/aither-java/**'
               - 'sdks/test-fixtures/**'
               - 'examples/sdk/aither-java/**/*.java'
+              - 'examples/spring/**'
             js:
               - 'sdks/aither-js/**'
               - 'examples/sdk/aither-js/**'
@@ -53,13 +54,13 @@ jobs:
 
   runtime:
     needs: changes
-    if: needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
+    if: needs.changes.outputs.core == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
     uses: ./.github/workflows/runtime.yaml
     permissions:
       contents: read
 
   aither-java:
-    needs: changes
+    needs: [changes, runtime]
     if: needs.changes.outputs.java == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
     uses: ./.github/workflows/sdk-aither-java.yaml
     permissions:

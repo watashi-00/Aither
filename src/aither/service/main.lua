@@ -159,6 +159,28 @@ local function default_config()
         end
     end
 
+    local chat_model = environment("AITHER_CHAT_MODEL", nil)
+    local chat
+    if chat_model and not chat_model:match("^%s*$") then
+        local provider = environment("AITHER_CHAT_PROVIDER", "ollama")
+        local base_url = environment(
+            "AITHER_CHAT_BASE_URL",
+            "http://127.0.0.1:11434"
+        )
+        chat = {
+            provider = provider,
+            model = chat_model,
+            mode = provider == "ollama" and base_url:match("^https://")
+                and "cloud"
+                or "local",
+            base_url = base_url
+        }
+        local module_path = environment("AITHER_CHAT_MODULE", nil)
+        if module_path then
+            chat.module_path = module_path
+        end
+    end
+
     return {
         deployment = deployment,
         host = host,
@@ -214,6 +236,7 @@ local function default_config()
                 "AITHER_SERVICE_OPERATION_TIMEOUT_SECONDS",
                 30
             ),
+            chat = chat,
             embedding = embedding,
             vector_store = {
                 provider = "memory"
@@ -345,6 +368,25 @@ local function load_config()
     else
         environment_secret("AITHER_EMBEDDING_API_KEY")
     end
+    local chat = config.runtime and config.runtime.chat
+    if type(chat) == "table" then
+        local api_key = environment_secret("AITHER_CHAT_API_KEY")
+        if api_key then
+            chat.api_key = api_key
+        end
+        local chat_overrides = custom_config
+            and custom_config.runtime
+            and custom_config.runtime.chat
+        if chat.provider == "ollama"
+            and type(chat.base_url) == "string"
+            and chat.base_url:match("^https://")
+            and (type(chat_overrides) ~= "table"
+                or chat_overrides.mode == nil) then
+            chat.mode = "cloud"
+        end
+    else
+        environment_secret("AITHER_CHAT_API_KEY")
+    end
     config.service_token = service_token_from_environment()
     config.allow_no_auth = allow_no_auth_from_environment()
     return config
@@ -394,6 +436,9 @@ local function validate_config(config)
     end
     if config.runtime.embedding == nil or type(config.runtime.embedding) ~= "table" then
         error("Service runtime requires an embedding provider configuration", 3)
+    end
+    if config.runtime.chat ~= nil and type(config.runtime.chat) ~= "table" then
+        error("Service chat provider configuration must be a table", 3)
     end
     if config.runtime.vector_store == nil then
         config.runtime.vector_store = { provider = "memory" }

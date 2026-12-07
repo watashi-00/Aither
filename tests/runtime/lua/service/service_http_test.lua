@@ -7,6 +7,7 @@ local MemoryVectorStore = require("aither.providers.memory_vector_store")
 local NativeTransport = require("aither.transport.native")
 local HTTP = require("aither.protocols.http")
 local OllamaEmbeddings = require("aither.providers.ollama_embeddings")
+local OllamaChat = require("aither.providers.ollama_chat")
 
 local delayed_embedding_started
 local provider_ready = true
@@ -20,6 +21,42 @@ local delayed_provider_server = HTTPServer.new(function()
         model = "delayed-service-test-model",
         embeddings = JSON.array({ JSON.array({ 1, 2 }) })
     }
+end, {
+    host = "127.0.0.1",
+    port = 0,
+    accept_wait_ms = 5,
+    request_timeout_ms = 1000,
+    max_concurrent_requests = 2,
+    worker_count = 1
+})
+
+local chat_generation_started
+local chat_generation_options
+local chat_response_body = JSON.encode({
+    model = "service-test-chat-model",
+    message = { role = "assistant", content = "Hello " },
+    done = false
+}) .. "\n" .. JSON.encode({
+    model = "service-test-chat-model",
+    message = { role = "assistant", content = "from chat" },
+    done = true,
+    done_reason = "stop",
+    prompt_eval_count = 2,
+    eval_count = 2
+}) .. "\n"
+local chat_provider_server = HTTPServer.new(function(request)
+    if request.method == "GET" and request.path == "/api/version" then
+        return 200, { version = "service-test" }
+    end
+    local payload = JSON.decode(request.body)
+    chat_generation_options = payload.options
+    chat_generation_started = NativeTransport.monotonic_ms()
+    if payload.messages[#payload.messages].content == "slow-chat" then
+        while NativeTransport.monotonic_ms() - chat_generation_started < 300 do
+            coroutine.yield("client_io")
+        end
+    end
+    return 200, chat_response_body
 end, {
     host = "127.0.0.1",
     port = 0,
@@ -48,6 +85,15 @@ local readiness_status, readiness_body = async_only_routes({
 }, {})
 assert(readiness_status == 503)
 assert(readiness_body.error.code == "readiness_unavailable")
+local chat_not_configured_status, chat_not_configured_body = async_only_routes({
+    method = "POST",
+    path = "/v1/chat",
+    body = JSON.encode({
+        messages = JSON.array({ { role = "user", content = "hello" } })
+    })
+}, {})
+assert(chat_not_configured_status == 503)
+assert(chat_not_configured_body.error.code == "chat_not_configured")
 local synchronous_embedding_ok, synchronous_embedding_error = pcall(function()
     async_only_runtime:embed("unsupported")
 end)
@@ -77,6 +123,34 @@ assert(tostring(sync_service_error):find(
     true
 ))
 sync_only_runtime:stop()
+
+local unsupported_chat_runtime = Aither.new({
+    debug = false,
+    timeout = 1,
+    embedding_provider = {
+        supports_worker_transport = true,
+        embed_async = function()
+            return { vector = { 1 }, model = "async-test-model" }
+        end
+    },
+    chat_provider = {
+        chat = function()
+            return {
+                message = { role = "assistant", content = "unused" },
+                model = "unused"
+            }
+        end,
+        chat_stream = function()
+            return { next = function() end, close = function() end }
+        end
+    }
+})
+local unsupported_chat_ok, unsupported_chat_error =
+    pcall(Routes.new, unsupported_chat_runtime)
+assert(not unsupported_chat_ok)
+assert(tostring(unsupported_chat_error):find(
+    "worker%-transport streaming support"
+))
 
 local https_embedding_runtime = Aither.new({
     debug = false,
@@ -116,6 +190,74 @@ local function embed(input)
 end
 
 local vector_store = MemoryVectorStore.new({ max_documents = 2 })
+local chat_provider_ready = true
+local chat_readiness_failure = false
+local chat_disconnect_closed = false
+local chat_provider = OllamaChat.new({
+    model = "service-test-chat-model",
+    base_url = "http://127.0.0.1:" .. chat_provider_server:port()
+})
+local native_chat_stream = chat_provider.chat_stream
+local native_chat_ready = chat_provider.ready_async
+chat_provider.ready_async = function(self, options)
+    assert(options._aither_transport)
+    if chat_readiness_failure then
+        error("sensitive chat readiness failure")
+    end
+    if not chat_provider_ready then
+        return false
+    end
+    return native_chat_ready(self, options)
+end
+chat_provider.chat_stream = function(self, messages, options)
+    assert(options._aither_transport)
+    local prompt = messages[#messages].content
+    if prompt == "provider-failure" then
+        error("sensitive prompt: " .. prompt)
+    end
+    if prompt == "deadline" then
+        error("HTTP request exceeded total_timeout_ms")
+    end
+    if prompt == "queue-full" then
+        error("Could not submit transport request: QUEUE_FULL")
+    end
+    if prompt == "stream-failure" then
+        local event_number = 0
+        return {
+            next = function()
+                event_number = event_number + 1
+                if event_number == 1 then
+                    return { type = "delta", content = "partial" }
+                end
+                error("sensitive prompt stream failure")
+            end,
+            close = function() end
+        }
+    end
+    if prompt == "disconnect" then
+        local event_number = 0
+        return {
+            next = function()
+                event_number = event_number + 1
+                if event_number == 1 then
+                    coroutine.yield("client_io")
+                    return { type = "delta", content = "partial" }
+                end
+                return {
+                    type = "completed",
+                    response = {
+                        message = { role = "assistant", content = "complete" },
+                        model = "service-test-chat-model"
+                    }
+                }
+            end,
+            close = function()
+                chat_disconnect_closed = true
+            end
+        }
+    end
+    return native_chat_stream(self, messages, options)
+end
 local runtime = Aither.new({
     debug = false,
     timeout = 1,
@@ -170,6 +312,7 @@ local runtime = Aither.new({
             return results
         end
     },
+    chat_provider = chat_provider,
     vector_store = vector_store
 })
 runtime:start()
@@ -196,6 +339,7 @@ local server = HTTPServer.new(
 local port = server:port()
 local pool = NativeTransport.new_worker_pool(1, 1, 16)
 local original_stdout = io.stdout
+local original_stderr = io.stderr
 local function capture_stdout()
     local parts = {}
     io.stdout = {
@@ -214,6 +358,24 @@ local function capture_stdout()
     end
 end
 local json_logs = capture_stdout()
+local function capture_stderr()
+    local parts = {}
+    io.stderr = {
+        write = function(_, ...)
+            for index = 1, select("#", ...) do
+                parts[#parts + 1] = tostring(select(index, ...))
+            end
+            return io.stderr
+        end,
+        flush = function()
+            return true
+        end
+    }
+    return function()
+        return table.concat(parts)
+    end
+end
+local error_logs = capture_stderr()
 
 local original_listener = server.listener
 server.listener = {
@@ -243,6 +405,9 @@ local function exchange(request, description, target_server, target_pool)
     while not served
         and NativeTransport.monotonic_ms() - started_at < 3000 do
         served = target_server:serve_once()
+        if target_server ~= chat_provider_server then
+            chat_provider_server:serve_once()
+        end
     end
     assert(served, "timed out serving " .. description)
 
@@ -251,6 +416,10 @@ local function exchange(request, description, target_server, target_pool)
     started_at = NativeTransport.monotonic_ms()
     while not completed
         and NativeTransport.monotonic_ms() - started_at < 3000 do
+        target_server:serve_once()
+        if target_server ~= chat_provider_server then
+            chat_provider_server:serve_once()
+        end
         for _, event in ipairs(target_pool:poll()) do
             if event.id == request_id then
                 if event.type == "data" then
@@ -371,6 +540,18 @@ assert(response_headers:find(
 ))
 readiness_failure = false
 
+chat_provider_ready = false
+status, response = send_request("GET", "/readyz")
+assert(status == 503 and response.error.code == "provider_unavailable")
+assert(response.error.message == "Chat provider is unavailable")
+chat_provider_ready = true
+
+chat_readiness_failure = true
+status, response = send_request("GET", "/readyz")
+assert(status == 503 and response.error.code == "provider_unavailable")
+assert(response.error.message == "Chat provider is unavailable")
+chat_readiness_failure = false
+
 status, response, method_headers =
     send_request("POST", "/readyz", "{}", "application/json")
 assert(status == 405 and response.error.code == "method_not_allowed")
@@ -472,6 +653,106 @@ assert(status == 200 and #response.results == 2)
 assert(response.results[1].document.id == "second")
 assert(response.results[1].document.metadata == nil)
 assert(response.results[2].document.metadata.source == "test")
+
+status, response, response_headers = post("/v1/chat", {
+    messages = JSON.array({
+        { role = "system", content = "Be concise." },
+        { role = "user", content = "service-chat-prompt" }
+    }),
+    options = { temperature = 0.25 }
+})
+assert(status == 200)
+assert(response.message.role == "assistant")
+assert(response.message.content == "Hello from chat")
+assert(response.model == "service-test-chat-model")
+assert(response.finish_reason == "stop")
+assert(response.usage.total_tokens == 4)
+assert(chat_generation_options.temperature == 0.25)
+assert(not response_headers:lower():find("service%-chat%-prompt"))
+
+status, response, response_headers = post("/v1/chat/stream", {
+    messages = JSON.array({
+        { role = "user", content = "stream-chat-prompt" }
+    })
+})
+assert(status == 200 and type(response) == "string")
+assert(response_headers:find("Content-Type: text/event-stream; charset=utf-8", 1, true))
+assert(response_headers:find("Cache-Control: no-cache", 1, true))
+assert(not response_headers:lower():find("content%-length"))
+assert(response:find('event: delta\ndata: {"content":"Hello "}\n\n', 1, true))
+assert(response:find("event: completed\ndata: ", 1, true))
+assert(response:find('"content":"Hello from chat"', 1, true))
+
+status, response = post("/v1/chat", {
+    messages = JSON.array({ { role = "user", content = "x" } }),
+    model = "client-selected-model"
+})
+assert(status == 400 and response.error.code == "invalid_request")
+status, response = post("/v1/chat", {
+    messages = JSON.array({ { role = "tool", content = "unsupported" } })
+})
+assert(status == 400 and response.error.code == "invalid_request")
+status, response = post("/v1/chat", {
+    messages = JSON.array({ { role = "user", content = { "multimodal" } } })
+})
+assert(status == 400 and response.error.code == "invalid_request")
+status, response = post("/v1/chat", {
+    messages = JSON.array({ { role = "user", content = "x" } }),
+    options = { tools = JSON.array() }
+})
+assert(status == 400 and response.error.code == "invalid_request")
+status, response = post("/v1/chat", {
+    messages = JSON.array({ { role = "user", content = "x" } }),
+    options = { nested = { _aither_transport = "forbidden" } }
+})
+assert(status == 400 and response.error.code == "invalid_request")
+
+local excessive_messages = JSON.array()
+for index = 1, 129 do
+    excessive_messages[index] = { role = "user", content = "x" }
+end
+local chat_routes = Routes.new(runtime, { metrics = metrics })
+status, response = chat_routes({
+    method = "POST",
+    path = "/v1/chat",
+    body = JSON.encode({ messages = excessive_messages })
+}, {})
+assert(status == 400 and response.error.message:find("maximum count", 1, true))
+
+local oversized_chat = JSON.encode({
+    messages = JSON.array({
+        { role = "user", content = string.rep("x", 256 * 1024 + 1) }
+    })
+})
+status, response = chat_routes({
+    method = "POST",
+    path = "/v1/chat",
+    body = oversized_chat
+}, {})
+assert(status == 400 and response.error.message:find("aggregate content size", 1, true))
+
+status, response = post("/v1/chat", {
+    messages = JSON.array({ { role = "user", content = "provider-failure" } })
+})
+assert(status == 502 and response.error.code == "upstream_error")
+assert(response.error.message == "Chat provider returned an error")
+assert(not JSON.encode(response):find("provider-failure", 1, true))
+status, response = post("/v1/chat", {
+    messages = JSON.array({ { role = "user", content = "deadline" } })
+})
+assert(status == 408 and response.error.code == "request_timeout")
+status, response = post("/v1/chat", {
+    messages = JSON.array({ { role = "user", content = "queue-full" } })
+})
+assert(status == 503 and response.error.code == "service_busy")
+
+status, response = post("/v1/chat/stream", {
+    messages = JSON.array({ { role = "user", content = "stream-failure" } })
+})
+assert(status == 200 and type(response) == "string")
+assert(response:find("event: delta", 1, true))
+assert(response:find('"code":"upstream_error"', 1, true))
+assert(not response:find("sensitive prompt stream failure", 1, true))
 
 status, response = post("/v1/embeddings", "{")
 assert(status == 400 and response.error.code == "invalid_request")
@@ -636,6 +917,67 @@ assert(status == 200 and response.embedding.model == "delayed-service-test-model
 status, response = decode_parallel_response(parallel_responses[health_request_id])
 assert(status == 200 and response.status == "ok")
 
+chat_generation_started = nil
+local chat_body = JSON.encode({
+    messages = JSON.array({ { role = "user", content = "slow-chat" } })
+})
+local slow_chat_id = submit_parallel_request(
+    "POST /v1/chat HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. port .. "\r\n"
+        .. "Content-Type: application/json\r\n"
+        .. "Content-Length: " .. #chat_body .. "\r\n\r\n"
+        .. chat_body
+)
+local chat_health_id
+parallel_responses[slow_chat_id] = { chunks = {} }
+parallel_deadline = NativeTransport.monotonic_ms() + 5000
+while NativeTransport.monotonic_ms() < parallel_deadline do
+    server:serve_once()
+    delayed_provider_server:serve_once()
+    chat_provider_server:serve_once()
+
+    if chat_generation_started and not chat_health_id then
+        chat_health_id = submit_parallel_request(
+            "GET /healthz HTTP/1.1\r\n"
+                .. "Host: 127.0.0.1:" .. port .. "\r\n"
+                .. "Content-Length: 0\r\n\r\n"
+        )
+        parallel_responses[chat_health_id] = { chunks = {} }
+    end
+
+    for _, event in ipairs(parallel_pool:poll()) do
+        local state = parallel_responses[event.id]
+        if state then
+            if event.type == "data" then
+                state.chunks[#state.chunks + 1] = event.data
+            elseif event.type == "completed" then
+                state.completed_at = NativeTransport.monotonic_ms()
+            elseif event.type == "failed" then
+                error("parallel chat request failed: " .. tostring(event.error))
+            end
+        end
+    end
+
+    if chat_health_id
+        and parallel_responses[slow_chat_id].completed_at
+        and parallel_responses[chat_health_id].completed_at then
+        break
+    end
+end
+assert(chat_generation_started, "slow chat generation did not start")
+assert(chat_health_id, "health was not admitted during chat generation")
+assert(parallel_responses[slow_chat_id].completed_at, "slow chat did not complete")
+assert(parallel_responses[chat_health_id].completed_at, "chat health did not complete")
+assert(
+    parallel_responses[chat_health_id].completed_at
+        < parallel_responses[slow_chat_id].completed_at,
+    "health request was blocked behind chat generation"
+)
+status, response = decode_parallel_response(parallel_responses[slow_chat_id])
+assert(status == 200 and response.message.content == "Hello from chat")
+status, response = decode_parallel_response(parallel_responses[chat_health_id])
+assert(status == 200 and response.status == "ok")
+
 local idle_channels = {}
 for index = 1, 2 do
     idle_channels[index] = NativeTransport.open_tcp("127.0.0.1", port, 1000)
@@ -751,6 +1093,23 @@ assert(
     status == 200 and rejected_busy_total and rejected_busy_total >= 1,
     "metrics did not expose overload rejections: " .. tostring(response)
 )
+assert(response:find(
+    'aither_chat_operations_total{route="/v1/chat",result="success"}',
+    1,
+    true
+))
+assert(response:find(
+    'aither_chat_operations_total{route="/v1/chat/stream",result="success"}',
+    1,
+    true
+))
+assert(response:find(
+    'aither_chat_operations_total{route="/v1/chat",result="busy"}',
+    1,
+    true
+))
+assert(not response:find("service-test-chat-model", 1, true))
+assert(not response:find("service-chat-prompt", 1, true))
 
 local captured_json_logs = json_logs()
 local has_json_health_log = false
@@ -776,7 +1135,8 @@ local external_server = HTTPServer.new(
         accept_wait_ms = 5,
         request_timeout_ms = 1000,
         metrics = external_metrics,
-        log_format = "keyvalue"
+        log_format = "keyvalue",
+        service_token = "service-test-token"
     }
 )
 local external_pool = NativeTransport.new_worker_pool(1, 1, 8)
@@ -799,13 +1159,101 @@ status, response = exchange(
     external_pool
 )
 assert(status == 200 and response.status == "ok")
+local external_chat_body = JSON.encode({
+    messages = JSON.array({ { role = "user", content = "authorized-chat" } })
+})
+local external_chat_request =
+    "POST /v1/chat HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. external_port .. "\r\n"
+        .. "Content-Type: application/json\r\n"
+        .. "Content-Length: " .. #external_chat_body .. "\r\n\r\n"
+        .. external_chat_body
+status, response = exchange(
+    external_chat_request,
+    "unauthenticated external chat",
+    external_server,
+    external_pool
+)
+assert(status == 401 and response.error.code == "unauthorized")
+status, response = exchange(
+    "POST /v1/chat HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. external_port .. "\r\n"
+        .. "Authorization: Bearer service-test-token\r\n"
+        .. "Content-Type: application/json\r\n"
+        .. "Content-Length: " .. #external_chat_body .. "\r\n\r\n"
+        .. external_chat_body,
+    "authenticated external chat",
+    external_server,
+    external_pool
+)
+assert(status == 200 and response.message.content == "Hello from chat")
 external_pool:close()
 external_server:close()
 local captured_keyvalue_logs = keyvalue_logs()
 assert(captured_keyvalue_logs:find(
     "request_id=[^ ]+ route=/metrics status=401 duration_ms=%d+"
 ))
+
+chat_disconnect_closed = false
+local disconnect_body = JSON.encode({
+    messages = JSON.array({ { role = "user", content = "disconnect" } })
+})
+local disconnect_channel = {
+    incoming = "POST /v1/chat/stream HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. port .. "\r\n"
+        .. "Content-Type: application/json\r\n"
+        .. "Content-Length: " .. #disconnect_body .. "\r\n\r\n"
+        .. disconnect_body,
+    send_count = 0,
+    receive = function(self)
+        local incoming = self.incoming
+        self.incoming = nil
+        return incoming
+    end,
+    send = function(self, data)
+        self.send_count = self.send_count + 1
+        if self.send_count > 1 then
+            error("simulated client disconnect")
+        end
+        self.headers = data
+    end,
+    close = function(self)
+        self.closed = true
+    end
+}
+local disconnect_listener = server.listener
+local disconnect_accepted = false
+server.listener = {
+    accept = function()
+        if not disconnect_accepted then
+            disconnect_accepted = true
+            return disconnect_channel
+        end
+    end,
+    port = function()
+        return disconnect_listener:port()
+    end,
+    close = function() end
+}
+server:serve_once()
+assert(disconnect_channel.headers:find("text/event%-stream"))
+assert(not chat_disconnect_closed, "stream closed before a client disconnect")
+server:serve_once()
+server.listener = disconnect_listener
+assert(disconnect_channel.closed, "disconnected response channel was not closed")
+assert(chat_disconnect_closed, "chat stream was not closed after client disconnect")
+assert(server.active_count == 0, "disconnected chat stream task did not finish")
+
+local all_service_logs = captured_json_logs .. captured_keyvalue_logs
+assert(not all_service_logs:find("service%-chat%-prompt"))
+assert(not all_service_logs:find("provider%-failure"))
+assert(not all_service_logs:find("stream%-failure"))
+local captured_error_logs = error_logs()
+assert(not captured_error_logs:find("sensitive prompt", 1, true))
+assert(not captured_error_logs:find("sensitive chat readiness failure", 1, true))
+assert(not captured_error_logs:find("sensitive prompt stream failure", 1, true))
 io.stdout = original_stdout
+io.stderr = original_stderr
 
 local run_checks = 0
 local tick_count = 0

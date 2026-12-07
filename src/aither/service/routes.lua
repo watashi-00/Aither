@@ -1,4 +1,6 @@
 local Documents = require("aither.service.handlers.documents")
+local Chat = require("aither.service.handlers.chat")
+local ChatStream = require("aither.service.handlers.chat_stream")
 local Embeddings = require("aither.service.handlers.embeddings")
 local Health = require("aither.service.handlers.health")
 local Metrics = require("aither.service.metrics")
@@ -8,6 +10,34 @@ local Retrieval = require("aither.service.handlers.retrieval")
 local Utils = require("aither.service.utils")
 
 local Routes = {}
+
+local function validate_chat_provider(provider)
+    if provider == nil then
+        return
+    end
+    if type(provider) ~= "table"
+        or provider.supports_worker_transport ~= true
+        or type(provider.chat_stream) ~= "function" then
+        error(
+            "Standalone service requires a chat provider with worker-transport streaming support",
+            2
+        )
+    end
+    local allowlist = provider.service_option_allowlist
+    if allowlist ~= nil then
+        if type(allowlist) ~= "table" then
+            error("Chat provider service_option_allowlist must be a table", 2)
+        end
+        for key, allowed in pairs(allowlist) do
+            if type(key) ~= "string" or allowed ~= true then
+                error(
+                    "Chat provider service_option_allowlist must map option names to true",
+                    2
+                )
+            end
+        end
+    end
+end
 
 local function method_not_allowed(path, methods)
     local allowed = {}
@@ -39,6 +69,8 @@ function Routes.new(runtime, options)
         or type(embedding_provider.embed_async) ~= "function" then
         error("Standalone service requires an embedding provider with asynchronous worker transport support", 2)
     end
+    local chat_provider = runtime.config and runtime.config.chat_provider
+    validate_chat_provider(chat_provider)
     if options ~= nil and type(options) ~= "table" then
         error("Service route options must be a table", 2)
     end
@@ -63,6 +95,12 @@ function Routes.new(runtime, options)
         },
         ["/v1/embeddings"] = {
             POST = Embeddings.new(runtime, max_batch_size)
+        },
+        ["/v1/chat"] = {
+            POST = Chat.new(runtime, metrics)
+        },
+        ["/v1/chat/stream"] = {
+            POST = ChatStream.new(runtime, metrics)
         },
         ["/v1/documents/index"] = {
             POST = Documents.new(runtime, max_batch_size)

@@ -332,6 +332,8 @@ end
 
 ---@class AitherChatModel
 ---@field supports_worker_transport? boolean
+---@field service_option_allowlist? table<string, true>
+---@field ready_async? fun(self: AitherChatModel, options: table): boolean
 ---@field chat fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelResponse
 ---@field chat_stream? fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelStream
 

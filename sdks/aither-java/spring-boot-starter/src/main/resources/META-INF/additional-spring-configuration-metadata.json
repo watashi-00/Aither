@@ -1,0 +1,34 @@
+{
+  "groups": [],
+  "properties": [
+    {
+      "name": "aither.service.bearer-token-file",
+      "type": "java.lang.String",
+      "description": "Path to a UTF-8 file containing the service bearer token. Surrounding whitespace is removed and the token is never logged."
+    },
+    {
+      "name": "aither.service.ssl.bundle",
+      "type": "java.lang.String",
+      "description": "Name of a Spring SSL bundle used for HTTPS service connections. Hostname verification remains enabled."
+    }
+  ],
+  "hints": [
+    {
+      "name": "aither.transport",
+      "values": [
+        {
+          "value": "auto",
+          "description": "Prefer the embedded Runtime and fall back only when native linkage fails."
+        },
+        {
+          "value": "embedded",
+          "description": "Require the embedded Runtime and supported native libraries."
+        },
+        {
+          "value": "service",
+          "description": "Use the standalone HTTP or HTTPS service."
+        }
+      ]
+    }
+  ]
+}

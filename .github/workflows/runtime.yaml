@@ -382,3 +382,17 @@ jobs:
       - name: Run full Windows runtime and SDK suite
         shell: pwsh
         run: ./scripts/test-all.ps1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-native-ci
+          path: |
+            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/aither_java.dll
+            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/aither_shim.dll
+            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/libcrypto-3-x64.dll
+            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/libssl-3-x64.dll
+            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/lua55.dll
+            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/lua/aither/fs/_native.dll
+            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/lua/aither/transport/_native.dll
+          if-no-files-found: error
+          retention-days: 1

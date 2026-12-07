@@ -77,7 +77,32 @@ local function is_embedding_route(request)
         or request.path == "/v1/retrieve"
 end
 
+local function is_chat_route(request)
+    return request.path == "/v1/chat"
+        or request.path == "/v1/chat/stream"
+end
+
 local function handler_error_response(request, message)
+    if is_chat_route(request) then
+        local normalized_message = message:lower()
+        if normalized_message:find("queue_full", 1, true)
+            or normalized_message:find("worker pool is full", 1, true) then
+            return 503, error_body("service_busy", "The service is at its request capacity")
+        end
+        if normalized_message:find("timeout", 1, true)
+            or normalized_message:find("timed out", 1, true)
+            or normalized_message:find("deadline", 1, true) then
+            return 408, error_body("request_timeout", "Chat provider operation timed out")
+        end
+        local upstream_status = tonumber(message:match("Ollama API returned HTTP (%d+)"))
+        if (upstream_status and upstream_status >= 500)
+            or normalized_message:find("transport", 1, true)
+            or normalized_message:find("connection refused", 1, true)
+            or normalized_message:find("could not resolve", 1, true) then
+            return 503, error_body("provider_unavailable", "Chat provider is unavailable")
+        end
+        return 502, error_body("upstream_error", "Chat provider returned an error")
+    end
     if is_embedding_route(request) and not is_vector_store_error(message) then
         local upstream_status = tonumber(message:match("Ollama API returned HTTP (%d+)"))
         local normalized_message = message:lower()
@@ -426,6 +451,40 @@ local function write_response(channel, status, body, headers, timeout_ms)
     channel:send(table.concat(response_headers, "\r\n") .. "\r\n\r\n" .. encoded, timeout_ms)
 end
 
+local function write_stream_response(channel, status, response, headers, timeout_ms)
+    local response_headers = {
+        "HTTP/1.1 " .. status .. " " .. (STATUS_REASONS[status] or "Unknown"),
+        "Content-Type: text/event-stream; charset=utf-8",
+        "Cache-Control: no-cache",
+        "Connection: close",
+        "X-Content-Type-Options: nosniff"
+    }
+    for name, value in pairs(headers or {}) do
+        local normalized_name = name:lower()
+        if normalized_name == "content-length"
+            or normalized_name == "transfer-encoding" then
+            error("Streaming responses cannot set HTTP body framing headers", 2)
+        end
+        if normalized_name == "content-type" then
+            response_headers[2] = name .. ": " .. value
+        else
+            response_headers[#response_headers + 1] = name .. ": " .. value
+        end
+    end
+    channel:send(table.concat(response_headers, "\r\n") .. "\r\n\r\n", timeout_ms)
+
+    while true do
+        local chunk = response.stream:next()
+        if chunk == nil then
+            return
+        end
+        if type(chunk) ~= "string" then
+            error("Streaming response returned a non-string event", 2)
+        end
+        channel:send(chunk, timeout_ms)
+    end
+end
+
 function HTTPServer.new(handler, options)
     if type(handler) ~= "function" then
         error("HTTP server handler must be a function", 2)
@@ -581,6 +640,17 @@ local function close_task(self, task)
     if task.native_id then
         self.native_tasks[task.native_id] = nil
     end
+    if task.response_stream then
+        local response_stream = task.response_stream
+        task.response_stream = nil
+        local close_ok = pcall(function()
+            response_stream.stream:close()
+        end)
+        if not close_ok and task.request and is_chat_route(task.request) then
+            io.stderr:write("Aither HTTP chat stream cleanup failed\n")
+            io.stderr:flush()
+        end
+    end
     if task.channel then
         pcall(function()
             task.channel:close()
@@ -607,19 +677,42 @@ local function send_task_response(self, task, status, body, headers)
         end
         task.response_recorded = true
     end
+    if status == 503
+        and type(body) == "table"
+        and type(body.error) == "table"
+        and body.error.code == "service_busy" then
+        self.metrics:record_busy_rejection()
+    end
     local response_headers = {
         ["X-Request-ID"] = task.request_id
     }
     for name, value in pairs(headers or {}) do
         response_headers[name] = value
     end
-    write_response(
-        task.inbound_channel,
-        status,
-        body,
-        response_headers,
-        math.min(self.options.request_timeout_ms, 100)
-    )
+    local timeout_ms = math.min(self.options.request_timeout_ms, 100)
+    if ServiceUtils.is_stream_response(body) then
+        for name, value in pairs(body.headers) do
+            response_headers[name] = value
+        end
+        task.response_stream = body
+        write_stream_response(
+            task.inbound_channel,
+            status,
+            body,
+            response_headers,
+            timeout_ms
+        )
+        body.stream:close()
+        task.response_stream = nil
+    else
+        write_response(
+            task.inbound_channel,
+            status,
+            body,
+            response_headers,
+            timeout_ms
+        )
+    end
 end
 
 local function process_request(self, task)
@@ -633,9 +726,6 @@ local function process_request(self, task)
         task
     )
     if not request then
-        if status == 503 and body.error.code == "service_busy" then
-            self.metrics:record_busy_rejection()
-        end
         send_task_response(self, task, status, body)
         return
     end
@@ -682,19 +772,25 @@ local function process_request(self, task)
         pcall(self.handler, request, WorkerTransport.new(self.worker_pool, task))
     if not handler_ok then
         local handler_error = tostring(response_status)
-        io.stderr:write(
-            "Aither HTTP handler failed [",
-            task.request_id,
-            "]: ",
-            handler_error,
-            "\n"
-        )
+        if is_chat_route(request) then
+            io.stderr:write("Aither HTTP chat handler failed [", task.request_id, "]\n")
+        else
+            io.stderr:write(
+                "Aither HTTP handler failed [",
+                task.request_id,
+                "]: ",
+                handler_error,
+                "\n"
+            )
+        end
         response_status, response_body = handler_error_response(request, handler_error)
         response_body.error.request_id = task.request_id
         response_headers = nil
     end
     if not is_integer(response_status, 200, 599)
-        or (type(response_body) ~= "table" and type(response_body) ~= "string") then
+        or (type(response_body) ~= "table"
+            and type(response_body) ~= "string"
+            and not ServiceUtils.is_stream_response(response_body)) then
         io.stderr:write(
             "Aither HTTP handler returned an invalid response [",
             task.request_id,
@@ -715,7 +811,11 @@ local function resume_task(self, task)
     end
     if not ok then
         local failure = tostring(yielded)
-        io.stderr:write("Aither HTTP connection failed: ", failure, "\n")
+        if task.request and is_chat_route(task.request) then
+            io.stderr:write("Aither HTTP chat response connection failed [", task.request_id, "]\n")
+        else
+            io.stderr:write("Aither HTTP connection failed: ", failure, "\n")
+        end
         if not task.responded and task.inbound_channel then
             pcall(function()
                 send_task_response(

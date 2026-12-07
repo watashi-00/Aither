@@ -52,29 +52,62 @@ propagate to the caller without a second request through another transport.
 The VM service binds to `127.0.0.1` by default. Docker may bind inside its
 container, but the supplied Compose configuration publishes the host port on
 `127.0.0.1` only. Requests must use a `Host` value of `localhost`,
-`127.0.0.1`, or `[::1]` with the exact service port. M2 does not provide TLS,
-remote exposure, or a chat endpoint; do not expose the service directly to an
-untrusted network.
+`127.0.0.1`, or `[::1]` with the exact service port. The service listener
+remains plain HTTP and is not intended for direct remote exposure; do not
+expose it directly to an untrusted network. Stateless chat routes are available
+only when a worker-transport-capable chat provider is configured.
 
 The VM deployment accepts an optional bearer token configured through
 `AITHER_SERVICE_TOKEN` or `AITHER_SERVICE_TOKEN_FILE` (set exactly one).
 Docker deployment requires one unless `AITHER_SERVICE_ALLOW_NO_AUTH=1` is
 explicitly set. `/healthz` and `/readyz` remain public for health checks; all
 other routes require `Authorization: Bearer <token>` when a token is configured.
+The Java service client sends a bearer token only over HTTPS or loopback HTTP.
+It supports HTTPS with the JVM's standard certificate and hostname
+verification. Supply an `SSLContext` to trust private certificate roots and
+optional `SSLParameters` to tune TLS; hostname verification remains enabled.
+Bearer tokens are rejected for remote plaintext HTTP endpoints.
 The Compose file mounts a Docker secret at `/run/secrets/aither_service_token`.
 Set `AITHER_SERVICE_SECRET_FILE` on the host to the path of a file containing
 the token; ensure the file is readable by container UID `10001`. Do not put
 tokens in the repository or service config module. The Java HTTP client can
 send the token with `AitherClient.builder().bearerToken(token)`.
 
+### TLS through a reverse proxy
+
+`deploy/docker/compose.proxy.yaml` adds a Caddy reverse proxy to the base
+Compose deployment. Caddy reaches the service over the private Compose network
+and explicitly rewrites `Host` to `127.0.0.1:<service-port>`, the loopback
+address and exact backend port required by the service. The base Compose file
+publishes the backend port on host loopback only; the proxy adds its HTTPS
+port. The service requires a file-backed token.
+
+Start the example with:
+
+```bash
+docker compose \
+  -f deploy/docker/compose.yaml \
+  -f deploy/docker/compose.proxy.yaml \
+  up --build
+```
+
+By default, the proxy is published on `127.0.0.1:8443` and uses Caddy's
+internal CA for `localhost`. The Java client can connect to
+`https://localhost:8443`; configure its `SSLContext` to trust that CA. For
+remote clients, set `AITHER_PROXY_HOST` to the service's DNS name and
+`AITHER_PROXY_BIND` to the intended interface, then replace `tls internal` in
+`deploy/docker/Caddyfile` with production certificate configuration or
+distribute and trust the private CA. Do not publish the backend port beyond
+host loopback; keep the service token enabled.
+
 The service writes one request log line with a request ID, a bounded route
 label, an HTTP status, and a duration. `AITHER_LOG_FORMAT=json` (the default)
 emits JSON; `AITHER_LOG_FORMAT=keyvalue` emits `key=value` fields.
 
 The server keeps one Lua Runtime and VectorStore owner. It yields while reading
-slow client connections and while supported embedding providers perform
-network I/O, so health requests can progress independently. The default limit
-is 128 active requests with 4 native network workers. Requests beyond the
+slow client connections and while supported chat and embedding providers
+perform network I/O, so health requests can progress independently. The default
+limit is 128 active requests with 4 native network workers. Requests beyond the
 active limit receive `503 service_busy`; the in-memory VectorStore is never
 accessed concurrently from worker threads.
 
@@ -109,19 +142,19 @@ waiting on provider I/O. This is a liveness check:
 
 ### `GET /readyz`
 
-Returns `200` only when the Runtime is running and the embedding provider's
-readiness probe succeeds. Probe failures and providers without a readiness
-probe return `503`; probes use the async worker transport and a maximum
-two-second deadline:
+Returns `200` only when the Runtime is running, the embedding provider is
+ready, and the configured chat provider (if any) is ready. Probe failures and
+configured providers without a readiness probe return `503`; all probes share
+an async worker transport and a maximum two-second deadline:
 
 ```json
 {"status":"ready"}
 ```
 
-Custom embedding providers used by the standalone service should implement
-`ready_async(self, options)` and return `true` when they can accept embedding
-requests. The `options._aither_transport` field must be used for network I/O.
-An absent probe is reported as `readiness_unavailable`.
+Custom embedding and chat providers used by the standalone service should
+implement `ready_async(self, options)` and return `true` when ready to accept
+their operations. The `options._aither_transport` field must be used for
+network I/O. An absent probe is reported as `readiness_unavailable`.
 
 ### `GET /metrics`
 
@@ -133,6 +166,7 @@ configured. Externally bound services require a bearer token.
 
 ```text
 aither_http_requests_total{route="/v1/embeddings",status="200"} 12
+aither_chat_operations_total{route="/v1/chat",result="success"} 4
 aither_http_in_flight 1
 aither_http_rejected_busy_total 0
 ```
@@ -174,6 +208,62 @@ Single input:
 ```json
 {"embedding":{"model":"example-model","dimensions":3,"vector":[0.1,0.2,0.3]}}
 ```
+
+### `POST /v1/chat`
+
+Runs one stateless text-chat request using the chat provider configured by the
+service operator. The request supplies the complete message history for that
+call; the service does not retain it. Use only `system`, `user`, and
+`assistant` roles with plain-text `content`. Requests may contain at most 128
+messages and 256 KiB of aggregate message content.
+
+```json
+{
+  "messages": [
+    {"role":"system","content":"Be concise."},
+    {"role":"user","content":"What is Aither?"}
+  ],
+  "options": {"temperature":0.2}
+}
+```
+
+The optional `options` object is restricted to the configured provider's
+`service_option_allowlist`. Provider, model, base URL, credentials, tool calls,
+structured or multimodal content, and `_aither_*` keys cannot be selected by
+the request. The bundled Ollama provider currently allows `temperature`,
+`top_p`, `top_k`, `seed`, `num_predict`, and `stop`. The normalized response
+contains the assistant `message` and selected `model`, with `finish_reason` and
+`usage` when supplied:
+
+```json
+{
+  "message":{"role":"assistant","content":"Aither is an embeddable AI runtime."},
+  "model":"configured-model",
+  "finish_reason":"stop",
+  "usage":{"prompt_tokens":12,"completion_tokens":9,"total_tokens":21}
+}
+```
+
+### `POST /v1/chat/stream`
+
+Accepts the same request shape and limits as `/v1/chat`, and returns
+Server-Sent Events with `Content-Type: text/event-stream`. Each content delta is
+an `event: delta` with a JSON `content` field. A successful response ends with
+one `event: completed` containing the normalized final response:
+
+```text
+event: delta
+data: {"content":"Aither is an "}
+
+event: completed
+data: {"message":{"role":"assistant","content":"Aither is an embeddable AI runtime."},"model":"configured-model","finish_reason":"stop"}
+```
+
+If provider setup fails before the response starts, the service returns a
+normal JSON error. A provider failure or deadline after SSE begins is emitted
+as a terminal `event: error` with a redacted error object. Closing the response
+or disconnecting the client closes the Runtime chat stream and requests
+transport cancellation.
 
 Batch input:
 
@@ -232,16 +322,19 @@ Errors use this JSON shape:
 
 The service responds with `400` for malformed JSON, invalid fields, or an
 untrusted `Host`; `401` for a missing or invalid bearer token when
-authentication is enabled; `404` for unknown routes; `405` for unsupported methods;
-`408` when reading headers or a request body times out; `409` when indexed embeddings do not
-match the VectorStore's existing dimensions or the in-memory store has reached
-its document capacity; `413` when the request body exceeds 1 MiB; `415` for a
-non-JSON content type; `431` when request headers
-exceed 16 KiB; `502` for embedding-provider errors; `503` when the provider is
-unavailable, readiness fails, or the active request limit is reached; and
+authentication is enabled; `404` for unknown routes; `405` for unsupported
+methods; `408` when reading headers or a request body times out or a provider
+operation exceeds its deadline; `409` when indexed embeddings do not match the
+VectorStore's existing dimensions or the in-memory store has reached its
+document capacity; `413` when the request body exceeds 1 MiB; `415` for a
+non-JSON content type; `431` when request headers exceed 16 KiB; `502` for chat
+or embedding-provider errors; `503` when a provider is unavailable, readiness
+fails, a worker queue is full, or the active request limit is reached; and
 `500` for Runtime or VectorStore failures. Internal error responses contain a
-generic message and a `request_id`; detailed errors are written to the service
-log. Responses include the same `X-Request-ID` header for correlation. The
+generic message and a `request_id`; chat prompts, responses, and provider error
+details are not written to the service log. Responses include the same
+`X-Request-ID` header for correlation. Streaming provider errors after the SSE
+response starts use a terminal `error` event instead of an HTTP error status. The
 default total request timeout is 30 seconds. Headers have a separate 5-second
 timeout by default; the total timeout still bounds the complete request. The
 service admits up to 128 requests by default while keeping provider work on a
@@ -275,6 +368,16 @@ characters. An HTTPS base URL defaults the Ollama provider to cloud mode when
 `mode` is not explicitly configured, and cloud mode requires an API key. Set
 `AITHER_SERVICE_OPERATION_TIMEOUT_SECONDS` (default `30`) to configure
 Runtime operations.
+
+Chat is optional. Set `AITHER_CHAT_MODEL` to enable it. When set,
+`AITHER_CHAT_PROVIDER` defaults to `ollama` and `AITHER_CHAT_BASE_URL` defaults
+to `http://127.0.0.1:11434`; these select the provider and endpoint, not the
+model. Configure `AITHER_CHAT_API_KEY` or `AITHER_CHAT_API_KEY_FILE` for
+providers that require a key; setting both is an error. `AITHER_CHAT_MODULE`
+selects a trusted custom provider module when using a custom provider name.
+An HTTPS base URL defaults the bundled Ollama provider to cloud mode when
+`mode` is not explicitly configured. The chat and embedding providers may be
+configured independently.
 
 The service also reads `AITHER_SERVICE_PORT`,
 `AITHER_SERVICE_BACKLOG` (default `512`, maximum `1024`),
@@ -405,6 +508,16 @@ for network I/O so the Lua Runtime can continue serving other requests.
 Synchronous-only custom providers remain usable through the embedded Runtime
 API, but the standalone service rejects them at startup rather than silently
 blocking its event loop.
+
+When chat is configured, a custom chat provider must set
+`supports_worker_transport = true` and implement `chat_stream(messages,
+options)` using the supplied `options._aither_transport` for network I/O. It
+may declare allowed client generation options in
+`service_option_allowlist = { option_name = true }`; the request's `options`
+object is passed to the provider as `options.options`. A custom provider may
+also implement `ready_async(self, options)` for `/readyz`. Providers that do
+not support worker-transport streaming are rejected at service startup rather
+than being called synchronously on the Runtime owner thread.
 
 The host starts the Runtime before accepting requests. On shutdown it stops
 admitting new work, drains active requests for up to the configured request

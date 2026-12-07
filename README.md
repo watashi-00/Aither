@@ -16,7 +16,7 @@ chat and embeddings. Logical agents add independent, in-memory chat histories.
 - Chat and logical agents with independent, in-memory conversation histories.
 - Pull-based chat streaming.
 - An embedding API with normalized provider results.
-- A local-only standalone HTTP service for embeddings, indexing, and retrieval.
+- A local-only standalone HTTP service for chat, embeddings, indexing, and retrieval.
 - Ollama adapters for embeddings and chat.
 - Trusted Lua extensions that can be loaded at runtime without extension-specific
   native changes.
@@ -47,7 +47,9 @@ The [Java SDK](sdks/aither-java/README.md) and
 native Runtime for their supported platforms. Consumers do not need to install
 Lua, OpenSSL, a compiler, or separate Aither native libraries. See the
 [public API and SDK contract](docs/sdk-contract.md) for the current surface
-inventory and compatibility policy.
+inventory and compatibility policy. The Java SDK also offers optional,
+separately packaged Spring Boot and Spring AI integrations; these do not add
+Spring dependencies to the base SDK.
 
 ## Licensing
 
@@ -66,9 +68,10 @@ third-party notices alongside their bundled native libraries.
 - [Code of Conduct](CODE_OF_CONDUCT.md)
 
 **Project status:** Aither is in early development. The standalone service
-reuses the embeddable Runtime and exposes embeddings, indexing, and retrieval
-over local HTTP. The default service VectorStore is in memory and loses data
-when the process restarts. Aither does not bundle model weights.
+reuses the embeddable Runtime and exposes chat when configured, embeddings,
+indexing, and retrieval over local HTTP. The default service VectorStore is in
+memory and loses data when the process restarts. Aither does not bundle model
+weights.
 
 ## Embeddings
 
@@ -347,10 +350,12 @@ in [docs/persistence.md](docs/persistence.md).
 
 ## Standalone HTTP service
 
-The local-only service reuses the same Runtime for single and batch embeddings,
-document indexing, and retrieval. The VM process is the default deployment;
-optional Docker/Compose files are declarative and must be run by the user. The
-service and its clients are independent of deployment target. See
+The local-only service reuses the same Runtime for stateless chat, single and
+batch embeddings, document indexing, and retrieval. Chat is enabled only when
+the host configures a worker-transport-capable chat provider. The VM process is
+the default deployment. Optional Docker/Compose files are declarative and must
+be run by the user. The service and its clients are independent of deployment
+target. See
 [docs/service.md](docs/service.md) for the HTTP contract, local-only network
 restrictions, startup configuration, and volatile in-memory store behavior.
 

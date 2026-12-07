@@ -1,5 +1,6 @@
 package io.aither.sdk.chat;
 
+import io.aither.sdk.internal.configuration.ProviderConfiguration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -32,6 +33,7 @@ public final class ChatOptions {
             if (name == null || name.isBlank()) {
                 throw new IllegalArgumentException("Option name must not be blank");
             }
+            ProviderConfiguration.rejectInternalOption(name);
             values.put(name, Objects.requireNonNull(value, "value"));
             return this;
         }

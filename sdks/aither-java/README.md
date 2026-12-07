@@ -1,21 +1,26 @@
 # Java SDK
 
 `AitherRuntime` manages the embedded Runtime lifecycle and provides typed APIs
-for chat, embeddings, and opt-in resident Aitherons. The optional
-`aither-service-client` artifact adds `AitherClient` for typed embedding and
-retrieval operations over either the embedded Runtime or standalone HTTP
-service. Applications that only use the embedded Runtime do not need Jackson.
+for chat, embeddings, retrieval, persistence, and opt-in resident Aitherons.
+The optional `aither-service-client` artifact adds `AitherClient` for typed
+embedding and retrieval operations over either the embedded Runtime or
+standalone HTTP service. Applications that only use the embedded Runtime do
+not need Jackson.
 
 ## Maven modules
 
-The Java SDK is split into two installable artifacts and one Maven aggregator:
+The Java SDK is split into installable artifacts and one Maven aggregator:
 
 - [`runtime/`](./runtime/) contains the embedded Runtime API and JNI bridge,
   published as `aither-sdk`. Its Java and native sources live under
   `runtime/src/`.
 - [`service-client/`](./service-client/) contains the optional HTTP client,
   published as `aither-service-client`.
-- [`build/`](./build/) contains the Maven aggregator that builds both modules
+- [`spring-boot-starter/`](./spring-boot-starter/) contains optional Spring Boot
+  auto-configuration, published as `aither-spring-boot-starter`.
+- [`spring-ai/`](./spring-ai/) contains optional Spring AI chat and embedding
+  adapters, published as `aither-spring-ai`.
+- [`build/`](./build/) contains the Maven aggregator that builds all modules
   together.
 
 ## Java API layout
@@ -25,12 +30,13 @@ handles, capability values, configuration, and the optional service client:
 
 | Package | Types | Role |
 | --- | --- | --- |
-| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream` | Embedded runtime lifecycle and live handles |
-| `io.aither.sdk.chat` | `ChatMessage`, `ChatOptions`, `ChatProviderConfig`, `ChatResponse`, `ChatStreamEvent`, `ChatUsage` | Chat inputs, options, and immutable response values |
+| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream`, `SessionStoreConfig`, `PersistenceStatus` | Embedded runtime lifecycle, persistence, and live handles |
+| `io.aither.sdk.chat` | `ChatEventStream`, `ChatMessage`, `ChatOptions`, `ChatProviderConfig`, `ChatResponse`, `ChatStreamEvent`, `ChatUsage` | Chat inputs, options, streams, and immutable response values |
 | `io.aither.sdk.embedding` | `Embedding`, `EmbeddingProviderConfig` | Embedding values and provider configuration |
-| `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values and VectorStore configuration |
+| `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values, document deletion, and VectorStore configuration |
 | `io.aither.sdk.service` | `AitherServiceDeployment` | Declarative deployment settings; does not launch a service |
 | `io.aither.sdk.client` | `AitherClient` | Optional synchronous HTTP/embedded client from `aither-service-client` |
+| `io.aither.spring.boot.autoconfigure` | `AitherProperties` and auto-configuration | Optional Spring Boot integration |
 
 Records such as `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, and
 `VectorSearchResult` are immutable data values. Types ending in `Config` or
@@ -46,9 +52,10 @@ The responsibility-based package layout is intentionally source-breaking; old
 
 Runtime and client operations are synchronous unless the method name ends in
 `Async`. `Aitheron.chatAsync(...)` and `chatWithOptionsAsync(...)` return a
-`CompletableFuture`. `ChatStream` is not an asynchronous stream: it is a
-pull-based iterator, and reads such as `hasNext()` may block while waiting for
-provider output.
+`CompletableFuture`. `ChatStream` implements the `ChatEventStream` interface.
+It is not an asynchronous stream: it is a pull-based iterator, and reads such
+as `hasNext()` may block while waiting for provider output. `isStarted()` and
+`isClosed()` report the embedded Runtime lifecycle without changing it.
 
 ## Maven dependency
 
@@ -74,6 +81,49 @@ standalone HTTP client, also add:
     <version>0.2.0</version>
 </dependency>
 ```
+
+## Spring Boot integration
+
+The optional `aither-spring-boot-starter` artifact targets Spring Boot 4.2.0
+and Java 17 or newer. It does not add Spring dependencies to applications
+unless they already use Spring Boot. Add the starter and, when injecting
+`AitherClient`, the optional service-client artifact:
+
+```xml
+<dependency>
+    <groupId>io.github.watashi-00</groupId>
+    <artifactId>aither-spring-boot-starter</artifactId>
+    <version>0.2.0</version>
+</dependency>
+<dependency>
+    <groupId>io.github.watashi-00</groupId>
+    <artifactId>aither-service-client</artifactId>
+    <version>0.2.0</version>
+</dependency>
+```
+
+Set `aither.transport` to `embedded`, `service`, or `auto` (the default).
+`embedded` creates an `AitherRuntime` bean and closes it with the application
+context. `service` creates only the HTTP client and never initializes the
+native Runtime. `auto` tries the embedded Runtime first and selects service
+transport only when native linkage fails and `aither.service.uri` is set;
+provider or request failures never trigger a transport switch. The auto-mode
+client owns and closes its embedded Runtime with the context.
+
+The embedded binaries currently support Windows x86_64 and Linux x86_64 with
+glibc 2.17 or newer. Use `service` on other platforms. JDK 24 and newer may
+require this JVM option for the embedded JNI Runtime:
+
+```text
+--enable-native-access=ALL-UNNAMED
+```
+
+The service client accepts HTTP and HTTPS endpoints. Bearer tokens are allowed
+only over HTTPS or loopback HTTP; remote plaintext HTTP with a token is
+rejected. HTTPS uses standard JVM certificate and hostname verification, with
+an optional `SSLContext` for private trust roots.
+Configuration keys and lifecycle details are documented in the
+[starter README](./spring-boot-starter/README.md).
 
 Chat and embeddings are independent capabilities: configure only the provider
 the host intends to call. Neither provider loads or contacts a model until its
@@ -126,6 +176,69 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 the provider's native batch operation when available, otherwise it falls back
 to sequential single-text embeddings. A failed input fails the whole batch;
 an empty input list returns an empty list.
+
+## Spring AI integration
+
+The optional `aither-spring-ai` artifact targets Spring AI 2.1.0, Spring Boot
+4.2.0, and Java 17 or newer. It provides synchronous embeddings and
+synchronous and streaming chat through Spring AI's `EmbeddingModel` and
+`ChatModel` APIs. It does not add Spring dependencies to the base SDK.
+
+The adapter uses the shared Runtime and `AitherClient` managed by
+`aither-spring-boot-starter`. Embeddings support embedded and service
+transports. Chat currently requires embedded transport; remote chat depends on
+the future service chat route and client. There is no default provider or
+model. See the [Spring AI module README](./spring-ai/README.md) for dependency
+versions, configuration, capability and error matrices, and the
+[Spring examples](../../examples/spring/).
+
+| Spring AI API | Synchronous | Asynchronous | Streaming |
+| --- | --- | --- | --- |
+| `EmbeddingModel` | Supported | Not exposed | Not applicable |
+| `ChatModel` | Supported | Not exposed | Supported via `Flux<ChatResponse>` |
+| `VectorStore` | Not implemented | Not implemented | Not applicable |
+
+## Aitheron sessions and persistence
+
+Configure a SessionStore independently from the VectorStore. A stable,
+host-selected `sessionId` is required when the Runtime has a SessionStore;
+closing an Aitheron releases its resident handle but does not delete the
+stored session:
+
+```java
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.runtime.Aitheron;
+import io.aither.sdk.runtime.AitheronConfig;
+import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.SessionStoreConfig;
+
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", "llama3.2:latest")
+    .sessionStore(SessionStoreConfig.builder("memory").build())
+    .enableAitherons()
+    .build()
+    .start()) {
+    Aitheron assistant = runtime.createAitheron(
+        AitheronConfig.builder()
+            .name("assistant")
+            .sessionId("conversation-123")
+            .build()
+    );
+    assistant.chat(ChatMessage.user("Remember this conversation."));
+    assistant.close();
+    runtime.deleteAitheronSession("conversation-123");
+}
+```
+
+`deleteDocuments(...)` returns the number of deletions confirmed by the
+configured VectorStore. For an outbox-backed store, a queued deletion returns
+zero until the remote store confirms it. `persistenceStatus()` returns
+`PersistenceStatus` values keyed by store capability; `retryPersistence()`
+returns provider retry results for stores that support the outbox API. These
+maps are empty when no configured store exposes the corresponding operation.
+
+Option keys beginning with `_aither_` are reserved for Runtime internals and
+are rejected by the typed Java option APIs.
 
 ## Standalone service client
 
@@ -209,14 +322,42 @@ try (AitherClient client = AitherClient.builder()
 }
 ```
 
+An already-started Runtime can be shared without transferring ownership:
+
+```java
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .embeddingProvider("ollama", "nomic-embed-text:latest")
+    .build()
+    .start()) {
+    try (AitherClient client = AitherClient.builder()
+        .mode(AitherClient.Mode.EMBEDDED_ONLY)
+        .embeddedRuntime(runtime)
+        .build()) {
+        client.embed("Text to embed");
+    }
+    // Closing the client does not close the caller-owned Runtime.
+}
+```
+
 `AUTO` does not retry through HTTP when an embedding provider, model, or
 VectorStore operation fails. `AitherClient.close()` closes an embedded Runtime
-that it started, but never stops a standalone service. The client is thread-safe:
-concurrent operations are supported, and `close()` waits for in-flight
-operations before closing the embedded Runtime. The HTTP client supports the
-local service API and bearer authentication via
-`AitherClient.builder().bearerToken(token)`, but does not provide chat or TLS.
-Keep bearer tokens in a secret store rather than source control.
+that it started, but never stops a standalone service or closes a caller-owned
+Runtime. The client is thread-safe: concurrent operations are supported, and
+`close()` waits for in-flight operations before closing an owned Runtime.
+`health()` and `ready()` query the standalone service and are available only
+when the client selected the service transport. `persistenceStatus()` returns
+typed store statuses for either transport.
+
+The HTTP client supports optional request correlation with
+`AitherClient.builder().requestId("request-123")`; a `ServiceException` exposes
+the service response's `X-Request-ID` through `requestId()`. Bearer
+authentication via `AitherClient.builder().bearerToken(token)` is allowed only
+over HTTPS or loopback HTTP. HTTPS uses the JVM's standard certificate and
+hostname verification; `AitherClient.builder().sslContext(context)` can supply
+private trust roots, and `sslParameters(...)` cannot disable hostname
+verification. Remote plaintext HTTP with a bearer token is rejected. The
+client does not provide chat. Keep bearer tokens in a secret store rather than
+source control.
 See [docs/service.md](../../docs/service.md) for routes, limits, and the
 declarative Docker/Compose deployment.
 
@@ -467,9 +608,9 @@ The SDK bundles **Windows x86_64** and **Linux x86_64 (glibc 2.17+)** native
 libraries. Linux builds use a Lua 5.5 shared library built against the same
 glibc baseline. Consumers need a supported JDK and operating system, but do
 not need to install Lua, OpenSSL, a C compiler, or separate Aither native
-libraries. Examples are not packaged. The optional `aither-service-client`
-uses the embedded bundle transitively when configured for embedded mode; its
-service-only mode does not initialize the native Runtime.
+libraries. Examples are not packaged. The optional service client and Spring
+integration modules use the embedded bundle transitively through `aither-sdk`;
+service-only client mode does not initialize the native Runtime.
 
 ## Build and package on Windows
 
@@ -491,11 +632,12 @@ If CMake cannot locate the DLL beside `lua.exe`, add
 `-DAITHER_LUA_RUNTIME_LIBRARY="C:\Path\To\Lua\lua55.dll"` to the configure
 command.
 
-The local Windows build produces `aither-sdk-0.2.0.jar` with its Windows DLLs
-and Lua Runtime assets, plus `aither-service-client-0.2.0.jar`. The client
-artifact depends on the core SDK and Jackson but contains no native runtime
-assets. The release workflow combines the Windows and Linux native bundles in
-the core JAR. Examples and test fixtures stay outside both JARs.
+The local Windows build produces the `aither-sdk`,
+`aither-service-client`, `aither-spring-boot-starter`, and `aither-spring-ai`
+JARs at version `0.2.0`. Only the core SDK JAR contains native Runtime assets;
+the other artifacts depend on it without duplicating those assets. The release
+workflow combines the Windows and Linux native bundles in the core JAR.
+Examples and test fixtures stay outside the published JARs.
 
 ## Build and package on Linux
 
@@ -513,10 +655,11 @@ cmake --build build/native
 mvn -f sdks/aither-java/build/pom.xml clean install
 ```
 
-The resulting JAR includes the Linux `.so` files under
+The resulting core JAR includes the Linux `.so` files under
 `META-INF/aither/native/linux-x86_64`. The Linux native build should use a
 glibc 2.17-compatible environment; `.github/workflows/runtime.yaml` uses
-manylinux2014 to check that baseline.
+manylinux2014 to check that baseline. The Spring modules are built and
+installed alongside the SDK.
 
 ## Run the examples
 

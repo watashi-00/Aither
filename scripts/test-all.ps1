@@ -232,6 +232,13 @@ try {
     Invoke-External $maven.Source @(
         "-B", "-f", "sdks/aither-java/build/pom.xml", "clean", "install"
     )
+    Write-Host "Compiling Spring example applications..."
+    Invoke-External $maven.Source @(
+        "-B", "-f", "examples/spring/aither-client/pom.xml", "compile"
+    )
+    Invoke-External $maven.Source @(
+        "-B", "-f", "examples/spring/aither-spring-ai/pom.xml", "compile"
+    )
     $exampleClasses = Join-Path $javaTarget "example-classes"
     New-Item -ItemType Directory -Force -Path $exampleClasses | Out-Null
     Invoke-External $javac.Source @(

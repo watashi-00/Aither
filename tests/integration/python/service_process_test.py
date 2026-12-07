@@ -255,6 +255,360 @@ class ServiceProcessTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("cannot both be set", result.stderr)
 
+    def test_chat_environment_secrets_and_https_mode(self):
+        config_loader = (
+            'local config = require("aither.service.main").load_config()\n'
+            "local chat = config.runtime.chat\n"
+            'assert(chat.provider == "ollama")\n'
+            'assert(chat.model == "config-test-chat-model")\n'
+            'assert(chat.mode == "cloud")\n'
+            'assert(chat.base_url == "https://ollama.com")\n'
+            'assert(chat.api_key == "process-test-chat-secret")\n'
+        )
+        with tempfile.TemporaryDirectory(
+            prefix="aither-service-chat-config-test-"
+        ) as directory:
+            secret_path = Path(directory) / "chat-api-key"
+            secret_path.write_text("process-test-chat-secret\n", encoding="utf-8")
+            base_environment = service_test_environment()
+            base_environment["AITHER_EMBEDDING_MODEL"] = "config-test-model"
+            base_environment["AITHER_CHAT_MODEL"] = "config-test-chat-model"
+            base_environment["AITHER_CHAT_BASE_URL"] = "https://ollama.com"
+
+            for variable, value in (
+                ("AITHER_CHAT_API_KEY", "process-test-chat-secret"),
+                ("AITHER_CHAT_API_KEY_FILE", str(secret_path)),
+            ):
+                environment = base_environment.copy()
+                environment[variable] = value
+                result = subprocess.run(
+                    ["lua", "-e", config_loader],
+                    cwd=ROOT,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            environment = base_environment.copy()
+            environment["AITHER_CHAT_API_KEY"] = "process-test-chat-secret"
+            environment["AITHER_CHAT_API_KEY_FILE"] = str(secret_path)
+            result = subprocess.run(
+                ["lua", "-e", config_loader],
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cannot both be set", result.stderr)
+
+    def test_service_chat_embeddings_and_rag_end_to_end(self):
+        embedding_provider = """
+local vocabulary = { "aither", "runtime", "embedding", "security" }
+
+local function embed(text)
+    local normalized = " " .. text:lower() .. " "
+    local vector = {}
+    for index, word in ipairs(vocabulary) do
+        vector[index] = normalized:match("%f[%w]" .. word .. "%f[%W]") and 1 or 0
+    end
+    return { vector = vector, model = "e2e-embedding-model" }
+end
+
+return {
+    new = function(options)
+        return {
+            supports_worker_transport = true,
+            ready_async = function(_, request_options)
+                return type(request_options._aither_transport) == "table"
+            end,
+            embed = function(_, text)
+                return embed(text)
+            end,
+            embed_many = function(_, inputs)
+                local results = {}
+                for index, text in ipairs(inputs) do
+                    results[index] = embed(text)
+                end
+                return results
+            end,
+            embed_async = function(_, text)
+                return embed(text)
+            end,
+            embed_many_async = function(_, inputs)
+                local results = {}
+                for index, text in ipairs(inputs) do
+                    results[index] = embed(text)
+                end
+                return results
+            end
+        }
+    end
+}
+"""
+        chat_provider = """
+local function response(messages, model)
+    local content = "E2E answer based on context: "
+        .. messages[#messages].content
+    return {
+        message = { role = "assistant", content = content },
+        model = model,
+        finish_reason = "stop",
+        usage = { prompt_tokens = 3, completion_tokens = 4, total_tokens = 7 }
+    }
+end
+
+return {
+    new = function(options)
+        local model = options.model
+        return {
+            supports_worker_transport = true,
+            service_option_allowlist = { temperature = true },
+            ready_async = function(_, request_options)
+                return type(request_options._aither_transport) == "table"
+            end,
+            chat = function(_, messages)
+                return response(messages, model)
+            end,
+            chat_stream = function(_, messages, request_options)
+                assert(type(request_options._aither_transport) == "table")
+                local completed = response(messages, model)
+                local sent_delta = false
+                local sent_completion = false
+                return {
+                    next = function()
+                        if not sent_delta then
+                            sent_delta = true
+                            return {
+                                type = "delta",
+                                content = completed.message.content
+                            }
+                        end
+                        if not sent_completion then
+                            sent_completion = true
+                            return { type = "completed", response = completed }
+                        end
+                    end,
+                    close = function() end
+                }
+            end
+        }
+    end
+}
+"""
+        with tempfile.TemporaryDirectory(
+            prefix="aither-service-e2e-"
+        ) as directory:
+            temp_root = Path(directory)
+            embedding_path = temp_root / "embedding.lua"
+            chat_path = temp_root / "chat.lua"
+            config_path = temp_root / "service-config.lua"
+            embedding_path.write_text(embedding_provider, encoding="utf-8")
+            chat_path.write_text(chat_provider, encoding="utf-8")
+
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+
+            config_path.write_text(
+                "return {\n"
+                '  deployment = "VM",\n'
+                '  host = "127.0.0.1",\n'
+                f"  port = {port},\n"
+                "  request_timeout_ms = 10000,\n"
+                "  runtime = {\n"
+                "    embedding = {\n"
+                '      provider = "e2e-embedding",\n'
+                f"      module_path = {lua_quote(embedding_path)},\n"
+                '      model = "e2e-embedding-model",\n'
+                '      mode = "local"\n'
+                "    },\n"
+                "    chat = {\n"
+                '      provider = "e2e-chat",\n'
+                f"      module_path = {lua_quote(chat_path)},\n"
+                '      model = "e2e-chat-model"\n'
+                "    }\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            environment = service_test_environment()
+            environment["AITHER_SERVICE_CONFIG"] = str(config_path)
+            environment["AITHER_SERVICE_TOKEN"] = "e2e-service-token"
+            process = subprocess.Popen(
+                ["lua", "scripts/aither-service.lua"],
+                cwd=ROOT,
+                env=environment,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            endpoint = f"http://127.0.0.1:{port}"
+            headers = {
+                "Authorization": "Bearer e2e-service-token",
+                "Content-Type": "application/json",
+            }
+
+            def post(path, payload):
+                request = urllib.request.Request(
+                    endpoint + path,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    return response.status, response.headers, response.read()
+
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        stdout, stderr = process.communicate()
+                        self.fail(
+                            "service exited before health check: "
+                            f"exit={process.returncode}\nstdout={stdout}\nstderr={stderr}"
+                        )
+                    try:
+                        with urllib.request.urlopen(endpoint + "/healthz", timeout=0.5) as response:
+                            self.assertEqual(response.status, 200)
+                            self.assertEqual(
+                                json.loads(response.read())["status"],
+                                "ok",
+                            )
+                            break
+                    except (urllib.error.URLError, TimeoutError, ConnectionError):
+                        time.sleep(0.05)
+                else:
+                    self.fail("service did not start within 10 seconds")
+
+                with urllib.request.urlopen(endpoint + "/readyz", timeout=3) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read())["status"], "ready")
+
+                status, _, body = post("/v1/chat", {
+                    "messages": [
+                        {"role": "system", "content": "Answer using the request context."},
+                        {"role": "user", "content": "Say hello from the E2E test."},
+                    ],
+                    "options": {"temperature": 0.1},
+                })
+                chat_response = json.loads(body)
+                self.assertEqual(status, 200)
+                self.assertEqual(chat_response["model"], "e2e-chat-model")
+                self.assertEqual(chat_response["finish_reason"], "stop")
+                self.assertIn("Say hello from the E2E test.", chat_response["message"]["content"])
+
+                status, stream_headers, stream_body = post("/v1/chat/stream", {
+                    "messages": [
+                        {"role": "user", "content": "Stream this response."},
+                    ],
+                })
+                stream_text = stream_body.decode("utf-8")
+                self.assertEqual(status, 200)
+                self.assertTrue(
+                    stream_headers.get("Content-Type", "").startswith("text/event-stream")
+                )
+                self.assertIn("event: delta\n", stream_text)
+                self.assertIn("Stream this response.", stream_text)
+                self.assertIn("event: completed\n", stream_text)
+
+                status, _, body = post("/v1/embeddings", {
+                    "input": "aither runtime embedding",
+                })
+                single_embedding = json.loads(body)["embedding"]
+                self.assertEqual(status, 200)
+                self.assertEqual(single_embedding["model"], "e2e-embedding-model")
+                self.assertEqual(single_embedding["dimensions"], 4)
+
+                status, _, body = post("/v1/embeddings", {
+                    "inputs": ["aither runtime embedding", "security"],
+                })
+                embedding_response = json.loads(body)
+                self.assertEqual(status, 200)
+                self.assertEqual(len(embedding_response["embeddings"]), 2)
+                self.assertEqual(
+                    embedding_response["embeddings"][0]["model"],
+                    "e2e-embedding-model",
+                )
+                self.assertEqual(
+                    embedding_response["embeddings"][0]["dimensions"],
+                    4,
+                )
+
+                status, _, body = post("/v1/documents/index", {
+                    "documents": [
+                        {
+                            "id": "aither-runtime-doc",
+                            "text": "Aither runtime embedding pipeline stores useful vectors.",
+                            "metadata": {"source": "e2e"},
+                        },
+                        {
+                            "id": "security-doc",
+                            "text": "Security policy controls access tokens.",
+                            "metadata": {"source": "e2e"},
+                        },
+                    ],
+                })
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body)["indexed"], 2)
+
+                status, _, body = post("/v1/retrieve", {
+                    "query": "aither runtime embedding",
+                    "limit": 2,
+                })
+                retrieval_response = json.loads(body)
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    retrieval_response["results"][0]["document"]["id"],
+                    "aither-runtime-doc",
+                )
+                self.assertEqual(
+                    retrieval_response["results"][0]["document"]["metadata"]["source"],
+                    "e2e",
+                )
+                context = retrieval_response["results"][0]["document"]["text"]
+
+                status, _, body = post("/v1/chat", {
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": (
+                                "Answer using only this retrieved context: " + context
+                            ),
+                        },
+                    ],
+                })
+                rag_response = json.loads(body)
+                self.assertEqual(status, 200)
+                self.assertIn(context, rag_response["message"]["content"])
+
+                request = urllib.request.Request(
+                    endpoint + "/metrics",
+                    headers={"Authorization": "Bearer e2e-service-token"},
+                )
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    metrics = response.read().decode("utf-8")
+                self.assertIn('route="/v1/chat",result="success"', metrics)
+                self.assertIn('route="/v1/chat/stream",result="success"', metrics)
+
+                self.assertIsNone(process.poll(), "service exited during E2E requests")
+            finally:
+                if process.poll() is None:
+                    if os.name == "posix":
+                        process.send_signal(signal.SIGTERM)
+                    else:
+                        process.terminate()
+                stdout, stderr = process.communicate(timeout=10)
+                if os.name == "posix":
+                    self.assertEqual(process.returncode, 0, stderr)
+                self.assertIn("Aither service listening on", stdout)
+
     def test_service_config_rejects_unknown_top_level_keys(self):
         with tempfile.TemporaryDirectory(prefix="aither-service-config-test-") as directory:
             config_path = Path(directory) / "service-config.lua"

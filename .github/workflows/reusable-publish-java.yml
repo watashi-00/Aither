@@ -267,10 +267,22 @@ jobs:
             org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
             -DnewVersion=${{ steps.release.outputs.version }} \
             -DgenerateBackupPoms=false
+          mvn -B -f sdks/aither-java/spring-boot-starter/pom.xml \
+            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+            -DnewVersion=${{ steps.release.outputs.version }} \
+            -DgenerateBackupPoms=false
+          mvn -B -f sdks/aither-java/spring-ai/pom.xml \
+            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+            -DnewVersion=${{ steps.release.outputs.version }} \
+            -DgenerateBackupPoms=false
 
       - name: Package and run Java smoke tests
         run: |
           mvn -B -f sdks/aither-java/build/pom.xml clean install
+          mvn -B -f examples/spring/aither-client/pom.xml \
+            -Daither.version=${{ steps.release.outputs.version }} compile
+          mvn -B -f examples/spring/aither-spring-ai/pom.xml \
+            -Daither.version=${{ steps.release.outputs.version }} compile
           java -cp "sdks/aither-java/runtime/target/classes:sdks/aither-java/runtime/target/test-classes" \
             io.aither.sdk.runtime.JniBoundarySmokeTest
           mvn -B -f sdks/aither-java/service-client/pom.xml dependency:build-classpath \
@@ -309,6 +321,20 @@ jobs:
             echo "Service-client JAR is missing Aither's license"
             exit 1
           }
+          for module in spring-boot-starter spring-ai; do
+            module_jar="sdks/aither-java/$module/target/aither-$module-${{ steps.release.outputs.version }}.jar"
+            jar tf "$module_jar" > "sdks/aither-java/$module/target/jar-entries.txt"
+            grep -Fxq "META-INF/LICENSE" "sdks/aither-java/$module/target/jar-entries.txt" || {
+              echo "$module JAR is missing Aither's license"
+              exit 1
+            }
+            grep -Fxq \
+              "META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports" \
+              "sdks/aither-java/$module/target/jar-entries.txt" || {
+                echo "$module JAR is missing its Spring auto-configuration imports"
+                exit 1
+              }
+          done
 
   publish:
     if: github.event_name == 'release'
@@ -357,8 +383,18 @@ jobs:
             org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
             "-DnewVersion=$version" \
             -DgenerateBackupPoms=false
+          mvn -B -f sdks/aither-java/spring-boot-starter/pom.xml \
+            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+            "-DnewVersion=$version" \
+            -DgenerateBackupPoms=false
+          mvn -B -f sdks/aither-java/spring-ai/pom.xml \
+            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+            "-DnewVersion=$version" \
+            -DgenerateBackupPoms=false
 
       - name: Publish to Maven Central
         run: |
           mvn -B -f sdks/aither-java/runtime/pom.xml -Prelease deploy
           mvn -B -f sdks/aither-java/service-client/pom.xml -Prelease deploy
+          mvn -B -f sdks/aither-java/spring-boot-starter/pom.xml -Prelease deploy
+          mvn -B -f sdks/aither-java/spring-ai/pom.xml -Prelease deploy
