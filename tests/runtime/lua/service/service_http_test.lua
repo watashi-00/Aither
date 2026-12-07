@@ -46,8 +46,8 @@ local chat_response_body = JSON.encode({
     eval_count = 2
 }) .. "\n"
 local chat_provider_server = HTTPServer.new(function(request)
-    if request.method == "GET" and request.path == "/api/version" then
-        return 200, { version = "service-test" }
+    if request.method == "POST" and request.path == "/api/show" then
+        return 200, { details = {}, model_info = {} }
     end
     local payload = JSON.decode(request.body)
     chat_generation_options = payload.options

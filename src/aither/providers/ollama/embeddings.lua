@@ -152,13 +152,14 @@ function OllamaEmbeddings:ready_async(options)
     if type(options) ~= "table" then
         error("Embedding readiness options must be a table", 2)
     end
-    local response = Ollama.get_json_async(
+    Ollama.post_json_async(
         self,
-        "/api/version",
+        "/api/show",
+        { model = self.model },
         options,
         "Ollama embedding readiness check"
     )
-    return Validation.is_non_empty_string(response.version)
+    return true
 end
 
 return OllamaEmbeddings

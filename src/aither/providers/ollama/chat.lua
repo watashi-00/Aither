@@ -1,5 +1,4 @@
 local Ollama = require("aither.providers.ollama.common")
-local Validation = require("aither.utils.validation")
 local ChatResponse = require("aither.providers.ollama.chat_response")
 local ChatStream = require("aither.providers.ollama.chat_stream")
 
@@ -21,6 +20,37 @@ local SERVICE_OPTION_ALLOWLIST = {
     seed = true,
     num_predict = true,
     stop = true
+}
+
+local GENERATION_OPTIONS = {
+    frequency_penalty = true,
+    low_vram = true,
+    main_gpu = true,
+    mirostat = true,
+    mirostat_eta = true,
+    mirostat_tau = true,
+    min_p = true,
+    num_batch = true,
+    num_ctx = true,
+    num_gpu = true,
+    num_keep = true,
+    numa = true,
+    num_predict = true,
+    num_thread = true,
+    penalize_newline = true,
+    presence_penalty = true,
+    repeat_last_n = true,
+    repeat_penalty = true,
+    seed = true,
+    stop = true,
+    temperature = true,
+    tfs_z = true,
+    top_k = true,
+    top_p = true,
+    typical_p = true,
+    use_mlock = true,
+    use_mmap = true,
+    vocab_only = true
 }
 
 local function provider_messages(messages)
@@ -52,6 +82,16 @@ local function provider_messages(messages)
 end
 
 local function build_payload(model, messages, options, stream)
+    if options.options ~= nil and type(options.options) ~= "table" then
+        error("Ollama generation options must be a table", 3)
+    end
+    for name in pairs(options.options or {}) do
+        if not GENERATION_OPTIONS[name] then
+            error("Ollama chat does not support generation option: "
+                .. tostring(name), 3)
+        end
+    end
+
     local payload = {
         model = model,
         messages = provider_messages(messages),
@@ -97,7 +137,7 @@ function OllamaChat:chat(messages, options)
         error("Chat options must be a table", 2)
     end
     if options.stream == true then
-        error("Ollama chat streaming is not supported by this provider yet", 2)
+        error("Ollama chat does not accept stream=true; use chat_stream", 2)
     end
 
     local response = Ollama.post_json(
@@ -137,13 +177,14 @@ function OllamaChat:ready_async(options)
     if type(options) ~= "table" then
         error("Chat readiness options must be a table", 2)
     end
-    local response = Ollama.get_json_async(
+    Ollama.post_json_async(
         self,
-        "/api/version",
+        "/api/show",
+        { model = self.model },
         options,
         "Ollama chat readiness check"
     )
-    return Validation.is_non_empty_string(response.version)
+    return true
 end
 
 return OllamaChat

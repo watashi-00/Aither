@@ -577,6 +577,31 @@ end
 run_chat_conformance("fake provider", make_fake_chat_provider, "fake-chat-model")
 run_chat_conformance("Ollama", make_ollama_chat_provider, "ollama-chat-model")
 run_chat_conformance("OpenAI", make_openai_chat_provider, "openai-chat-model")
+
+local ollama_options_provider, observe_ollama_options =
+    make_ollama_chat_provider("ollama-options-model")
+ollama_options_provider:chat({
+    { role = "user", content = "use a supported option" }
+}, {
+    options = { repeat_penalty = 1.1 }
+})
+local _, ollama_options_payload = observe_ollama_options()
+assert(ollama_options_payload.options.repeat_penalty == 1.1)
+assert_error(function()
+    ollama_options_provider:chat({
+        { role = "user", content = "reject an unsupported option" }
+    }, {
+        options = { unsupported_parameter = true }
+    })
+end, "does not support generation option: unsupported_parameter")
+assert_error(function()
+    ollama_options_provider:chat({
+        { role = "user", content = "use the streaming method" }
+    }, {
+        stream = true
+    })
+end, "use chat_stream")
+
 run_embedding_conformance("fake provider", make_fake_embedding_provider, "fake-embedding-model")
 run_embedding_conformance("Ollama", make_ollama_embedding_provider, "ollama-embedding-model")
 run_embedding_conformance("OpenAI", make_openai_embedding_provider, "openai-embedding-model")
