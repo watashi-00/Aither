@@ -6,6 +6,7 @@ import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.internal.chat.AsyncAgentChatCoordinator;
+import io.aither.sdk.internal.configuration.ProviderConfiguration;
 import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import io.aither.sdk.internal.stream.StreamCancellationRegistry;
 import io.aither.sdk.retrieval.Document;
@@ -42,16 +43,22 @@ public final class AitherRuntime implements AutoCloseable {
     private final AtomicReference<Thread> ownerThread;
     private final StreamCancellationRegistry streamCancellation;
     private final AsyncAgentChatCoordinator asyncAgentChats;
+    private final boolean aitheronsEnabled;
+    private final boolean sessionStoreConfigured;
     private Future<?> closeOperation;
 
     AitherRuntime(
         long handle,
         ScheduledExecutorService ownerExecutor,
-        AtomicReference<Thread> ownerThread
+        AtomicReference<Thread> ownerThread,
+        boolean aitheronsEnabled,
+        boolean sessionStoreConfigured
     ) {
         this.handle = handle;
         this.ownerExecutor = ownerExecutor;
         this.ownerThread = ownerThread;
+        this.aitheronsEnabled = aitheronsEnabled;
+        this.sessionStoreConfigured = sessionStoreConfigured;
         this.streamCancellation = new StreamCancellationRegistry(
             AitherRuntime::nativeCreateStreamCancelToken,
             AitherRuntime::nativeCancelStream,
@@ -97,6 +104,16 @@ public final class AitherRuntime implements AutoCloseable {
         return new AitherRuntimeBuilder();
     }
 
+    /** Returns whether the Lua Runtime has been started. */
+    public boolean isStarted() {
+        return started;
+    }
+
+    /** Returns whether this Runtime has been closed or is closing. */
+    public boolean isClosed() {
+        return handle == 0 || closeRequested;
+    }
+
     /** Starts the Lua Runtime and its configured providers. */
     public AitherRuntime start() {
         Future<Object> operation;
@@ -136,14 +153,22 @@ public final class AitherRuntime implements AutoCloseable {
     public Aitheron createAitheron(AitheronConfig configuration) {
         Objects.requireNonNull(configuration, "configuration");
         ensureStarted();
+        if (aitheronsEnabled
+            && sessionStoreConfigured
+            && configuration.sessionId() == null) {
+            throw new IllegalArgumentException(
+                "Aitheron requires a sessionId when a SessionStore is configured"
+            );
+        }
+        Map<String, Object> aitheronConfiguration = new LinkedHashMap<>();
+        aitheronConfiguration.put("name", configuration.name());
+        aitheronConfiguration.put("instructions", configuration.instructions());
+        if (configuration.sessionId() != null) {
+            aitheronConfiguration.put("session_id", configuration.sessionId());
+        }
         Object result = invokeInternal(
             "create_aitheron",
-            new Object[] {
-                Map.of(
-                    "name", configuration.name(),
-                    "instructions", configuration.instructions()
-                )
-            },
+            new Object[] { aitheronConfiguration },
             true
         );
         return new Aitheron(
@@ -192,6 +217,7 @@ public final class AitherRuntime implements AutoCloseable {
         ensureStarted();
         Objects.requireNonNull(messages, "messages");
         Objects.requireNonNull(options, "options");
+        ProviderConfiguration.rejectInternalOptions(options);
         List<Map<String, Object>> request = new ArrayList<>(messages.size());
         for (ChatMessage message : messages) {
             request.add(chatMessageMap(Objects.requireNonNull(message, "message")));
@@ -240,6 +266,7 @@ public final class AitherRuntime implements AutoCloseable {
         ensureStarted();
         Objects.requireNonNull(messages, "messages");
         Objects.requireNonNull(options, "options");
+        ProviderConfiguration.rejectInternalOptions(options);
         List<Map<String, Object>> request = new ArrayList<>(messages.size());
         for (ChatMessage message : messages) {
             request.add(chatMessageMap(Objects.requireNonNull(message, "message")));
@@ -316,6 +343,31 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     /**
+     * Deletes documents by ID using the configured VectorStore.
+     *
+     * <p>When an outbox queues the deletion, the returned count remains zero
+     * until the remote store confirms the delete.</p>
+     *
+     * @param documentIds document IDs to delete; an empty list is allowed
+     * @return number of deletions confirmed by the configured store
+     */
+    public int deleteDocuments(List<String> documentIds) {
+        ensureStarted();
+        Objects.requireNonNull(documentIds, "documentIds");
+        List<String> request = List.copyOf(documentIds);
+        long count = RuntimeValueMapper.requireNonNegativeLong(
+            invokeInternal("delete_documents", new Object[] { request }, true),
+            "deleted document count"
+        );
+        if (count > request.size()) {
+            throw new IllegalStateException(
+                "Deleted document count exceeds the number of requested IDs"
+            );
+        }
+        return (int)count;
+    }
+
+    /**
      * Embeds a query and retrieves VectorStore results in adapter ranking order.
      *
      * @param query non-empty query text
@@ -336,6 +388,48 @@ public final class AitherRuntime implements AutoCloseable {
         );
     }
 
+    /**
+     * Deletes a persisted Aitheron session after its resident Aitheron is closed.
+     *
+     * @param sessionId stable host-selected session ID
+     */
+    public void deleteAitheronSession(String sessionId) {
+        ensureStarted();
+        Objects.requireNonNull(sessionId, "sessionId");
+        if (sessionId.isBlank()) {
+            throw new IllegalArgumentException("sessionId must not be blank");
+        }
+        invokeInternal(
+            "delete_aitheron_session",
+            new Object[] { sessionId },
+            false
+        );
+    }
+
+    /**
+     * Attempts to deliver pending writes for configured persistent stores.
+     *
+     * @return immutable retry results keyed by capability name
+     */
+    public Map<String, Map<String, Object>> retryPersistence() {
+        ensureStarted();
+        return RuntimeValueMapper.readPersistenceRetryResults(
+            invokeInternal("retry_persistence", new Object[0], true)
+        );
+    }
+
+    /**
+     * Returns pending and failed write status for configured persistent stores.
+     *
+     * @return immutable statuses keyed by capability name
+     */
+    public Map<String, PersistenceStatus> persistenceStatus() {
+        ensureStarted();
+        return RuntimeValueMapper.readPersistenceStatuses(
+            invokeInternal("persistence_status", new Object[0], true)
+        );
+    }
+
     /** Invokes a Runtime method by name for advanced integrations. */
     public Object invoke(String method, Object... arguments) {
         Objects.requireNonNull(method, "method");
@@ -343,6 +437,7 @@ public final class AitherRuntime implements AutoCloseable {
         if (method.equals("start") || method.equals("stop")) {
             throw new IllegalArgumentException("Runtime lifecycle is managed by the SDK");
         }
+        rejectInternalOptionsForInvoke(method, arguments);
         ensureStarted();
         return invokeInternal(method, arguments, true);
     }
@@ -449,6 +544,7 @@ public final class AitherRuntime implements AutoCloseable {
         ensureStarted();
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
+        ProviderConfiguration.rejectInternalOptions(options);
         return RuntimeValueMapper.readChatResponse(
             invokeInternal(
                 "aitheron_chat",
@@ -463,6 +559,9 @@ public final class AitherRuntime implements AutoCloseable {
         ChatMessage message,
         Map<String, ?> options
     ) {
+        Objects.requireNonNull(message, "message");
+        Objects.requireNonNull(options, "options");
+        ProviderConfiguration.rejectInternalOptions(options);
         return asyncAgentChats.submit(id, chatMessageMap(message), options);
     }
 
@@ -474,6 +573,7 @@ public final class AitherRuntime implements AutoCloseable {
         ensureStarted();
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
+        ProviderConfiguration.rejectInternalOptions(options);
         long cancelToken = createStreamCancellationToken(id);
         try {
             registerStreamCancellationToken(cancelToken);
@@ -520,6 +620,23 @@ public final class AitherRuntime implements AutoCloseable {
 
     private static Map<String, Object> chatMessageMap(ChatMessage message) {
         return Map.of("role", message.role(), "content", message.content());
+    }
+
+    private static void rejectInternalOptionsForInvoke(String method, Object[] arguments) {
+        int optionsIndex = switch (method) {
+            case "retry_persistence" -> 0;
+            case "retrieve", "retrieve_async", "chat", "open_chat_stream", "chat_stream" -> 1;
+            case "aitheron_chat",
+                "aitheron_chat_stream",
+                "open_aitheron_chat_stream",
+                "submit_aitheron_chat_stream" -> 2;
+            default -> -1;
+        };
+        if (optionsIndex >= 0
+            && arguments.length > optionsIndex
+            && arguments[optionsIndex] instanceof Map<?, ?> options) {
+            ProviderConfiguration.rejectInternalOptions(options);
+        }
     }
 
     private static Map<String, Object> documentMap(Document document) {

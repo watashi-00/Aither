@@ -1,14 +1,12 @@
 package io.aither.sdk.runtime;
 
+import io.aither.sdk.chat.ChatEventStream;
 import io.aither.sdk.chat.ChatStreamEvent;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 
 /** A pull-based chat stream whose reads can block while waiting for provider output. */
-public final class ChatStream implements
-    Iterator<ChatStreamEvent>,
-    Iterable<ChatStreamEvent>,
-    AutoCloseable {
+public final class ChatStream implements ChatEventStream {
     private final AitherRuntime runtime;
     private final long streamId;
     private final long cancelToken;

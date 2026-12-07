@@ -1,5 +1,6 @@
 package io.aither.sdk.runtime;
 
+import io.aither.sdk.chat.ChatEventStream;
 import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatOptions;
 import io.aither.sdk.chat.ChatProviderConfig;
@@ -32,9 +33,20 @@ import java.util.concurrent.TimeoutException;
 public final class JniBoundarySmokeTest {
     public static void main(String[] args) throws IOException {
         verifyNativeRuntimeDirectoryCleanup();
+        verifyReservedOptionGuards();
 
-        String input = "Olá, mundo 🌍";
-        try (AitherRuntime ignored = AitherRuntime.builder().build()) {
+        String input = "Hello, world 🌍";
+        AitherRuntime lifecycleRuntime = AitherRuntime.builder().build();
+        if (lifecycleRuntime.isStarted() || lifecycleRuntime.isClosed()) {
+            throw new AssertionError("New Runtime lifecycle state is incorrect");
+        }
+        lifecycleRuntime.start();
+        if (!lifecycleRuntime.isStarted() || lifecycleRuntime.isClosed()) {
+            throw new AssertionError("Started Runtime lifecycle state is incorrect");
+        }
+        lifecycleRuntime.close();
+        if (lifecycleRuntime.isStarted() || !lifecycleRuntime.isClosed()) {
+            throw new AssertionError("Closed Runtime lifecycle state is incorrect");
         }
 
         try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
@@ -58,6 +70,7 @@ public final class JniBoundarySmokeTest {
         }
 
         verifyCustomProviderModulePath();
+        verifyPersistenceAndDeleteApis();
 
         Path extensionRoot = Files.createTempDirectory("aither-test-extension-root-");
         Path firstExtension = extensionRoot.resolve("first");
@@ -275,7 +288,7 @@ public final class JniBoundarySmokeTest {
                 );
             }
             StringBuilder directStreamContent = new StringBuilder();
-            try (ChatStream stream = runtime.chatStream(List.of(
+            try (ChatEventStream stream = runtime.chatStream(List.of(
                 ChatMessage.system("You are a test assistant."),
                 ChatMessage.user("direct stream")
             ))) {
@@ -332,7 +345,8 @@ public final class JniBoundarySmokeTest {
         verifyAsyncChatCancellation();
 
         System.out.println(
-            "Java/JNI lifecycle, chat, embeddings, retrieval, and UTF-8 smoke tests passed."
+            "Java/JNI lifecycle, chat, embeddings, retrieval, persistence, "
+                + "and UTF-8 smoke tests passed."
         );
     }
 
@@ -406,6 +420,170 @@ public final class JniBoundarySmokeTest {
                     "Java retrieval did not preserve the store ranking and metadata"
                 );
             }
+            assertIllegalArgument(
+                () -> runtime.chat(
+                    List.of(ChatMessage.user("reserved option")),
+                    Map.of("_aither_transport", "unsafe")
+                ),
+                "reserved for the Aither Runtime"
+            );
+            assertIllegalArgument(
+                () -> runtime.chatStream(
+                    List.of(ChatMessage.user("reserved option")),
+                    Map.of("_aither_cancel_token", 1)
+                ),
+                "reserved for the Aither Runtime"
+            );
+            assertIllegalArgument(
+                () -> runtime.invoke(
+                    "chat",
+                    List.of(Map.of("role", "user", "content", "reserved option")),
+                    Map.of("_aither_transport", "unsafe")
+                ),
+                "reserved for the Aither Runtime"
+            );
+            assertIllegalArgument(
+                () -> runtime.invoke(
+                    "retrieve",
+                    "reserved option",
+                    Map.of("_aither_transport", "unsafe")
+                ),
+                "reserved for the Aither Runtime"
+            );
+            assertIllegalArgument(
+                () -> runtime.invoke(
+                    "open_aitheron_chat_stream",
+                    1L,
+                    Map.of("role", "user", "content", "reserved option"),
+                    Map.of("_aither_cancel_token", 1)
+                ),
+                "reserved for the Aither Runtime"
+            );
+        }
+    }
+
+    private static void verifyReservedOptionGuards() {
+        assertIllegalArgument(
+            () -> ChatOptions.builder().option("_aither_cancel_token", 1),
+            "reserved for the Aither Runtime"
+        );
+        assertIllegalArgument(
+            () -> ChatProviderConfig.builder("custom")
+                .option("_aither_transport", "unsafe"),
+            "reserved for the Aither Runtime"
+        );
+        assertIllegalArgument(
+            () -> SessionStoreConfig.builder("memory")
+                .option("_aither_transport", "unsafe"),
+            "reserved for the Aither Runtime"
+        );
+        assertIllegalArgument(
+            () -> new AitheronConfig("assistant", "", "  "),
+            "sessionId must not be blank"
+        );
+    }
+
+    private static void verifyPersistenceAndDeleteApis() throws IOException {
+        String chatProviderPath = Path.of(
+            "tests",
+            "fixtures",
+            "lua",
+            "custom_chat_provider.lua"
+        ).toAbsolutePath().toString();
+        String vectorStorePath = Path.of(
+            "tests",
+            "fixtures",
+            "lua",
+            "memory_vector_store.lua"
+        ).toAbsolutePath().toString();
+        Path outboxDirectory = Files.createTempDirectory("aither-java-session-outbox-");
+        Path outboxFile = outboxDirectory.resolve("session-outbox.json");
+
+        try {
+            SessionStoreConfig sessionStore = SessionStoreConfig.builder("memory")
+                .option("write_policy", "outbox")
+                .option("outbox", Map.of("path", outboxFile.toString()))
+                .build();
+            try (AitherRuntime runtime = AitherRuntime.builder()
+                .chatProvider(ChatProviderConfig.builder("custom")
+                    .modulePath(chatProviderPath)
+                    .model("persistence-test")
+                    .build())
+                .embeddingProvider(EmbeddingProviderConfig.builder("custom")
+                    .modulePath(chatProviderPath)
+                    .model("persistence-test")
+                    .build())
+                .vectorStore(VectorStoreConfig.builder("custom")
+                    .modulePath(vectorStorePath)
+                    .build())
+                .sessionStore(sessionStore)
+                .enableAitherons()
+                .build()
+                .start()) {
+                Map<String, PersistenceStatus> statuses = runtime.persistenceStatus();
+                PersistenceStatus status = statuses.get("session_store");
+                if (status == null
+                    || status.pending() != 0
+                    || status.failed() != 0
+                    || status.oldestPendingSequence() != null
+                    || status.bytes() < 0
+                    || status.maxBytes() == null
+                    || status.maxBytes() <= 0) {
+                    throw new AssertionError("Persistence status was not mapped correctly");
+                }
+
+                Map<String, Map<String, Object>> retryResults = runtime.retryPersistence();
+                Map<String, Object> retryResult = retryResults.get("session_store");
+                if (retryResult == null
+                    || !(retryResult.get("remaining") instanceof Number remaining)
+                    || remaining.longValue() != 0) {
+                    throw new AssertionError("Persistence retry results were not mapped");
+                }
+
+                if (runtime.indexDocuments(List.of(new Document("delete-me", "content"))) != 1
+                    || runtime.deleteDocuments(List.of("delete-me")) != 1
+                    || runtime.deleteDocuments(List.of("missing")) != 0
+                    || runtime.deleteDocuments(List.of()) != 0) {
+                    throw new AssertionError("Typed document deletion returned a wrong count");
+                }
+
+                assertIllegalArgument(
+                    () -> runtime.createAitheron(
+                        AitheronConfig.builder().name("missing-session-id").build()
+                    ),
+                    "sessionId"
+                );
+                Aitheron aitheron = runtime.createAitheron(
+                    AitheronConfig.builder()
+                        .name("session-backed")
+                        .sessionId("java-session")
+                        .build()
+                );
+                aitheron.chat(ChatMessage.user("persist this turn"));
+                assertIllegalState(
+                    () -> runtime.deleteAitheronSession("java-session"),
+                    "Cannot delete an active Aitheron session"
+                );
+                aitheron.close();
+                runtime.deleteAitheronSession("java-session");
+                try (Aitheron replacement = runtime.createAitheron(
+                    AitheronConfig.builder()
+                        .name("session-backed")
+                        .sessionId("java-session")
+                        .build()
+                )) {
+                    if (!"session-backed".equals(replacement.name())) {
+                        throw new AssertionError("Aitheron session could not be recreated");
+                    }
+                }
+            }
+        } finally {
+            try (var files = Files.list(outboxDirectory)) {
+                for (Path file : files.toList()) {
+                    Files.deleteIfExists(file);
+                }
+            }
+            Files.deleteIfExists(outboxDirectory);
         }
     }
 
@@ -871,5 +1049,19 @@ public final class JniBoundarySmokeTest {
             throw new AssertionError("Unexpected error message: " + error.getMessage(), error);
         }
         throw new AssertionError("Expected IllegalStateException containing: " + expectedMessage);
+    }
+
+    private static void assertIllegalArgument(Runnable operation, String expectedMessage) {
+        try {
+            operation.run();
+        } catch (IllegalArgumentException error) {
+            if (error.getMessage() != null && error.getMessage().contains(expectedMessage)) {
+                return;
+            }
+            throw new AssertionError("Unexpected error message: " + error.getMessage(), error);
+        }
+        throw new AssertionError(
+            "Expected IllegalArgumentException containing: " + expectedMessage
+        );
     }
 }

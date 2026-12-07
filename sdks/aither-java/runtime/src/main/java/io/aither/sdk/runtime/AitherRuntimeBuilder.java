@@ -101,6 +101,31 @@ public final class AitherRuntimeBuilder {
     }
 
     /**
+     * Configures a host-supplied SessionStore adapter.
+     *
+     * @param provider adapter identifier
+     * @param options adapter configuration, commonly including {@code module_path}
+     * @return this builder
+     */
+    public AitherRuntimeBuilder sessionStore(String provider, Map<String, ?> options) {
+        hostConfiguration.put(
+            "session_store",
+            providerConfiguration(provider, options)
+        );
+        return this;
+    }
+
+    /** Configures the SessionStore with a typed value. */
+    public AitherRuntimeBuilder sessionStore(SessionStoreConfig configuration) {
+        Objects.requireNonNull(configuration, "configuration");
+        hostConfiguration.put(
+            "session_store",
+            providerConfiguration(configuration.provider(), configuration.options())
+        );
+        return this;
+    }
+
+    /**
      * Enables resident Aitheron management. No Aitheron is created until
      * {@link AitherRuntime#createAitheron(AitheronConfig)} is called.
      *
@@ -286,7 +311,13 @@ public final class AitherRuntimeBuilder {
                     hostConfiguration
                 )
             );
-            return new AitherRuntime(handle, ownerExecutor, ownerThread);
+            return new AitherRuntime(
+                handle,
+                ownerExecutor,
+                ownerThread,
+                Boolean.TRUE.equals(hostConfiguration.get("aitherons_enabled")),
+                hostConfiguration.containsKey("session_store")
+            );
         } catch (RuntimeException | Error error) {
             ownerExecutor.shutdownNow();
             throw error;
@@ -309,9 +340,10 @@ public final class AitherRuntimeBuilder {
     ) {
         ProviderConfiguration.validateName(provider);
         Objects.requireNonNull(options, "options");
+        ProviderConfiguration.rejectInternalOptions(options);
         if (options.containsKey("provider")) {
             throw new IllegalArgumentException(
-                "provider is selected by chatProvider/embeddingProvider/vectorStore"
+                "provider is selected by the capability configuration method"
             );
         }
 

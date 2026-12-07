@@ -7,6 +7,7 @@ import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
+import io.aither.sdk.runtime.PersistenceStatus;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -134,6 +135,51 @@ public final class RuntimeValueMapper {
             results.add(new VectorSearchResult(document, number.doubleValue()));
         }
         return List.copyOf(results);
+    }
+
+    /** Converts persistence status maps returned by the Lua Runtime. */
+    public static Map<String, PersistenceStatus> readPersistenceStatuses(Object value) {
+        Map<?, ?> rawStatuses = requireMap(value, "persistence statuses");
+        Map<String, PersistenceStatus> statuses = new java.util.LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : rawStatuses.entrySet()) {
+            String capability = requireString(entry.getKey(), "persistence capability");
+            Map<?, ?> status = requireMap(entry.getValue(), "persistence status");
+            statuses.put(
+                capability,
+                new PersistenceStatus(
+                    requireNonNegativeLong(status.get("pending"), "pending count"),
+                    requireNonNegativeLong(status.get("failed"), "failed count"),
+                    optionalLong(
+                        status.get("oldest_pending_sequence"),
+                        "oldest pending sequence"
+                    ),
+                    requireNonNegativeLong(status.get("bytes"), "persistence byte size"),
+                    optionalLong(status.get("max_bytes"), "maximum persistence bytes")
+                )
+            );
+        }
+        return Map.copyOf(statuses);
+    }
+
+    /** Converts retry result maps while validating their public string-keyed shape. */
+    public static Map<String, Map<String, Object>> readPersistenceRetryResults(
+        Object value
+    ) {
+        Map<?, ?> rawResults = requireMap(value, "persistence retry results");
+        Map<String, Map<String, Object>> results = new java.util.LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : rawResults.entrySet()) {
+            String capability = requireString(entry.getKey(), "persistence capability");
+            Map<?, ?> rawResult = requireMap(entry.getValue(), "persistence retry result");
+            Map<String, Object> fields = new java.util.LinkedHashMap<>();
+            for (Map.Entry<?, ?> field : rawResult.entrySet()) {
+                fields.put(
+                    requireString(field.getKey(), "persistence retry result field"),
+                    field.getValue()
+                );
+            }
+            results.put(capability, Map.copyOf(fields));
+        }
+        return Map.copyOf(results);
     }
 
     /**

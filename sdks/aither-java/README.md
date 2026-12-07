@@ -1,10 +1,11 @@
 # Java SDK
 
 `AitherRuntime` manages the embedded Runtime lifecycle and provides typed APIs
-for chat, embeddings, and opt-in resident Aitherons. The optional
-`aither-service-client` artifact adds `AitherClient` for typed embedding and
-retrieval operations over either the embedded Runtime or standalone HTTP
-service. Applications that only use the embedded Runtime do not need Jackson.
+for chat, embeddings, retrieval, persistence, and opt-in resident Aitherons.
+The optional `aither-service-client` artifact adds `AitherClient` for typed
+embedding and retrieval operations over either the embedded Runtime or
+standalone HTTP service. Applications that only use the embedded Runtime do
+not need Jackson.
 
 ## Maven modules
 
@@ -25,10 +26,10 @@ handles, capability values, configuration, and the optional service client:
 
 | Package | Types | Role |
 | --- | --- | --- |
-| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream` | Embedded runtime lifecycle and live handles |
-| `io.aither.sdk.chat` | `ChatMessage`, `ChatOptions`, `ChatProviderConfig`, `ChatResponse`, `ChatStreamEvent`, `ChatUsage` | Chat inputs, options, and immutable response values |
+| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream`, `SessionStoreConfig`, `PersistenceStatus` | Embedded runtime lifecycle, persistence, and live handles |
+| `io.aither.sdk.chat` | `ChatEventStream`, `ChatMessage`, `ChatOptions`, `ChatProviderConfig`, `ChatResponse`, `ChatStreamEvent`, `ChatUsage` | Chat inputs, options, streams, and immutable response values |
 | `io.aither.sdk.embedding` | `Embedding`, `EmbeddingProviderConfig` | Embedding values and provider configuration |
-| `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values and VectorStore configuration |
+| `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values, document deletion, and VectorStore configuration |
 | `io.aither.sdk.service` | `AitherServiceDeployment` | Declarative deployment settings; does not launch a service |
 | `io.aither.sdk.client` | `AitherClient` | Optional synchronous HTTP/embedded client from `aither-service-client` |
 
@@ -46,9 +47,10 @@ The responsibility-based package layout is intentionally source-breaking; old
 
 Runtime and client operations are synchronous unless the method name ends in
 `Async`. `Aitheron.chatAsync(...)` and `chatWithOptionsAsync(...)` return a
-`CompletableFuture`. `ChatStream` is not an asynchronous stream: it is a
-pull-based iterator, and reads such as `hasNext()` may block while waiting for
-provider output.
+`CompletableFuture`. `ChatStream` implements the `ChatEventStream` interface.
+It is not an asynchronous stream: it is a pull-based iterator, and reads such
+as `hasNext()` may block while waiting for provider output. `isStarted()` and
+`isClosed()` report the embedded Runtime lifecycle without changing it.
 
 ## Maven dependency
 
@@ -126,6 +128,48 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 the provider's native batch operation when available, otherwise it falls back
 to sequential single-text embeddings. A failed input fails the whole batch;
 an empty input list returns an empty list.
+
+## Aitheron sessions and persistence
+
+Configure a SessionStore independently from the VectorStore. A stable,
+host-selected `sessionId` is required when the Runtime has a SessionStore;
+closing an Aitheron releases its resident handle but does not delete the
+stored session:
+
+```java
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.runtime.Aitheron;
+import io.aither.sdk.runtime.AitheronConfig;
+import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.SessionStoreConfig;
+
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", "llama3.2:latest")
+    .sessionStore(SessionStoreConfig.builder("memory").build())
+    .enableAitherons()
+    .build()
+    .start()) {
+    Aitheron assistant = runtime.createAitheron(
+        AitheronConfig.builder()
+            .name("assistant")
+            .sessionId("conversation-123")
+            .build()
+    );
+    assistant.chat(ChatMessage.user("Remember this conversation."));
+    assistant.close();
+    runtime.deleteAitheronSession("conversation-123");
+}
+```
+
+`deleteDocuments(...)` returns the number of deletions confirmed by the
+configured VectorStore. For an outbox-backed store, a queued deletion returns
+zero until the remote store confirms it. `persistenceStatus()` returns
+`PersistenceStatus` values keyed by store capability; `retryPersistence()`
+returns provider retry results for stores that support the outbox API. These
+maps are empty when no configured store exposes the corresponding operation.
+
+Option keys beginning with `_aither_` are reserved for Runtime internals and
+are rejected by the typed Java option APIs.
 
 ## Standalone service client
 
