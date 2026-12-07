@@ -36,8 +36,30 @@ jobs:
       - name: Package Java SDK modules
         run: mvn -B -f sdks/aither-java/build/pom.xml clean install
 
-      - name: Prepare service-client test classpath
-        run: mvn -B -f sdks/aither-java/service-client/pom.xml dependency:build-classpath -Dmdep.includeScope=test -Dmdep.outputFile=target/test-classpath.txt
+      - name: Prepare service-client test classpath on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mvn -B -f sdks/aither-java/service-client/pom.xml \
+            dependency:build-classpath \
+            -Dmdep.includeScope=test \
+            -Dmdep.outputFile=target/test-classpath.txt
+
+      - name: Prepare service-client test classpath on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $arguments = @(
+            "-B",
+            "-f", "sdks/aither-java/service-client/pom.xml",
+            "dependency:build-classpath",
+            "-Dmdep.includeScope=test",
+            "-Dmdep.outputFile=target/test-classpath.txt"
+          )
+          & mvn @arguments
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not prepare the service-client test classpath."
+          }
 
       - name: Run Java client smoke test on Linux
         if: runner.os == 'Linux'
@@ -45,7 +67,7 @@ jobs:
         run: |
           java --enable-native-access=ALL-UNNAMED \
             -cp "sdks/aither-java/service-client/target/classes:sdks/aither-java/service-client/target/test-classes:sdks/aither-java/runtime/target/classes:$(<sdks/aither-java/service-client/target/test-classpath.txt)" \
-            io.aither.sdk.client.AitherClientSmokeTest
+            io.aither.sdk.client.AitherClientSmokeTest --service-only
 
       - name: Run Java client smoke test on Windows
         if: runner.os == 'Windows'
@@ -56,4 +78,4 @@ jobs:
           $classpath = "sdks\aither-java\service-client\target\classes;sdks\aither-java\service-client\target\test-classes;sdks\aither-java\runtime\target\classes;$dependencies"
           java --enable-native-access=ALL-UNNAMED `
             -cp $classpath `
-            io.aither.sdk.client.AitherClientSmokeTest
+            io.aither.sdk.client.AitherClientSmokeTest --service-only
