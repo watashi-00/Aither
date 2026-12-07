@@ -21,6 +21,8 @@ class FakeOllamaServer(ThreadingHTTPServer):
         self.active_requests = 0
         self.peak_active_requests = 0
         self.requests = []
+        self.worker_batch_started = 0
+        self.worker_batch_gate = threading.Event()
 
 
 class FakeOllamaHandler(BaseHTTPRequestHandler):
@@ -56,6 +58,16 @@ class FakeOllamaHandler(BaseHTTPRequestHandler):
                 time.sleep(0.4)
             elif user_content.startswith("concurrent-"):
                 time.sleep(0.15)
+            elif user_content.startswith("pool-batch-"):
+                with self.server.lock:
+                    self.server.worker_batch_started += 1
+                    if self.server.worker_batch_started == 4:
+                        self.server.worker_batch_gate.set()
+                if not self.server.worker_batch_gate.wait(timeout=10):
+                    raise TimeoutError("worker batch did not reach four active requests")
+                time.sleep(3)
+            elif user_content == "queued-blocker":
+                time.sleep(2.5)
 
             if user_content == "fail-request":
                 body = json.dumps({"error": "fake provider failure"}).encode()
@@ -139,7 +151,7 @@ class WorkerPoolIntegrationTests(unittest.TestCase):
                 cwd=ROOT,
                 env=environment,
                 check=True,
-                timeout=20,
+                timeout=60,
             )
         finally:
             server.shutdown()
@@ -148,8 +160,22 @@ class WorkerPoolIntegrationTests(unittest.TestCase):
 
         self.assertGreaterEqual(
             server.peak_active_requests,
-            2,
+            4,
             "provider requests did not overlap",
+        )
+        batch_requests = [
+            content for content, _ in server.requests if content.startswith("pool-batch-")
+        ]
+        self.assertEqual(len(batch_requests), 20)
+        self.assertNotIn(
+            "queued-timeout",
+            [content for content, _ in server.requests],
+            "an expired request opened a provider connection while queued",
+        )
+        self.assertNotIn(
+            "queued-cancel",
+            [content for content, _ in server.requests],
+            "a cancelled request opened a provider connection while queued",
         )
         history_requests = [
             messages

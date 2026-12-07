@@ -697,6 +697,30 @@ static int transport_pool_cancel(lua_State *state)
     return 2;
 }
 
+static int transport_pool_stats(lua_State *state)
+{
+    lua_transport_pool *pool = check_pool(state, 1);
+    aither_transport_pool_stats stats;
+    if (!aither_transport_pool_get_stats(pool->pool, &stats)) {
+        return luaL_error(state, "could not read transport worker pool statistics");
+    }
+
+    lua_createtable(state, 0, 4);
+    lua_pushinteger(state, (lua_Integer)stats.workers_busy);
+    lua_setfield(state, -2, "workers_busy");
+    lua_pushinteger(state, (lua_Integer)stats.pool_queued);
+    lua_setfield(state, -2, "pool_queued");
+    lua_createtable(state, 0, 3);
+    lua_pushnumber(state, stats.queue_wait_average_ms);
+    lua_setfield(state, -2, "average");
+    lua_pushnumber(state, (lua_Number)stats.queue_wait_max_ms);
+    lua_setfield(state, -2, "maximum");
+    lua_pushnumber(state, (lua_Number)stats.queue_wait_samples);
+    lua_setfield(state, -2, "samples");
+    lua_setfield(state, -2, "queue_wait_ms");
+    return 1;
+}
+
 static const char *pool_event_type_name(aither_transport_pool_event_type type)
 {
     switch (type) {
@@ -799,6 +823,7 @@ static const luaL_Reg pool_methods[] = {
     { "submit", transport_pool_submit },
     { "cancel", transport_pool_cancel },
     { "poll", transport_pool_poll },
+    { "stats", transport_pool_stats },
     { "close", transport_pool_close },
     { NULL, NULL }
 };

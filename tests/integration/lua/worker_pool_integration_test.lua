@@ -9,16 +9,16 @@ local provider = OllamaChat.new({
 })
 local runtime = Aither.new({
     aitherons_enabled = true,
-    max_resident_aitherons = 3,
+    max_resident_aitherons = 24,
     debug = false,
-    timeout = 1,
-    total_timeout = 4,
+    timeout = 5,
+    total_timeout = 30,
     chat_provider = provider,
     concurrency = {
-        max_in_flight = 2,
-        max_queued = 2,
-        max_pending_events = 4,
-        worker_count = 2
+        max_in_flight = 20,
+        max_queued = 0,
+        max_pending_events = 128,
+        worker_count = 4
     }
 })
 
@@ -26,6 +26,9 @@ runtime:start()
 local first_agent = runtime:create_aitheron({ name = "first" })
 local second_agent = runtime:create_aitheron({ name = "second" })
 local third_agent = runtime:create_aitheron({ name = "third" })
+local initial_diagnostics = runtime:concurrency_diagnostics()
+assert(initial_diagnostics.workers_busy == 0)
+assert(initial_diagnostics.pool_queued == 0)
 
 local function collect_events(events, results)
     for _, item in ipairs(events.stream_events) do
@@ -43,11 +46,12 @@ local function collect_events(events, results)
     end
 end
 
-local function wait_for(ids, expected_state, timeout_ms)
+local function wait_for(ids, expected_state, timeout_ms, target_runtime)
     local results = { completions = {} }
     local started = NativeTransport.monotonic_ms()
     while NativeTransport.monotonic_ms() - started < timeout_ms do
-        collect_events(runtime:poll_executions(), results)
+        local execution_runtime = target_runtime or runtime
+        collect_events(execution_runtime:poll_executions(), results)
         local complete = true
         for _, id in ipairs(ids) do
             if results.completions[id] ~= expected_state then
@@ -129,6 +133,124 @@ local timeout_id = assert(runtime:submit_aitheron_chat_stream(third_agent, {
 }, { timeout = 1, total_timeout = 0.1 }))
 local timed_out = wait_for({ timeout_id }, "TIMED_OUT", 2000)
 assert(timed_out.completions[timeout_id] == "TIMED_OUT")
+
+local batch_agents = {}
+local batch_ids = {}
+for index = 1, 20 do
+    batch_agents[index] = runtime:create_aitheron({ name = "pool-batch-" .. index })
+    batch_ids[index] = assert(runtime:submit_aitheron_chat_stream(
+        batch_agents[index],
+        { role = "user", content = "pool-batch-" .. index },
+        { timeout = 5, total_timeout = 30 }
+    ))
+end
+
+local batch_started = NativeTransport.monotonic_ms()
+local batch_results = { completions = {} }
+local batch_stats
+local stats_deadline = batch_started + 2000
+while NativeTransport.monotonic_ms() < stats_deadline do
+    collect_events(runtime:poll_executions(), batch_results)
+    batch_stats = runtime:concurrency_diagnostics()
+    if batch_stats.workers_busy == 4 and batch_stats.pool_queued == 16 then
+        break
+    end
+end
+assert(batch_stats.workers_busy == 4, "expected all four native workers to be busy")
+assert(batch_stats.pool_queued == 16, "expected sixteen requests queued in the native pool")
+
+local batch = wait_for(batch_ids, "SUCCEEDED", 25000)
+for _, id in ipairs(batch_ids) do
+    assert(batch[id] == "hello world")
+end
+local batch_duration_ms = NativeTransport.monotonic_ms() - batch_started
+assert(
+    batch_duration_ms >= 12000 and batch_duration_ms <= 22000,
+    "20 requests on four workers should take about five three-second batches; got "
+        .. tostring(batch_duration_ms) .. "ms"
+)
+local completed_stats = runtime:concurrency_diagnostics()
+assert(completed_stats.queue_wait_ms.samples >= 16)
+assert(completed_stats.queue_wait_ms.average > 0)
+assert(completed_stats.queue_wait_ms.maximum >= completed_stats.queue_wait_ms.average)
+
+local queued_runtime = Aither.new({
+    aitherons_enabled = true,
+    max_resident_aitherons = 3,
+    debug = false,
+    timeout = 5,
+    total_timeout = 5,
+    chat_provider = provider,
+    concurrency = {
+        max_in_flight = 2,
+        max_queued = 0,
+        max_pending_events = 8,
+        worker_count = 1
+    }
+})
+queued_runtime:start()
+local blocker_agent = queued_runtime:create_aitheron({ name = "queued-blocker" })
+local timeout_agent = queued_runtime:create_aitheron({ name = "queued-timeout" })
+local cancel_agent = queued_runtime:create_aitheron({ name = "queued-cancel" })
+local blocker_id = assert(queued_runtime:submit_aitheron_chat_stream(
+    blocker_agent,
+    { role = "user", content = "queued-blocker" },
+    { timeout = 5, total_timeout = 5 }
+))
+local queue_deadline = NativeTransport.monotonic_ms() + 1000
+while NativeTransport.monotonic_ms() < queue_deadline do
+    queued_runtime:poll_executions()
+    local stats = queued_runtime:concurrency_diagnostics()
+    if stats.workers_busy == 1 then
+        break
+    end
+end
+assert(queued_runtime:concurrency_diagnostics().workers_busy == 1)
+
+local queued_timeout_id = assert(queued_runtime:submit_aitheron_chat_stream(
+    timeout_agent,
+    { role = "user", content = "queued-timeout" },
+    { timeout = 5, total_timeout = 0.1 }
+))
+queued_runtime:poll_executions()
+assert(queued_runtime:concurrency_diagnostics().pool_queued == 1)
+local timeout_result = wait_for(
+    { queued_timeout_id },
+    "TIMED_OUT",
+    1000,
+    queued_runtime
+)
+assert(timeout_result.completions[queued_timeout_id] == "TIMED_OUT")
+
+local queued_cancel_id = assert(queued_runtime:submit_aitheron_chat_stream(
+    cancel_agent,
+    { role = "user", content = "queued-cancel" },
+    { timeout = 5, total_timeout = 5 }
+))
+queued_runtime:poll_executions()
+assert(queued_runtime:concurrency_diagnostics().pool_queued == 1)
+local cancel_started = NativeTransport.monotonic_ms()
+assert(queued_runtime:cancel_execution(queued_cancel_id))
+local cancel_result = wait_for(
+    { queued_cancel_id },
+    "CANCELLED",
+    100,
+    queued_runtime
+)
+assert(cancel_result.completions[queued_cancel_id] == "CANCELLED")
+assert(
+    NativeTransport.monotonic_ms() - cancel_started < 100,
+    "cancelling a queued request should complete in under 100ms"
+)
+
+local blocker_result = wait_for(
+    { blocker_id },
+    "SUCCEEDED",
+    5000,
+    queued_runtime
+)
+assert(blocker_result[blocker_id] == "hello world")
+queued_runtime:stop()
 
 runtime:stop()
 print("native worker pool integration tests passed")

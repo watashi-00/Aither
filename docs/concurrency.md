@@ -51,7 +51,7 @@ The synchronous APIs remain available:
 
 The Lua Runtime also has an active worker-pool path for Ollama Aitheron chat
 streams. It uses a fixed native worker pool and resumes Lua coroutines only
-when the owner thread calls `poll_executions()`. Workers perform TCP I/O only;
+when the owner thread calls `poll_executions()`. Workers perform network I/O only;
 they never access Lua state or Aitheron history. Synchronous Java APIs and
 pull-based streams remain blocking. The Java SDK exposes this worker path only
 through `Aitheron.chatAsync(...)` and `chatWithOptionsAsync(...)`, which return
@@ -60,7 +60,9 @@ through `Aitheron.chatAsync(...)` and `chatWithOptionsAsync(...)`, which return
 The standalone service also uses its bounded native worker pool for stateless
 chat requests. It advances the Runtime's pull-based chat stream on the Lua
 owner thread, uses the worker transport for provider I/O, and closes the stream
-when the HTTP response is cancelled or the client disconnects.
+when the HTTP response is cancelled or the client disconnects. The worker pool
+supports both TCP and TLS requests; HTTPS use depends on the native TLS backend
+being available.
 
 ## Recommended execution model
 
@@ -101,12 +103,17 @@ adapter, but it must not be used by the high-concurrency path because it stalls
 the owner thread.
 
 The first active backend is a portable fixed-size native worker pool. It is
-bounded by `worker_count` and `max_in_flight`; it does not create one thread per
-Aitheron. Its event ring is bounded by `max_pending_events`. When the ring is full,
-a worker stops reading its socket and waits until the Runtime drains events.
-This worker-pool path currently supports plain HTTP. It does not allow workers
-to access Lua state directly; Java async submissions still enter through the
-Runtime owner-thread boundary.
+bounded by `worker_count` and `max_in_flight`; each worker handles one complete
+provider stream at a time, so `worker_count` is the maximum number of concurrent
+provider streams. A larger `max_in_flight` is accepted and allows requests to
+wait in the native pool; it does not multiplex I/O or increase worker
+parallelism. The pool does not create one thread per Aitheron. Its event ring is
+bounded by `max_pending_events`. When the ring is full, a worker stops reading
+its socket and waits until the Runtime drains events.
+This worker-pool path supports TCP and TLS provider requests when the native
+TLS backend is available. It does not allow workers to access Lua state
+directly; Java async submissions still enter through the Runtime owner-thread
+boundary.
 
 ### Execution lifecycle and overload
 
@@ -191,7 +198,7 @@ chatted with, cleared, or destroyed until that work reaches a terminal state.
 
 The Runtime also exposes an active stream API for providers that explicitly
 support the worker transport. The current implementation enables it for
-`OllamaChat` over plain HTTP:
+`OllamaChat` over HTTP or HTTPS:
 
 ```lua
 local execution_id, error_code = runtime:submit_aitheron_chat_stream(
@@ -202,6 +209,30 @@ local events = runtime:poll_executions()
 -- events.stream_events contains { id, aitheron_id, event } deltas/completions
 runtime:cancel_execution(execution_id)
 ```
+
+For active worker-pool streams, the total deadline starts when the Runtime
+accepts the submission. Time spent in the scheduler queue, setting up the
+provider request, and waiting in the native worker-pool queue all consume that
+same deadline. An expired or cancelled request still waiting in the native
+queue is removed without opening a provider connection.
+
+Call `runtime:concurrency_diagnostics()` on the Runtime owner thread to inspect
+a snapshot of the native pool:
+
+```lua
+local stats = runtime:concurrency_diagnostics()
+print(stats.workers_busy, stats.pool_queued)
+print(stats.queue_wait_ms.average, stats.queue_wait_ms.maximum)
+```
+
+`workers_busy` is the number of workers currently handling requests;
+`pool_queued` is the number of accepted requests waiting for a worker.
+`queue_wait_ms.average` and `queue_wait_ms.maximum` summarize elapsed queue
+time for requests that have started, in milliseconds. `queue_wait_ms.samples`
+is the number of requests included in those cumulative pool-lifetime metrics.
+Queued requests that expire or are cancelled before starting are not included
+in the queue-wait samples. Before the first active stream, the diagnostics
+report zero values.
 
 Configure `concurrency.worker_count` to choose the number of native workers; it
 defaults to `min(4, max_in_flight)` and must not exceed 64 or
@@ -352,7 +383,7 @@ than guessing them.
 4. Integrate the passive scheduler control plane with the Lua Runtime and
    explicit runtime/provider/queue limits.
 5. Validate the active fixed worker-pool backend, including backpressure,
-   cancellation, deadlines, and Windows/Linux socket behavior; add TLS support.
+   cancellation, deadlines, TLS, and Windows/Linux socket behavior.
 6. Add Java wrappers and cross-thread command/completion queues while retaining
    blocking facades.
 7. Add resource limits and validate them under load before raising defaults.

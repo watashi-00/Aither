@@ -15,6 +15,7 @@ local function new_channel(
     local channel = {
         pool = pool,
         execution = execution,
+        deadline_ms = execution.deadline_ms,
         host = host,
         port = port,
         use_tls = use_tls,
@@ -38,12 +39,21 @@ local function new_channel(
             error("Asynchronous transport channel already submitted a request", 2)
         end
 
+        local total_timeout_ms = self.total_timeout_ms
+        if self.deadline_ms ~= nil then
+            local remaining_ms = self.deadline_ms
+                - require("aither.transport.native").monotonic_ms()
+            if remaining_ms <= 0 then
+                error("Runtime execution deadline expired before transport submission", 2)
+            end
+            total_timeout_ms = math.min(total_timeout_ms, remaining_ms)
+        end
         local id, error_code = self.pool:submit(
             self.host,
             self.port,
             request,
             self.timeout_ms,
-            self.total_timeout_ms,
+            total_timeout_ms,
             self.max_response_bytes,
             self.use_tls
         )

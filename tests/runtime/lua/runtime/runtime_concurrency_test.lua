@@ -40,6 +40,27 @@ local function new_runtime()
 end
 
 local runtime = new_runtime()
+local narrower_worker_pool = Aither.new({
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 3,
+    chat_provider = {
+        chat = function()
+            return {
+                message = { role = "assistant", content = "done" },
+                model = "fake"
+            }
+        end
+    },
+    concurrency = {
+        max_in_flight = 4,
+        max_queued = 0,
+        worker_count = 2
+    }
+})
+assert(narrower_worker_pool.config.concurrency.max_in_flight == 4)
+assert(narrower_worker_pool.config.concurrency.worker_count == 2)
+
 runtime:start()
 local agent_id = runtime:create_aitheron({ name = "scheduled" })
 local deadline_ms = NativeTransport.monotonic_ms() + 60000
