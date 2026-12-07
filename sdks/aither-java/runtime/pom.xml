@@ -43,6 +43,7 @@
                 <filtering>false</filtering>
                 <includes>
                     <include>LICENSE</include>
+                    <include>LUA-LICENSE.txt</include>
                 </includes>
             </resource>
             <resource>
