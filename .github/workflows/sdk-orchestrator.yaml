@@ -62,13 +62,13 @@ jobs:
   aither-java:
     needs: changes
     if: needs.changes.outputs.java == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
-    uses: ./.github/workflows/sdks/aither-java.yaml
+    uses: ./.github/workflows/sdk-aither-java.yaml
     permissions:
       contents: read
 
   aither-js:
     needs: changes
     if: needs.changes.outputs.js == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
-    uses: ./.github/workflows/sdks/aither-js.yaml
+    uses: ./.github/workflows/sdk-aither-js.yaml
     permissions:
       contents: read

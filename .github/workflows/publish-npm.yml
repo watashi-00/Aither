@@ -17,6 +17,6 @@ concurrency:
 
 jobs:
   publish:
-    uses: ./.github/workflows/releases/publish-npm.yml
+    uses: ./.github/workflows/reusable-publish-npm.yml
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

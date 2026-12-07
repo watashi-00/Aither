@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    uses: ./.github/workflows/sdks/aither-js.yaml
+    uses: ./.github/workflows/sdk-aither-js.yaml
     with:
       package_prebuilds: true
     permissions:

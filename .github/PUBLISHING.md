@@ -65,9 +65,11 @@ first. The `maven-central` environment approval is then required before the
 Java publish job runs `mvn deploy`; the npm publish job uses `NPM_TOKEN`, and
 the matching `v*.*.*` tag publishes the Docker image.
 
-GitHub registers event-triggered workflow entry points from the top level of
-`.github/workflows`. The small `publish-*.yml` entry points call reusable
-release workflows stored under `.github/workflows/releases/`.
+GitHub requires reusable workflows to be stored directly in
+`.github/workflows`; subdirectories are unsupported. The orchestrator calls
+`sdk-aither-java.yaml` and `sdk-aither-js.yaml`, while the small
+`publish-*.yml` entry points call the corresponding `reusable-publish-*.yml`
+files.
 
 For current requirements, see Sonatype's [namespace verification
 guide](https://central.sonatype.org/register/namespace/),

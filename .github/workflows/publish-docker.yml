@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   publish:
-    uses: ./.github/workflows/releases/publish-docker.yml
+    uses: ./.github/workflows/reusable-publish-docker.yml
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
