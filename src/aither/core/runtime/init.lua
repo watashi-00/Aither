@@ -9,6 +9,7 @@ local Scheduler = require("aither.core.scheduler")
 local Executions = require("aither.core.runtime.executions")
 local Registry = require("aither.registry")
 local ProviderCatalog = require("aither.providers.catalog")
+local ProviderFactory = require("aither.providers.registry")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local Hooks = require("aither.core.chat.hooks")
 local Schema = require("aither.schema")
@@ -79,6 +80,19 @@ local RuntimeState = {
     FAILED = "FAILED"
 }
 
+local PROVIDER_CAPABILITIES = {
+    chat = "chat_provider",
+    embedding = "embedding_provider",
+    vector_store = "vector_store",
+    session_store = "session_store"
+}
+local PROVIDER_CAPABILITY_ORDER = {
+    "chat",
+    "embedding",
+    "vector_store",
+    "session_store"
+}
+
 local function close_storage_provider(provider, closed_providers)
     if type(provider) ~= "table"
         or type(provider.close) ~= "function"
@@ -110,12 +124,11 @@ local function require_aitherons(self, level)
     return self.aitherons
 end
 
-local function register_builtin_chat_providers(registry)
+local function register_builtin_providers(registries)
     for name, capabilities in pairs(ProviderCatalog) do
-        local module_path = capabilities.chat
-        if module_path then
+        for capability, module_path in pairs(capabilities) do
             local registered_module = module_path
-            registry:register(name, {
+            registries[capability]:register(name, {
                 new = function(options)
                     return require(registered_module).new(options)
                 end
@@ -124,29 +137,51 @@ local function register_builtin_chat_providers(registry)
     end
 end
 
-local function resolve_chat_provider(self, defer_unknown)
-    local name = self.config.chat_provider
-    if type(name) ~= "string" then
-        return true
+local function provider_configuration(self, capability)
+    local configured = self.config.provider_configs[capability]
+    if configured ~= nil then
+        return configured
     end
-    if not self.provider_registry:has(name) then
-        if defer_unknown then
-            return false
-        end
-        self.provider_registry:get(name)
+    if capability ~= "chat" or type(self.config.chat_provider) ~= "string" then
+        return nil
     end
 
-    local provider_entry = self.provider_registry:get(name)
-    if type(provider_entry.new) ~= "function" then
-        error("registry_invalid_entry: provider '" .. name .. "' must expose new", 2)
-    end
-    local options = {}
+    local config = {}
     for key, value in pairs(self.config.chat or {}) do
-        if key ~= "provider" and key ~= "module_path" then
-            options[key] = value
-        end
+        config[key] = value
     end
-    self.config.chat_provider = provider_entry.new(options)
+    config.provider = self.config.chat_provider
+    return config
+end
+
+local function resolve_provider(self, capability, defer_unknown)
+    local spec = self.provider_specs[capability]
+    if not spec then
+        return true
+    end
+
+    local registry = self.provider_registries[capability]
+    if not spec.module and not registry:has(spec.name) then
+        if defer_unknown then
+            if capability == "chat" then
+                self.config.chat_provider = spec.name
+            end
+            return false
+        end
+        error("Unsupported " .. capability .. " provider: " .. spec.name, 2)
+    end
+
+    local entry = spec.module or registry:get(spec.name)
+    local field = PROVIDER_CAPABILITIES[capability]
+    local provider = ProviderFactory.instantiate(spec, entry, capability)
+    self.config[field] = provider
+    local config_valid, config_error = Config.validate(self.config)
+    if not config_valid then
+        self.config[field] = nil
+        close_storage_provider(provider, {})
+        error("Invalid Aither Configuration: " .. config_error, 2)
+    end
+    self.provider_specs[capability] = nil
     return true
 end
 
@@ -213,7 +248,11 @@ function Runtime.new(config)
     local self = setmetatable({}, Runtime)
     self.config = Config.new(config)
     self.state = RuntimeState.CREATED
-    self.provider_registry = Registry.new("provider")
+    self.provider_registries = {}
+    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
+        self.provider_registries[capability] = Registry.new(capability .. " provider")
+    end
+    self.provider_registry = self.provider_registries.chat
     self.tool_registry = Registry.new("tool")
     self.hooks = {
         before_provider = {},
@@ -223,8 +262,23 @@ function Runtime.new(config)
     }
     self.hook_error_records = {}
     self.aitherons = nil
-    register_builtin_chat_providers(self.provider_registry)
-    local chat_provider_resolved = resolve_chat_provider(self, true)
+    register_builtin_providers(self.provider_registries)
+    self.provider_specs = {}
+    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
+        local provider_config = provider_configuration(self, capability)
+        if provider_config then
+            self.provider_specs[capability] =
+                ProviderFactory.prepare(provider_config, capability)
+        end
+    end
+    self.config.provider_configs = {}
+    local chat_provider_resolved = true
+    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
+        local resolved = resolve_provider(self, capability, true)
+        if capability == "chat" then
+            chat_provider_resolved = resolved
+        end
+    end
     if chat_provider_resolved then
         validate_chat_provider(self)
         initialize_aitherons(self)
@@ -252,6 +306,19 @@ end
 ---@return AitherRuntimeState state Current runtime state.
 function Runtime:status()
     return self.state
+end
+
+---@return AitherRuntime
+function Runtime:prepare()
+    if self.state ~= RuntimeState.CREATED then
+        error("Runtime can only be prepared from CREATED state", 2)
+    end
+    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
+        resolve_provider(self, capability, false)
+    end
+    validate_chat_provider(self)
+    initialize_aitherons(self)
+    return self
 end
 
 function Runtime:retry_persistence(options)
@@ -296,10 +363,10 @@ function Runtime:start()
         error("Runtime can only be started from CREATED state", 2)
     end
 
-    resolve_chat_provider(self, false)
-    validate_chat_provider(self)
-    initialize_aitherons(self)
-    self.provider_registry:freeze()
+    self:prepare()
+    for _, registry in pairs(self.provider_registries) do
+        registry:freeze()
+    end
     self.tool_registry:freeze()
     self.state = RuntimeState.RUNNING
     self:retry_persistence()
@@ -335,15 +402,25 @@ function Runtime:concurrency_diagnostics()
     return Executions.concurrency_diagnostics(self)
 end
 
-function Runtime:register_provider(name, entry)
+function Runtime:register_provider(name, entry, capability)
     if self.state ~= RuntimeState.CREATED then
         error("registry_frozen: provider registry is frozen", 2)
     end
-    return self.provider_registry:register(name, entry)
+    capability = capability or "chat"
+    local registry = self.provider_registries[capability]
+    if not registry then
+        error("Unsupported provider capability: " .. tostring(capability), 2)
+    end
+    return registry:register(name, entry)
 end
 
-function Runtime:list_providers()
-    return self.provider_registry:list()
+function Runtime:list_providers(capability)
+    capability = capability or "chat"
+    local registry = self.provider_registries[capability]
+    if not registry then
+        error("Unsupported provider capability: " .. tostring(capability), 2)
+    end
+    return registry:list()
 end
 
 function Runtime:use_hook(point, callback)
@@ -500,6 +577,37 @@ function Runtime:stop()
     end
     if #errors > 0 then
         error(table.concat(errors, "; "), 2)
+    end
+end
+
+function Runtime:dispose_unstarted()
+    if self.state ~= RuntimeState.CREATED then
+        error("Runtime can only be disposed before start", 2)
+    end
+    local extension_error = self.extensions:shutdown_all()
+    local closed_providers = {}
+    local vector_store_error = close_storage_provider(
+        self.config.vector_store,
+        closed_providers
+    )
+    local session_store_error = close_storage_provider(
+        self.config.session_store,
+        closed_providers
+    )
+    self.state = RuntimeState.STOPPED
+
+    local errors = {}
+    if extension_error then
+        errors[#errors + 1] = extension_error
+    end
+    if vector_store_error then
+        errors[#errors + 1] = "Vector store close failed: " .. vector_store_error
+    end
+    if session_store_error then
+        errors[#errors + 1] = "Session store close failed: " .. session_store_error
+    end
+    if #errors > 0 then
+        error(table.concat(errors, "\n"), 2)
     end
 end
 

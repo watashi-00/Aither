@@ -104,6 +104,7 @@ function Config.new(config)
     self.session_store = config.session_store
     self.chat_provider = config.chat_provider
     self.chat = config.chat
+    self.provider_configs = config.provider_configs or {}
     self.tools = config.tools
     self.concurrency = config.concurrency
     self.limits = {
@@ -125,6 +126,20 @@ end
 function Config.validate(config)
     if type(config) ~= "table" then
         return false, "config must be a table"
+    end
+    if config.provider_configs ~= nil then
+        if type(config.provider_configs) ~= "table" then
+            return false, "provider_configs must be a table"
+        end
+        for capability in pairs(config.provider_configs) do
+            if capability ~= "chat"
+                and capability ~= "embedding"
+                and capability ~= "vector_store"
+                and capability ~= "session_store" then
+                return false, "provider_configs contains an unsupported capability: "
+                    .. tostring(capability)
+            end
+        end
     end
 
     if config.aitherons_enabled ~= nil and type(config.aitherons_enabled) ~= "boolean" then
@@ -296,6 +311,7 @@ end
 ---@field embedding_provider AitherEmbeddingModel?
 ---@field vector_store AitherVectorStore?
 ---@field session_store AitheronSessionStore?
+---@field provider_configs table<string, table>?
 
 ---@class AitherConcurrencyOptions
 ---@field max_in_flight integer

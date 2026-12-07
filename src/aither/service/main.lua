@@ -484,14 +484,17 @@ function Service.run(config)
             end
             io.stdout:flush()
         end
+        runtime:prepare()
+        local route_options = {
+            max_batch_size = config.max_batch_size,
+            max_results = config.max_results,
+            metrics = metrics
+        }
+        Routes.validate(runtime, route_options)
         runtime:start()
         NativeTransport.install_shutdown_handlers()
         server = HTTPServer.new(
-            Routes.new(runtime, {
-                max_batch_size = config.max_batch_size,
-                max_results = config.max_results,
-                metrics = metrics
-            }),
+            Routes.new(runtime, route_options),
             {
                 host = config.host,
                 port = config.port,
@@ -566,6 +569,14 @@ function Service.run(config)
         end)
         if not stop_ok then
             cleanup_errors[#cleanup_errors + 1] = "Runtime stop failed: " .. tostring(stop_error)
+        end
+    elseif runtime:status() == "CREATED" then
+        local dispose_ok, dispose_error = pcall(function()
+            runtime:dispose_unstarted()
+        end)
+        if not dispose_ok then
+            cleanup_errors[#cleanup_errors + 1] =
+                "Unstarted Runtime cleanup failed: " .. tostring(dispose_error)
         end
     end
 

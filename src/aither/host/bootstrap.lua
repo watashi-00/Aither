@@ -1,5 +1,4 @@
 local Aither = require("aither")
-local create_provider = require("aither.providers.registry")
 
 return function(config)
     if type(config) ~= "table" then
@@ -8,21 +7,6 @@ return function(config)
     for _, key in ipairs({ "agentic", "max_resident_agents", "max_agents" }) do
         if config[key] ~= nil then
             error(key .. " is not a supported host configuration option", 2)
-        end
-    end
-
-    local chat_provider
-    local chat
-    if config.chat ~= nil then
-        if type(config.chat) ~= "table"
-            or type(config.chat.provider) ~= "string" then
-            error("chat provider configuration requires a provider name", 2)
-        end
-        if config.chat.module_path ~= nil then
-            chat_provider = create_provider(config.chat, "chat")
-        else
-            chat_provider = config.chat.provider
-            chat = config.chat
         end
     end
 
@@ -35,10 +19,11 @@ return function(config)
         total_timeout = config.total_timeout or config.timeout or 90,
         concurrency = config.concurrency,
         limits = config.limits,
-        chat_provider = chat_provider,
-        chat = chat,
-        embedding_provider = create_provider(config.embedding, "embedding"),
-        vector_store = create_provider(config.vector_store, "vector_store"),
-        session_store = create_provider(config.session_store, "session_store")
+        provider_configs = {
+            chat = config.chat,
+            embedding = config.embedding,
+            vector_store = config.vector_store,
+            session_store = config.session_store
+        }
     })
 end
