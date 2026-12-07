@@ -232,22 +232,9 @@ try {
     Invoke-External $maven.Source @(
         "-B", "-f", "sdks/aither-java/build/pom.xml", "clean", "install"
     )
-    Write-Host "Compiling Spring example applications..."
+    Write-Host "Compiling the Java consumer quickstart..."
     Invoke-External $maven.Source @(
-        "-B", "-f", "examples/spring/aither-client/pom.xml", "compile"
-    )
-    Invoke-External $maven.Source @(
-        "-B", "-f", "examples/spring/aither-spring-ai/pom.xml", "compile"
-    )
-    $exampleClasses = Join-Path $javaTarget "example-classes"
-    New-Item -ItemType Directory -Force -Path $exampleClasses | Out-Null
-    Invoke-External $javac.Source @(
-        "-cp", (Join-Path $javaTarget "classes"),
-        "-d", $exampleClasses,
-        "examples\sdk\aither-java\io\aither\sdk\examples\ChatExample.java",
-        "examples\sdk\aither-java\io\aither\sdk\examples\EmbeddingExample.java",
-        "examples\sdk\aither-java\io\aither\sdk\examples\AitheronExample.java",
-        "examples\sdk\aither-java\io\aither\sdk\examples\RetrievalExample.java"
+        "-B", "-f", "examples/quickstart/java/pom.xml", "compile"
     )
     $javaClasspath = "sdks\aither-java\runtime\target\classes;sdks\aither-java\runtime\target\test-classes"
     Invoke-External $java.Source @(
