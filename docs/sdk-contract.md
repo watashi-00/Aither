@@ -1,11 +1,8 @@
 # Public API and SDK contract
 
-This document defines the current public surfaces and compatibility policy for
-the upcoming SDK work tracked by
-[issue #60](https://github.com/watashi-00/Aither/issues/60). It does not
-promise backward compatibility for the current 0.x APIs; the 1.x stability
-guarantee is described below. The remaining cross-SDK design decisions are
-listed explicitly before the contracts are frozen.
+This document defines Aither's public API surfaces and compatibility policy.
+It describes current 0.x behavior and the compatibility guarantees intended
+from 1.0; it does not promise backward compatibility for 0.x.
 
 ## Public surfaces
 
@@ -37,19 +34,18 @@ The standalone HTTP routes for these operations are `POST /v1/embeddings`,
 `GET /v1/persistence`. Health and metrics endpoints are operational routes;
 their request and response details are in [service.md](service.md).
 
-This table describes current surfaces, not a requirement that every binding
-implement every capability on day one. Each SDK must document its supported
-subset and must not silently change the semantics of the operations it does
-expose. Java's generic `AitherRuntime.invoke(...)` is an advanced escape hatch;
-it does not make an otherwise undocumented method part of the stable typed API.
+Bindings may expose different subsets of the capabilities in the table, but
+must preserve the documented semantics of each operation they expose. Java's
+generic `AitherRuntime.invoke(...)` is an advanced escape hatch; it does not
+make an otherwise undocumented method part of the supported typed API.
 
 ## Data and operation semantics
 
 - **Configuration:** the host selects providers and models; Aither does not
   bundle model weights. Lua and Java configure chat, embedding, and storage
-  providers independently. Provider options are provider-specific; there is
-  not yet a shared schema for them. A `SessionStore` and `VectorStore` are
-  independent capabilities.
+  providers independently. Provider-specific options are passed through to
+  their providers; a `SessionStore` and `VectorStore` are independent
+  capabilities.
 - **Chat:** messages use `system`, `user`, `assistant`, or `tool` roles.
   Content may be text or provider-supported structured content; provider
   fields can pass through. The normalized response contains an assistant
@@ -92,7 +88,7 @@ See the [Java SDK guide](../sdks/java/README.md),
 - Calls on one C Shim handle must be serialized by the host. The Java embedded
   Runtime routes Lua operations through an owner executor. The service client
   documents its own thread safety; that guarantee does not automatically apply
-  to other clients. There is not yet a single cross-SDK concurrency guarantee.
+  to other clients. Thread-safety guarantees are surface-specific.
 
 ## C Shim value and ownership rules
 
@@ -119,9 +115,10 @@ error code when it cannot accept work. The C Shim maps boundary failures to its
 status enum. Java argument validation uses Java exceptions; Runtime failures
 propagate as runtime exceptions, with checked failures wrapped by the SDK.
 The HTTP service returns JSON error codes and HTTP statuses, and intentionally
-redacts internal provider details. These mappings are not yet a shared
-cross-language error taxonomy; new SDKs should preserve failure-vs-success
-behavior and document their language-specific representation.
+redacts internal provider details. There is no shared cross-language error
+taxonomy. Language-specific clients must preserve
+failure-vs-success behavior and report errors using their documented native
+error types; the C Shim and HTTP service retain their own status/code sets.
 
 ## Compatibility policy
 
@@ -143,18 +140,3 @@ behavior and document their language-specific representation.
   Implementation packages, scheduler plumbing, and undocumented methods
   reachable through the generic Shim may change without being treated as
   supported public APIs.
-
-## Decisions needed before SDK contracts are frozen
-
-1. Define shared value shapes for chat content, options, metadata, and errors
-   where Lua, JavaScript, and Python currently use different type systems.
-2. Decide the cross-SDK async, cancellation, timeout, and concurrency
-   guarantees. The current C Shim serializes calls per handle, Java streams
-   are pull-based, and the standalone service is a narrower HTTP client.
-3. Define which Runtime capabilities are required in each SDK and which are
-   intentionally unavailable through the standalone service.
-
-TypeScript declarations should describe the JavaScript SDK rather than become
-a separately implemented runtime. Node is the first JavaScript adapter;
-Electron, Bun, and Deno should reuse the shared JavaScript implementation with
-runtime-specific adapters as needed.
