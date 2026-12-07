@@ -3,6 +3,9 @@ local Common = require("aither.providers.postgres.common")
 local Validation = require("aither.utils.validation")
 
 local PostgresVectorStore = {}
+local unpack_values = table.unpack or unpack
+
+local DELETE_BATCH_SIZE = 1000
 local MAX_INDEXED_DIMENSIONS = 2000
 
 local function validate_vector(vector, expected_dimensions)
@@ -291,12 +294,18 @@ function PostgresVectorStore.new(options)
         return with_store_connection(store, call_options, function(client)
             return Common.transaction(client, function()
                 local deleted = 0
-                for _, id in ipairs(document_ids) do
+                for first = 1, count, DELETE_BATCH_SIZE do
+                    local last = math.min(first + DELETE_BATCH_SIZE - 1, count)
+                    local placeholders = {}
+                    for index = first, last do
+                        placeholders[#placeholders + 1] = "$" .. (#placeholders + 1)
+                    end
                     local result = Common.query(
                         client,
                         "DELETE FROM " .. store.table
-                            .. " WHERE document_id = $1",
-                        id
+                            .. " WHERE document_id IN ("
+                            .. table.concat(placeholders, ", ") .. ")",
+                        unpack_values(document_ids, first, last)
                     )
                     deleted = deleted + tonumber(result.affected_rows or 0)
                 end
