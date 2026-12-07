@@ -61,6 +61,9 @@ The VM deployment accepts an optional bearer token configured through
 Docker deployment requires one unless `AITHER_SERVICE_ALLOW_NO_AUTH=1` is
 explicitly set. `/healthz` and `/readyz` remain public for health checks; all
 other routes require `Authorization: Bearer <token>` when a token is configured.
+The Java service client sends a bearer token only over HTTPS or loopback HTTP.
+Its current release does not provide HTTPS support, so it rejects bearer tokens
+for remote plaintext HTTP endpoints.
 The Compose file mounts a Docker secret at `/run/secrets/aither_service_token`.
 Set `AITHER_SERVICE_SECRET_FILE` on the host to the path of a file containing
 the token; ensure the file is readable by container UID `10001`. Do not put

@@ -10,7 +10,7 @@ from 1.0; it does not promise backward compatibility for 0.x.
 | --- | --- |
 | Lua Runtime | `require("aither").new(config)` creates the shared Runtime. Its documented API covers lifecycle, chat and streaming, embeddings, retrieval and indexing, persistence status, extensions, and opt-in Aitherons. |
 | Native C Shim | `native/include/aither/shim.h` defines a generic host boundary, not a second typed SDK. It currently reports `AITHER_SHIM_ABI_VERSION` 1. |
-| Java SDK | `io.aither.sdk.*` provides typed embedded-Runtime APIs, including session persistence, document deletion, and lifecycle inspection. `io.aither.sdk.internal.*` is implementation detail. The optional `aither-service-client` artifact provides `AitherClient`. |
+| Java SDK | `io.aither.sdk.*` provides typed embedded-Runtime APIs, including session persistence, document deletion, and lifecycle inspection. `io.aither.sdk.internal.*` is implementation detail. The optional `aither-service-client` artifact provides `AitherClient`, service health/readiness checks, and persistence status. |
 | Standalone HTTP service | A narrower `/v1` API for health, embeddings, indexing, retrieval, metrics, and persistence status. It is not equivalent to the embedded Runtime API and currently has no chat route. |
 | Lua extensions | Extension manifests declare an `aither_api` compatibility range; the current extension contract uses API major version 1. |
 
@@ -67,7 +67,9 @@ make an otherwise undocumented method part of the supported typed API.
   and adapter failures are errors, not empty-result fallbacks.
 - **Persistence:** Java exposes immutable `PersistenceStatus` records keyed by
   capability and provider retry result maps. A store appears only when it
-  implements the relevant status or retry operation.
+  implements the relevant status or retry operation. The Java service client
+  returns typed persistence status from either its embedded Runtime or the
+  standalone service.
 - **Extensions:** manifests declare an `aither_api` range. The Runtime can
   load one or more trusted Lua extensions, report declared capabilities, and
   invoke named operations or capability operations. The extension contract
@@ -96,9 +98,11 @@ See the [Java SDK guide](../sdks/aither-java/README.md),
   seconds in the Lua and Java configurations.
 - Calls on one C Shim handle must be serialized by the host. The Java embedded
   Runtime routes Lua operations through an owner executor; `isStarted()` and
-  `isClosed()` are read-only lifecycle observations. The service client
-  documents its own thread safety; that guarantee does not automatically apply
-  to other clients. Thread-safety guarantees are surface-specific.
+  `isClosed()` are read-only lifecycle observations. The service client can
+  share an already-started Runtime without taking ownership of its lifecycle.
+  Service health and readiness checks require the service transport. The
+  client documents its own thread safety; that guarantee does not automatically
+  apply to other clients. Thread-safety guarantees are surface-specific.
 
 ## C Shim value and ownership rules
 

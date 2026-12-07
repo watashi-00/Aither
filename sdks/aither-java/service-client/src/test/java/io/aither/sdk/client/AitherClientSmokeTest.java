@@ -7,6 +7,7 @@ import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.PersistenceStatus;
 import io.aither.sdk.service.AitherServiceDeployment;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -38,6 +39,7 @@ public final class AitherClientSmokeTest {
         ObjectMapper mapper = new ObjectMapper();
         AtomicInteger requestCount = new AtomicInteger();
         AtomicReference<String> authorizationHeader = new AtomicReference<>();
+        AtomicReference<String> requestIdHeader = new AtomicReference<>();
         HttpServer server = HttpServer.create(
             new InetSocketAddress("127.0.0.1", 0),
             0
@@ -47,12 +49,35 @@ public final class AitherClientSmokeTest {
             authorizationHeader.set(
                 exchange.getRequestHeaders().getFirst("Authorization")
             );
-            JsonNode request = mapper.readTree(exchange.getRequestBody());
+            requestIdHeader.set(
+                exchange.getRequestHeaders().getFirst("X-Request-ID")
+            );
+            JsonNode request = exchange.getRequestMethod().equals("GET")
+                ? mapper.createObjectNode()
+                : mapper.readTree(exchange.getRequestBody());
             String path = exchange.getRequestURI().getPath();
             int status = 200;
             Object response;
 
-            if (path.equals("/v1/embeddings")) {
+            if (path.equals("/healthz")) {
+                response = Map.of("status", "ok");
+            } else if (path.equals("/readyz")) {
+                response = Map.of("status", "ready");
+            } else if (path.equals("/v1/persistence")) {
+                response = Map.of(
+                    "stores",
+                    Map.of(
+                        "vector_store",
+                        Map.of(
+                            "pending", 2,
+                            "failed", 1,
+                            "oldest_pending_sequence", 8,
+                            "bytes", 4096,
+                            "max_bytes", 16777216
+                        )
+                    )
+                );
+            } else if (path.equals("/v1/embeddings")) {
                 if (request.has("input")) {
                     if (request.get("input").asText().equals("http-error")) {
                         status = 500;
@@ -107,6 +132,7 @@ public final class AitherClientSmokeTest {
 
             byte[] body = mapper.writeValueAsBytes(response);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("X-Request-ID", "service-generated-request-id");
             exchange.sendResponseHeaders(status, body.length);
             try (var output = exchange.getResponseBody()) {
                 output.write(body);
@@ -119,8 +145,10 @@ public final class AitherClientSmokeTest {
         );
         try {
             testDeploymentConfiguration();
-            testServiceOnly(serviceUri, requestCount);
-            testBearerToken(serviceUri, authorizationHeader);
+            testServiceOnly(serviceUri, requestCount, requestIdHeader);
+            testBearerToken(serviceUri, authorizationHeader, requestIdHeader);
+            testBearerTokenSecurityPolicy();
+            testSharedEmbeddedRuntime();
             testServiceOnlyFailsWhenUnavailable();
             testAutoFallsBackWhenShimIsUnavailable(serviceUri);
             testEmbeddedOnlyDoesNotFallback(serviceUri, requestCount);
@@ -154,20 +182,39 @@ public final class AitherClientSmokeTest {
 
     private static void testServiceOnly(
         URI serviceUri,
-        AtomicInteger requestCount
+        AtomicInteger requestCount,
+        AtomicReference<String> requestIdHeader
     ) {
         try (AitherClient client = AitherClient.builder()
             .mode(AitherClient.Mode.SERVICE_ONLY)
             .serviceUri(serviceUri)
+            .requestId("client-trace-123")
             .embeddedRuntime(() -> {
                 throw new AssertionError("SERVICE_ONLY must not initialize the Shim");
             })
             .build()) {
             check(client.transport() == AitherClient.Transport.SERVICE, "service transport");
+            check(client.health(), "service liveness status");
+            check(client.ready(), "service readiness status");
+
+            Map<String, PersistenceStatus> statuses = client.persistenceStatus();
+            PersistenceStatus persistenceStatus = statuses.get("vector_store");
+            check(persistenceStatus != null, "service persistence status");
+            check(persistenceStatus.pending() == 2, "persistence pending count");
+            check(persistenceStatus.failed() == 1, "persistence failed count");
+            check(persistenceStatus.oldestPendingSequence() == 8,
+                "persistence oldest pending sequence");
+            check(persistenceStatus.bytes() == 4096, "persistence byte size");
+            check(persistenceStatus.maxBytes() == 16777216,
+                "persistence maximum byte size");
+            check("client-trace-123".equals(requestIdHeader.get()),
+                "service request includes optional request ID");
 
             Embedding embedding = client.embed("hello");
             check(embedding.model().equals("service-model"), "embedding model");
             check(embedding.dimensions() == 2, "embedding dimensions");
+            check("client-trace-123".equals(requestIdHeader.get()),
+                "POST request includes optional request ID");
 
             List<Embedding> batch =
                 client.embedMany(List.of("first", "second"));
@@ -189,9 +236,13 @@ public final class AitherClientSmokeTest {
             } catch (AitherClient.ServiceException error) {
                 check(error.statusCode() == 500, "service error status");
                 check(error.errorCode().equals("runtime_error"), "service error code");
+                check(
+                    error.requestId().equals("service-generated-request-id"),
+                    "service error request ID"
+                );
             }
         }
-        check(requestCount.get() == 5, "SERVICE_ONLY request count");
+        check(requestCount.get() == 8, "SERVICE_ONLY request count");
     }
 
     private static void testServiceOnlyFailsWhenUnavailable() throws IOException {
@@ -218,7 +269,8 @@ public final class AitherClientSmokeTest {
 
     private static void testBearerToken(
         URI serviceUri,
-        AtomicReference<String> authorizationHeader
+        AtomicReference<String> authorizationHeader,
+        AtomicReference<String> requestIdHeader
     ) {
         String token = "java-client-smoke-token";
         AitherClient.Builder builder = AitherClient.builder();
@@ -234,6 +286,7 @@ public final class AitherClientSmokeTest {
                 ("Bearer " + token).equals(authorizationHeader.get()),
                 "service request includes bearer authorization"
             );
+            check(requestIdHeader.get() == null, "request ID is optional");
             check(!client.toString().contains(token), "client does not expose bearer token");
             try {
                 client.embed("http-error");
@@ -248,6 +301,80 @@ public final class AitherClientSmokeTest {
             throw new AssertionError("Bearer token accepted a line break");
         } catch (IllegalArgumentException error) {
             check(!error.getMessage().contains(token), "builder error does not expose token");
+        }
+    }
+
+    private static void testBearerTokenSecurityPolicy() {
+        expectIllegalArgument(
+            () -> AitherClient.builder()
+                .mode(AitherClient.Mode.SERVICE_ONLY)
+                .serviceUri("http://192.0.2.1:8080")
+                .bearerToken("test-token")
+                .build(),
+            "Bearer tokens may only be sent over HTTPS or loopback HTTP"
+        );
+
+        for (String endpoint : List.of(
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080"
+        )) {
+            try (AitherClient client = AitherClient.builder()
+                .mode(AitherClient.Mode.SERVICE_ONLY)
+                .serviceUri(endpoint)
+                .bearerToken("test-token")
+                .build()) {
+                check(client.transport() == AitherClient.Transport.SERVICE,
+                    "loopback bearer endpoint accepted");
+            }
+        }
+
+        expectIllegalArgument(
+            () -> AitherClient.builder().requestId("invalid\nrequest-id"),
+            "safe identifier characters"
+        );
+    }
+
+    private static void testSharedEmbeddedRuntime() {
+        try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
+            try (AitherClient client = AitherClient.builder()
+                .mode(AitherClient.Mode.EMBEDDED_ONLY)
+                .embeddedRuntime(runtime)
+                .build()) {
+                check(client.transport() == AitherClient.Transport.EMBEDDED,
+                    "shared Runtime transport");
+                check(client.persistenceStatus().isEmpty(),
+                    "shared Runtime persistence status");
+                expectIllegalState(
+                    client::ready,
+                    "only available for the service transport"
+                );
+            }
+            check(runtime.isStarted() && !runtime.isClosed(),
+                "closing client does not close shared Runtime");
+            check("RUNNING".equals(runtime.invoke("status")),
+                "shared Runtime remains usable after client close");
+            try (AitherClient automaticClient = AitherClient.builder()
+                .embeddedRuntime(runtime)
+                .build()) {
+                check(automaticClient.transport() == AitherClient.Transport.EMBEDDED,
+                    "AUTO uses the shared Runtime");
+            }
+            check(runtime.isStarted() && !runtime.isClosed(),
+                "AUTO client does not close shared Runtime");
+        }
+
+        AitherRuntime unstartedRuntime = AitherRuntime.builder().build();
+        try {
+            expectIllegalState(
+                () -> AitherClient.builder()
+                    .mode(AitherClient.Mode.EMBEDDED_ONLY)
+                    .embeddedRuntime(unstartedRuntime)
+                    .build(),
+                "already be started and open"
+            );
+        } finally {
+            unstartedRuntime.close();
         }
     }
 
@@ -396,5 +523,28 @@ public final class AitherClientSmokeTest {
         if (!condition) {
             throw new AssertionError("Failed Java client check: " + description);
         }
+    }
+
+    private static void expectIllegalArgument(Runnable action, String message) {
+        try {
+            action.run();
+        } catch (IllegalArgumentException error) {
+            check(error.getMessage().contains(message), "expected validation message");
+            return;
+        }
+        throw new AssertionError("Expected IllegalArgumentException");
+    }
+
+    private static void expectIllegalState(Runnable action, String message) {
+        try {
+            action.run();
+        } catch (IllegalStateException error) {
+            check(
+                error.getMessage().contains(message),
+                "expected state message containing '" + message + "', got: " + error.getMessage()
+            );
+            return;
+        }
+        throw new AssertionError("Expected IllegalStateException");
     }
 }

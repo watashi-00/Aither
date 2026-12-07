@@ -253,14 +253,40 @@ try (AitherClient client = AitherClient.builder()
 }
 ```
 
+An already-started Runtime can be shared without transferring ownership:
+
+```java
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .embeddingProvider("ollama", "nomic-embed-text:latest")
+    .build()
+    .start()) {
+    try (AitherClient client = AitherClient.builder()
+        .mode(AitherClient.Mode.EMBEDDED_ONLY)
+        .embeddedRuntime(runtime)
+        .build()) {
+        client.embed("Text to embed");
+    }
+    // Closing the client does not close the caller-owned Runtime.
+}
+```
+
 `AUTO` does not retry through HTTP when an embedding provider, model, or
 VectorStore operation fails. `AitherClient.close()` closes an embedded Runtime
-that it started, but never stops a standalone service. The client is thread-safe:
-concurrent operations are supported, and `close()` waits for in-flight
-operations before closing the embedded Runtime. The HTTP client supports the
-local service API and bearer authentication via
-`AitherClient.builder().bearerToken(token)`, but does not provide chat or TLS.
-Keep bearer tokens in a secret store rather than source control.
+that it started, but never stops a standalone service or closes a caller-owned
+Runtime. The client is thread-safe: concurrent operations are supported, and
+`close()` waits for in-flight operations before closing an owned Runtime.
+`health()` and `ready()` query the standalone service and are available only
+when the client selected the service transport. `persistenceStatus()` returns
+typed store statuses for either transport.
+
+The HTTP client supports optional request correlation with
+`AitherClient.builder().requestId("request-123")`; a `ServiceException` exposes
+the service response's `X-Request-ID` through `requestId()`. Bearer
+authentication via `AitherClient.builder().bearerToken(token)` is allowed only
+over HTTPS or loopback HTTP. This release accepts HTTP endpoints but does not
+provide TLS, so it rejects bearer tokens for remote plaintext HTTP. The client
+does not provide chat. Keep bearer tokens in a secret store rather than source
+control.
 See [docs/service.md](../../docs/service.md) for routes, limits, and the
 declarative Docker/Compose deployment.
 
