@@ -81,10 +81,28 @@ function Contract.validate_response(response)
         error("Chat provider returned an invalid finish reason", 3)
     end
     if response.tool_calls ~= nil then
-        if type(response.tool_calls) ~= "table" then
+        error("Chat provider returned tool calls outside the assistant message", 3)
+    end
+    local tool_calls = response.message.tool_calls
+    if tool_calls ~= nil then
+        if type(tool_calls) ~= "table" then
             error("Chat provider returned invalid tool calls", 3)
         end
-        for index, call in ipairs(response.tool_calls) do
+        local count = 0
+        local maximum_index = 0
+        for index in pairs(tool_calls) do
+            if type(index) ~= "number"
+                or index % 1 ~= 0
+                or index < 1 then
+                error("Chat provider returned invalid tool calls", 3)
+            end
+            count = count + 1
+            maximum_index = math.max(maximum_index, index)
+        end
+        if count ~= maximum_index then
+            error("Chat provider returned invalid tool calls", 3)
+        end
+        for index, call in ipairs(tool_calls) do
             if type(call) ~= "table"
                 or type(call.id) ~= "string"
                 or type(call.name) ~= "string"

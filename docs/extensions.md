@@ -146,7 +146,7 @@ runtime:register_tool({
     handler = function(arguments)
         return os.date("!%Y-%m-%dT%H:%M:%SZ")
     end,
-    timeout = 1
+    timeout = 1000
 })
 ```
 
@@ -170,6 +170,9 @@ When a chat provider requests a tool call, the Runtime executes registered and
 allowed tools, sends the tool result back to the provider, and repeats until
 the provider returns a normal response. Tool calls are limited by
 `max_tool_steps` (default 8) and `max_tool_result_bytes` (default 65536).
+Providers return normalized calls on `response.message.tool_calls`, with each
+entry containing `id`, `name`, and an `arguments` object. Provider adapters map
+that representation to their native request format.
 
 The host must allow a tool explicitly:
 
@@ -181,11 +184,25 @@ local runtime = Aither.new({
 })
 ```
 
-Tool handlers run synchronously. A handler that blocks in I/O blocks the owning
-thread. Tool arguments and results are not added to debug logs. The Runtime
-exposes `tool_call_started` and `tool_call_finished` events through
-`runtime:tool_events()`. No partial tool turn is persisted by this first sync
-implementation; final chat persistence remains unchanged.
+Tool handlers run synchronously under the configured Lua instruction limit.
+The tool `timeout` is in milliseconds (default 30000). A handler receives
+`(arguments, context)`, where `context.timeout` is the effective remaining
+timeout in seconds and `context.deadline_ms` is its monotonic deadline. A
+handler that blocks in I/O blocks the owning thread and cannot be preempted
+while blocked. Tool results are truncated to `max_tool_result_bytes`.
+
+Tool arguments and results are not added to debug logs or events. The Runtime
+exposes `tool_call_started` and `tool_call_finished` through
+`runtime:tool_events()`, chat streams, and scheduled Aitheron stream events.
+These events include only the tool-call ID, name, success flag, and duration.
+The standalone service keeps its documented `delta`/`completed` SSE format and
+does not forward internal tool events.
+
+An Aitheron turn is committed only after the final provider response. Its
+history includes the assistant tool-call messages, tool results, and final
+assistant response. Session stores may accept these intermediate messages as
+the optional fifth `tool_messages` argument to `append_turn`; the built-in
+memory, PostgreSQL, and outbox stores preserve them.
 
 ## Loading one extension
 

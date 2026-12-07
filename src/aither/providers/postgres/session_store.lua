@@ -129,13 +129,49 @@ function PostgresSessionStore.new(options)
         session_id,
         user_message,
         assistant_message,
-        call_options
+        call_options,
+        tool_messages
     )
         Common.validate_session_id(session_id)
         local limit = max_turns(call_options)
         local key = validate_idempotency_key(call_options)
         Common.validate_message(user_message, "user")
         Common.validate_message(assistant_message, "assistant")
+        local stored_assistant = {}
+        for name, value in pairs(assistant_message) do
+            if name ~= "_aither_tool_messages" then
+                stored_assistant[name] = value
+            end
+        end
+        if tool_messages ~= nil then
+            if type(tool_messages) ~= "table" then
+                error("PostgreSQL SessionStore tool messages must be an array", 2)
+            end
+            local count = 0
+            local maximum_index = 0
+            for index in pairs(tool_messages) do
+                if type(index) ~= "number"
+                    or index % 1 ~= 0
+                    or index < 1 then
+                    error("PostgreSQL SessionStore tool messages must be a dense array", 2)
+                end
+                count = count + 1
+                maximum_index = math.max(maximum_index, index)
+            end
+            if count ~= maximum_index then
+                error("PostgreSQL SessionStore tool messages must be a dense array", 2)
+            end
+            if count > 0 then
+                stored_assistant._aither_tool_messages = tool_messages
+                for _, message in ipairs(tool_messages) do
+                    if type(message) ~= "table"
+                        or (message.role ~= "assistant" and message.role ~= "tool") then
+                        error("PostgreSQL SessionStore received an invalid tool message", 2)
+                    end
+                    Common.validate_message(message, message.role)
+                end
+            end
+        end
 
         return with_store_connection(store, call_options, function(client)
             return Common.transaction(client, function()
@@ -180,7 +216,7 @@ function PostgresSessionStore.new(options)
                     session_id,
                     turn_index,
                     JSON.encode(user_message),
-                    JSON.encode(assistant_message)
+                    JSON.encode(stored_assistant)
                 )
                 Common.query(
                     client,

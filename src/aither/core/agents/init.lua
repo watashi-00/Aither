@@ -1,4 +1,5 @@
 local Chat = require("aither.core.chat")
+local ToolLoop = require("aither.core.chat.tool_loop")
 local AgentChatStream = require("aither.core.agents.chat_stream")
 local JSON = require("aither.codecs.json")
 
@@ -30,10 +31,16 @@ local function copy_value(value, copies)
 end
 
 local function copy_message(message)
-    return {
+    local copy = {
         role = message.role,
         content = copy_value(message.content)
     }
+    for _, key in ipairs({ "tool_calls", "tool_call_id" }) do
+        if message[key] ~= nil then
+            copy[key] = copy_value(message[key])
+        end
+    end
+    return copy
 end
 
 ---@class AitheronConfig
@@ -81,13 +88,15 @@ function Agents.new(
     timeout,
     total_timeout,
     max_history_turns,
-    session_store
+    session_store,
+    tool_runtime
 )
     return setmetatable({
         max_resident_aitherons = max_resident_aitherons,
         max_history_turns = max_history_turns,
         chat_provider = chat_provider,
         session_store = session_store,
+        tool_runtime = tool_runtime,
         timeout = timeout,
         total_timeout = total_timeout,
         next_id = 0,
@@ -148,8 +157,40 @@ local function copy_history(history, max_turns)
         first = first + 1
     end
     local result = {}
-    for index = first, length do
-        result[#result + 1] = copy_message(history[index])
+    for index = first, length, 2 do
+        local user_message = history[index]
+        local assistant_message = history[index + 1]
+        result[#result + 1] = copy_message(user_message)
+        local tool_messages = assistant_message._aither_tool_messages
+        if tool_messages ~= nil then
+            if type(tool_messages) ~= "table" then
+                error("SessionStore.load returned invalid tool messages", 3)
+            end
+            local count = 0
+            local maximum_index = 0
+            for message_index in pairs(tool_messages) do
+                if type(message_index) ~= "number"
+                    or message_index % 1 ~= 0
+                    or message_index < 1 then
+                    error("SessionStore.load returned invalid tool messages", 3)
+                end
+                count = count + 1
+                maximum_index = math.max(maximum_index, message_index)
+            end
+            if count ~= maximum_index then
+                error("SessionStore.load returned invalid tool messages", 3)
+            end
+            for _, tool_message in ipairs(tool_messages) do
+                if type(tool_message) ~= "table"
+                    or (tool_message.role ~= "assistant" and tool_message.role ~= "tool")
+                    or (type(tool_message.content) ~= "string"
+                        and type(tool_message.content) ~= "table") then
+                    error("SessionStore.load returned an invalid tool message", 3)
+                end
+                result[#result + 1] = copy_message(tool_message)
+            end
+        end
+        result[#result + 1] = copy_message(assistant_message)
     end
     return result
 end
@@ -227,20 +268,51 @@ local function prepare_messages(agent, message)
     return messages, user_message
 end
 
-local function append_history_turn(history, user_message, assistant_message, max_turns)
-    history[#history + 1] = copy_message(user_message)
-    history[#history + 1] = copy_message(assistant_message)
-    while #history > max_turns * 2 do
+local function trim_history(history, max_turns)
+    local user_messages = 0
+    for _, message in ipairs(history) do
+        if message.role == "user" then
+            user_messages = user_messages + 1
+        end
+    end
+    local drop_turns = user_messages - max_turns
+    for _ = 1, drop_turns do
+        while #history > 0 and history[1].role ~= "user" do
+            table.remove(history, 1)
+        end
         table.remove(history, 1)
+    end
+    while #history > 0 and history[1].role ~= "user" do
         table.remove(history, 1)
     end
 end
 
-function AgentManager:append_history_turn(id, user_message, assistant_message)
+local function append_history_turn(
+    history,
+    user_message,
+    assistant_message,
+    tool_messages,
+    max_turns
+)
+    history[#history + 1] = copy_message(user_message)
+    for _, message in ipairs(tool_messages) do
+        history[#history + 1] = copy_message(message)
+    end
+    history[#history + 1] = copy_message(assistant_message)
+    trim_history(history, max_turns)
+end
+
+function AgentManager:append_history_turn(
+    id,
+    user_message,
+    assistant_message,
+    tool_messages
+)
     local aitheron = self.aitherons[id]
     if not aitheron then
         error("Aitheron is not active", 2)
     end
+    tool_messages = tool_messages or {}
     local next_history = {}
     for _, message in ipairs(aitheron.history) do
         next_history[#next_history + 1] = copy_message(message)
@@ -249,6 +321,7 @@ function AgentManager:append_history_turn(id, user_message, assistant_message)
         next_history,
         user_message,
         assistant_message,
+        tool_messages,
         self.max_history_turns
     )
     if self.session_store then
@@ -256,7 +329,8 @@ function AgentManager:append_history_turn(id, user_message, assistant_message)
             aitheron.session_id,
             user_message,
             assistant_message,
-            session_store_options(self)
+            session_store_options(self),
+            tool_messages
         )
         if stored == false then
             error("SessionStore append_turn failed: " .. tostring(store_error), 2)
@@ -279,13 +353,23 @@ function AgentManager:chat(id, message, options)
     end
 
     local messages, user_message = prepare_messages(aitheron, message)
-
-    local response = Chat.complete({
-        chat_provider = self.chat_provider,
-        timeout = self.timeout,
-        total_timeout = self.total_timeout
-    }, messages, options)
-    self:append_history_turn(id, user_message, response.message)
+    local response
+    local tool_messages
+    if self.tool_runtime then
+        response, tool_messages = ToolLoop.complete_turn(
+            self.tool_runtime,
+            messages,
+            options
+        )
+    else
+        response = Chat.complete({
+            chat_provider = self.chat_provider,
+            timeout = self.timeout,
+            total_timeout = self.total_timeout
+        }, messages, options)
+        tool_messages = {}
+    end
+    self:append_history_turn(id, user_message, response.message, tool_messages)
     return response
 end
 
@@ -299,11 +383,16 @@ local function create_chat_stream(self, id, message, options, defer_history_comm
     end
 
     local messages, user_message = prepare_messages(aitheron, message)
-    local source = Chat.open_stream({
-        chat_provider = self.chat_provider,
-        timeout = self.timeout,
-        total_timeout = self.total_timeout
-    }, messages, options)
+    local source
+    if self.tool_runtime then
+        source = ToolLoop.open_stream(self.tool_runtime, messages, options)
+    else
+        source = Chat.open_stream({
+            chat_provider = self.chat_provider,
+            timeout = self.timeout,
+            total_timeout = self.total_timeout
+        }, messages, options)
+    end
     local stream = AgentChatStream.new(
         self,
         id,

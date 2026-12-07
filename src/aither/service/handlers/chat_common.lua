@@ -196,53 +196,57 @@ function ChatCommon.sse_stream(stream, metrics, route)
                 return nil
             end
 
-            local ok, event = pcall(function()
-                return stream:next()
-            end)
-            if not ok then
-                local result, body = error_event(event)
-                record(result)
-                terminal = true
-                close_source()
-                return "event: error\ndata: " .. JSON.encode(body) .. "\n\n"
+            while true do
+                local ok, event = pcall(function()
+                    return stream:next()
+                end)
+                if not ok then
+                    local result, body = error_event(event)
+                    record(result)
+                    terminal = true
+                    close_source()
+                    return "event: error\ndata: " .. JSON.encode(body) .. "\n\n"
+                end
+                if event == nil then
+                    record("error")
+                    terminal = true
+                    close_source()
+                    return "event: error\ndata: "
+                        .. JSON.encode({
+                            error = {
+                                code = "upstream_error",
+                                message = "Chat provider stream ended unexpectedly"
+                            }
+                        })
+                        .. "\n\n"
+                end
+                if event.type == "tool_call_started"
+                    or event.type == "tool_call_finished" then
+                    -- The stateless service keeps its documented delta/completed SSE format.
+                elseif event.type == "delta" then
+                    return "event: delta\ndata: "
+                        .. JSON.encode({ content = event.content })
+                        .. "\n\n"
+                elseif event.type == "completed" then
+                    record("success")
+                    terminal = true
+                    return "event: completed\ndata: "
+                        .. JSON.encode(event.response)
+                        .. "\n\n"
+                else
+                    record("error")
+                    terminal = true
+                    close_source()
+                    return "event: error\ndata: "
+                        .. JSON.encode({
+                            error = {
+                                code = "upstream_error",
+                                message = "Chat provider returned an invalid stream event"
+                            }
+                        })
+                        .. "\n\n"
+                end
             end
-            if event == nil then
-                record("error")
-                terminal = true
-                close_source()
-                return "event: error\ndata: "
-                    .. JSON.encode({
-                        error = {
-                            code = "upstream_error",
-                            message = "Chat provider stream ended unexpectedly"
-                        }
-                    })
-                    .. "\n\n"
-            end
-            if event.type == "delta" then
-                return "event: delta\ndata: "
-                    .. JSON.encode({ content = event.content })
-                    .. "\n\n"
-            end
-            if event.type == "completed" then
-                record("success")
-                terminal = true
-                return "event: completed\ndata: "
-                    .. JSON.encode(event.response)
-                    .. "\n\n"
-            end
-
-            record("error")
-            terminal = true
-            close_source()
-            return "event: error\ndata: "
-                .. JSON.encode({
-                    error = {
-                        code = "upstream_error",
-                        message = "Chat provider returned an invalid stream event"
-                    }
-                })
-                .. "\n\n"
         end,
         close = function()
             if closed then

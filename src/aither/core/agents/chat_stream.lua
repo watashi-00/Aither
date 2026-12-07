@@ -36,7 +36,8 @@ function AgentChatStream.new(
             self.manager:append_history_turn(
                 self.agent_id,
                 self.user_message,
-                self.source_response.message
+                self.source_response.message,
+                self.tool_messages or {}
             )
         end)
         if not ok then
@@ -98,6 +99,11 @@ function AgentChatStream.new(
         if event.type == "completed" and not self.completed then
             self.completed = true
             self.source_response = event.response
+            if type(self.source.tool_messages) == "function" then
+                self.tool_messages = self.source:tool_messages()
+            else
+                self.tool_messages = {}
+            end
             if not self.defer_history_commit then
                 self:commit_history()
             end

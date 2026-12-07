@@ -52,6 +52,20 @@ function ChatResponse.normalize(response, configured_model)
         if type(tool_calls) ~= "table" then
             error("Ollama API returned invalid tool calls", 2)
         end
+        local count = 0
+        local maximum_index = 0
+        for index in pairs(tool_calls) do
+            if type(index) ~= "number"
+                or index % 1 ~= 0
+                or index < 1 then
+                error("Ollama API returned invalid tool calls", 2)
+            end
+            count = count + 1
+            maximum_index = math.max(maximum_index, index)
+        end
+        if count ~= maximum_index then
+            error("Ollama API returned invalid tool calls", 2)
+        end
         local normalized = {}
         for index, call in ipairs(tool_calls) do
             if type(call) ~= "table"
@@ -70,12 +84,21 @@ function ChatResponse.normalize(response, configured_model)
         finish_reason = "tool_calls"
     end
 
+    local message = {}
+    for key, value in pairs(response.message) do
+        if key ~= "tool_calls" then
+            message[key] = value
+        end
+    end
+    if tool_calls ~= nil then
+        message.tool_calls = tool_calls
+    end
+
     return {
-        message = response.message,
+        message = message,
         model = model,
         finish_reason = finish_reason,
-        usage = usage,
-        tool_calls = tool_calls
+        usage = usage
     }
 end
 

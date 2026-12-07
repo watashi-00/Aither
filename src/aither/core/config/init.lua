@@ -290,6 +290,11 @@ function Config.validate(config)
             or type(config.chat_provider.chat) ~= "function") then
         return false, "chat_provider must be a registered name or expose a chat function"
     end
+    if type(config.chat_provider) == "table"
+        and config.chat_provider.supports_tools ~= nil
+        and type(config.chat_provider.supports_tools) ~= "boolean" then
+        return false, "chat_provider.supports_tools must be a boolean when provided"
+    end
     if config.chat_provider ~= nil
         and config.chat_provider.chat_stream ~= nil
         and type(config.chat_provider.chat_stream) ~= "function" then
@@ -384,7 +389,7 @@ end
 
 ---@class AitheronSessionStore
 ---@field load fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): AitherChatMessage[] Returns complete turns in chronological order; throw on failure.
----@field append_turn fun(self: AitheronSessionStore, session_id: string, user_message: AitherChatMessage, assistant_message: AitherChatMessage, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure; deduplicate writes with a supplied idempotency_key.
+---@field append_turn fun(self: AitheronSessionStore, session_id: string, user_message: AitherChatMessage, assistant_message: AitherChatMessage, options: AitherSessionStoreOptions, tool_messages?: AitherChatMessage[]): boolean?, string? Return false and an error on failure; deduplicate writes with a supplied idempotency_key.
 ---@field clear fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure.
 ---@field delete fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure.
 ---@field close? fun(self: AitheronSessionStore)
@@ -421,6 +426,7 @@ end
 
 ---@class AitherChatModel
 ---@field supports_worker_transport? boolean
+---@field supports_tools? boolean
 ---@field service_option_allowlist? table<string, true>
 ---@field ready_async? fun(self: AitherChatModel, options: table): boolean
 ---@field chat fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelResponse
@@ -439,6 +445,13 @@ end
 ---@class AitherChatMessage
 ---@field role AitherChatMessageRole
 ---@field content string|table
+---@field tool_calls? AitherChatToolCall[]
+---@field tool_call_id? string
+
+---@class AitherChatToolCall
+---@field id string
+---@field name string
+---@field arguments table
 
 ---@class AitherChatUsage
 ---@field prompt_tokens number?
@@ -448,9 +461,13 @@ end
 ---@class AitherChatResponse : AitherChatModelResponse
 
 ---@class AitherChatStreamEvent
----@field type "delta"|"completed"
+---@field type "delta"|"completed"|"tool_call_started"|"tool_call_finished"
 ---@field content string?
 ---@field response AitherChatResponse?
+---@field id string?
+---@field name string?
+---@field ok boolean?
+---@field duration_ms number?
 
 ---@class AitherChatModelStream
 ---@field next fun(self: AitherChatModelStream): AitherChatStreamEvent?

@@ -66,11 +66,50 @@ local function copy_value(value, copies)
     return copy
 end
 
-local function copy_message(message)
-    return {
+local function copy_message(message, include_tool_messages)
+    local copy = {
         role = message.role,
         content = copy_value(message.content)
     }
+    for _, key in ipairs({ "tool_calls", "tool_call_id" }) do
+        if message[key] ~= nil then
+            copy[key] = copy_value(message[key])
+        end
+    end
+    if include_tool_messages
+        and message.role == "assistant"
+        and message._aither_tool_messages ~= nil then
+        copy._aither_tool_messages = copy_value(message._aither_tool_messages)
+    end
+    return copy
+end
+
+local function validate_tool_messages(messages)
+    if type(messages) ~= "table" then
+        error("SessionStore tool messages must be an array", 3)
+    end
+    local count = 0
+    local maximum_index = 0
+    for index in pairs(messages) do
+        if type(index) ~= "number"
+            or index % 1 ~= 0
+            or index < 1 then
+            error("SessionStore tool messages must be a dense array", 3)
+        end
+        count = count + 1
+        maximum_index = math.max(maximum_index, index)
+    end
+    if count ~= maximum_index then
+        error("SessionStore tool messages must be a dense array", 3)
+    end
+    for _, message in ipairs(messages) do
+        if type(message) ~= "table"
+            or (message.role ~= "assistant" and message.role ~= "tool")
+            or (type(message.content) ~= "string"
+                and type(message.content) ~= "table") then
+            error("SessionStore received an invalid tool message", 3)
+        end
+    end
 end
 
 function MemorySessionStore.new(options)
@@ -94,11 +133,18 @@ function MemorySessionStore.new(options)
             end
             local result = {}
             for index = first, #history do
-                result[#result + 1] = copy_message(history[index])
+                result[#result + 1] = copy_message(history[index], true)
             end
             return result
         end,
-        append_turn = function(_, session_id, user_message, assistant_message, append_options)
+        append_turn = function(
+            _,
+            session_id,
+            user_message,
+            assistant_message,
+            append_options,
+            tool_messages
+        )
             validate_session_id(session_id)
             local limit = max_turns(append_options) * 2
             local key = idempotency_key(append_options)
@@ -114,6 +160,9 @@ function MemorySessionStore.new(options)
                     and type(assistant_message.content) ~= "table") then
                 error("SessionStore append_turn requires an assistant message", 2)
             end
+            if tool_messages ~= nil then
+                validate_tool_messages(tool_messages)
+            end
 
             if key and applied_turns[session_id]
                 and applied_turns[session_id][key] then
@@ -121,7 +170,11 @@ function MemorySessionStore.new(options)
             end
             local history = histories[session_id] or {}
             history[#history + 1] = copy_message(user_message)
-            history[#history + 1] = copy_message(assistant_message)
+            local stored_assistant = copy_message(assistant_message)
+            if tool_messages and #tool_messages > 0 then
+                stored_assistant._aither_tool_messages = copy_value(tool_messages)
+            end
+            history[#history + 1] = stored_assistant
             while #history > limit do
                 table.remove(history, 1)
                 table.remove(history, 1)

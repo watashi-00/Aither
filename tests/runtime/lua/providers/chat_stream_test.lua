@@ -197,8 +197,8 @@ local unsupported_stream = OllamaChat.new({
 local tool_event = unsupported_stream:next()
 assert(tool_event.type == "completed")
 assert(tool_event.response.finish_reason == "tool_calls")
-assert(tool_event.response.tool_calls[1].name == "get_time")
-assert(tool_event.response.tool_calls[1].arguments.zone == "UTC")
+assert(tool_event.response.message.tool_calls[1].name == "get_time")
+assert(tool_event.response.message.tool_calls[1].arguments.zone == "UTC")
 assert(unsupported_state.closed)
 
 local cleanup_transport, cleanup_state = make_fake_transport(

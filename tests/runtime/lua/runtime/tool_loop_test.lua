@@ -1,4 +1,7 @@
 local Aither = require("aither")
+local JSON = require("aither.codecs.json")
+local MemorySessionStore = require("aither.providers.memory_session_store")
+local ChatCommon = require("aither.service.handlers.chat_common")
 
 local function assert_error(callback, expected)
     local ok, err = pcall(callback)
@@ -16,12 +19,15 @@ local provider = {
             return {
                 model = "fake-model",
                 finish_reason = "tool_calls",
-                message = { role = "assistant", content = "" },
-                tool_calls = {
-                    {
-                        id = "call-1",
-                        name = "get_time",
-                        arguments = { zone = "UTC" }
+                message = {
+                    role = "assistant",
+                    content = "",
+                    tool_calls = {
+                        {
+                            id = "call-1",
+                            name = "get_time",
+                            arguments = { zone = "UTC" }
+                        }
                     }
                 }
             }
@@ -53,7 +59,7 @@ runtime:register_tool({
         assert(arguments.zone == "UTC")
         return "12:00 UTC"
     end,
-    timeout = 1
+    timeout = 1000
 })
 runtime:start()
 
@@ -71,20 +77,26 @@ assert(runtime:tool_events()[2].type == "tool_call_finished")
 assert(runtime:tool_events()[2].ok == true)
 
 local denied_provider_calls = 0
+local denied_messages
 local denied_provider = {
     supports_tools = true,
-    chat = function()
+    chat = function(_, messages)
         denied_provider_calls = denied_provider_calls + 1
         if denied_provider_calls == 1 then
             return {
                 model = "fake-model",
                 finish_reason = "tool_calls",
-                message = { role = "assistant", content = "" },
-                tool_calls = {
-                    { id = "call-2", name = "secret", arguments = {} }
+                message = {
+                    role = "assistant",
+                    content = "",
+                    tool_calls = {
+                        { id = "call-2", name = "secret", arguments = {} },
+                        { id = "call-3", name = "not_registered", arguments = {} }
+                    }
                 }
             }
         end
+        denied_messages = messages
         return {
             model = "fake-model",
             finish_reason = "stop",
@@ -106,8 +118,60 @@ denied_runtime:start()
 assert(denied_runtime:chat({
     { role = "user", content = "call secret" }
 }).message.content == "handled denial")
+assert(denied_messages[2].role == "assistant")
+assert(denied_messages[3].role == "tool")
+assert(denied_messages[3].content == "tool_not_available")
+assert(denied_messages[4].role == "tool")
+assert(denied_messages[4].content == "tool_not_available")
+
+local truncated_provider_calls = 0
+local truncated_provider = {
+    supports_tools = true,
+    chat = function(_, messages)
+        truncated_provider_calls = truncated_provider_calls + 1
+        if truncated_provider_calls == 1 then
+            return {
+                model = "fake-model",
+                finish_reason = "tool_calls",
+                message = {
+                    role = "assistant",
+                    content = "",
+                    tool_calls = {
+                        { id = "truncate-call", name = "truncate", arguments = {} }
+                    }
+                }
+            }
+        end
+        assert(messages[3].content == "abcd")
+        return {
+            model = "fake-model",
+            finish_reason = "stop",
+            message = { role = "assistant", content = "truncated result received" }
+        }
+    end
+}
+local truncated_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = truncated_provider,
+    max_tool_result_bytes = 4,
+    tools = { allow = { "truncate" } }
+})
+truncated_runtime:register_tool({
+    name = "truncate",
+    input_schema = { type = "object" },
+    handler = function()
+        return "abcdef"
+    end
+})
+truncated_runtime:start()
+assert(truncated_runtime:chat({
+    { role = "user", content = "truncate this result" }
+}).message.content == "truncated result received")
+truncated_runtime:stop()
 
 local limit_calls = 0
+local limit_handler_calls = 0
 local limit_provider = {
     supports_tools = true,
     chat = function()
@@ -115,9 +179,12 @@ local limit_provider = {
         return {
             model = "fake-model",
             finish_reason = "tool_calls",
-            message = { role = "assistant", content = "" },
-            tool_calls = {
-                { id = "call-" .. tostring(limit_calls), name = "loop", arguments = {} }
+            message = {
+                role = "assistant",
+                content = "",
+                tool_calls = {
+                    { id = "call-" .. tostring(limit_calls), name = "loop", arguments = {} }
+                }
             }
         }
     end
@@ -132,7 +199,10 @@ local limit_runtime = Aither.new({
 limit_runtime:register_tool({
     name = "loop",
     input_schema = { type = "object" },
-    handler = function() return "again" end
+    handler = function()
+        limit_handler_calls = limit_handler_calls + 1
+        return "again"
+    end
 })
 limit_runtime:start()
 assert_error(function()
@@ -140,5 +210,650 @@ assert_error(function()
         { role = "user", content = "loop" }
     })
 end, "max_steps_exceeded")
+assert(limit_calls == 3)
+assert(limit_handler_calls == 2)
+limit_runtime:stop()
+
+local batch_handler_calls = 0
+local batch_provider_calls = 0
+local batch_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = {
+        supports_tools = true,
+        chat = function()
+            batch_provider_calls = batch_provider_calls + 1
+            return {
+                model = "fake-model",
+                finish_reason = "tool_calls",
+                message = {
+                    role = "assistant",
+                    content = "",
+                    tool_calls = {
+                        { id = "batch-1", name = "batch", arguments = {} },
+                        { id = "batch-2", name = "batch", arguments = {} },
+                        { id = "batch-3", name = "batch", arguments = {} }
+                    }
+                }
+            }
+        end
+    },
+    max_tool_steps = 2,
+    tools = { allow = { "batch" } }
+})
+batch_runtime:register_tool({
+    name = "batch",
+    input_schema = { type = "object" },
+    handler = function()
+        batch_handler_calls = batch_handler_calls + 1
+        return "done"
+    end
+})
+batch_runtime:start()
+assert_error(function()
+    batch_runtime:chat({
+        { role = "user", content = "run a batch" }
+    })
+end, "max_steps_exceeded")
+assert(batch_provider_calls == 1)
+assert(batch_handler_calls == 2)
+batch_runtime:stop()
+
+local validation_messages
+local validation_provider = {
+    supports_tools = true,
+    chat = function(_, messages, options)
+        if messages[#messages].role == "user" then
+            assert(#options.tools == 2)
+            return {
+                model = "fake-model",
+                finish_reason = "tool_calls",
+                message = {
+                    role = "assistant",
+                    content = "",
+                    tool_calls = {
+                        { id = "invalid-call", name = "typed", arguments = { count = "wrong" } },
+                        { id = "failed-call", name = "throws", arguments = {} },
+                        { id = "array-call", name = "typed", arguments = JSON.array() }
+                    }
+                }
+            }
+        end
+        validation_messages = messages
+        assert(messages[2].tool_calls[1].name == "typed")
+        assert(messages[2].tool_calls[1]["function"] == nil)
+        return {
+            model = "fake-model",
+            finish_reason = "stop",
+            message = { role = "assistant", content = "handled errors" }
+        }
+    end
+}
+local validation_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = validation_provider,
+    tools = { allow = { "typed", "throws" } }
+})
+validation_runtime:register_tool({
+    name = "typed",
+    input_schema = {
+        type = "object",
+        properties = { count = { type = "integer" } },
+        required = { "count" }
+    },
+    handler = function()
+        error("invalid arguments must not invoke this handler")
+    end
+})
+validation_runtime:register_tool({
+    name = "throws",
+    input_schema = { type = "object" },
+    handler = function()
+        error("private handler detail")
+    end
+})
+validation_runtime:start()
+assert(validation_runtime:chat({
+    { role = "user", content = "run both tools" }
+}).message.content == "handled errors")
+assert(validation_messages[3].content == "invalid_arguments")
+assert(validation_messages[4].content == "tool_failed")
+assert(validation_messages[5].content == "invalid_arguments")
+local validation_events = JSON.encode(validation_runtime:tool_events())
+assert(not validation_events:find("private handler detail", 1, true))
+validation_runtime:stop()
+
+local limited_messages
+local limited_calls = 0
+local limited_provider = {
+    supports_tools = true,
+    chat = function(_, messages)
+        limited_calls = limited_calls + 1
+        if limited_calls == 1 then
+            return {
+                model = "fake-model",
+                finish_reason = "tool_calls",
+                message = {
+                    role = "assistant",
+                    content = "",
+                    tool_calls = {
+                        { id = "busy-call", name = "busy", arguments = {} }
+                    }
+                }
+            }
+        end
+        limited_messages = messages
+        return {
+            model = "fake-model",
+            finish_reason = "stop",
+            message = { role = "assistant", content = "runtime recovered" }
+        }
+    end
+}
+local limited_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = limited_provider,
+    limits = { max_instructions_per_call = 1000 },
+    tools = { allow = { "busy" } }
+})
+limited_runtime:register_tool({
+    name = "busy",
+    input_schema = { type = "object" },
+    timeout = 10000,
+    handler = function()
+        while true do end
+    end
+})
+limited_runtime:start()
+assert(limited_runtime:chat({
+    { role = "user", content = "run bounded handler" }
+}).message.content == "runtime recovered")
+assert(limited_messages[3].content == "tool_failed")
+assert(#limited_runtime:tool_events() == 2)
+limited_runtime:stop()
+
+local timeout_clock = 0
+local timeout_handler_messages
+local timeout_handler_provider = {
+    supports_tools = true,
+    chat = function(_, messages)
+        if messages[#messages].role == "user" then
+            return {
+                model = "fake-model",
+                finish_reason = "tool_calls",
+                message = {
+                    role = "assistant",
+                    content = "",
+                    tool_calls = {
+                        { id = "tool-timeout", name = "short_timeout", arguments = {} }
+                    }
+                }
+            }
+        end
+        timeout_handler_messages = messages
+        return {
+            model = "fake-model",
+            finish_reason = "stop",
+            message = { role = "assistant", content = "tool timeout handled" }
+        }
+    end
+}
+local tool_timeout_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = timeout_handler_provider,
+    tools = { allow = { "short_timeout" } }
+})
+tool_timeout_runtime.transport_monotonic_ms = function()
+    return timeout_clock
+end
+tool_timeout_runtime:register_tool({
+    name = "short_timeout",
+    input_schema = { type = "object" },
+    timeout = 5,
+    handler = function(_, context)
+        assert(context.timeout == 0.005)
+        assert(context.deadline_ms == 5)
+        timeout_clock = 5
+        return "late result"
+    end
+})
+tool_timeout_runtime:start()
+assert(tool_timeout_runtime:chat({
+    { role = "user", content = "time out a tool" }
+}).message.content == "tool timeout handled")
+assert(timeout_handler_messages[3].content == "tool_failed")
+tool_timeout_runtime:stop()
+
+local unsupported_provider_ok, unsupported_provider_error = pcall(function()
+    Aither.new({
+        debug = false,
+        timeout = 3,
+        chat_provider = {
+            supports_tools = false,
+            chat = function() end
+        },
+        tools = { allow = { "unsupported" } }
+    })
+end)
+assert(not unsupported_provider_ok)
+assert(tostring(unsupported_provider_error):find(
+    "does not support enabled tools",
+    1,
+    true
+))
+
+local stream_calls = 0
+local stream_closes = 0
+local streamed_messages
+local streaming_provider = {
+    supports_tools = true,
+    chat = function()
+        error("streaming tool loop must use chat_stream")
+    end,
+    chat_stream = function(_, messages, options)
+        stream_calls = stream_calls + 1
+        if stream_calls == 1 then
+            assert(#options.tools == 1)
+            return {
+                next = function()
+                    return {
+                        type = "completed",
+                        response = {
+                            model = "fake-model",
+                            finish_reason = "tool_calls",
+                            message = {
+                                role = "assistant",
+                                content = "",
+                                tool_calls = {
+                                    {
+                                        id = "stream-call",
+                                        name = "stream_tool",
+                                        arguments = { value = "input-secret" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                end,
+                close = function()
+                    stream_closes = stream_closes + 1
+                end
+            }
+        end
+        streamed_messages = messages
+        local position = 0
+        local events = {
+            { type = "delta", content = "stream " },
+            { type = "delta", content = "finished" },
+            {
+                type = "completed",
+                response = {
+                    model = "fake-model",
+                    finish_reason = "stop",
+                    message = { role = "assistant", content = "stream finished" }
+                }
+            }
+        }
+        return {
+            next = function()
+                position = position + 1
+                return events[position]
+            end,
+            close = function()
+                stream_closes = stream_closes + 1
+            end
+        }
+    end
+}
+local streaming_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = streaming_provider,
+    tools = { allow = { "stream_tool" } }
+})
+streaming_runtime:register_tool({
+    name = "stream_tool",
+    input_schema = {
+        type = "object",
+        properties = { value = { type = "string" } },
+        required = { "value" }
+    },
+    handler = function(arguments)
+        arguments.value = "mutated by handler"
+        return "output-secret"
+    end
+})
+streaming_runtime:start()
+local tool_stream = streaming_runtime:chat_stream({
+    { role = "user", content = "stream this result" }
+})
+local stream_events = {}
+while true do
+    local event = tool_stream:next()
+    if not event then
+        break
+    end
+    stream_events[#stream_events + 1] = event
+    if event.type == "completed" then
+        break
+    end
+end
+assert(stream_events[1].type == "tool_call_started")
+assert(stream_events[2].type == "tool_call_finished")
+assert(stream_events[2].ok == true)
+assert(stream_events[3].type == "delta")
+assert(stream_events[4].type == "delta")
+assert(stream_events[5].type == "completed")
+assert(streamed_messages[2].role == "assistant")
+assert(streamed_messages[2].tool_calls[1].id == "stream-call")
+assert(streamed_messages[2].tool_calls[1].name == "stream_tool")
+assert(streamed_messages[2].tool_calls[1].arguments.value == "input-secret")
+assert(streamed_messages[3].role == "tool")
+assert(streamed_messages[3].content == "output-secret")
+assert(stream_closes == 2)
+local stream_event_json = JSON.encode(streaming_runtime:tool_events())
+assert(not stream_event_json:find("input-secret", 1, true))
+assert(not stream_event_json:find("output-secret", 1, true))
+local sse_position = 0
+local sse_source = {
+    next = function()
+        sse_position = sse_position + 1
+        return stream_events[sse_position]
+    end,
+    close = function() end
+}
+local sse = ChatCommon.sse_stream(sse_source, nil, "/v1/chat/stream")
+local delta_frame = sse:next()
+local second_delta_frame = sse:next()
+local completed_frame = sse:next()
+assert(delta_frame:find("event: delta", 1, true))
+assert(second_delta_frame:find("event: delta", 1, true))
+assert(completed_frame:find("event: completed", 1, true))
+assert(not delta_frame:find("tool_call", 1, true))
+assert(not completed_frame:find("tool_call", 1, true))
+streaming_runtime:stop()
+
+local concurrent_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = {
+        supports_tools = true,
+        chat = function()
+            error("Concurrent tool streams must use chat_stream")
+        end,
+        chat_stream = function(_, messages)
+            local id = messages[#messages].content
+            local returned = false
+            return {
+                next = function()
+                    if returned then
+                        return nil
+                    end
+                    returned = true
+                    return {
+                        type = "completed",
+                        response = {
+                            model = "fake-model",
+                            finish_reason = "tool_calls",
+                            message = {
+                                role = "assistant",
+                                content = "",
+                                tool_calls = {
+                                    { id = id, name = "concurrent", arguments = {} }
+                                }
+                            }
+                        }
+                    }
+                end,
+                close = function() end
+            }
+        end
+    },
+    tools = { allow = { "concurrent" } }
+})
+concurrent_runtime:register_tool({
+    name = "concurrent",
+    input_schema = { type = "object" },
+    handler = function()
+        return "done"
+    end
+})
+concurrent_runtime:start()
+local concurrent_stream_a = concurrent_runtime:chat_stream({
+    { role = "user", content = "call-a" }
+})
+local concurrent_stream_b = concurrent_runtime:chat_stream({
+    { role = "user", content = "call-b" }
+})
+assert(concurrent_stream_a:next().id == "call-a")
+assert(concurrent_stream_b:next().id == "call-b")
+assert(concurrent_stream_a:next().id == "call-a")
+assert(concurrent_stream_b:next().id == "call-b")
+concurrent_stream_a:close()
+concurrent_stream_b:close()
+concurrent_runtime:stop()
+
+local session_store = MemorySessionStore.new()
+local persisted_provider_calls = 0
+local persisted_messages
+local persisted_provider = {
+    supports_tools = true,
+    chat = function(_, messages)
+        persisted_provider_calls = persisted_provider_calls + 1
+        if messages[#messages].role == "user"
+            and (messages[#messages].content == "first question"
+                or messages[#messages].content == "stream question") then
+            return {
+                model = "fake-model",
+                finish_reason = "tool_calls",
+                message = {
+                    role = "assistant",
+                    content = "",
+                    tool_calls = {
+                        { id = "persisted-call", name = "persisted_tool", arguments = {} }
+                    }
+                }
+            }
+        end
+        persisted_messages = messages
+        return {
+            model = "fake-model",
+            finish_reason = "stop",
+            message = { role = "assistant", content = "persisted answer" }
+        }
+    end,
+    chat_stream = function(self, messages, options)
+        local response = self:chat(messages, options)
+        local returned = false
+        return {
+            next = function()
+                if returned then
+                    return nil
+                end
+                returned = true
+                return { type = "completed", response = response }
+            end,
+            close = function() end
+        }
+    end
+}
+local function new_session_runtime()
+    local session_runtime = Aither.new({
+        aitherons_enabled = true,
+        max_resident_aitherons = 1,
+        debug = false,
+        timeout = 3,
+        chat_provider = persisted_provider,
+        session_store = session_store,
+        tools = { allow = { "persisted_tool" } }
+    })
+    session_runtime:register_tool({
+        name = "persisted_tool",
+        input_schema = { type = "object" },
+        handler = function()
+            return "persisted tool result"
+        end
+    })
+    session_runtime:start()
+    return session_runtime
+end
+local session_runtime = new_session_runtime()
+local session_agent = session_runtime:create_aitheron({
+    name = "persistent-tools",
+    session_id = "tool-loop-session"
+})
+assert(session_runtime:aitheron_chat(session_agent, {
+    role = "user",
+    content = "first question"
+}).message.content == "persisted answer")
+assert(#session_runtime.aitherons.aitherons[session_agent].history == 4)
+session_runtime:destroy_aitheron(session_agent)
+session_runtime:stop()
+
+session_runtime = new_session_runtime()
+session_agent = session_runtime:create_aitheron({
+    name = "persistent-tools",
+    session_id = "tool-loop-session"
+})
+session_runtime:aitheron_chat(session_agent, {
+    role = "user",
+    content = "second question"
+})
+assert(persisted_messages[1].content == "first question")
+assert(persisted_messages[2].role == "assistant")
+assert(persisted_messages[3].role == "tool")
+assert(persisted_messages[4].content == "persisted answer")
+assert(persisted_messages[5].content == "second question")
+session_runtime:destroy_aitheron(session_agent)
+session_runtime:stop()
+
+local streamed_session_store = MemorySessionStore.new()
+local streamed_session_runtime = Aither.new({
+    aitherons_enabled = true,
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 3,
+    chat_provider = persisted_provider,
+    session_store = streamed_session_store,
+    tools = { allow = { "persisted_tool" } }
+})
+streamed_session_runtime:register_tool({
+    name = "persisted_tool",
+    input_schema = { type = "object" },
+    handler = function()
+        return "persisted stream result"
+    end
+})
+streamed_session_runtime:start()
+local streamed_session_agent = streamed_session_runtime:create_aitheron({
+    name = "streamed-persistent-tools",
+    session_id = "streamed-tool-loop-session"
+})
+local persisted_stream = streamed_session_runtime:aitheron_chat_stream(
+    streamed_session_agent,
+    { role = "user", content = "stream question" }
+)
+local persisted_stream_completed = false
+while true do
+    local event = persisted_stream:next()
+    if event == nil then
+        break
+    end
+    if event.type == "completed" then
+        persisted_stream_completed = true
+        break
+    end
+end
+assert(persisted_stream_completed)
+assert(#streamed_session_runtime.aitherons.aitherons[streamed_session_agent].history == 4)
+streamed_session_runtime:destroy_aitheron(streamed_session_agent)
+streamed_session_runtime:stop()
+
+streamed_session_runtime = Aither.new({
+    aitherons_enabled = true,
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 3,
+    chat_provider = persisted_provider,
+    session_store = streamed_session_store,
+    tools = { allow = { "persisted_tool" } }
+})
+streamed_session_runtime:register_tool({
+    name = "persisted_tool",
+    input_schema = { type = "object" },
+    handler = function()
+        return "persisted stream result"
+    end
+})
+streamed_session_runtime:start()
+streamed_session_agent = streamed_session_runtime:create_aitheron({
+    name = "streamed-persistent-tools",
+    session_id = "streamed-tool-loop-session"
+})
+streamed_session_runtime:aitheron_chat(streamed_session_agent, {
+    role = "user",
+    content = "after streamed turn"
+})
+assert(persisted_messages[1].content == "stream question")
+assert(persisted_messages[2].tool_calls[1].name == "persisted_tool")
+assert(persisted_messages[3].role == "tool")
+assert(persisted_messages[3].content == "persisted stream result")
+streamed_session_runtime:destroy_aitheron(streamed_session_agent)
+streamed_session_runtime:stop()
+
+local failed_session_store = MemorySessionStore.new()
+local failed_provider = {
+    supports_tools = true,
+    chat = function(_, messages)
+        if messages[#messages].role == "user" then
+            return {
+                model = "fake-model",
+                finish_reason = "tool_calls",
+                message = {
+                    role = "assistant",
+                    content = "",
+                    tool_calls = {
+                        { id = "failed-turn", name = "persisted_tool", arguments = {} }
+                    }
+                }
+            }
+        end
+        error("provider failed after tool execution")
+    end
+}
+local failed_session_runtime = Aither.new({
+    aitherons_enabled = true,
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 3,
+    chat_provider = failed_provider,
+    session_store = failed_session_store,
+    tools = { allow = { "persisted_tool" } }
+})
+failed_session_runtime:register_tool({
+    name = "persisted_tool",
+    input_schema = { type = "object" },
+    handler = function()
+        return "must not be persisted"
+    end
+})
+failed_session_runtime:start()
+local failed_session_agent = failed_session_runtime:create_aitheron({
+    name = "failed-tool-turn",
+    session_id = "failed-tool-session"
+})
+assert_error(function()
+    failed_session_runtime:aitheron_chat(failed_session_agent, {
+        role = "user",
+        content = "fail after tool"
+    })
+end, "provider failed after tool execution")
+assert(#failed_session_runtime.aitherons.aitherons[failed_session_agent].history == 0)
+assert(#failed_session_store:load("failed-tool-session", { max_turns = 10 }) == 0)
+failed_session_runtime:destroy_aitheron(failed_session_agent)
+failed_session_runtime:stop()
 
 print("Tool loop tests passed")
