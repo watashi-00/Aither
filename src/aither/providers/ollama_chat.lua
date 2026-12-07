@@ -50,6 +50,7 @@ end
 function OllamaChat.new(options)
     local config = Ollama.configure(options, "Ollama chat provider")
     config.supports_worker_transport = true
+    config.supports_tools = true
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
     return setmetatable(config, OllamaChat)
 end

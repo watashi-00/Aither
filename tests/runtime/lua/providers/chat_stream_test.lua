@@ -175,7 +175,15 @@ local unsupported_body = JSON.encode({
     message = {
         role = "assistant",
         content = "",
-        tool_calls = {}
+        tool_calls = {
+            {
+                id = "call-stream-1",
+                ["function"] = {
+                    name = "get_time",
+                    arguments = { zone = "UTC" }
+                }
+            }
+        }
     },
     done = true
 }) .. "\n"
@@ -186,9 +194,11 @@ local unsupported_stream = OllamaChat.new({
     model = "qwen3:latest",
     transport = unsupported_transport
 }):chat_stream({}, {})
-assert_error(function()
-    unsupported_stream:next()
-end, "does not support tool calls")
+local tool_event = unsupported_stream:next()
+assert(tool_event.type == "completed")
+assert(tool_event.response.finish_reason == "tool_calls")
+assert(tool_event.response.tool_calls[1].name == "get_time")
+assert(tool_event.response.tool_calls[1].arguments.zone == "UTC")
 assert(unsupported_state.closed)
 
 local cleanup_transport, cleanup_state = make_fake_transport(

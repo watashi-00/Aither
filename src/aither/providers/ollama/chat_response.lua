@@ -47,11 +47,35 @@ function ChatResponse.normalize(response, configured_model)
         finish_reason = nil
     end
 
+    local tool_calls = response.message.tool_calls
+    if tool_calls ~= nil then
+        if type(tool_calls) ~= "table" then
+            error("Ollama API returned invalid tool calls", 2)
+        end
+        local normalized = {}
+        for index, call in ipairs(tool_calls) do
+            if type(call) ~= "table"
+                or type(call["function"]) ~= "table"
+                or type(call["function"].name) ~= "string"
+                or call["function"].name:match("^%s*$") then
+                error("Ollama API returned invalid tool calls", 2)
+            end
+            normalized[index] = {
+                id = type(call.id) == "string" and call.id or tostring(index),
+                name = call["function"].name,
+                arguments = call["function"].arguments or {}
+            }
+        end
+        tool_calls = normalized
+        finish_reason = "tool_calls"
+    end
+
     return {
         message = response.message,
         model = model,
         finish_reason = finish_reason,
-        usage = usage
+        usage = usage,
+        tool_calls = tool_calls
     }
 end
 

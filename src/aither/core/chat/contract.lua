@@ -80,6 +80,19 @@ function Contract.validate_response(response)
     if response.finish_reason ~= nil and type(response.finish_reason) ~= "string" then
         error("Chat provider returned an invalid finish reason", 3)
     end
+    if response.tool_calls ~= nil then
+        if type(response.tool_calls) ~= "table" then
+            error("Chat provider returned invalid tool calls", 3)
+        end
+        for index, call in ipairs(response.tool_calls) do
+            if type(call) ~= "table"
+                or type(call.id) ~= "string"
+                or type(call.name) ~= "string"
+                or type(call.arguments) ~= "table" then
+                error("Chat provider returned invalid tool call at index " .. index, 3)
+            end
+        end
+    end
 
     if response.usage ~= nil then
         if type(response.usage) ~= "table" then

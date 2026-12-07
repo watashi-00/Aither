@@ -8,6 +8,7 @@ local Extensions = require("aither.core.extensions")
 local Scheduler = require("aither.core.scheduler")
 local Executions = require("aither.core.runtime.executions")
 local Registry = require("aither.registry")
+local ToolLoop = require("aither.core.chat.tool_loop")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -518,7 +519,11 @@ function Runtime:chat(messages, options)
         error("Runtime must be RUNNING to send chat messages", 2)
     end
 
-    return Chat.complete(self.config, messages, options)
+    return ToolLoop.complete(self, messages, options)
+end
+
+function Runtime:tool_events()
+    return ToolLoop.events(self)
 end
 
 ---@param messages AitherChatMessage[]

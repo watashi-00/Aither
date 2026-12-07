@@ -24,14 +24,11 @@ local function read_event(self)
                 or decoded.message.role ~= "assistant" then
                 error("Ollama API returned an invalid streaming message", 2)
             end
-            for field, label in pairs({
-                tool_calls = "tool calls",
-                thinking = "thinking content",
-                images = "image content"
-            }) do
-                if decoded.message[field] ~= nil then
-                    error("Ollama chat streaming does not support " .. label, 2)
-                end
+            if decoded.message.thinking ~= nil then
+                error("Ollama chat streaming does not support thinking content", 2)
+            end
+            if decoded.message.images ~= nil then
+                error("Ollama chat streaming does not support image content", 2)
             end
 
             local content = decoded.message.content or ""
@@ -52,7 +49,8 @@ local function read_event(self)
                     model = decoded.model,
                     message = {
                         role = "assistant",
-                        content = table.concat(self.content)
+                        content = table.concat(self.content),
+                        tool_calls = decoded.message.tool_calls
                     },
                     done_reason = decoded.done_reason,
                     prompt_eval_count = decoded.prompt_eval_count,

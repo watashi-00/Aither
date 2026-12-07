@@ -164,6 +164,29 @@ Registry errors use short codes:
 | `registry_unknown` | The requested name is not registered; the message lists available names. |
 | `registry_frozen` | Registration was attempted after the Runtime started. |
 
+## Tool calls
+
+When a chat provider requests a tool call, the Runtime executes registered and
+allowed tools, sends the tool result back to the provider, and repeats until
+the provider returns a normal response. Tool calls are limited by
+`max_tool_steps` (default 8) and `max_tool_result_bytes` (default 65536).
+
+The host must allow a tool explicitly:
+
+```lua
+local runtime = Aither.new({
+    debug = false,
+    timeout = 30,
+    tools = { allow = { "get_time" } }
+})
+```
+
+Tool handlers run synchronously. A handler that blocks in I/O blocks the owning
+thread. Tool arguments and results are not added to debug logs. The Runtime
+exposes `tool_call_started` and `tool_call_finished` events through
+`runtime:tool_events()`. No partial tool turn is persisted by this first sync
+implementation; final chat persistence remains unchanged.
+
 ## Loading one extension
 
 `load_extension` takes the path to the extension's `manifest.lua` file, not

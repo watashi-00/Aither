@@ -4,6 +4,8 @@ Config.__index = Config
 
 local DEFAULT_MAX_MEMORY_BYTES = 64 * 1024 * 1024
 local DEFAULT_MAX_INSTRUCTIONS_PER_CALL = 10000000
+local DEFAULT_MAX_TOOL_STEPS = 8
+local DEFAULT_MAX_TOOL_RESULT_BYTES = 65536
 local MAX_SAFE_INTEGER = 9007199254740991
 
 local function is_positive_integer(value)
@@ -123,6 +125,9 @@ function Config.new(config)
             and config.limits.max_instructions_per_call
             or DEFAULT_MAX_INSTRUCTIONS_PER_CALL
     }
+    self.max_tool_steps = config.max_tool_steps or DEFAULT_MAX_TOOL_STEPS
+    self.max_tool_result_bytes = config.max_tool_result_bytes
+        or DEFAULT_MAX_TOOL_RESULT_BYTES
 
     return self
 end
@@ -183,6 +188,17 @@ function Config.validate(config)
     local concurrency_valid, concurrency_error = validate_concurrency(config.concurrency)
     if not concurrency_valid then
         return false, concurrency_error
+    end
+
+    if config.max_tool_steps ~= nil
+        and (not is_positive_integer(config.max_tool_steps)
+            or config.max_tool_steps > 65536) then
+        return false, "max_tool_steps must be a positive integer no greater than 65536"
+    end
+    if config.max_tool_result_bytes ~= nil
+        and (not is_positive_integer(config.max_tool_result_bytes)
+            or config.max_tool_result_bytes > 16777216) then
+        return false, "max_tool_result_bytes must be a positive integer no greater than 16777216"
     end
 
     if config.tools ~= nil then
