@@ -5,6 +5,9 @@ local PROVIDERS = {
         end,
         openai = function()
             return require("aither.providers.openai_chat")
+        end,
+        anthropic = function()
+            return require("aither.providers.anthropic_chat")
         end
     },
     embedding = {

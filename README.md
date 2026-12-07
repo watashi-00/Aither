@@ -17,7 +17,7 @@ chat and embeddings. Logical agents add independent, in-memory chat histories.
 - Pull-based chat streaming.
 - An embedding API with normalized provider results.
 - A local-only standalone HTTP service for chat, embeddings, indexing, and retrieval.
-- Ollama and OpenAI adapters for chat and embeddings.
+- Ollama and OpenAI adapters for chat and embeddings, plus Anthropic chat.
 - Trusted Lua extensions that can be loaded at runtime without extension-specific
   native changes.
 - Lua access and a native C host binding to the same runtime.
@@ -26,7 +26,8 @@ See the [Aither Extensions guide](docs/extensions.md) to create and load a
 custom Lua extension.
 
 Aither is a runtime, not a model provider or a vector database. It integrates
-with providers such as Ollama and can also use a provider supplied by the host.
+with Ollama, OpenAI, and Anthropic, and can also use a provider supplied by the
+host.
 The same runtime can be used directly from Lua or through native host bindings:
 
 ```text
@@ -247,11 +248,11 @@ persistent memory remain future capabilities.
 
 ## Provider capabilities
 
-| Capability | Core contract | Bundled Ollama adapter | Bundled OpenAI adapter |
-| --- | --- | --- | --- |
-| Chat | `chat` is required; `chat_stream` is optional. | Supports completion, pull-based streaming, and native worker transport for asynchronous execution. | Supports Responses API completion, streaming, function tools, structured output, and native worker transport. |
-| Embeddings | `embed` is required; `embed_many` is optional. The Runtime falls back to ordered sequential calls when native batching is absent. | Supports single and native batch embeddings. | Supports single and native batch embeddings; responses are restored to input order. |
-| Aitherons | Opt-in Runtime feature built on a chat provider; it is not a separate provider or model. | Uses the same chat and streaming capabilities as the configured chat adapter. | Uses the same chat and streaming capabilities as the configured chat adapter. |
+| Capability | Core contract | Bundled adapters |
+| --- | --- | --- |
+| Chat | `chat` is required; `chat_stream` is optional. | Ollama supports completion, pull streaming, and worker transport. OpenAI supports Responses API streaming, function tools, structured output, and worker transport. Anthropic supports Messages API streaming, function tools, and model-supported structured output. |
+| Embeddings | `embed` is required; `embed_many` is optional. The Runtime falls back to ordered sequential calls when native batching is absent. | Ollama and OpenAI support single and native batch embeddings; OpenAI results are restored to input order. Anthropic embeddings are not supported. |
+| Aitherons | Opt-in Runtime feature built on a chat provider; it is not a separate provider or model. | Uses the configured chat provider's supported chat and streaming capabilities. |
 
 Streaming callers can close a request and configure operation and total
 deadlines. Prompt cancellation depends on the active transport honoring the
@@ -287,6 +288,14 @@ local runtime = Aither.new({
 
 The initial chat adapter accepts text messages only; multimodal inputs and
 OpenAI-hosted built-in tools are not currently exposed.
+
+## Anthropic provider
+
+The Anthropic adapter uses the versioned Messages API for text chat, streaming,
+Runtime function tools, and JSON Schema output on supported models. It defaults
+to `max_tokens = 1024`; pass an explicit value in provider options or per-request
+generation options for longer outputs. This API version does not accept
+`temperature`, `top_p`, or `top_k`. Anthropic embeddings are not supported.
 
 ## Ollama provider
 

@@ -29,7 +29,10 @@ function ProviderHTTP.configure(options, provider_name, settings)
         error(provider_name .. " requires a non-empty model", 3)
     end
 
-    local base_url = options.base_url or settings.default_base_url
+    local base_url = options.base_url
+    if base_url == nil then
+        base_url = settings.default_base_url
+    end
     if type(base_url) ~= "string"
         or not base_url:match("^https?://[^%s]+$")
         or base_url:find("[?#]") then
@@ -281,6 +284,19 @@ function ProviderHTTP.url_component(value)
     return (value:gsub("([^A-Za-z0-9_.~-])", function(character)
         return string.format("%%%02X", string.byte(character))
     end))
+end
+
+function ProviderHTTP.client(settings)
+    return {
+        configure = function(options, provider_name)
+            return ProviderHTTP.configure(options, provider_name, settings)
+        end,
+        request_json = ProviderHTTP.request_json,
+        request_json_async = ProviderHTTP.request_json_async,
+        open_stream = ProviderHTTP.open_stream,
+        model_ready = ProviderHTTP.model_ready,
+        url_component = ProviderHTTP.url_component
+    }
 end
 
 return ProviderHTTP

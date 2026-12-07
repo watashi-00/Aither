@@ -168,7 +168,9 @@ local function default_config()
         local provider = environment("AITHER_CHAT_PROVIDER", "ollama")
         local default_base_url = provider == "openai"
             and "https://api.openai.com/v1"
-            or "http://127.0.0.1:11434"
+            or provider == "anthropic"
+                and "https://api.anthropic.com"
+                or "http://127.0.0.1:11434"
         local base_url = environment(
             "AITHER_CHAT_BASE_URL",
             default_base_url

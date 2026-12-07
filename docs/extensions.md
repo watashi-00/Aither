@@ -108,8 +108,8 @@ for extensions should be treated as stable; internal module paths may change.
 
 ## Providers and tools
 
-Providers can be selected by name. The built-in Ollama and OpenAI chat
-providers are registered as `ollama` and `openai`:
+Providers can be selected by name. The built-in Ollama, OpenAI, and Anthropic
+chat providers are registered as `ollama`, `openai`, and `anthropic`:
 
 ```lua
 local runtime = Aither.new({
@@ -327,7 +327,8 @@ print(response.parsed.answer)
 
 The provider must declare `supports_structured_output = true`; otherwise the
 call fails before contacting it. The Ollama adapter sends the schema using its `format` field; OpenAI uses the
-Responses API `text.format` field. The supported schema subset includes
+Responses API `text.format` field; Anthropic uses `output_config.format` on
+models that support structured outputs. The supported schema subset includes
 `type`, `properties`,
 `required`, `items`, `enum`, numeric `minimum`/`maximum`, and boolean
 `additionalProperties`.
