@@ -5,14 +5,16 @@ return function(config)
     if type(config) ~= "table" then
         error("Host configuration must be a table", 2)
     end
+    for _, key in ipairs({ "agentic", "max_resident_agents", "max_agents" }) do
+        if config[key] ~= nil then
+            error(key .. " is not a supported host configuration option", 2)
+        end
+    end
 
     return Aither.new({
         aitherons_enabled = config.aitherons_enabled,
-        agentic = config.agentic,
         max_resident_aitherons = config.max_resident_aitherons,
         max_aitheron_history_turns = config.max_aitheron_history_turns,
-        max_resident_agents = config.max_resident_agents,
-        max_agents = config.max_agents,
         debug = config.debug == true,
         timeout = config.timeout or 90,
         total_timeout = config.total_timeout or config.timeout or 90,

@@ -94,7 +94,7 @@ optional `shutdown(instance, runtime)` hook runs in reverse start order.
 The `runtime` passed to `initialize(runtime, config)` is the same Runtime
 managed by the host, not a separate or reduced instance. An extension can keep
 that reference in its operation closures and call public Runtime methods while
-the Runtime is running, such as `status`, `chat`, `embed`, and the Agent
+the Runtime is running, such as `status`, `chat`, `embed`, and the Aitheron
 lifecycle methods. Operations do not need a Runtime argument on every call.
 The [echo extension](../examples/extensions/echo/init.lua) demonstrates this
 by reading the Runtime status from an operation.

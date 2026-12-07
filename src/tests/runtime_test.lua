@@ -222,28 +222,12 @@ assert_error(function() no_provider:embed("hello") end, "No embedding provider")
 assert_error(function()
     Aither.new({ max_resident_aitherons = 0, debug = false, timeout = 1 })
 end, "max_resident_aitherons")
-local legacy_capacity_runtime = Aither.new({
-    max_agents = 1,
-    debug = false,
-    timeout = 1
-})
-assert(legacy_capacity_runtime.config.max_resident_aitherons == 1)
-local legacy_agentic_runtime = Aither.new({
-    agentic = true,
-    max_resident_agents = 1,
-    debug = false,
-    timeout = 1
-})
-assert(legacy_agentic_runtime.config.aitherons_enabled)
-assert(legacy_agentic_runtime.aitherons ~= nil)
-assert_error(function()
-    Aither.new({
-        max_resident_aitherons = 1,
-        max_agents = 1,
-        debug = false,
-        timeout = 1
-    })
-end, "configure only max_resident_aitherons")
+for _, legacy_key in ipairs({ "agentic", "max_resident_agents", "max_agents" }) do
+    local legacy_config = { debug = false, timeout = 1 }
+    legacy_config[legacy_key] = true
+    assert_error(function() Aither.new(legacy_config) end, "not a supported")
+    assert_error(function() HostBootstrap(legacy_config) end, "not a supported")
+end
 ---@type any
 local invalid_aitherons_config = {
     aitherons_enabled = "yes",
@@ -642,16 +626,17 @@ agent_runtime:destroy_aitheron(agent_id)
 local replacement_agent_id = agent_runtime:create_aitheron({ name = "replacement" })
 assert(replacement_agent_id ~= agent_id)
 agent_runtime:destroy_aitheron(replacement_agent_id)
-local legacy_agent_id = agent_runtime:create_agent({
-    name = "legacy",
-    instructions = "Be concise and remember the conversation."
-})
-assert(agent_runtime:agent_chat(legacy_agent_id, {
-    role = "user",
-    content = "legacy api"
-}).message.content == "1:legacy api")
-agent_runtime:clear_agent_history(legacy_agent_id)
-agent_runtime:destroy_agent(legacy_agent_id)
+for _, legacy_method in ipairs({
+    "create_agent",
+    "agent_chat",
+    "agent_chat_stream",
+    "open_agent_chat_stream",
+    "submit_agent_chat_stream",
+    "clear_agent_history",
+    "destroy_agent"
+}) do
+    assert(agent_runtime[legacy_method] == nil, legacy_method .. " should not be exposed")
+end
 agent_runtime:stop()
 
 local extension_runtime = Aither.new({

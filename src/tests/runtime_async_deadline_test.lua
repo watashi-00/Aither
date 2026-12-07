@@ -86,6 +86,8 @@ local execution_id = assert(runtime:submit_aitheron_chat_stream(
 local events = runtime:poll_executions()
 assert(#events.stream_events == 1)
 assert(events.stream_events[1].id == execution_id)
+assert(events.stream_events[1].aitheron_id == aitheron_id)
+assert(events.stream_events[1].agent_id == nil)
 assert(events.stream_events[1].type == "timed_out")
 assert(events.stream_events[1].event == nil)
 assert(#runtime.aitherons.aitherons[aitheron_id].history == 0)

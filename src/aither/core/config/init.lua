@@ -77,10 +77,8 @@ function Config.new(config)
     local self = setmetatable({}, Config)
 
     self.max_resident_aitherons = config.max_resident_aitherons
-        or config.max_resident_agents
-        or config.max_agents
     self.max_aitheron_history_turns = config.max_aitheron_history_turns or 100
-    self.aitherons_enabled = config.aitherons_enabled == true or config.agentic == true
+    self.aitherons_enabled = config.aitherons_enabled == true
     self.debug      = config.debug
     self.timeout    = config.timeout
     self.total_timeout = config.total_timeout or config.timeout
@@ -103,29 +101,12 @@ function Config.validate(config)
     if config.aitherons_enabled ~= nil and type(config.aitherons_enabled) ~= "boolean" then
         return false, "aitherons_enabled must be a boolean"
     end
-    if config.agentic ~= nil and type(config.agentic) ~= "boolean" then
-        return false, "agentic must be a boolean"
-    end
-    if config.aitherons_enabled ~= nil and config.agentic ~= nil then
-        return false, "configure only aitherons_enabled; agentic is deprecated"
-    end
-
-    local capacity_keys = 0
-    for _, key in ipairs({
-        "max_resident_aitherons",
-        "max_resident_agents",
-        "max_agents"
-    }) do
+    for _, key in ipairs({ "agentic", "max_resident_agents", "max_agents" }) do
         if config[key] ~= nil then
-            capacity_keys = capacity_keys + 1
+            return false, key .. " is not a supported configuration option"
         end
     end
-    if capacity_keys > 1 then
-        return false, "configure only max_resident_aitherons; legacy capacity names are deprecated"
-    end
     local max_resident_aitherons = config.max_resident_aitherons
-        or config.max_resident_agents
-        or config.max_agents
     if max_resident_aitherons ~= nil
         and (type(max_resident_aitherons) ~= "number"
             or max_resident_aitherons % 1 ~= 0
@@ -241,11 +222,8 @@ end
 
 ---@class AitherConfig : AitherChatConfig
 ---@field max_resident_aitherons integer?
----@field max_resident_agents integer? Deprecated alias for max_resident_aitherons.
----@field max_agents integer? Deprecated alias for max_resident_aitherons.
 ---@field max_aitheron_history_turns integer? Defaults to 100 retained turns per Aitheron.
 ---@field aitherons_enabled boolean? Enables logical Aitheron management; disabled by default.
----@field agentic boolean? Deprecated alias for aitherons_enabled.
 ---@field debug boolean
 ---@field concurrency AitherConcurrencyOptions?
 ---@field embedding_provider AitherEmbeddingModel?

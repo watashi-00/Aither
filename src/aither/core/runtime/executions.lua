@@ -114,13 +114,13 @@ end
 ---@param options table?
 ---@return integer? execution_id
 ---@return string? error_code
-function Executions.submit_agent_chat_stream(self, id, message, options)
+function Executions.submit_aitheron_chat_stream(self, id, message, options)
     ensure_scheduler(self)
     if not self.aitherons then
         error("Aitheron management is not enabled; configure aitherons_enabled = true", 3)
     end
     if type(id) ~= "number" or id % 1 ~= 0 or id < 1 then
-        error("Agent identifier must be a positive integer", 3)
+        error("Aitheron identifier must be a positive integer", 3)
     end
     if not self.aitherons.aitherons[id] then
         error("Aitheron is not active", 3)
@@ -182,8 +182,7 @@ function Executions.poll(self)
     local function append_terminal_event(task, event_type, failure)
         local stream_event = {
             id = task.id,
-            aitheron_id = task.agent_id,
-            agent_id = task.agent_id,
+            aitheron_id = task.aitheron_id,
             type = event_type
         }
         if event_type == "failed" then
@@ -222,7 +221,7 @@ function Executions.poll(self)
                 end
             end
             self.async_tasks[task.id] = nil
-            self.async_agent_tasks[task.agent_id] = nil
+            self.async_agent_tasks[task.aitheron_id] = nil
             local event_type = complete_failed_task(task)
             append_terminal_event(task, event_type, task.failure)
             return
@@ -231,7 +230,7 @@ function Executions.poll(self)
         if coroutine.status(task.coroutine) == "dead" then
             task.state = "finished"
             self.async_tasks[task.id] = nil
-            self.async_agent_tasks[task.agent_id] = nil
+            self.async_agent_tasks[task.aitheron_id] = nil
             local completion_state, accepted =
                 finish_task(task, task.result)
             if accepted and completion_state == "SUCCEEDED" then
@@ -241,8 +240,7 @@ function Executions.poll(self)
                 if task.pending_event then
                     output.stream_events[#output.stream_events + 1] = {
                         id = task.id,
-                        aitheron_id = task.agent_id,
-                        agent_id = task.agent_id,
+                        aitheron_id = task.aitheron_id,
                         event = task.pending_event
                     }
                     task.pending_event = nil
@@ -279,8 +277,7 @@ function Executions.poll(self)
             task.state = "ready"
             output.stream_events[#output.stream_events + 1] = {
                 id = task.id,
-                aitheron_id = task.agent_id,
-                agent_id = task.agent_id,
+                aitheron_id = task.aitheron_id,
                 event = value
             }
         else
@@ -297,7 +294,7 @@ function Executions.poll(self)
                 end
             end
             self.async_tasks[task.id] = nil
-            self.async_agent_tasks[task.agent_id] = nil
+            self.async_agent_tasks[task.aitheron_id] = nil
             local event_type = complete_failed_task(task)
             append_terminal_event(task, event_type, task.failure)
         end
@@ -312,7 +309,7 @@ function Executions.poll(self)
 
         local task = {
             id = execution.id,
-            agent_id = execution.agent_id,
+            aitheron_id = execution.aitheron_id,
             state = "ready",
             native_id = nil,
             cancel_requested = false
@@ -332,7 +329,7 @@ function Executions.poll(self)
             return
         end
         self.async_tasks[task.id] = task
-        self.async_agent_tasks[task.agent_id] = task.id
+        self.async_agent_tasks[task.aitheron_id] = task.id
         local async_transport = WorkerTransport.new(self.worker_pool, task)
         local options = copy_value(request.options)
         local requested_total_timeout_ms = timeout_to_milliseconds(
@@ -343,7 +340,7 @@ function Executions.poll(self)
         options._aither_transport = async_transport
         task.coroutine = coroutine.create(function()
             task.stream = self.aitherons:chat_stream_deferred(
-                task.agent_id,
+                task.aitheron_id,
                 request.message,
                 options
             )
