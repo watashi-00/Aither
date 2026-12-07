@@ -154,7 +154,9 @@ an async worker transport and a maximum two-second deadline:
 Custom embedding and chat providers used by the standalone service should
 implement `ready_async(self, options)` and return `true` when ready to accept
 their operations. The `options._aither_transport` field must be used for
-network I/O. An absent probe is reported as `readiness_unavailable`.
+network I/O. The built-in Ollama chat and embedding providers verify the
+configured model with `/api/show`; an absent probe is reported as
+`readiness_unavailable`.
 
 ### `GET /metrics`
 

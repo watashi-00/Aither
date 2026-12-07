@@ -139,6 +139,22 @@ return {
 }
 ```
 
+Chat providers default to the `chat` capability. Embedding, vector-store, and
+session-store providers must pass their capability as the third argument:
+
+```lua
+runtime:register_provider("acme.embedding", {
+    new = function(options)
+        return require("acme.embedding").new(options)
+    end
+}, "embedding")
+```
+
+The supported provider capabilities are `chat`, `embedding`, `vector_store`,
+and `session_store`. A host can configure a provider by name before loading its
+extension; the Runtime resolves that name during startup after extensions have
+had the opportunity to register it.
+
 The host loads the extension while the Runtime is `CREATED`, then starts it:
 
 ```lua

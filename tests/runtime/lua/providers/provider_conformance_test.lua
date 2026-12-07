@@ -6,6 +6,12 @@ local OllamaEmbeddings = require("aither.providers.ollama.embeddings")
 local OpenAIChat = require("aither.providers.openai.chat")
 local OpenAIEmbeddings = require("aither.providers.openai.embeddings")
 local AnthropicChat = require("aither.providers.anthropic.chat")
+local OpenAIChatResponse = require("aither.providers.openai.chat_response")
+local AnthropicChatResponse = require("aither.providers.anthropic.chat_response")
+local OllamaChatResponse = require("aither.providers.ollama.chat_response")
+local OpenAIChatStream = require("aither.providers.openai.chat_stream")
+local AnthropicChatStream = require("aither.providers.anthropic.chat_stream")
+local OllamaChatStream = require("aither.providers.ollama.chat_stream")
 local ProviderHTTP = require("aither.providers.commons.provider_http")
 
 local function assert_error(callback, expected_message)
@@ -13,6 +19,64 @@ local function assert_error(callback, expected_message)
     assert(not ok, "expected an error")
     assert(tostring(err):find(expected_message, 1, true), tostring(err))
 end
+
+local function assert_error_kind(callback, expected_kind, expected_message)
+    local ok, err = pcall(callback)
+    assert(not ok, "expected an error")
+    assert(Errors.is(err, expected_kind), tostring(err))
+    if expected_message then
+        assert(tostring(err):find(expected_message, 1, true), tostring(err))
+    end
+end
+
+local function make_line_response(lines)
+    local index = 0
+    return {
+        read_line = function()
+            index = index + 1
+            return lines[index]
+        end,
+        close = function() end
+    }
+end
+
+assert_error_kind(function()
+    OpenAIChatResponse.normalize({
+        status = "failed",
+        error = { message = "request failed" }
+    }, "openai-model")
+end, "provider", "request failed")
+assert_error_kind(function()
+    AnthropicChatResponse.normalize({
+        type = "error",
+        error = { message = "request failed" }
+    }, "anthropic-model")
+end, "provider", "request failed")
+assert_error_kind(function()
+    OllamaChatResponse.normalize({
+        error = "model not found"
+    }, "ollama-model")
+end, "provider", "model not found")
+
+assert_error_kind(function()
+    OpenAIChatStream.new(make_line_response({
+        "event: error",
+        'data: {"error":{"message":"stream failed"}}',
+        ""
+    }), "openai-model"):next()
+end, "provider", "stream failed")
+assert_error_kind(function()
+    AnthropicChatStream.new(make_line_response({
+        "event: error",
+        'data: {"type":"error","error":{"message":"stream failed"}}',
+        ""
+    }), "anthropic-model"):next()
+end, "provider", "stream failed")
+assert_error_kind(function()
+    OllamaChatStream.new(make_line_response({
+        '{"error":"stream failed"}'
+    }), "ollama-model"):next()
+end, "provider", "stream failed")
 
 local function make_http_response(status, body)
     return table.concat({
@@ -301,8 +365,11 @@ local function make_provider_transport()
                         }
                     end
                 elseif path:match("^/v1/models/") then
+                    local model_id = path:match("^/v1/models/(.+)$")
                     response = {
-                        id = path:match("^/v1/models/(.+)$")
+                        id = model_id == "anthropic-model-alias"
+                            and "claude-canonical-model-2026-01-01"
+                            or model_id
                     }
                 else
                     error("Unexpected Ollama path: " .. tostring(path))
@@ -577,9 +644,59 @@ end
 run_chat_conformance("fake provider", make_fake_chat_provider, "fake-chat-model")
 run_chat_conformance("Ollama", make_ollama_chat_provider, "ollama-chat-model")
 run_chat_conformance("OpenAI", make_openai_chat_provider, "openai-chat-model")
+
+local ollama_options_provider, observe_ollama_options =
+    make_ollama_chat_provider("ollama-options-model")
+ollama_options_provider:chat({
+    { role = "user", content = "use a supported option" }
+}, {
+    options = { repeat_penalty = 1.1 }
+})
+local _, ollama_options_payload = observe_ollama_options()
+assert(ollama_options_payload.options.repeat_penalty == 1.1)
+assert_error(function()
+    ollama_options_provider:chat({
+        { role = "user", content = "reject an unsupported option" }
+    }, {
+        options = { unsupported_parameter = true }
+    })
+end, "does not support generation option: unsupported_parameter")
+assert_error(function()
+    ollama_options_provider:chat({
+        { role = "user", content = "use the streaming method" }
+    }, {
+        stream = true
+    })
+end, "use chat_stream")
+
 run_embedding_conformance("fake provider", make_fake_embedding_provider, "fake-embedding-model")
 run_embedding_conformance("Ollama", make_ollama_embedding_provider, "ollama-embedding-model")
 run_embedding_conformance("OpenAI", make_openai_embedding_provider, "openai-embedding-model")
+
+local ollama_embedding_error_transport, ollama_embedding_error_state =
+    make_provider_transport()
+local ollama_embedding_error_provider = OllamaEmbeddings.new({
+    model = "ollama-embedding-error-model",
+    transport = ollama_embedding_error_transport
+})
+ollama_embedding_error_state.response_override =
+    '{"error":"embedding model failed"}'
+assert_error_kind(function()
+    ollama_embedding_error_provider:embed("test")
+end, "provider", "embedding model failed")
+
+local openai_embedding_error_transport, openai_embedding_error_state =
+    make_provider_transport()
+local openai_embedding_error_provider = OpenAIEmbeddings.new({
+    model = "openai-embedding-error-model",
+    base_url = "http://127.0.0.1:11434/v1",
+    transport = openai_embedding_error_transport
+})
+openai_embedding_error_state.response_override =
+    '{"error":{"message":"embedding request failed"}}'
+assert_error_kind(function()
+    openai_embedding_error_provider:embed("test")
+end, "provider", "embedding request failed")
 
 local openai_stream_provider, openai_stream_state, openai_stream_transport =
     make_openai_stream_provider("openai-stream-model")
@@ -816,6 +933,13 @@ assert(anthropic_provider:ready_async({
     timeout = 1,
     total_timeout = 1,
     _aither_transport = anthropic_transport
+}))
+local anthropic_alias_provider, _, anthropic_alias_transport =
+    make_anthropic_chat_provider("anthropic-model-alias", "test-anthropic-key")
+assert(anthropic_alias_provider:ready_async({
+    timeout = 1,
+    total_timeout = 1,
+    _aither_transport = anthropic_alias_transport
 }))
 anthropic_runtime:stop()
 

@@ -1,6 +1,20 @@
 local ChatStream = {}
 local Stream = {}
 Stream.__index = Stream
+local SSE = require("aither.protocols.sse")
+
+function ChatStream.error_message(value)
+    if type(value) ~= "table" then
+        return nil
+    end
+    if type(value.error) == "table" then
+        return value.error.message
+    end
+    if type(value.error) == "string" then
+        return value.error
+    end
+    return value.message
+end
 
 function Stream:close()
     if self.closed then
@@ -59,6 +73,14 @@ function ChatStream.new(response, model, read_event, state, provider_name)
     stream.provider_name = provider_name or "provider"
     stream.closed = false
     return setmetatable(stream, Stream)
+end
+
+function ChatStream.new_sse(response, model, read_event, state, provider_name)
+    state = state or {}
+    state.events = SSE.new(function()
+        return response:read_line()
+    end)
+    return ChatStream.new(response, model, read_event, state, provider_name)
 end
 
 return ChatStream

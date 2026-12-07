@@ -73,6 +73,30 @@ local extension_provider_response = extension_provider_runtime:chat({
 assert(extension_provider_response.message.content == "extension provider works")
 extension_provider_runtime:stop()
 
+local extension_capability_runtime = HostBootstrap({
+    debug = false,
+    timeout = 3,
+    embedding = {
+        provider = "example.extension-embedding",
+        model = "extension-embedding-model"
+    },
+    vector_store = {
+        provider = "example.extension-vector-store"
+    },
+    session_store = {
+        provider = "example.extension-session-store"
+    }
+})
+extension_capability_runtime:load_extension(
+    "tests/fixtures/provider-extensions/example-provider/manifest.lua"
+)
+extension_capability_runtime:start()
+assert(extension_capability_runtime.config.embedding_provider:embed("custom").model
+    == "extension-embedding-model")
+assert(type(extension_capability_runtime.config.vector_store.search) == "function")
+assert(type(extension_capability_runtime.config.session_store.append_turn) == "function")
+extension_capability_runtime:stop()
+
 local tool_runtime = Aither.new({
     debug = false,
     timeout = 3,
@@ -185,7 +209,7 @@ direct_cloud_ollama:start()
 direct_cloud_ollama:stop()
 
 assert_error(function()
-    HostBootstrap({
+    local unsupported_embedding_runtime = HostBootstrap({
         debug = false,
         timeout = 3,
         embedding = {
@@ -193,6 +217,7 @@ assert_error(function()
             model = "unsupported-embedding-model"
         }
     })
+    unsupported_embedding_runtime:start()
 end, "Unsupported embedding provider: anthropic")
 
 local named_anthropic_runtime = Aither.new({

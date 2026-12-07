@@ -54,7 +54,7 @@ local function method_not_allowed(path, methods)
     )
 end
 
-function Routes.new(runtime, options)
+function Routes.validate(runtime, options)
     if type(runtime) ~= "table"
         or type(runtime.embed_async) ~= "function"
         or type(runtime.embed_many_async) ~= "function"
@@ -75,9 +75,18 @@ function Routes.new(runtime, options)
         error("Service route options must be a table", 2)
     end
     options = options or {}
-    local max_batch_size = options.max_batch_size or 64
-    local max_results = options.max_results or 100
-    local metrics = options.metrics or Metrics.new()
+    return {
+        max_batch_size = options.max_batch_size or 64,
+        max_results = options.max_results or 100,
+        metrics = options.metrics or Metrics.new()
+    }
+end
+
+function Routes.new(runtime, options)
+    options = Routes.validate(runtime, options)
+    local max_batch_size = options.max_batch_size
+    local max_results = options.max_results
+    local metrics = options.metrics
     local health = Health.new(runtime)
 
     local route_map = {

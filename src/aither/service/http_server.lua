@@ -117,6 +117,19 @@ local function handler_error_response(request, failure)
                     "Embedding provider returned an error"
                 )
             end
+        elseif failure.kind == "provider" then
+            if is_chat_route(request) then
+                return 502, error_body(
+                    "upstream_error",
+                    "Chat provider returned an error"
+                )
+            end
+            if is_embedding_route(request) then
+                return 502, error_body(
+                    "upstream_error",
+                    "Embedding provider returned an error"
+                )
+            end
         elseif failure.kind == "vector_store" then
             return 500, error_body(
                 "internal_error",

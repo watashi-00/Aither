@@ -1,7 +1,7 @@
 local OllamaEmbeddings = require("aither.providers.ollama.embeddings")
 local OllamaChat = require("aither.providers.ollama.chat")
 
-local response_body = '{"version":"0.5"}'
+local response_body = '{"details":{},"model_info":{}}'
 local response = "HTTP/1.1 200 OK\r\n"
     .. "Content-Length: " .. #response_body .. "\r\n"
     .. "Connection: close\r\n\r\n"
@@ -41,9 +41,10 @@ assert(provider:ready_async({
     total_timeout = 1,
     _aither_transport = transport
 }))
-assert(request:match("^GET /api/version HTTP/1%.1\r\n"))
+assert(request:match("^POST /api/show HTTP/1%.1\r\n"))
+assert(request:find('"model":"readiness-test-model"', 1, true))
 
-local chat_response = '{"version":"0.5"}'
+local chat_response = '{"details":{},"model_info":{}}'
 local chat_wire_response = "HTTP/1.1 200 OK\r\n"
     .. "Content-Length: " .. #chat_response .. "\r\n"
     .. "Connection: close\r\n\r\n"
@@ -87,6 +88,7 @@ assert(chat_provider:ready_async({
     total_timeout = 1,
     _aither_transport = chat_transport
 }))
-assert(chat_request:match("^GET /api/version HTTP/1%.1\r\n"))
+assert(chat_request:match("^POST /api/show HTTP/1%.1\r\n"))
+assert(chat_request:find('"model":"readiness-test-model"', 1, true))
 
 print("Ollama readiness tests passed")

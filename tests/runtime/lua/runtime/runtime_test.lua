@@ -537,7 +537,7 @@ local non_streaming_provider = OllamaChat.new({
 })
 assert_error(function()
     non_streaming_provider:chat(history, { stream = true })
-end, "streaming is not supported")
+end, "use chat_stream")
 assert_error(function()
     chat_runtime:chat({})
 end, "non-empty array")

@@ -1,11 +1,58 @@
 local CATALOG = require("aither.providers.catalog")
 local Validation = require("aither.utils.validation")
 
-return function(config, capability)
+local ProviderRegistry = {}
+
+local function resolve_custom_module(config, capability)
+    if config.module_path == nil then
+        return nil
+    end
+    if CATALOG[config.provider]
+        and CATALOG[config.provider][capability] ~= nil then
+        error("module_path cannot be used with a built-in provider", 3)
+    end
+    if not Validation.is_non_empty_string(config.module_path) then
+        error(capability .. " provider module_path must be a non-empty string", 3)
+    end
+
+    local module_chunk, load_error = loadfile(config.module_path)
+    if not module_chunk then
+        error(
+            "Unable to load custom " .. capability .. " provider module '"
+                .. config.module_path .. "': " .. load_error,
+            3
+        )
+    end
+
+    local provider_module = module_chunk()
+    if type(provider_module) ~= "table"
+        or type(provider_module.new) ~= "function" then
+        error(
+            "Custom " .. capability .. " provider module must return a table with a new function",
+            3
+        )
+    end
+    return provider_module
+end
+
+local function provider_options(config)
+    local options = {}
+    for key, value in pairs(config) do
+        if key ~= "provider"
+            and key ~= "module_path"
+            and key ~= "write_policy"
+            and key ~= "outbox" then
+            options[key] = value
+        end
+    end
+    return options
+end
+
+function ProviderRegistry.prepare(config, capability)
     if config == nil then
         return nil
     end
-    if type(config) ~= "table" or type(config.provider) ~= "string" then
+    if type(config) ~= "table" or not Validation.is_non_empty_string(config.provider) then
         error(capability .. " provider configuration requires a provider name", 2)
     end
 
@@ -25,53 +72,24 @@ return function(config, capability)
         error(capability .. " outbox configuration requires write_policy = 'outbox'", 2)
     end
 
-    local provider_capabilities = CATALOG[config.provider]
-    local module_path = provider_capabilities and provider_capabilities[capability]
-    local provider_module
-    if module_path then
-        if config.module_path ~= nil then
-            error("module_path cannot be used with a built-in provider", 2)
-        end
-        provider_module = require(module_path)
-    else
-        module_path = config.module_path
-        if module_path == nil then
-            error("Unsupported " .. capability .. " provider: " .. config.provider, 2)
-        end
-        if not Validation.is_non_empty_string(module_path) then
-            error(capability .. " provider module_path must be a non-empty string", 2)
-        end
+    return {
+        name = config.provider,
+        options = provider_options(config),
+        module = resolve_custom_module(config, capability),
+        write_policy = write_policy,
+        outbox = config.outbox
+    }
+end
 
-        local module_chunk, load_error = loadfile(module_path)
-        if not module_chunk then
-            error(
-                "Unable to load custom " .. capability .. " provider module '"
-                    .. module_path .. "': " .. load_error,
-                2
-            )
-        end
-
-        provider_module = module_chunk()
-        if type(provider_module) ~= "table"
-            or type(provider_module.new) ~= "function" then
-            error(
-                "Custom " .. capability .. " provider module must return a table with a new function",
-                2
-            )
-        end
+function ProviderRegistry.instantiate(spec, entry, capability)
+    local provider_module = spec.module or entry
+    if type(provider_module) ~= "table"
+        or type(provider_module.new) ~= "function" then
+        error("registry_invalid_entry: provider '" .. spec.name .. "' must expose new", 2)
     end
 
-    local provider_options = {}
-    for key, value in pairs(config) do
-        if key ~= "provider"
-            and key ~= "module_path"
-            and key ~= "write_policy"
-            and key ~= "outbox" then
-            provider_options[key] = value
-        end
-    end
-    local store = provider_module.new(provider_options)
-    if write_policy ~= "outbox" then
+    local store = provider_module.new(spec.options)
+    if spec.write_policy ~= "outbox" then
         return store
     end
 
@@ -80,7 +98,7 @@ return function(config, capability)
         return require("aither.providers.commons.outbox_store").new(
             kind,
             store,
-            config.outbox
+            spec.outbox
         )
     end)
     if not ok then
@@ -91,3 +109,5 @@ return function(config, capability)
     end
     return wrapped
 end
+
+return ProviderRegistry

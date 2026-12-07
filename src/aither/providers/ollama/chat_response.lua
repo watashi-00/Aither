@@ -1,5 +1,6 @@
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
+local ProviderError = require("aither.providers.commons.provider_error")
 
 local ChatResponse = {}
 
@@ -7,6 +8,12 @@ local ChatResponse = {}
 ---@param configured_model string
 ---@return AitherChatResponse
 function ChatResponse.normalize(response, configured_model)
+    if type(response) == "table" and type(response.error) == "string" then
+        error(ProviderError.new(
+            "Ollama",
+            "Ollama API returned an error: " .. response.error
+        ), 2)
+    end
     if type(response.message) ~= "table" then
         error("Ollama API returned no assistant message", 2)
     end

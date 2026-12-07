@@ -239,11 +239,13 @@ local runtime = HostBootstrap({
 The vector provider requires a collection dimension from 1 through 2000, the
 pgvector HNSW limit for the indexed `vector` type. Use a distinct table for
 each dimension. Search filters by the query embedding's model and dimensions,
-so different models with the same dimensionality do not rank against each
-other. Both providers create and version their schema on first use; the
-database role needs permission to create the schema objects, and the vector
-provider also needs permission to install pgvector when it is not already
-enabled.
+then ranks the complete matching set exactly; this avoids approximate HNSW
+filtering returning fewer than the requested number of results. A B-tree index
+supports the model/dimension filter, while HNSW is retained for future
+unfiltered approximate queries. Both providers create and version their schema
+on first use; the database role needs permission to create the schema objects,
+and the vector provider also needs permission to install pgvector when it is
+not already enabled.
 
 When `ssl = true`, certificate-chain and server-hostname verification are
 enabled by default; `ssl_verify = false` is an explicit opt-out for controlled

@@ -1,4 +1,5 @@
 local OpenAI = require("aither.providers.openai.common")
+local ProviderError = require("aither.providers.commons.provider_error")
 local Validation = require("aither.utils.validation")
 
 local OpenAIEmbeddings = {}
@@ -44,6 +45,16 @@ local function build_payload(self, inputs)
 end
 
 local function normalize_response(response, expected_count)
+    if type(response) == "table" and response.error ~= nil then
+        local detail = type(response.error) == "table" and response.error.message
+            or type(response.error) == "string" and response.error
+            or nil
+        error(ProviderError.new(
+            "OpenAI",
+            "OpenAI embeddings API returned an error"
+                .. (detail and ": " .. detail or "")
+        ), 2)
+    end
     if type(response.data) ~= "table" or type(response.model) ~= "string" then
         error("OpenAI API returned an invalid embeddings response", 2)
     end
