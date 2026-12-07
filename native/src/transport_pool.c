@@ -34,12 +34,17 @@ typedef struct pool_task {
     size_t request_size;
     int use_tls;
     uint32_t timeout_ms;
+    uint64_t submitted_at_ms;
+    uint64_t queued_at_ms;
     uint64_t deadline_ms;
     size_t max_response_bytes;
     aither_transport_cancel_token *cancel_token;
     struct pool_task *next_all;
     struct pool_task *next_queue;
+    int queued;
     int terminal_queued;
+    int terminal_pending;
+    aither_transport_status pending_status;
 } pool_task;
 
 struct aither_transport_pool {
@@ -50,6 +55,11 @@ struct aither_transport_pool {
     size_t worker_count;
     size_t max_tasks;
     size_t active_tasks;
+    size_t workers_busy;
+    size_t queued_tasks;
+    double queue_wait_average_ms;
+    uint64_t queue_wait_max_ms;
+    uint64_t queue_wait_samples;
     size_t max_pending_events;
     aither_transport_pool_event *events;
     size_t event_head;
@@ -340,6 +350,26 @@ static void process_task(aither_transport_pool *pool, pool_task *task)
     (void)enqueue_event(pool, task, type, status, NULL, 0);
 }
 
+static void record_queue_wait(
+    aither_transport_pool *pool,
+    const pool_task *task,
+    uint64_t started_at_ms
+)
+{
+    uint64_t wait_ms = started_at_ms >= task->queued_at_ms
+        ? started_at_ms - task->queued_at_ms
+        : 0;
+    if (pool->queue_wait_samples < UINT64_MAX) {
+        pool->queue_wait_samples++;
+    }
+    pool->queue_wait_average_ms +=
+        ((double)wait_ms - pool->queue_wait_average_ms)
+        / (double)pool->queue_wait_samples;
+    if (wait_ms > pool->queue_wait_max_ms) {
+        pool->queue_wait_max_ms = wait_ms;
+    }
+}
+
 #ifdef _WIN32
 static DWORD WINAPI pool_worker(void *context)
 #else
@@ -368,9 +398,17 @@ static void *pool_worker(void *context)
             pool->queue_tail = NULL;
         }
         task->next_queue = NULL;
+        task->queued = 0;
+        pool->queued_tasks--;
+        pool->workers_busy++;
+        record_queue_wait(pool, task, aither_transport_monotonic_ms());
         pool_unlock(&pool->mutex);
 
         process_task(pool, task);
+
+        pool_lock(&pool->mutex);
+        pool->workers_busy--;
+        pool_unlock(&pool->mutex);
     }
 #ifdef _WIN32
     return 0;
@@ -530,6 +568,11 @@ aither_transport_pool_status aither_transport_pool_submit_with_options(
         return AITHER_POOL_INVALID_ARGUMENT;
     }
 
+    uint64_t submitted_at_ms = aither_transport_monotonic_ms();
+    if (UINT64_MAX - submitted_at_ms < total_timeout_ms) {
+        return AITHER_POOL_INVALID_ARGUMENT;
+    }
+
     pool_task *task = (pool_task *)calloc(1, sizeof(*task));
     if (task == NULL) {
         return AITHER_POOL_OUT_OF_MEMORY;
@@ -548,11 +591,8 @@ aither_transport_pool_status aither_transport_pool_submit_with_options(
     task->use_tls = use_tls;
     task->timeout_ms = timeout_ms;
     task->max_response_bytes = max_response_bytes;
-    task->deadline_ms = aither_transport_monotonic_ms() + total_timeout_ms;
-    if (task->deadline_ms < total_timeout_ms) {
-        free_task(task);
-        return AITHER_POOL_INVALID_ARGUMENT;
-    }
+    task->submitted_at_ms = submitted_at_ms;
+    task->deadline_ms = task->submitted_at_ms + total_timeout_ms;
 
     pool_lock(&pool->mutex);
     if (pool->closing) {
@@ -571,6 +611,7 @@ aither_transport_pool_status aither_transport_pool_submit_with_options(
         return AITHER_POOL_OUT_OF_MEMORY;
     }
 
+    task->queued_at_ms = aither_transport_monotonic_ms();
     task->id = ++pool->next_id;
     task->next_all = pool->tasks;
     pool->tasks = task;
@@ -581,6 +622,8 @@ aither_transport_pool_status aither_transport_pool_submit_with_options(
         pool->queue_tail->next_queue = task;
         pool->queue_tail = task;
     }
+    task->queued = 1;
+    pool->queued_tasks++;
     pool->active_tasks++;
     *out_id = task->id;
     pool_wake_one(&pool->work_available);
@@ -614,6 +657,54 @@ aither_transport_pool_status aither_transport_pool_submit(
     );
 }
 
+static void remove_queued_task(aither_transport_pool *pool, pool_task *task)
+{
+    pool_task *previous = NULL;
+    pool_task *current = pool->queue_head;
+    while (current != NULL && current != task) {
+        previous = current;
+        current = current->next_queue;
+    }
+    if (current == NULL) {
+        return;
+    }
+    if (previous == NULL) {
+        pool->queue_head = current->next_queue;
+    } else {
+        previous->next_queue = current->next_queue;
+    }
+    if (pool->queue_tail == current) {
+        pool->queue_tail = previous;
+    }
+    current->next_queue = NULL;
+    current->queued = 0;
+    pool->queued_tasks--;
+}
+
+static void queue_terminal_event(
+    aither_transport_pool *pool,
+    pool_task *task,
+    aither_transport_status status
+)
+{
+    task->terminal_queued = 1;
+    task->terminal_pending = 1;
+    task->pending_status = status;
+}
+
+static void expire_queued_tasks(aither_transport_pool *pool, uint64_t now_ms)
+{
+    pool_task *task = pool->queue_head;
+    while (task != NULL) {
+        pool_task *next = task->next_queue;
+        if (now_ms >= task->deadline_ms) {
+            remove_queued_task(pool, task);
+            queue_terminal_event(pool, task, AITHER_TRANSPORT_TIMEOUT);
+        }
+        task = next;
+    }
+}
+
 aither_transport_pool_status aither_transport_pool_cancel(
     aither_transport_pool *pool,
     uint64_t id
@@ -637,6 +728,10 @@ aither_transport_pool_status aither_transport_pool_cancel(
         return AITHER_POOL_NOT_FOUND;
     }
     aither_transport_cancel_token_request(task->cancel_token);
+    if (task->queued) {
+        remove_queued_task(pool, task);
+        queue_terminal_event(pool, task, AITHER_TRANSPORT_CANCELLED);
+    }
     pool_wake_all(&pool->event_space);
     pool_wake_all(&pool->work_available);
     pool_unlock(&pool->mutex);
@@ -664,6 +759,23 @@ int aither_transport_pool_poll(
     }
 
     pool_lock(&pool->mutex);
+    expire_queued_tasks(pool, aither_transport_monotonic_ms());
+    for (pool_task *task = pool->tasks; task != NULL; task = task->next_all) {
+        if (!task->terminal_pending) {
+            continue;
+        }
+        out_event->id = task->id;
+        out_event->status = task->pending_status;
+        out_event->type = task->pending_status == AITHER_TRANSPORT_CANCELLED
+            ? AITHER_POOL_EVENT_CANCELLED
+            : AITHER_POOL_EVENT_FAILED;
+        task->terminal_pending = 0;
+        pool->active_tasks--;
+        unlink_task(pool, task);
+        pool_unlock(&pool->mutex);
+        free_task(task);
+        return 1;
+    }
     if (pool->event_count == 0) {
         pool_unlock(&pool->mutex);
         return 0;
@@ -687,6 +799,25 @@ int aither_transport_pool_poll(
         return 1;
     }
     pool_wake_all(&pool->event_space);
+    pool_unlock(&pool->mutex);
+    return 1;
+}
+
+int aither_transport_pool_get_stats(
+    aither_transport_pool *pool,
+    aither_transport_pool_stats *out_stats
+)
+{
+    if (pool == NULL || out_stats == NULL) {
+        return 0;
+    }
+
+    pool_lock(&pool->mutex);
+    out_stats->workers_busy = pool->workers_busy;
+    out_stats->pool_queued = pool->queued_tasks;
+    out_stats->queue_wait_average_ms = pool->queue_wait_average_ms;
+    out_stats->queue_wait_max_ms = pool->queue_wait_max_ms;
+    out_stats->queue_wait_samples = pool->queue_wait_samples;
     pool_unlock(&pool->mutex);
     return 1;
 }

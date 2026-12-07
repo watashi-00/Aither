@@ -33,6 +33,14 @@ typedef struct {
     size_t data_size;
 } aither_transport_pool_event;
 
+typedef struct {
+    size_t workers_busy;
+    size_t pool_queued;
+    double queue_wait_average_ms;
+    uint64_t queue_wait_max_ms;
+    uint64_t queue_wait_samples;
+} aither_transport_pool_stats;
+
 aither_transport_pool *aither_transport_pool_create(
     size_t worker_count,
     size_t max_tasks,
@@ -75,6 +83,11 @@ aither_transport_pool_status aither_transport_pool_cancel(
 int aither_transport_pool_poll(
     aither_transport_pool *pool,
     aither_transport_pool_event *out_event
+);
+
+int aither_transport_pool_get_stats(
+    aither_transport_pool *pool,
+    aither_transport_pool_stats *out_stats
 );
 
 void aither_transport_pool_event_dispose(

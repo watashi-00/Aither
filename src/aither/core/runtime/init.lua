@@ -51,6 +51,7 @@ local Executions = require("aither.core.runtime.executions")
 ---@field submit_aitheron_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): integer?, string?
 ---@field submit_execution fun(self: AitherRuntime, request: table, provider: string, deadline_ms: integer, aitheron_id: integer?): integer?, string?
 ---@field poll_executions fun(self: AitherRuntime): AitherExecutionEvents
+---@field concurrency_diagnostics fun(self: AitherRuntime): AitherWorkerPoolStats
 ---@field complete_execution fun(self: AitherRuntime, id: integer, result: any, failure: any?)
 ---@field cancel_execution fun(self: AitherRuntime, id: integer): boolean, string?
 ---@field acknowledge_execution_cancel fun(self: AitherRuntime, id: integer)
@@ -242,6 +243,11 @@ end
 ---@return table events
 function Runtime:poll_executions()
     return Executions.poll(self)
+end
+
+---@return AitherWorkerPoolStats
+function Runtime:concurrency_diagnostics()
+    return Executions.concurrency_diagnostics(self)
 end
 
 ---@param id integer

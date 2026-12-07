@@ -16,10 +16,12 @@ int main(void)
 {
     aither_transport_listener *listener = NULL;
     aither_transport_channel *server = NULL;
+    aither_transport_channel *unexpected_connection = NULL;
     aither_transport_pool *pool = NULL;
     int result = 1;
     uint16_t port = 0;
     uint64_t task_id = 0;
+    uint64_t queued_task_id = 0;
     uint64_t rejected_id = 0;
     uint64_t deadline;
     uint8_t request_buffer[128];
@@ -52,7 +54,7 @@ int main(void)
             port,
             request,
             sizeof(request) - 1,
-            1000,
+            5000,
             5000,
             sizeof(response_buffer),
             &task_id
@@ -136,11 +138,145 @@ int main(void)
         aither_transport_pool_cancel(pool, task_id) == AITHER_POOL_NOT_FOUND,
         "completed task should no longer be cancellable"
     );
+
+    aither_transport_pool_destroy(pool);
+    pool = aither_transport_pool_create(1, 2, 4);
+    CHECK(pool != NULL, "queued-task worker pool should create");
+    task_id = 0;
+    CHECK(
+        aither_transport_pool_submit(
+            pool,
+            "127.0.0.1",
+            port,
+            request,
+            sizeof(request) - 1,
+            5000,
+            5000,
+            sizeof(response_buffer),
+            &task_id
+        ) == AITHER_POOL_OK,
+        "blocking worker task should submit"
+    );
+    CHECK(
+        aither_transport_listener_accept(listener, 2000, 1000, &server)
+            == AITHER_TRANSPORT_OK,
+        "listener should accept the blocking worker request"
+    );
+    CHECK(
+        aither_transport_channel_receive(
+            server,
+            request_buffer,
+            sizeof(request_buffer),
+            1000,
+            &request_size
+        ) == AITHER_TRANSPORT_OK
+            && request_size == sizeof(request) - 1,
+        "server should receive the blocking worker request"
+    );
+    CHECK(
+        aither_transport_pool_submit(
+            pool,
+            "127.0.0.1",
+            port,
+            request,
+            sizeof(request) - 1,
+            5000,
+            5000,
+            sizeof(response_buffer),
+            &queued_task_id
+        ) == AITHER_POOL_OK,
+        "second worker task should queue behind the active task"
+    );
+    aither_transport_pool_stats stats;
+    CHECK(
+        aither_transport_pool_get_stats(pool, &stats)
+            && stats.workers_busy == 1
+            && stats.pool_queued == 1,
+        "pool statistics should report one busy worker and one queued task"
+    );
+    CHECK(
+        aither_transport_pool_cancel(pool, queued_task_id) == AITHER_POOL_OK,
+        "a queued worker task should cancel immediately"
+    );
+    CHECK(
+        aither_transport_pool_submit(
+            pool,
+            "127.0.0.1",
+            port,
+            request,
+            sizeof(request) - 1,
+            5000,
+            5000,
+            sizeof(response_buffer),
+            &rejected_id
+        ) == AITHER_POOL_QUEUE_FULL,
+        "unpolled terminal tasks should retain their bounded pool capacity"
+    );
+    CHECK(
+        aither_transport_pool_poll(pool, &event)
+            && event.id == queued_task_id
+            && event.type == AITHER_POOL_EVENT_CANCELLED
+            && event.status == AITHER_TRANSPORT_CANCELLED,
+        "queued cancellation should produce a terminal event immediately"
+    );
+    aither_transport_pool_event_dispose(&event);
+    CHECK(
+        aither_transport_listener_accept(
+            listener,
+            100,
+            1000,
+            &unexpected_connection
+        ) == AITHER_TRANSPORT_TIMEOUT
+            && unexpected_connection == NULL,
+        "cancelled queued task must not open a connection"
+    );
+    CHECK(
+        aither_transport_channel_send(server, response, sizeof(response) - 1)
+            == AITHER_TRANSPORT_OK,
+        "server should release the blocking worker request"
+    );
+    aither_transport_channel_close(server);
+    server = NULL;
+    completed = 0;
+    deadline = aither_transport_monotonic_ms() + 5000;
+    while (!completed && aither_transport_monotonic_ms() < deadline) {
+        if (!aither_transport_pool_poll(pool, &event)) {
+            continue;
+        }
+        CHECK(event.id == task_id, "active task event should identify the blocker");
+        if (event.type == AITHER_POOL_EVENT_COMPLETED) {
+            completed = 1;
+        } else {
+            CHECK(
+                event.type == AITHER_POOL_EVENT_DATA,
+                "blocking worker task should only return data before completion"
+            );
+        }
+        aither_transport_pool_event_dispose(&event);
+    }
+    CHECK(completed, "blocking worker task should complete");
+    deadline = aither_transport_monotonic_ms() + 1000;
+    do {
+        CHECK(
+            aither_transport_pool_get_stats(pool, &stats),
+            "pool statistics should remain available"
+        );
+        if (stats.workers_busy == 0) {
+            break;
+        }
+    } while (aither_transport_monotonic_ms() < deadline);
+    CHECK(
+        stats.workers_busy == 0
+            && stats.pool_queued == 0
+            && stats.queue_wait_samples == 1,
+        "pool statistics should settle after the active task completes"
+    );
     result = 0;
 
 cleanup:
     aither_transport_pool_event_dispose(&event);
     aither_transport_channel_close(server);
+    aither_transport_channel_close(unexpected_connection);
     aither_transport_pool_destroy(pool);
     aither_transport_listener_close(listener);
     return result;

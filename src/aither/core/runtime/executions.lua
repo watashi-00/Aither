@@ -310,6 +310,7 @@ function Executions.poll(self)
         local task = {
             id = execution.id,
             aitheron_id = execution.aitheron_id,
+            deadline_ms = execution.deadline_ms,
             state = "ready",
             native_id = nil,
             cancel_requested = false
@@ -458,6 +459,22 @@ function Executions.close_worker_pool(self)
         self.worker_pool = nil
         self.native_tasks = {}
     end
+end
+
+function Executions.concurrency_diagnostics(self)
+    ensure_scheduler(self)
+    if not self.worker_pool then
+        return {
+            workers_busy = 0,
+            pool_queued = 0,
+            queue_wait_ms = {
+                average = 0,
+                maximum = 0,
+                samples = 0
+            }
+        }
+    end
+    return self.worker_pool:stats()
 end
 
 return Executions
