@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -26,15 +27,41 @@ public class AitherClientAutoConfiguration {
     /** Creates the auto-configuration. */
     public AitherClientAutoConfiguration() {}
 
+    @Bean
+    @ConditionalOnMissingBean(AitherRuntimeAccess.class)
+    AitherRuntimeAccess aitherRuntimeAccess() {
+        return new AitherRuntimeAccess();
+    }
+
     @Bean(destroyMethod = "close")
     @ConditionalOnMissingBean(AitherClient.class)
     AitherClient aitherClient(
         AitherProperties properties,
-        ObjectProvider<AitherRuntime> runtimes
+        ObjectProvider<AitherRuntime> runtimes,
+        AitherRuntimeAccess runtimeAccess
     ) {
-        return createClient(properties, runtimes.getIfAvailable(), () ->
-            AitherRuntimeFactory.build(properties)
-        );
+        properties.validate();
+        AitherRuntime runtime = properties.getTransport() == AitherProperties.Transport.SERVICE
+            ? null
+            : runtimes.getIfAvailable();
+        AtomicReference<AitherRuntime> candidate = new AtomicReference<>();
+        AitherClient client = createClient(properties, runtime, () -> {
+            AitherRuntime created = AitherRuntimeFactory.build(properties);
+            candidate.set(created);
+            return created;
+        });
+        if (client.transport() == AitherClient.Transport.EMBEDDED) {
+            AitherRuntime selected = runtime != null ? runtime : candidate.get();
+            if (selected == null) {
+                throw new IllegalStateException(
+                    "Embedded transport selected without an AitherRuntime"
+                );
+            }
+            runtimeAccess.setRuntime(selected);
+        } else {
+            runtimeAccess.clear();
+        }
+        return client;
     }
 
     static AitherClient createClient(

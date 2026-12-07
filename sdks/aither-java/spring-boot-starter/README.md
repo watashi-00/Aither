@@ -40,6 +40,9 @@ In explicit embedded mode, `AitherClient` shares the context's `AitherRuntime`
 and does not own its lifecycle. In auto mode, the client manages the selected
 embedded Runtime and closes it when the application context closes. The starter
 never launches, stops, or invokes Docker for a standalone service.
+`AitherRuntimeAccess` provides borrowed access to the selected embedded Runtime
+for integration modules; callers must not close it. It is empty when service
+transport is selected.
 
 Native binaries are currently bundled for Windows x86_64 and Linux x86_64
 using glibc 2.17 or newer. Use service transport on other platforms. JDK 24

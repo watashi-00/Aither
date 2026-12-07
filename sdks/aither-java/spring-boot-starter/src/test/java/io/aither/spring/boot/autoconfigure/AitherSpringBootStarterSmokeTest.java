@@ -42,6 +42,8 @@ public final class AitherSpringBootStarterSmokeTest {
                 "service mode did not select the service transport");
             require(context.getBeansOfType(AitherRuntime.class).isEmpty(),
                 "service mode unexpectedly created an embedded Runtime");
+            require(context.getBean(AitherRuntimeAccess.class).runtime().isEmpty(),
+                "service mode exposed an embedded Runtime");
         }
     }
 
@@ -90,6 +92,8 @@ public final class AitherSpringBootStarterSmokeTest {
         try (ConfigurableApplicationContext context = application.run()) {
             runtime = context.getBean(AitherRuntime.class);
             require(runtime.isStarted(), "embedded Runtime was not started with the context");
+            require(context.getBean(AitherRuntimeAccess.class).runtime().orElseThrow() == runtime,
+                "Runtime access did not return the context-owned Runtime");
             require(
                 context.getBean(AitherClient.class).transport() == AitherClient.Transport.EMBEDDED,
                 "the service client did not share the context Runtime"
@@ -97,12 +101,19 @@ public final class AitherSpringBootStarterSmokeTest {
         }
         require(runtime.isClosed(), "embedded Runtime was not closed with the context");
 
+        AitherRuntime autoRuntime;
+        AitherRuntimeAccess autoRuntimeAccess;
         try (ConfigurableApplicationContext context = application().run()) {
             require(
                 context.getBean(AitherClient.class).transport() == AitherClient.Transport.EMBEDDED,
                 "auto mode did not select the available embedded Runtime"
             );
+            autoRuntimeAccess = context.getBean(AitherRuntimeAccess.class);
+            autoRuntime = autoRuntimeAccess.runtime().orElseThrow();
+            require(autoRuntime.isStarted(), "auto Runtime was not started with the client");
         }
+        require(autoRuntime.isClosed(), "auto Runtime was not closed with the client");
+        require(autoRuntimeAccess.runtime().isEmpty(), "closed auto Runtime remained accessible");
     }
 
     private static SpringApplication application() {
