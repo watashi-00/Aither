@@ -93,7 +93,7 @@ DEFAULT_VALIDATE_SAMPLE = 300
 MIN_AVAILABLE_MEMORY_BYTES = 1024 * 1024 * 1024  # 1 GiB floor before starting a scale
 MEMORY_PRESSURE_FRACTION = 0.85  # stop if a process uses >85% of total RAM
 POLL_INTERVAL_SECONDS = 0.25
-PROCESS_TIMEOUT_SECONDS = 3600
+PROCESS_TIMEOUT_SECONDS = 300
 
 
 class MemoryPressure(Exception):
