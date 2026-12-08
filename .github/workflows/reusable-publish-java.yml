@@ -41,6 +41,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: maven
+          cache-dependency-path: |
+            sdks/aither-java/**/pom.xml
+            examples/quickstart/java/pom.xml
 
       - uses: step-security/msvc-dev-cmd@v1
 
@@ -385,6 +389,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: maven
+          cache-dependency-path: |
+            sdks/aither-java/**/pom.xml
+            examples/quickstart/java/pom.xml
           server-id: central
           server-username-env-var: CENTRAL_USERNAME
           server-password-env-var: CENTRAL_PASSWORD

@@ -46,6 +46,10 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java-version }}
+          cache: maven
+          cache-dependency-path: |
+            sdks/aither-java/**/pom.xml
+            examples/quickstart/java/pom.xml
 
       - name: Package Java SDK modules
         run: mvn -B -f sdks/aither-java/build/pom.xml clean install
