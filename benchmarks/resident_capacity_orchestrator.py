@@ -436,6 +436,15 @@ class BenchmarkRunner:
         self.results.append(entry)
         return entry
 
+    @staticmethod
+    def _progress_bar(completed: int, total: int, width: int = 26) -> str:
+        if total <= 0:
+            return ""
+        filled = int(width * completed / total)
+        bar = "█" * filled + "░" * (width - filled)
+        pct = int(100 * completed / total)
+        return f"[PROGRESS] {bar} {pct:3d}% {completed}/{total}"
+
     def run_matrix(self) -> None:
         total = len(self.paths) * len(self.profiles) * len(self.scales)
         completed = 0
@@ -456,32 +465,29 @@ class BenchmarkRunner:
                     )
                     remaining = total - completed
                     est_remaining = avg_duration * remaining
-                    print(
-                        f"[progress {completed}/{total}] "
-                        f"path={path} profile={profile} scale={scale:,} "
-                        f"| total_elapsed={elapsed_total:.1f}s "
-                        f"| avg_run={avg_duration:.1f}s "
-                        f"| est_remaining={est_remaining:.1f}s",
-                        flush=True,
-                    )
+                    print(self._progress_bar(completed, total), flush=True)
+                    print("[CURRENT RUN]", flush=True)
+                    print(f"  Path:       {path}", flush=True)
+                    print(f"  Profile:    {profile}", flush=True)
+                    print(f"  Scale:      {scale:,} residents", flush=True)
                     run_started = time.monotonic()
                     self.run_one(path, profile, scale)
                     run_elapsed = time.monotonic() - run_started
                     phase_durations.append(run_elapsed)
                     last = self.results[-1]
-                    if last.get("stop_reason"):
-                        print(
-                            f"  -> scale={scale:,} "
-                            f"stop_reason={last['stop_reason']} "
-                            f"| run_elapsed={run_elapsed:.1f}s",
-                            flush=True,
-                        )
-                    else:
-                        print(
-                            f"  -> scale={scale:,} completed "
-                            f"| run_elapsed={run_elapsed:.1f}s",
-                            flush=True,
-                        )
+                    status = (
+                        f"STOPPED: {last['stop_reason']}"
+                        if last.get("stop_reason")
+                        else "COMPLETED"
+                    )
+                    print(f"  Status:     {status}", flush=True)
+                    print(f"  Duration:   {run_elapsed:.1f}s", flush=True)
+                    print("", flush=True)
+                    print("[OVERALL]", flush=True)
+                    print(f"  Elapsed:    {elapsed_total:.1f}s", flush=True)
+                    print(f"  Avg. Run:   {avg_duration:.1f}s", flush=True)
+                    print(f"  ETA:        {est_remaining:.1f}s", flush=True)
+                    print("", flush=True)
                     if last["stop_reason"] and "memory" in last["stop_reason"].lower():
                         break
 
