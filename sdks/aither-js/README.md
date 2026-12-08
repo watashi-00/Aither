@@ -46,11 +46,12 @@ available to the host.
 | Export | Purpose |
 | --- | --- |
 | `createRuntime(...)` | Creates an `AitherRuntime` using the default Node-API adapter, or an injected adapter. |
-| `AitherRuntime` | Manages the embedded Runtime lifecycle and capability operations. |
+| `AitherRuntime` | Manages lifecycle, capabilities, Aitherons, and persistence operations. |
+| `Aitheron` | Resident conversation handle with chat, streaming, history clear, and close methods. |
 | `ChatStream` | Async iterator for incremental chat events. |
 | `AitherError` | Normalized provider/native-operation error with a `code` property. |
 | `NapiAdapter` | Default adapter that connects JavaScript to the native Shim. |
-| `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results. |
+| `AitheronConfiguration`, `PersistenceStatus`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results. |
 
 The `AitherRuntime` methods are grouped by capability:
 
@@ -60,13 +61,17 @@ The `AitherRuntime` methods are grouped by capability:
 | Chat | `chat(messages, options)` and `chatStream(messages, options, streamOptions)` |
 | Embeddings | `embed(input)` and `embedMany(inputs)` |
 | Retrieval | `indexDocuments(documents)`, `deleteDocuments(ids)`, and `retrieve(query, options)` |
+| Persistence | `persistenceStatus()` and `retryPersistence(options)` |
+| Aitherons | `createAitheron(configuration)` and `deleteAitheronSession(sessionId)` |
 | Extensions | `loadExtension(...)`, `loadExtensions(...)`, `extensionCapabilities()`, and invocation methods |
 
 `RuntimeHostConfiguration` accepts independent `chat`, `embedding`,
 `vector_store`, and `session_store` provider configurations, plus Runtime
-options such as `timeout`, `total_timeout`, and `concurrency`. The host selects
-the provider and model; the SDK does not bundle model weights or start a model
-server. See the [public API and SDK contract](https://github.com/watashi-00/Aither/blob/main/docs/sdk-contract.md)
+options such as `timeout`, `total_timeout`, `concurrency`, and
+`limits.max_memory_bytes` and `limits.max_instructions_per_call`. The host
+selects the provider and model; the SDK does not bundle model weights or start
+a model server. See the
+[public API and SDK contract](https://github.com/watashi-00/Aither/blob/main/docs/sdk-contract.md)
 and [retrieval guide](https://github.com/watashi-00/Aither/blob/main/docs/retrieval.md)
 for shared semantics.
 
@@ -127,6 +132,36 @@ console.log((await ask()).message.content);
 The provider names and models above are examples; configure providers that are
 available to the host. Chat is stateless: each call receives the conversation
 messages it should use. It does not create or retain an Aitheron conversation.
+
+Enable `aitherons_enabled` to create resident conversations. When a
+`session_store` is configured, supply a stable `sessionId`; closing the
+Aitheron releases the resident handle but does not delete its persisted
+session. Delete a session only after its Aitheron has been closed:
+
+```js
+const aitheron = await runtime.createAitheron({
+  name: "support",
+  instructions: "Answer from the conversation context.",
+  sessionId: "support-session-1"
+});
+
+try {
+  const response = await aitheron.chat({
+    role: "user",
+    content: "Remember that I prefer concise answers."
+  });
+  console.log(response.message.content);
+} finally {
+  await aitheron.close();
+}
+
+await runtime.deleteAitheronSession("support-session-1");
+```
+
+`aitheron.chatStream(...)` returns the same async-iterable event type as
+`runtime.chatStream(...)`. Closing an Aitheron closes its active streams before
+destroying its resident handle. `persistenceStatus()` reports store outbox
+counts, while `retryPersistence({ force })` retries pending writes.
 
 `embedMany(inputs)` returns embeddings in input order. It uses a provider's
 batch operation when available and otherwise embeds each input sequentially.

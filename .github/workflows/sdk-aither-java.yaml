@@ -50,8 +50,8 @@ jobs:
       - name: Package Java SDK modules
         run: mvn -B -f sdks/aither-java/build/pom.xml clean install
 
-      - name: Compile Java quickstart against packaged SDK
-        run: mvn -B -f examples/quickstart/java/pom.xml compile
+      - name: Test Java quickstart against packaged SDK
+        run: mvn -B -f examples/quickstart/java/pom.xml test
 
       - name: Prepare service-client test classpath on Linux
         if: runner.os == 'Linux'

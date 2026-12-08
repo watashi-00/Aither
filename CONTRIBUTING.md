@@ -33,6 +33,27 @@ runtime, service, and SDK integration tests. The first run may download
 dependencies and requires network access. The scripts recreate selected
 generated build directories; see the README for details.
 
+The full-suite scripts do not run the JavaScript quickstart or its web UI.
+Validate those separately with Node.js:
+
+```powershell
+npm ci --prefix examples\quickstart\javascript
+npm run check --prefix examples\quickstart\javascript
+npm ci --prefix examples\quickstart\web
+npm run check --prefix examples\quickstart\web
+```
+
+```bash
+npm ci --prefix examples/quickstart/javascript
+npm run check --prefix examples/quickstart/javascript
+npm ci --prefix examples/quickstart/web
+npm run check --prefix examples/quickstart/web
+```
+
+The JavaScript SDK has separate native build prerequisites and runtime
+validation instructions in its
+[build-from-source guide](sdks/aither-js/README.md#build-from-source).
+
 For a focused change, run the smallest relevant test as well as any
 documentation checks that apply. Do not include generated build output,
 credentials, model data, or benchmark results in a change.

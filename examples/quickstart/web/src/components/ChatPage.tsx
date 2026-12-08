@@ -4,7 +4,6 @@ import {
   ArrowUp,
   Bot,
   Check,
-  ChevronDown,
   FileText,
   LoaderCircle,
   MessageSquareText,
@@ -69,7 +68,6 @@ export function ChatPage({
         <button type="button" className="button new-chat-button" onClick={onNewChat}>
           <Plus size={15} />
           New chat
-          <span>Ctrl K</span>
         </button>
         <label className="session-search">
           <Search size={14} />
@@ -246,7 +244,6 @@ function ChatComposer({
   onUpload: (file: File) => void
 }) {
   const [value, setValue] = useState('')
-  const [modeOpen, setModeOpen] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
 
   function submit() {
@@ -273,7 +270,7 @@ function ChatComposer({
     >
       <textarea
         aria-label="Message Aither"
-        placeholder="Ask anything, / for commands, @ for context..."
+        placeholder="Ask a question or search your knowledge..."
         rows={2}
         value={value}
         onChange={(event) => setValue(event.target.value)}
@@ -303,30 +300,6 @@ function ChatComposer({
           >
             {isIndexing ? <LoaderCircle className="spin" size={18} /> : <Plus size={20} />}
           </button>
-          <div className="mode-selector">
-            <button
-              type="button"
-              className="composer-tool-button"
-              aria-expanded={modeOpen}
-              onClick={() => setModeOpen((open) => !open)}
-            >
-              Build <ChevronDown size={14} />
-            </button>
-            {modeOpen && (
-              <div className="mode-menu">
-                <button type="button" className="mode-option is-current" onClick={() => setModeOpen(false)}>
-                  <Sparkles size={14} />
-                  <span><strong>Build</strong><small>Use Aither tools and knowledge</small></span>
-                  <Check size={13} />
-                </button>
-                <button type="button" className="mode-option" onClick={() => setModeOpen(false)}>
-                  <Search size={14} />
-                  <span><strong>Research</strong><small>Prioritize indexed documents</small></span>
-                </button>
-              </div>
-            )}
-          </div>
-          <span className="composer-separator" />
           <span className="composer-model">Ollama · llama3.2 <span className="model-free">Local</span></span>
         </div>
         <button

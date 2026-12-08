@@ -4,12 +4,21 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.aither.sdk.chat.ChatEventStream;
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatOptions;
+import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.PersistenceStatus;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -17,11 +26,18 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Set;
+import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
@@ -99,6 +115,7 @@ public final class AitherClient implements AutoCloseable {
     private final String requestId;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock(true);
+    private final Set<ChatEventStream> openStreams = ConcurrentHashMap.newKeySet();
     private boolean closed;
 
     private AitherClient(Builder builder) {
@@ -218,6 +235,96 @@ public final class AitherClient implements AutoCloseable {
         });
     }
 
+    /**
+     * Sends a stateless chat request using the supplied conversation history.
+     *
+     * @param messages conversation history for this request
+     * @return the normalized assistant response
+     */
+    public ChatResponse chat(List<ChatMessage> messages) {
+        return chat(messages, Map.of());
+    }
+
+    /**
+     * Sends a stateless chat request with provider-specific options.
+     *
+     * @param messages conversation history for this request
+     * @param options provider-specific generation options
+     * @return the normalized assistant response
+     */
+    public ChatResponse chat(List<ChatMessage> messages, ChatOptions options) {
+        return chat(messages, Objects.requireNonNull(options, "options").asMap());
+    }
+
+    /**
+     * Sends a stateless chat request with provider-specific options.
+     *
+     * @param messages conversation history for this request
+     * @param options provider-specific generation options
+     * @return the normalized assistant response
+     */
+    public ChatResponse chat(List<ChatMessage> messages, Map<String, ?> options) {
+        return withOpenClient(() -> chatOpen(messages, options));
+    }
+
+    private ChatResponse chatOpen(List<ChatMessage> messages, Map<String, ?> options) {
+        ChatRequest request = validateChatRequest(messages, options);
+        if (transport == Transport.EMBEDDED) {
+            return embeddedRuntime.chat(request.messages(), request.options());
+        }
+        return readChatResponse(post("/v1/chat", chatPayload(request)));
+    }
+
+    /**
+     * Opens a pull-based stream for a stateless chat request.
+     *
+     * @param messages conversation history for this request
+     * @return a stream of delta and completion events
+     */
+    public ChatEventStream chatStream(List<ChatMessage> messages) {
+        return chatStream(messages, Map.of());
+    }
+
+    /**
+     * Opens a pull-based stream using fluent provider-specific options.
+     *
+     * @param messages conversation history for this request
+     * @param options provider-specific generation options
+     * @return a stream of delta and completion events
+     */
+    public ChatEventStream chatStream(List<ChatMessage> messages, ChatOptions options) {
+        return chatStream(messages, Objects.requireNonNull(options, "options").asMap());
+    }
+
+    /**
+     * Opens a pull-based stream with provider-specific generation options.
+     *
+     * <p>For the service transport, only plain-text {@code system}, {@code user},
+     * and {@code assistant} messages are supported. The service validates
+     * provider options against its configured allowlist.</p>
+     *
+     * @param messages conversation history for this request
+     * @param options provider-specific generation options
+     * @return a stream of delta and completion events
+     */
+    public ChatEventStream chatStream(List<ChatMessage> messages, Map<String, ?> options) {
+        return withOpenClient(() -> {
+            ChatRequest request = validateChatRequest(messages, options);
+            ChatEventStream delegate;
+            if (transport == Transport.EMBEDDED) {
+                delegate = embeddedRuntime.chatStream(
+                    request.messages(),
+                    request.options()
+                );
+            } else {
+                delegate = openServiceChatStream(chatPayload(request));
+            }
+            TrackedChatEventStream tracked = new TrackedChatEventStream(delegate);
+            openStreams.add(tracked);
+            return tracked;
+        });
+    }
+
     public Embedding embed(String input) {
         return withOpenClient(() -> embedOpen(input));
     }
@@ -313,6 +420,48 @@ public final class AitherClient implements AutoCloseable {
         return indexed.intValue();
     }
 
+    /**
+     * Deletes documents by ID from the selected VectorStore.
+     *
+     * @param documentIds unique document IDs to delete
+     * @return the number of deletions confirmed by the VectorStore
+     */
+    public int deleteDocuments(List<String> documentIds) {
+        return withOpenClient(() -> deleteDocumentsOpen(documentIds));
+    }
+
+    private int deleteDocumentsOpen(List<String> documentIds) {
+        Objects.requireNonNull(documentIds, "documentIds");
+        List<String> request = List.copyOf(documentIds);
+        if (request.size() > MAX_BATCH_SIZE) {
+            throw new IllegalArgumentException(
+                "documentIds must contain at most " + MAX_BATCH_SIZE + " items"
+            );
+        }
+        if (request.stream().anyMatch(String::isBlank)) {
+            throw new IllegalArgumentException("documentIds must not contain blank values");
+        }
+        if (request.stream().distinct().count() != request.size()) {
+            throw new IllegalArgumentException("documentIds must not contain duplicates");
+        }
+        if (transport == Transport.EMBEDDED) {
+            return embeddedRuntime.deleteDocuments(request);
+        }
+
+        JsonNode response = post("/v1/documents/delete", Map.of("ids", request));
+        JsonNode deleted = response.get("deleted");
+        if (deleted == null
+            || !deleted.isIntegralNumber()
+            || !deleted.canConvertToInt()
+            || deleted.intValue() < 0
+            || deleted.intValue() > request.size()) {
+            throw new IllegalStateException(
+                "Aither service returned an invalid deleted document count"
+            );
+        }
+        return deleted.intValue();
+    }
+
     public List<VectorSearchResult> retrieve(String query, int limit) {
         return withOpenClient(() -> retrieveOpen(query, limit));
     }
@@ -359,11 +508,487 @@ public final class AitherClient implements AutoCloseable {
                 return;
             }
             closed = true;
+            List<RuntimeException> failures = new ArrayList<>();
+            for (ChatEventStream stream : List.copyOf(openStreams)) {
+                try {
+                    stream.close();
+                } catch (RuntimeException error) {
+                    failures.add(error);
+                }
+            }
             if (embeddedRuntime != null && ownsEmbeddedRuntime) {
-                embeddedRuntime.close();
+                try {
+                    embeddedRuntime.close();
+                } catch (RuntimeException error) {
+                    failures.add(error);
+                }
+            }
+            if (!failures.isEmpty()) {
+                IllegalStateException failure =
+                    new IllegalStateException("Aither client shutdown failed");
+                failures.forEach(failure::addSuppressed);
+                throw failure;
             }
         } finally {
             writeLock.unlock();
+        }
+    }
+
+    private ChatEventStream openServiceChatStream(Map<String, Object> payload) {
+        byte[] requestBody;
+        try {
+            requestBody = objectMapper.writeValueAsBytes(payload);
+        } catch (JsonProcessingException error) {
+            throw new IllegalStateException("Could not encode Aither service request", error);
+        }
+        HttpRequest request = requestBuilder("/v1/chat/stream")
+            .header("Accept", "text/event-stream")
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofByteArray(requestBody))
+            .build();
+
+        HttpResponse<InputStream> response;
+        try {
+            response = httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofInputStream()
+            );
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while calling the Aither service", error);
+        } catch (IOException error) {
+            throw new IllegalStateException("Could not call the Aither service", error);
+        }
+
+        InputStream body = response.body();
+        if (response.statusCode() < 200 || response.statusCode() >= 300) {
+            try (body) {
+                byte[] bytes = body.readAllBytes();
+                throw serviceException(
+                    response.statusCode(),
+                    response.headers().firstValue("X-Request-ID").orElse(null),
+                    bytes
+                );
+            } catch (IOException error) {
+                throw new IllegalStateException(
+                    "Could not read Aither service error response",
+                    error
+                );
+            }
+        }
+        String contentType = response.headers().firstValue("Content-Type").orElse("");
+        if (!contentType.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) {
+            try {
+                body.close();
+            } catch (IOException error) {
+                throw new IllegalStateException(
+                    "Aither service returned an invalid chat stream response",
+                    error
+                );
+            }
+            throw new IllegalStateException(
+                "Aither service returned an invalid chat stream content type"
+            );
+        }
+        return new ServiceChatEventStream(
+            body,
+            response.headers().firstValue("X-Request-ID").orElse(null)
+        );
+    }
+
+    private ChatRequest validateChatRequest(
+        List<ChatMessage> messages,
+        Map<String, ?> options
+    ) {
+        Objects.requireNonNull(messages, "messages");
+        Objects.requireNonNull(options, "options");
+        List<ChatMessage> messageCopy = List.copyOf(messages);
+        Map<String, Object> optionCopy = new LinkedHashMap<>();
+        for (Map.Entry<String, ?> entry : options.entrySet()) {
+            String name = Objects.requireNonNull(entry.getKey(), "option name");
+            if (name.isBlank()) {
+                throw new IllegalArgumentException("Option name must not be blank");
+            }
+            if (name.startsWith("_aither_")) {
+                throw new IllegalArgumentException(
+                    "Option keys beginning with _aither_ are reserved for the Aither Runtime"
+                );
+            }
+            optionCopy.put(name, Objects.requireNonNull(entry.getValue(), "option value"));
+        }
+
+        if (transport == Transport.SERVICE) {
+            if (messageCopy.isEmpty() || messageCopy.size() > 128) {
+                throw new IllegalArgumentException(
+                    "Service chat requires between 1 and 128 messages"
+                );
+            }
+            long messageBytes = 0;
+            for (ChatMessage message : messageCopy) {
+                if (!List.of("system", "user", "assistant").contains(message.role())) {
+                    throw new IllegalArgumentException(
+                        "Service chat supports only system, user, and assistant roles"
+                    );
+                }
+                if (!(message.content() instanceof String content)) {
+                    throw new IllegalArgumentException(
+                        "Service chat message content must be plain text"
+                    );
+                }
+                messageBytes += content.getBytes(StandardCharsets.UTF_8).length;
+                if (messageBytes > 256 * 1024) {
+                    throw new IllegalArgumentException(
+                        "Service chat messages exceed the maximum aggregate content size"
+                    );
+                }
+            }
+        }
+        return new ChatRequest(messageCopy, Map.copyOf(optionCopy));
+    }
+
+    private Map<String, Object> chatPayload(ChatRequest request) {
+        List<Map<String, Object>> messages = new ArrayList<>(request.messages().size());
+        for (ChatMessage message : request.messages()) {
+            messages.add(Map.of("role", message.role(), "content", message.content()));
+        }
+        return Map.of("messages", messages, "options", request.options());
+    }
+
+    private ChatResponse readChatResponse(JsonNode response) {
+        JsonNode message = requireObjectField(response, "message");
+        JsonNode role = message.get("role");
+        JsonNode content = message.get("content");
+        JsonNode model = response.get("model");
+        if (role == null || !role.isTextual() || !role.textValue().equals("assistant")) {
+            throw new IllegalStateException(
+                "Aither service returned a chat response without an assistant message"
+            );
+        }
+        if (content == null || !content.isTextual()) {
+            throw new IllegalStateException(
+                "Aither service returned a chat response with invalid content"
+            );
+        }
+        if (model == null || !model.isTextual() || model.textValue().isBlank()) {
+            throw new IllegalStateException("Aither service chat response is missing its model");
+        }
+        String finishReason = null;
+        JsonNode finishReasonNode = response.get("finish_reason");
+        if (finishReasonNode != null && !finishReasonNode.isNull()) {
+            if (!finishReasonNode.isTextual()) {
+                throw new IllegalStateException(
+                    "Aither service returned an invalid chat finish reason"
+                );
+            }
+            finishReason = finishReasonNode.textValue();
+        }
+        ChatUsage usage = null;
+        JsonNode usageNode = response.get("usage");
+        if (usageNode != null && !usageNode.isNull()) {
+            if (!usageNode.isObject()) {
+                throw new IllegalStateException("Aither service returned invalid chat usage");
+            }
+            usage = new ChatUsage(
+                optionalNonNegativeLong(usageNode, "prompt_tokens"),
+                optionalNonNegativeLong(usageNode, "completion_tokens"),
+                optionalNonNegativeLong(usageNode, "total_tokens")
+            );
+        }
+        return new ChatResponse(
+            new ChatMessage(role.textValue(), content.textValue()),
+            model.textValue(),
+            finishReason,
+            usage
+        );
+    }
+
+    private static Long optionalNonNegativeLong(JsonNode object, String field) {
+        JsonNode value = object.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isIntegralNumber()
+            || !value.canConvertToLong()
+            || value.longValue() < 0) {
+            throw new IllegalStateException(
+                "Aither service returned an invalid chat usage field '" + field + "'"
+            );
+        }
+        return value.longValue();
+    }
+
+    private ServiceException serviceException(
+        int statusCode,
+        String responseRequestId,
+        byte[] body
+    ) {
+        try {
+            JsonNode response = objectMapper.readTree(body);
+            JsonNode error = response == null ? null : response.path("error");
+            JsonNode errorCode = error == null ? null : error.path("code");
+            JsonNode errorMessage = error == null ? null : error.path("message");
+            String code = errorCode != null && errorCode.isTextual()
+                ? errorCode.textValue()
+                : "http_error";
+            String message = errorMessage != null && errorMessage.isTextual()
+                ? errorMessage.textValue()
+                : "Aither service returned HTTP " + statusCode;
+            return new ServiceException(statusCode, code, message, responseRequestId);
+        } catch (IOException error) {
+            return new ServiceException(
+                statusCode,
+                "http_error",
+                "Aither service returned HTTP " + statusCode,
+                responseRequestId
+            );
+        }
+    }
+
+    private record ChatRequest(
+        List<ChatMessage> messages,
+        Map<String, Object> options
+    ) {}
+
+    private final class TrackedChatEventStream implements ChatEventStream {
+        private final ChatEventStream delegate;
+        private final AtomicBoolean streamClosed = new AtomicBoolean();
+
+        private TrackedChatEventStream(ChatEventStream delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public Iterator<ChatStreamEvent> iterator() {
+            return this;
+        }
+
+        @Override
+        public boolean hasNext() {
+            if (streamClosed.get()) {
+                return false;
+            }
+            try {
+                boolean available = delegate.hasNext();
+                if (!available) {
+                    close();
+                }
+                return available;
+            } catch (RuntimeException error) {
+                try {
+                    close();
+                } catch (RuntimeException closeError) {
+                    error.addSuppressed(closeError);
+                }
+                throw error;
+            }
+        }
+
+        @Override
+        public ChatStreamEvent next() {
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            try {
+                ChatStreamEvent event = delegate.next();
+                if ("completed".equals(event.type())) {
+                    close();
+                }
+                return event;
+            } catch (RuntimeException error) {
+                try {
+                    close();
+                } catch (RuntimeException closeError) {
+                    error.addSuppressed(closeError);
+                }
+                throw error;
+            }
+        }
+
+        @Override
+        public void close() {
+            if (!streamClosed.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                delegate.close();
+            } finally {
+                openStreams.remove(this);
+            }
+        }
+    }
+
+    private final class ServiceChatEventStream implements ChatEventStream {
+        private final InputStream body;
+        private final BufferedReader reader;
+        private final String responseRequestId;
+        private final AtomicBoolean streamClosed = new AtomicBoolean();
+        private final AtomicBoolean bodyClosed = new AtomicBoolean();
+        private volatile boolean terminal;
+        private ChatStreamEvent nextEvent;
+        private String eventName = "message";
+        private final StringBuilder data = new StringBuilder();
+
+        private ServiceChatEventStream(InputStream body, String responseRequestId) {
+            this.body = body;
+            reader = new BufferedReader(
+                new InputStreamReader(body, StandardCharsets.UTF_8)
+            );
+            this.responseRequestId = responseRequestId;
+        }
+
+        @Override
+        public Iterator<ChatStreamEvent> iterator() {
+            return this;
+        }
+
+        @Override
+        public boolean hasNext() {
+            if (nextEvent != null) {
+                return true;
+            }
+            if (streamClosed.get() || terminal) {
+                return false;
+            }
+            try {
+                while (true) {
+                    String line = reader.readLine();
+                    if (line == null) {
+                        if (data.length() > 0) {
+                            ChatStreamEvent event = dispatchEvent();
+                            if (event != null) {
+                                nextEvent = event;
+                                return true;
+                            }
+                        }
+                        throw new IllegalStateException(
+                            "Aither service chat stream ended without a completed event"
+                        );
+                    }
+                    if (line.isEmpty()) {
+                        ChatStreamEvent event = dispatchEvent();
+                        if (event != null) {
+                            nextEvent = event;
+                            return true;
+                        }
+                    } else if (line.startsWith("event:")) {
+                        eventName = line.substring(6).trim();
+                    } else if (line.startsWith("data:")) {
+                        if (data.length() > 0) {
+                            data.append('\n');
+                        }
+                        String value = line.substring(5);
+                        data.append(value.startsWith(" ") ? value.substring(1) : value);
+                    }
+                }
+            } catch (IOException error) {
+                throw closeAfterFailure(
+                    new IllegalStateException(
+                        "Could not read Aither service chat stream",
+                        error
+                    )
+                );
+            } catch (RuntimeException error) {
+                throw closeAfterFailure(error);
+            }
+        }
+
+        private ChatStreamEvent dispatchEvent() {
+            if (data.length() == 0) {
+                eventName = "message";
+                return null;
+            }
+            String payload = data.toString();
+            String type = eventName;
+            data.setLength(0);
+            eventName = "message";
+            JsonNode value;
+            try {
+                value = objectMapper.readTree(payload);
+            } catch (IOException error) {
+                throw new IllegalStateException(
+                    "Aither service returned invalid chat stream JSON",
+                    error
+                );
+            }
+            if (value == null || !value.isObject()) {
+                throw new IllegalStateException(
+                    "Aither service returned an invalid chat stream event"
+                );
+            }
+            if (type.equals("delta")) {
+                JsonNode content = value.get("content");
+                if (content == null || !content.isTextual()) {
+                    throw new IllegalStateException(
+                        "Aither service returned a delta without text content"
+                    );
+                }
+                return new ChatStreamEvent("delta", content.textValue(), null);
+            }
+            if (type.equals("completed")) {
+                ChatResponse response = readChatResponse(value);
+                terminal = true;
+                closeBody();
+                return new ChatStreamEvent("completed", null, response);
+            }
+            if (type.equals("error")) {
+                JsonNode error = value.path("error");
+                JsonNode code = error.path("code");
+                JsonNode message = error.path("message");
+                throw new ServiceException(
+                    502,
+                    code.isTextual() ? code.textValue() : "upstream_error",
+                    message.isTextual()
+                        ? message.textValue()
+                        : "Aither service chat stream failed",
+                    responseRequestId
+                );
+            }
+            throw new IllegalStateException(
+                "Aither service returned an unsupported chat stream event"
+            );
+        }
+
+        private RuntimeException closeAfterFailure(RuntimeException failure) {
+            try {
+                close();
+            } catch (RuntimeException closeError) {
+                failure.addSuppressed(closeError);
+            }
+            return failure;
+        }
+
+        private void closeBody() {
+            if (!bodyClosed.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                // Close the socket-backed stream directly so a concurrent readLine()
+                // can be interrupted without waiting for BufferedReader's monitor.
+                body.close();
+            } catch (IOException error) {
+                throw new IllegalStateException(
+                    "Could not close Aither service chat stream",
+                    error
+                );
+            }
+        }
+
+        @Override
+        public ChatStreamEvent next() {
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            ChatStreamEvent event = nextEvent;
+            nextEvent = null;
+            return event;
+        }
+
+        @Override
+        public void close() {
+            if (!streamClosed.compareAndSet(false, true)) {
+                return;
+            }
+            closeBody();
         }
     }
 

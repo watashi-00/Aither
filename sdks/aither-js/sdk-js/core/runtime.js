@@ -8,6 +8,13 @@ const methods = {
   indexDocuments: "index_documents",
   deleteDocuments: "delete_documents",
   retrieve: "retrieve",
+  persistenceStatus: "persistence_status",
+  retryPersistence: "retry_persistence",
+  createAitheron: "create_aitheron",
+  aitheronChat: "aitheron_chat",
+  clearAitheronHistory: "clear_aitheron_history",
+  deleteAitheronSession: "delete_aitheron_session",
+  destroyAitheron: "destroy_aitheron",
   loadExtension: "load_extension",
   loadExtensions: "load_extensions",
   invokeExtension: "invoke_extension",
@@ -152,11 +159,63 @@ export class AitherRuntime {
     return this.#call(methods.deleteDocuments, [documentIds]);
   }
 
+  async persistenceStatus() {
+    return this.#call(methods.persistenceStatus, []);
+  }
+
+  async retryPersistence(options = {}) {
+    return this.#call(methods.retryPersistence, [options]);
+  }
+
+  async createAitheron(configuration) {
+    this.#ensureRunning();
+    const { normalized, publicConfiguration } = normalizeAitheronConfiguration(
+      configuration
+    );
+    const id = await this.#invoke(methods.createAitheron, [normalized]);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new Error("Runtime returned an invalid Aitheron identifier");
+    }
+    return new Aitheron(id, publicConfiguration, {
+      chat: (aitheronId, message, options) => this.#call(
+        methods.aitheronChat,
+        [aitheronId, message, options]
+      ),
+      chatStream: (aitheronId, message, options, streamOptions, onClose) =>
+        this.#openChatStream(
+          "open_aitheron_chat_stream",
+          [aitheronId, message, options],
+          streamOptions,
+          onClose
+        ),
+      clearHistory: (aitheronId) => this.#call(
+        methods.clearAitheronHistory,
+        [aitheronId]
+      ),
+      destroy: (aitheronId) => this.#call(
+        methods.destroyAitheron,
+        [aitheronId]
+      )
+    });
+  }
+
+  async deleteAitheronSession(sessionId) {
+    return this.#call(methods.deleteAitheronSession, [sessionId]);
+  }
+
   async retrieve(query, options = {}) {
     return this.#call(methods.retrieve, [query, options]);
   }
 
   async chatStream(messages, options = {}, { signal } = {}) {
+    return this.#openChatStream(
+      "open_chat_stream",
+      [messages, options],
+      { signal }
+    );
+  }
+
+  async #openChatStream(method, args, { signal } = {}, onClose) {
     this.#ensureRunning();
     if (signal?.aborted) {
       throw createAbortError(signal.reason);
@@ -178,17 +237,18 @@ export class AitherRuntime {
           await this.#adapter.registerCancellationToken(this.#handle, token);
           registered = true;
           this.#ensureRunning();
-          const streamOptions = { ...options, _aither_cancel_token: token.id };
-          streamId = await this.#adapter.invoke(
-            this.#handle,
-            "open_chat_stream",
-            [messages, streamOptions]
-          );
+          const streamArguments = [...args];
+          const optionsIndex = streamArguments.length - 1;
+          streamArguments[optionsIndex] = {
+            ...streamArguments[optionsIndex],
+            _aither_cancel_token: token.id
+          };
+          streamId = await this.#adapter.invoke(this.#handle, method, streamArguments);
           this.#ensureRunning();
           if (!Number.isSafeInteger(streamId) || streamId <= 0) {
             throw new Error("Runtime returned an invalid chat stream identifier");
           }
-          const stream = new ChatStream(this, streamId, token, signal);
+          const stream = new ChatStream(this, streamId, token, signal, onClose);
           this.#streams.add(stream);
           registered = false;
           return stream;
@@ -342,6 +402,145 @@ export class AitherRuntime {
       throw new Error(`Runtime operation requires RUNNING state; current state is ${this.#state}`);
     }
   }
+}
+
+export class Aitheron {
+  #id;
+  #configuration;
+  #dispatch;
+  #streams = new Set();
+  #pendingStreams = new Set();
+  #closed = false;
+  #closing = false;
+  #closePromise;
+
+  constructor(id, configuration, dispatch) {
+    this.#id = id;
+    this.#configuration = configuration;
+    this.#dispatch = dispatch;
+  }
+
+  get id() {
+    return this.#id;
+  }
+
+  get name() {
+    return this.#configuration.name;
+  }
+
+  get instructions() {
+    return this.#configuration.instructions;
+  }
+
+  get sessionId() {
+    return this.#configuration.sessionId;
+  }
+
+  async chat(message, options = {}) {
+    this.#ensureOpen();
+    return this.#dispatch.chat(this.#id, message, options);
+  }
+
+  async chatStream(message, options = {}, streamOptions = {}) {
+    this.#ensureOpen();
+    const opening = this.#dispatch.chatStream(
+      this.#id,
+      message,
+      options,
+      streamOptions,
+      (closedStream) => this.#streams.delete(closedStream)
+    );
+    this.#pendingStreams.add(opening);
+    try {
+      const stream = await opening;
+      if (this.#closing || this.#closed) {
+        await stream.return();
+        throw new Error("Aitheron has been closed");
+      }
+      this.#streams.add(stream);
+      return stream;
+    } finally {
+      this.#pendingStreams.delete(opening);
+    }
+  }
+
+  async clearHistory() {
+    this.#ensureOpen();
+    return this.#dispatch.clearHistory(this.#id);
+  }
+
+  async close() {
+    if (this.#closePromise) {
+      return this.#closePromise;
+    }
+    if (this.#closed) {
+      return;
+    }
+
+    this.#closing = true;
+    this.#closePromise = (async () => {
+      const pendingResults = await Promise.allSettled([...this.#pendingStreams]);
+      const results = await Promise.allSettled(
+        [...this.#streams].map((stream) => stream.return())
+      );
+      const errors = results
+        .filter((result) => result.status === "rejected")
+        .map((result) => normalizeError(result.reason));
+      errors.unshift(
+        ...pendingResults
+          .filter((result) => result.status === "rejected")
+          .map((result) => normalizeError(result.reason))
+      );
+      try {
+        await this.#dispatch.destroy(this.#id);
+      } catch (error) {
+        errors.push(normalizeError(error));
+      } finally {
+        this.#closed = true;
+        this.#streams.clear();
+      }
+      throwCollectedErrors(errors, "Aitheron shutdown failed");
+    })();
+    return this.#closePromise;
+  }
+
+  #ensureOpen() {
+    if (this.#closed || this.#closing) {
+      throw new Error("Aitheron has been closed");
+    }
+  }
+}
+
+function normalizeAitheronConfiguration(configuration) {
+  if (!isRecord(configuration)) {
+    throw new TypeError("Aitheron configuration must be an object");
+  }
+  if (typeof configuration.name !== "string" || !configuration.name.trim()) {
+    throw new TypeError("Aitheron name must be a non-empty string");
+  }
+  if (configuration.instructions !== undefined
+      && typeof configuration.instructions !== "string") {
+    throw new TypeError("Aitheron instructions must be a string");
+  }
+  if (configuration.sessionId !== undefined
+      && (typeof configuration.sessionId !== "string"
+        || !configuration.sessionId.trim())) {
+    throw new TypeError("Aitheron sessionId must be a non-empty string");
+  }
+
+  const instructions = configuration.instructions ?? "";
+  const normalized = { name: configuration.name, instructions };
+  if (configuration.sessionId !== undefined) {
+    normalized.session_id = configuration.sessionId;
+  }
+  return {
+    normalized,
+    publicConfiguration: {
+      name: configuration.name,
+      instructions,
+      sessionId: configuration.sessionId
+    }
+  };
 }
 
 function isRecord(value) {

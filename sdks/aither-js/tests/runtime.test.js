@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AitherRuntime, createRuntime } from "@aither-runtime/sdk-js";
+import { Aitheron, AitherRuntime, createRuntime } from "@aither-runtime/sdk-js";
 import { AitherRuntime as CoreRuntime } from "../sdk-js/core/runtime.js";
 
 function createAdapter(overrides = {}) {
@@ -13,8 +13,29 @@ function createAdapter(overrides = {}) {
       if (method === "chat") {
         return { model: "fake", message: { role: "assistant", content: "ok" } };
       }
+      if (method === "aitheron_chat") {
+        return { model: "fake", message: { role: "assistant", content: "remembered" } };
+      }
+      if (method === "create_aitheron") {
+        return 9;
+      }
       if (method === "open_chat_stream") {
         return 7;
+      }
+      if (method === "open_aitheron_chat_stream") {
+        return 8;
+      }
+      if (method === "persistence_status") {
+        return {
+          session_store: {
+            pending: 0,
+            failed: 0,
+            bytes: 0
+          }
+        };
+      }
+      if (method === "retry_persistence") {
+        return { session_store: { delivered: 1, remaining: 0 } };
       }
       if (method === "next_chat_stream") {
         return { type: "completed", response: { model: "fake" } };
@@ -62,6 +83,146 @@ test("runtime serializes native operations and closes in lifecycle order", async
     "destroy"
   ]);
   assert.equal(runtime.status, "closed");
+});
+
+test("runtime exposes typed Aitheron and persistence operations", async () => {
+  const { adapter, calls } = createAdapter();
+  const runtime = await AitherRuntime.create({
+    aitherons_enabled: true,
+    session_store: { provider: "memory" }
+  }, { adapter });
+  await runtime.start();
+
+  const aitheron = await runtime.createAitheron({
+    name: "support",
+    instructions: "Be helpful.",
+    sessionId: "conversation-1"
+  });
+  assert.equal(aitheron.id, 9);
+  assert.ok(aitheron instanceof Aitheron);
+  assert.equal(aitheron.name, "support");
+  assert.equal(aitheron.instructions, "Be helpful.");
+  assert.equal(aitheron.sessionId, "conversation-1");
+
+  const response = await aitheron.chat({ role: "user", content: "Remember this." });
+  assert.equal(response.message.content, "remembered");
+  await aitheron.clearHistory();
+  const statuses = await runtime.persistenceStatus();
+  assert.equal(statuses.session_store.pending, 0);
+  const retry = await runtime.retryPersistence({ force: true });
+  assert.equal(retry.session_store.delivered, 1);
+  await aitheron.close();
+  await runtime.deleteAitheronSession("conversation-1");
+  await runtime.close();
+
+  assert.deepEqual(
+    calls.filter(({ method }) => [
+      "create_aitheron",
+      "aitheron_chat",
+      "clear_aitheron_history",
+      "persistence_status",
+      "retry_persistence",
+      "destroy_aitheron",
+      "delete_aitheron_session"
+    ].includes(method)),
+    [
+      {
+        method: "create_aitheron",
+        args: [{
+          name: "support",
+          instructions: "Be helpful.",
+          session_id: "conversation-1"
+        }]
+      },
+      {
+        method: "aitheron_chat",
+        args: [9, { role: "user", content: "Remember this." }, {}]
+      },
+      { method: "clear_aitheron_history", args: [9] },
+      { method: "persistence_status", args: [] },
+      { method: "retry_persistence", args: [{ force: true }] },
+      { method: "destroy_aitheron", args: [9] },
+      { method: "delete_aitheron_session", args: ["conversation-1"] }
+    ]
+  );
+});
+
+test("closing an Aitheron closes its streams before destroying it", async () => {
+  const trace = [];
+  const token = { id: 21 };
+  const { adapter } = createAdapter({
+    invoke: async (_handle, method) => {
+      trace.push(method);
+      if (method === "create_aitheron") return 4;
+      if (method === "open_aitheron_chat_stream") return 12;
+      return null;
+    },
+    createCancellationToken: () => token,
+    registerCancellationToken: async () => trace.push("register-token"),
+    unregisterCancellationToken: async () => trace.push("unregister-token"),
+    cancelCancellationToken: () => trace.push("cancel-token"),
+    destroyCancellationToken: () => trace.push("destroy-token")
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+  const aitheron = await runtime.createAitheron({ name: "streaming" });
+  await aitheron.chatStream({ role: "user", content: "Hello" });
+
+  await aitheron.close();
+  await runtime.close();
+
+  assert.deepEqual(trace, [
+    "start",
+    "create_aitheron",
+    "register-token",
+    "open_aitheron_chat_stream",
+    "cancel-token",
+    "close_chat_stream",
+    "unregister-token",
+    "destroy-token",
+    "destroy_aitheron",
+    "stop"
+  ]);
+});
+
+test("closing an Aitheron waits for pending stream creation and closes it", async () => {
+  const trace = [];
+  let resolveStream;
+  const streamId = new Promise((resolve) => { resolveStream = resolve; });
+  let signalOpen;
+  const opening = new Promise((resolve) => { signalOpen = resolve; });
+  const { adapter } = createAdapter({
+    invoke: async (_handle, method) => {
+      trace.push(method);
+      if (method === "create_aitheron") return 5;
+      if (method === "open_aitheron_chat_stream") {
+        signalOpen();
+        return streamId;
+      }
+      return null;
+    },
+    createCancellationToken: () => ({ id: 33 }),
+    registerCancellationToken: async () => trace.push("register-token"),
+    unregisterCancellationToken: async () => trace.push("unregister-token"),
+    cancelCancellationToken: () => trace.push("cancel-token"),
+    destroyCancellationToken: () => trace.push("destroy-token")
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+  const aitheron = await runtime.createAitheron({ name: "pending" });
+  const streamOpening = aitheron.chatStream({ role: "user", content: "Hello" });
+  await opening;
+  const closing = aitheron.close();
+  resolveStream(19);
+
+  await assert.rejects(streamOpening, /Aitheron has been closed/);
+  await closing;
+  await runtime.close();
+
+  assert.ok(
+    trace.indexOf("close_chat_stream") < trace.indexOf("destroy_aitheron"),
+    "stream must close before Aitheron destruction"
+  );
 });
 
 test("public JavaScript entry uses the shared runtime with an injected adapter", async () => {

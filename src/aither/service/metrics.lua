@@ -8,6 +8,7 @@ local ROUTES = {
     ["/v1/persistence"] = true,
     ["/v1/embeddings"] = true,
     ["/v1/documents/index"] = true,
+    ["/v1/documents/delete"] = true,
     ["/v1/retrieve"] = true,
     ["/v1/chat"] = true,
     ["/v1/chat/stream"] = true

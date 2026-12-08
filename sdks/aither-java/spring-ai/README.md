@@ -93,8 +93,9 @@ The chat adapter is stateless and currently supports embedded transport only.
 It maps text-only system, user, assistant, and tool-response messages. Media,
 assistant tool calls, and tool error messages fail explicitly. Tool responses
 are sent as plain `tool` role text because the Aither chat contract does not
-carry Spring AI tool-call identifiers or names. Remote chat becomes available
-only after the Aither service chat route and client are implemented.
+carry Spring AI tool-call identifiers or names. `AitherClient` supports remote
+stateless text chat, but this Spring AI adapter does not yet route chat through
+the service transport and still requires embedded mode for chat.
 
 Spring AI `ChatOptions` map to Aither provider options using
 `frequency_penalty`, `max_tokens`, `presence_penalty`, `stop`, `temperature`,

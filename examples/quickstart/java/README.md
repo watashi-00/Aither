@@ -7,6 +7,18 @@ Version 0.3.1 is prepared in this repository but is not yet published to
 Maven Central. The documented Maven command will work after that release is
 published.
 
+To run this quickstart against a repository checkout before publication, build
+the native Runtime as described in [`docs/BUILDING.md`](../../../docs/BUILDING.md),
+then install the local Java SDK artifacts from the repository root:
+
+```sh
+mvn -B -f sdks/aither-java/build/pom.xml install
+```
+
+After the install succeeds, run the quickstart command below from the repository
+root. This local build uses the SDK sources in the checkout and does not publish
+anything to Maven Central.
+
 ## Requirements
 
 - JDK 17 or newer and Maven.
