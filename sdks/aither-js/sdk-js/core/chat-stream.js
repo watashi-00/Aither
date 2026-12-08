@@ -39,7 +39,11 @@ export class ChatStream {
     }
 
     try {
-      const event = await this.#runtime._nextStream(this.#streamId);
+      let event = await this.#runtime._nextStream(this.#streamId);
+      while (event && event.type === "tool_call_requested") {
+        await this.#runtime._dispatchHostToolStreamEvent(this.#streamId, event);
+        event = await this.#runtime._nextStream(this.#streamId);
+      }
       if (event === null || event === undefined) {
         await this.return();
         return { done: true, value: undefined };

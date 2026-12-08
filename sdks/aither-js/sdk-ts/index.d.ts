@@ -1,4 +1,5 @@
 import type {
+  AitherTool,
   AitherRuntime as CoreRuntime,
   RuntimeAdapter,
   RuntimeHostConfiguration
@@ -11,6 +12,7 @@ export { NapiAdapter } from "../bridge/napi/index.js";
 export interface CreateRuntimeOptions<Handle = object, Token = object>
   extends NapiAdapterOptions {
   adapter?: RuntimeAdapter<Handle, Token>;
+  tools?: AitherTool[];
 }
 
 export function createRuntime<Handle = object, Token = object>(

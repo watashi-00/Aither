@@ -2,6 +2,7 @@
 local Config = {}
 Config.__index = Config
 local ProviderContracts = require("aither.providers.contracts")
+local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
 
 local DEFAULT_MAX_MEMORY_BYTES = 64 * 1024 * 1024
@@ -213,6 +214,54 @@ function Config.validate(config)
                 return false, "tools.allow must be a dense array"
             end
         end
+        if config.tools.host ~= nil then
+            local is_dense, count = Validation.is_dense_array(config.tools.host)
+            if not is_dense then
+                return false, "tools.host must be a dense array"
+            end
+            local seen_names = {}
+            for index = 1, count do
+                local tool = config.tools.host[index]
+                if type(tool) ~= "table" then
+                    return false, "tools.host[" .. index .. "] must be a table"
+                end
+                for key in pairs(tool) do
+                    if key ~= "name"
+                        and key ~= "description"
+                        and key ~= "input_schema"
+                        and key ~= "timeout_ms" then
+                        return false, "tools.host[" .. index .. "] contains an unsupported option: "
+                            .. tostring(key)
+                    end
+                end
+                if not Validation.is_non_empty_string(tool.name) then
+                    return false, "tools.host[" .. index .. "].name must be a non-empty string"
+                end
+                if seen_names[tool.name] then
+                    return false, "tools.host contains duplicate name '" .. tool.name .. "'"
+                end
+                seen_names[tool.name] = true
+                if tool.description ~= nil and type(tool.description) ~= "string" then
+                    return false, "tools.host[" .. index .. "].description must be a string"
+                end
+                if tool.handler ~= nil then
+                    return false, "tools.host descriptors cannot contain a handler"
+                end
+                if type(tool.input_schema) ~= "table"
+                    or tool.input_schema.type ~= "object" then
+                    return false, "tools.host[" .. index .. "].input_schema must have type = 'object'"
+                end
+                local schema_valid, schema_error = Schema.validate(tool.input_schema)
+                if not schema_valid then
+                    return false, "tools.host[" .. index .. "].input_schema: " .. schema_error
+                end
+                if tool.timeout_ms ~= nil
+                    and (not Validation.is_positive_integer(tool.timeout_ms)
+                        or tool.timeout_ms > 4294967295) then
+                    return false, "tools.host[" .. index .. "].timeout_ms must be a positive 32-bit integer"
+                end
+            end
+        end
     end
 
     local provider_fields = {
@@ -267,6 +316,17 @@ end
 ---@field vector_store AitherVectorStore?
 ---@field session_store AitheronSessionStore?
 ---@field provider_configs table<string, table>?
+---@field tools AitherToolConfiguration?
+
+---@class AitherToolConfiguration
+---@field allow string[]? Names of registered tools that providers may call.
+---@field host AitherHostToolDescriptor[]? Tool schemas whose handlers are supplied by the host SDK.
+
+---@class AitherHostToolDescriptor
+---@field name string
+---@field description string?
+---@field input_schema table JSON Schema object for tool arguments.
+---@field timeout_ms integer? Maximum host-handler duration; defaults to 30000 milliseconds.
 
 ---@class AitherConcurrencyOptions
 ---@field max_in_flight integer

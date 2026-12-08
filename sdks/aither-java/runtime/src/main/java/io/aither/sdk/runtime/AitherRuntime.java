@@ -45,6 +45,7 @@ public final class AitherRuntime implements AutoCloseable {
     private final AsyncAgentChatCoordinator asyncAgentChats;
     private final boolean aitheronsEnabled;
     private final boolean sessionStoreConfigured;
+    private final Map<String, AitherTool> hostTools;
     private Future<?> closeOperation;
 
     AitherRuntime(
@@ -52,13 +53,15 @@ public final class AitherRuntime implements AutoCloseable {
         ScheduledExecutorService ownerExecutor,
         AtomicReference<Thread> ownerThread,
         boolean aitheronsEnabled,
-        boolean sessionStoreConfigured
+        boolean sessionStoreConfigured,
+        Map<String, AitherTool> hostTools
     ) {
         this.handle = handle;
         this.ownerExecutor = ownerExecutor;
         this.ownerThread = ownerThread;
         this.aitheronsEnabled = aitheronsEnabled;
         this.sessionStoreConfigured = sessionStoreConfigured;
+        this.hostTools = Map.copyOf(hostTools);
         this.streamCancellation = new StreamCancellationRegistry(
             AitherRuntime::nativeCreateStreamCancelToken,
             AitherRuntime::nativeCancelStream,
@@ -218,6 +221,19 @@ public final class AitherRuntime implements AutoCloseable {
         Objects.requireNonNull(messages, "messages");
         Objects.requireNonNull(options, "options");
         ProviderConfiguration.rejectInternalOptions(options);
+        if (!hostTools.isEmpty()) {
+            try (ChatStream stream = chatStream(messages, options)) {
+                while (stream.hasNext()) {
+                    ChatStreamEvent event = stream.next();
+                    if ("completed".equals(event.type())) {
+                        return event.response();
+                    }
+                }
+                throw new IllegalStateException(
+                    "Aither chat stream ended without a completion event"
+                );
+            }
+        }
         List<Map<String, Object>> request = new ArrayList<>(messages.size());
         for (ChatMessage message : messages) {
             request.add(chatMessageMap(Objects.requireNonNull(message, "message")));
@@ -545,6 +561,19 @@ public final class AitherRuntime implements AutoCloseable {
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
         ProviderConfiguration.rejectInternalOptions(options);
+        if (!hostTools.isEmpty()) {
+            try (ChatStream stream = openAitheronChatStream(id, message, options)) {
+                while (stream.hasNext()) {
+                    ChatStreamEvent event = stream.next();
+                    if ("completed".equals(event.type())) {
+                        return event.response();
+                    }
+                }
+                throw new IllegalStateException(
+                    "Aitheron chat stream ended without a completion event"
+                );
+            }
+        }
         return RuntimeValueMapper.readChatResponse(
             invokeInternal(
                 "aitheron_chat",
@@ -562,6 +591,12 @@ public final class AitherRuntime implements AutoCloseable {
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
         ProviderConfiguration.rejectInternalOptions(options);
+        if (!hostTools.isEmpty()) {
+            return CompletableFuture.supplyAsync(
+                () -> chatAitheron(id, message, options),
+                ownerExecutor
+            );
+        }
         return asyncAgentChats.submit(id, chatMessageMap(message), options);
     }
 
@@ -600,6 +635,84 @@ public final class AitherRuntime implements AutoCloseable {
     Object nextChatStream(long id) {
         ensureStarted();
         return invokeInternal("next_chat_stream", new Object[] { id }, true);
+    }
+
+    boolean dispatchHostToolStreamEvent(long streamId, Object value) {
+        if (!(value instanceof Map<?, ?> event)
+            || !"tool_call_requested".equals(event.get("type"))) {
+            return false;
+        }
+
+        Object rawCallId = event.get("id");
+        if (!(rawCallId instanceof String callId)
+            || callId.isBlank()) {
+            throw new IllegalStateException("Host tool request has an invalid call identifier");
+        }
+        Object rawToolName = event.get("name");
+        if (!(rawToolName instanceof String toolName)
+            || toolName.isBlank()) {
+            throw new IllegalStateException("Host tool request has an invalid tool name");
+        }
+        Object rawArguments = event.get("arguments");
+        if (!(rawArguments instanceof Map<?, ?> rawMap)) {
+            throw new IllegalStateException("Host tool request has invalid arguments");
+        }
+        Map<String, Object> arguments = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
+            if (!(entry.getKey() instanceof String key)) {
+                throw new IllegalStateException("Host tool arguments must use string keys");
+            }
+            arguments.put(key, entry.getValue());
+        }
+
+        AitherTool tool = hostTools.get(toolName);
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        if (tool == null) {
+            envelope.put("ok", false);
+            envelope.put("error", Map.of(
+                "code", "tool_not_available",
+                "message", "No Java host tool is registered for " + toolName
+            ));
+        } else {
+            try {
+                Object result = tool.execute(arguments);
+                envelope.put("ok", true);
+                if (result != null) {
+                    envelope.put("result", result);
+                }
+            } catch (AitherTool.Failure failure) {
+                envelope.put("ok", false);
+                envelope.put("error", Map.of(
+                    "code", failure.code(),
+                    "message", failure.getMessage() == null
+                        ? "Aither host tool failed"
+                        : failure.getMessage()
+                ));
+            } catch (RuntimeException failure) {
+                envelope.put("ok", false);
+                envelope.put("error", Map.of(
+                    "code", "tool_failed",
+                    "message", failure.getMessage() == null
+                        ? "Aither host tool failed"
+                        : failure.getMessage()
+                ));
+            } catch (Throwable failure) {
+                envelope.put("ok", false);
+                envelope.put("error", Map.of(
+                    "code", "tool_failed",
+                    "message", failure.getMessage() == null
+                        ? "Aither host tool failed"
+                        : failure.getMessage()
+                ));
+            }
+        }
+
+        invokeInternal(
+            "submit_tool_result",
+            new Object[] { streamId, callId, Map.copyOf(envelope) },
+            false
+        );
+        return true;
     }
 
     void closeChatStream(long id, long cancelToken) {

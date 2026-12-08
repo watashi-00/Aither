@@ -225,6 +225,67 @@ test("closing an Aitheron waits for pending stream creation and closes it", asyn
   );
 });
 
+test("runtime dispatches host-owned tool requests and resumes chat streams", async () => {
+  let nextCount = 0;
+  const { adapter, calls } = createAdapter({
+    invoke: async (_handle, method, args) => {
+      calls.push({ method, args });
+      if (method === "open_chat_stream") return 22;
+      if (method === "next_chat_stream") {
+        nextCount++;
+        if (nextCount === 1) {
+          return {
+            type: "tool_call_requested",
+            id: "host-call-1",
+            name: "get_order",
+            arguments: { id: "order-42" },
+            timeout_ms: 500
+          };
+        }
+        return {
+          type: "completed",
+          response: { model: "fake", message: { role: "assistant", content: "order ready" } }
+        };
+      }
+      return null;
+    },
+    createCancellationToken: () => ({ id: 22 }),
+    registerCancellationToken: async () => {},
+    unregisterCancellationToken: async () => {},
+    cancelCancellationToken: () => {},
+    destroyCancellationToken: () => {}
+  });
+  const runtime = await AitherRuntime.create({}, {
+    adapter,
+    tools: [{
+      name: "get_order",
+      description: "Look up an application order",
+      inputSchema: {
+        type: "object",
+        properties: { id: { type: "string" } },
+        required: ["id"]
+      },
+      timeoutMs: 500,
+      handler: async (arguments_) => ({ status: "paid", id: arguments_.id })
+    }]
+  });
+  await runtime.start();
+
+  const response = await runtime.chat([
+    { role: "user", content: "look up order 42" }
+  ]);
+  await runtime.close();
+
+  assert.equal(response.message.content, "order ready");
+  assert.ok(calls.some(({ method, args }) =>
+    method === "submit_tool_result"
+      && args[0] === 22
+      && args[1] === "host-call-1"
+      && args[2].ok === true
+      && args[2].result.status === "paid"
+  ), "host tool result is submitted to the Runtime");
+});
+
 test("public JavaScript entry uses the shared runtime with an injected adapter", async () => {
   const { adapter } = createAdapter();
   const runtime = await createRuntime({}, { adapter });

@@ -212,6 +212,27 @@ local function initialize_aitherons(self)
     end
 end
 
+local function register_host_tools(self)
+    local configured = self.config.tools and self.config.tools.host or {}
+    local allowed_names = self.config.tools and self.config.tools.allow or {}
+    local allowed_by_name = {}
+    for _, name in ipairs(allowed_names) do
+        allowed_by_name[name] = true
+    end
+
+    for _, descriptor in ipairs(configured) do
+        self.tool_registry:register(descriptor.name, {
+            name = descriptor.name,
+            description = descriptor.description,
+            input_schema = descriptor.input_schema,
+            timeout = descriptor.timeout_ms or 30000,
+            permissions = {},
+            allowed = allowed_by_name[descriptor.name] == true,
+            host = true
+        })
+    end
+end
+
 ---@param token_id integer
 ---@param token userdata
 function Runtime:register_stream_cancel_token(token_id, token)
@@ -254,6 +275,7 @@ function Runtime.new(config)
     end
     self.provider_registry = self.provider_registries.chat
     self.tool_registry = Registry.new("tool")
+    register_host_tools(self)
     self.hooks = {
         before_provider = {},
         after_provider = {},
@@ -774,6 +796,17 @@ function Runtime:next_chat_stream(id)
         error("Runtime must be RUNNING to read a chat stream", 2)
     end
     return self.chat_streams:next(id)
+end
+
+---@param stream_id integer
+---@param call_id string
+---@param result table Host result envelope: { ok = true, result = value } or { ok = false, error = { code, message } }.
+---@return boolean
+function Runtime:submit_tool_result(stream_id, call_id, result)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to submit a host tool result", 2)
+    end
+    return self.chat_streams:submit_tool_result(stream_id, call_id, result)
 end
 
 ---@param id integer

@@ -158,6 +158,38 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 }
 ```
 
+Application-owned tools can be registered before `start()`:
+
+```java
+import io.aither.sdk.runtime.AitherTool;
+import io.aither.sdk.runtime.AitherRuntime;
+import java.util.Map;
+
+AitherTool getOrder = AitherTool.builder("get_order")
+    .description("Look up an application order")
+    .inputSchema(Map.of(
+        "type", "object",
+        "properties", Map.of("id", Map.of("type", "string")),
+        "required", java.util.List.of("id")
+    ))
+    .timeoutMillis(5000)
+    .handler(arguments -> Map.of("status", "paid"))
+    .build();
+
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", "llama3.2:latest")
+    .tool(getOrder)
+    .build()
+    .start()) {
+    // runtime.chat(...) and chatStream(...) dispatch getOrder internally.
+}
+```
+
+Host handlers receive JSON-compatible argument maps and return JSON-compatible
+values. Throw `AitherTool.Failure(code, message)` to return a structured tool
+failure to the model. Other runtime failures return a typed `tool_failed`
+result; cancellation and timeout remain Runtime stream outcomes.
+
 `runtime.chat(...)` is stateless: the host supplies any conversation history
 and no Aitheron is created. `runtime.chatStream(...)` offers the same stateless
 contract with incremental response events. To use embeddings without chat,

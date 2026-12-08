@@ -5,8 +5,9 @@ export { AitherError, Aitheron, AitherRuntime, ChatStream } from "./core/index.j
 export { NapiAdapter } from "../bridge/napi/index.js";
 
 export async function createRuntime(hostConfiguration, options = {}) {
-  const { adapter, ...nodeOptions } = options;
+  const { adapter, tools, ...nodeOptions } = options;
   return AitherRuntime.create(hostConfiguration, {
-    adapter: adapter ?? new NapiAdapter(nodeOptions)
+    adapter: adapter ?? new NapiAdapter(nodeOptions),
+    tools
   });
 }

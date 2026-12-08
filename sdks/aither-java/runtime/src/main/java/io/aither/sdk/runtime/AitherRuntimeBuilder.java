@@ -5,7 +5,9 @@ import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import io.aither.sdk.internal.configuration.ProviderConfiguration;
 import io.aither.sdk.internal.runtime.NativeRuntimeLoader;
 import io.aither.sdk.retrieval.VectorStoreConfig;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Executors;
@@ -20,6 +22,7 @@ public final class AitherRuntimeBuilder {
     private static final long MAX_SAFE_INTEGER = 9_007_199_254_740_991L;
 
     private final Map<String, Object> hostConfiguration = new LinkedHashMap<>();
+    private final Map<String, AitherTool> hostTools = new LinkedHashMap<>();
     private String bootstrapPath = RUNTIME_FILES.bootstrapPath();
     private String luaPath = RUNTIME_FILES.luaPath();
     private String luaCPath = RUNTIME_FILES.luaCPath();
@@ -134,6 +137,26 @@ public final class AitherRuntimeBuilder {
      */
     public AitherRuntimeBuilder enableAitherons() {
         hostConfiguration.put("aitherons_enabled", true);
+        return this;
+    }
+
+    /** Registers an application-owned tool implemented by this Java process. */
+    public AitherRuntimeBuilder tool(AitherTool tool) {
+        Objects.requireNonNull(tool, "tool");
+        if (hostTools.putIfAbsent(tool.name(), tool) != null) {
+            throw new IllegalArgumentException("Tool is already registered: " + tool.name());
+        }
+        hostConfiguration.remove("tools");
+        List<Map<String, Object>> descriptors = new ArrayList<>();
+        List<String> allowed = new ArrayList<>();
+        for (AitherTool registered : hostTools.values()) {
+            descriptors.add(registered.descriptorMap());
+            allowed.add(registered.name());
+        }
+        hostConfiguration.put("tools", Map.of(
+            "allow", List.copyOf(allowed),
+            "host", List.copyOf(descriptors)
+        ));
         return this;
     }
 
@@ -341,7 +364,8 @@ public final class AitherRuntimeBuilder {
                 ownerExecutor,
                 ownerThread,
                 Boolean.TRUE.equals(hostConfiguration.get("aitherons_enabled")),
-                hostConfiguration.containsKey("session_store")
+                hostConfiguration.containsKey("session_store"),
+                Map.copyOf(hostTools)
             );
         } catch (RuntimeException | Error error) {
             ownerExecutor.shutdownNow();
