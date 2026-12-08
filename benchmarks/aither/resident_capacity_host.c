@@ -182,8 +182,8 @@ static int create_shim(const char *model, aither_shim **out_shim) {
     };
     aither_shim_value module_path_value = {
         AITHER_SHIM_VALUE_STRING,
-        { .string = { "benchmarks/fixtures/lua/synthetic_chat_provider.lua",
-                      sizeof("benchmarks/fixtures/lua/synthetic_chat_provider.lua") - 1 } }
+        { .string = { "benchmarks/aither/fixtures/lua/synthetic_chat_provider.lua",
+                      sizeof("benchmarks/aither/fixtures/lua/synthetic_chat_provider.lua") - 1 } }
     };
     aither_shim_entry chat_entries[4] = {
         { "provider", &provider_name },
