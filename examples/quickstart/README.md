@@ -45,7 +45,9 @@ Choose a backend:
 
 The Java 0.3.1 artifacts are prepared in this repository but have not yet been
 published to Maven Central. Until they are published, the Java quickstart
-cannot resolve its new builder API from Maven Central.
+cannot resolve its new builder API from Maven Central. To test against the
+checkout instead, follow the local SDK install instructions in the
+[Java quickstart guide](java/README.md).
 
 The Java and JavaScript SDK releases include native runtime binaries for
 Windows and Linux x86_64. Other operating systems and architectures are not

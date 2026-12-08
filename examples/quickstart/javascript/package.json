@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check agent.js && node --check store.js && node --test"
+    "check": "node --check server.js && node --check agent.js && node --check chunking.js && node --check store.js && node --test"
   },
   "dependencies": {
     "@aither-runtime/sdk-js": "0.3.0"

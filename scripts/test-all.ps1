@@ -232,9 +232,9 @@ try {
     Invoke-External $maven.Source @(
         "-B", "-f", "sdks/aither-java/build/pom.xml", "clean", "install"
     )
-    Write-Host "Compiling the Java consumer quickstart..."
+    Write-Host "Testing the Java consumer quickstart..."
     Invoke-External $maven.Source @(
-        "-B", "-f", "examples/quickstart/java/pom.xml", "compile"
+        "-B", "-f", "examples/quickstart/java/pom.xml", "test"
     )
     $javaClasspath = "sdks\aither-java\runtime\target\classes;sdks\aither-java\runtime\target\test-classes"
     Invoke-External $java.Source @(

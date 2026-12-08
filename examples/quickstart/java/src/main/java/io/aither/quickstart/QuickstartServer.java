@@ -317,7 +317,7 @@ public final class QuickstartServer implements AutoCloseable {
         }
     }
 
-    private static List<Document> chunkDocument(String id, String name, String text) {
+    static List<Document> chunkDocument(String id, String name, String text) {
         int chunkSize = 1_200;
         int overlap = 120;
         List<Document> chunks = new ArrayList<>();
@@ -336,6 +336,7 @@ public final class QuickstartServer implements AutoCloseable {
                     .metadata(Map.of("source_id", id, "name", name))
                     .build());
             }
+            if (end == text.length()) break;
             start = Math.max(end - overlap, start + 1);
         }
         return chunks;

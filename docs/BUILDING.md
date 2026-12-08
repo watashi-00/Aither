@@ -17,8 +17,8 @@ Required tools:
 - Git and network access on the first full-suite run to bootstrap the pinned
   vcpkg checkout and OpenSSL dependency in `native/.deps/vcpkg`.
 - A C99-compatible compiler and the platform thread libraries. Windows full
-  tests use Visual Studio 2022 C++ x64 Build Tools; manual builds may use
-  `clang-cl`.
+  tests use Visual Studio 2022 C++ x64 Build Tools with `cl` and the pinned
+  vcpkg/OpenSSL toolchain prepared by the test script.
 - Lua 5.5.1 development headers and runtime library.
 - OpenSSL 1.1.1 or newer development libraries for manual native builds.
 - JDK 17 or newer, Maven, Python 3, and pip for the full repository test suite.
@@ -29,16 +29,17 @@ uses `curl`, `sha256sum`, `tar`, `make`, and `ar`.
 
 ## Build the native Runtime
 
-Windows (PowerShell):
+Windows (PowerShell): the repository's validated Windows build prepares Lua
+and pinned OpenSSL, configures CMake with Visual Studio `cl` and vcpkg, then
+runs the full local suite:
 
 ```powershell
-.\native\scripts\setup_lua_dev.ps1
-cmake -S .\native -B .\build\native -G Ninja `
-  -DCMAKE_C_COMPILER=clang-cl `
-  -DLUA_INCLUDE_DIR="$PWD\native\.deps\lua-5.5.1\include" `
-  -DLUA_LIBRARIES="$PWD\native\.deps\lua-5.5.1\lua55.lib"
-cmake --build .\build\native
+.\scripts\test-all.ps1
 ```
+
+For a manual Windows native or JavaScript SDK build, use the complete
+[JavaScript SDK build-from-source instructions](../sdks/aither-js/README.md#build-from-source),
+which include the required vcpkg, OpenSSL, Lua, and CMake configuration.
 
 Linux (Bash):
 
@@ -96,12 +97,13 @@ bash ./scripts/test-all.sh
 ```
 
 Both scripts build the native runtime and language bindings, build benchmark
-hosts, and run Lua, native, service/client, and binding integration tests. The
-Windows script also runs GPU-free benchmark integration tests; Linux skips
-those because their native helper expects Windows DLLs. Neither script runs
-GPU-backed benchmark workloads. Docker/Compose is required only for container
-workflows and service validation; Ollama is required only for live-provider
-examples.
+hosts, run Lua, native, service/client, and binding integration tests, and test
+the Java quickstart. The Windows script also runs GPU-free benchmark integration
+tests; Linux skips those because their native helper expects Windows DLLs.
+Neither script runs GPU-backed benchmark workloads. Docker/Compose is required
+only for container workflows and service validation; Ollama is required only
+for live-provider examples.
 
-For JavaScript SDK native builds and runtime-specific tests, see the
-[JavaScript SDK guide](../sdks/aither-js/README.md#build-from-source).
+The JavaScript SDK, JavaScript quickstart, and React quickstart UI use separate
+validation commands. See [Contributing](../CONTRIBUTING.md#development-setup)
+and the [JavaScript SDK guide](../sdks/aither-js/README.md#build-from-source).

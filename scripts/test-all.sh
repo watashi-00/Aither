@@ -121,8 +121,8 @@ cmake --build build/embedding-benchmark --parallel
 
 echo "Packaging Java SDK and running JNI smoke test..."
 mvn -B -f sdks/aither-java/build/pom.xml clean install
-echo "Compiling the Java consumer quickstart..."
-mvn -B -f examples/quickstart/java/pom.xml compile
+echo "Testing the Java consumer quickstart..."
+mvn -B -f examples/quickstart/java/pom.xml test
 java --enable-native-access=ALL-UNNAMED \
     -cp "sdks/aither-java/runtime/target/classes:sdks/aither-java/runtime/target/test-classes" \
     io.aither.sdk.runtime.JniBoundarySmokeTest
