@@ -61,6 +61,9 @@ public final class ChatStream implements ChatEventStream {
         ChatStreamEvent event;
         try {
             value = runtime.nextChatStream(streamId);
+            while (runtime.dispatchHostToolStreamEvent(streamId, value)) {
+                value = runtime.nextChatStream(streamId);
+            }
             event = value == null ? null : AitherRuntime.readChatStreamEvent(value);
         } catch (RuntimeException error) {
             synchronized (stateLock) {
