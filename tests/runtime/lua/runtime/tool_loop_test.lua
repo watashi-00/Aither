@@ -636,6 +636,94 @@ concurrent_stream_a:close()
 concurrent_stream_b:close()
 concurrent_runtime:stop()
 
+local host_concurrent_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = {
+        supports_tools = true,
+        chat = function()
+            error("Concurrent host tool streams must use chat_stream")
+        end,
+        chat_stream = function(_, messages)
+            local last = messages[#messages]
+            local response
+            if last.role == "user" then
+                response = {
+                    model = "fake-model",
+                    finish_reason = "tool_calls",
+                    message = {
+                        role = "assistant",
+                        content = "",
+                        tool_calls = {
+                            {
+                                id = "host-" .. last.content,
+                                name = "concurrent_host",
+                                arguments = { request = last.content }
+                            }
+                        }
+                    }
+                }
+            else
+                response = {
+                    model = "fake-model",
+                    finish_reason = "stop",
+                    message = { role = "assistant", content = last.content }
+                }
+            end
+            local returned = false
+            return {
+                next = function()
+                    if returned then
+                        return nil
+                    end
+                    returned = true
+                    return { type = "completed", response = response }
+                end,
+                close = function() end
+            }
+        end
+    },
+    tools = {
+        allow = { "concurrent_host" },
+        host = {
+            {
+                name = "concurrent_host",
+                input_schema = { type = "object" }
+            }
+        }
+    }
+})
+host_concurrent_runtime:start()
+local host_concurrent_a = host_concurrent_runtime:chat_stream({
+    { role = "user", content = "call-a" }
+})
+local host_concurrent_b = host_concurrent_runtime:chat_stream({
+    { role = "user", content = "call-b" }
+})
+local host_request_a = host_concurrent_a:next()
+local host_request_b = host_concurrent_b:next()
+assert(host_request_a.type == "tool_call_requested")
+assert(host_request_a.id == "host-call-a")
+assert(host_request_b.type == "tool_call_requested")
+assert(host_request_b.id == "host-call-b")
+assert(host_concurrent_b:submit_tool_result("host-call-b", {
+    ok = true,
+    result = "result-b"
+}))
+assert(host_concurrent_a:submit_tool_result("host-call-a", {
+    ok = true,
+    result = "result-a"
+}))
+local host_completion_a = host_concurrent_a:next()
+local host_completion_b = host_concurrent_b:next()
+assert(host_completion_a.type == "completed")
+assert(host_completion_a.response.message.content:find("result-a", 1, true))
+assert(host_completion_b.type == "completed")
+assert(host_completion_b.response.message.content:find("result-b", 1, true))
+host_concurrent_a:close()
+host_concurrent_b:close()
+host_concurrent_runtime:stop()
+
 local session_store = MemorySessionStore.new()
 local persisted_provider_calls = 0
 local persisted_messages
@@ -965,6 +1053,146 @@ assert_error(function()
 end, "Chat stream is closed")
 host_stream:close()
 host_runtime:stop()
+
+local host_timeout_clock = 0
+local host_timeout_provider_calls = 0
+local host_timeout_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = {
+        supports_tools = true,
+        chat = function()
+            error("Host timeout test must use chat_stream")
+        end,
+        chat_stream = function()
+            host_timeout_provider_calls = host_timeout_provider_calls + 1
+            local returned = false
+            return {
+                next = function()
+                    if returned then
+                        return nil
+                    end
+                    returned = true
+                    return {
+                        type = "completed",
+                        response = {
+                            model = "host-tool-model",
+                            finish_reason = "tool_calls",
+                            message = {
+                                role = "assistant",
+                                content = "",
+                                tool_calls = {
+                                    {
+                                        id = "host-timeout-call",
+                                        name = "short_host_tool",
+                                        arguments = {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                end,
+                close = function() end
+            }
+        end
+    },
+    tools = {
+        allow = { "short_host_tool" },
+        host = {
+            {
+                name = "short_host_tool",
+                input_schema = { type = "object" },
+                timeout_ms = 5
+            }
+        }
+    }
+})
+host_timeout_runtime.transport_monotonic_ms = function()
+    return host_timeout_clock
+end
+host_timeout_runtime:start()
+local host_timeout_stream = host_timeout_runtime:chat_stream({
+    { role = "user", content = "expire host result" }
+})
+local host_timeout_request = host_timeout_stream:next()
+assert(host_timeout_request.type == "tool_call_requested")
+assert(host_timeout_request.timeout_ms == 5)
+host_timeout_clock = 5
+assert_error(function()
+    host_timeout_stream:submit_tool_result("host-timeout-call", {
+        ok = true,
+        result = "too late"
+    })
+end, "tool_timeout exceeded")
+assert(host_timeout_provider_calls == 1, "expired host call must not resume the provider")
+host_timeout_stream:close()
+host_timeout_runtime:stop()
+
+local host_cancel_provider_calls = 0
+local host_cancel_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = {
+        supports_tools = true,
+        chat = function()
+            error("Host cancellation test must use chat_stream")
+        end,
+        chat_stream = function()
+            host_cancel_provider_calls = host_cancel_provider_calls + 1
+            local returned = false
+            return {
+                next = function()
+                    if returned then
+                        return nil
+                    end
+                    returned = true
+                    return {
+                        type = "completed",
+                        response = {
+                            model = "host-tool-model",
+                            finish_reason = "tool_calls",
+                            message = {
+                                role = "assistant",
+                                content = "",
+                                tool_calls = {
+                                    {
+                                        id = "host-cancel-call",
+                                        name = "cancelled_host_tool",
+                                        arguments = {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                end,
+                close = function() end
+            }
+        end
+    },
+    tools = {
+        allow = { "cancelled_host_tool" },
+        host = {
+            {
+                name = "cancelled_host_tool",
+                input_schema = { type = "object" }
+            }
+        }
+    }
+})
+host_cancel_runtime:start()
+local host_cancel_stream = host_cancel_runtime:chat_stream({
+    { role = "user", content = "cancel pending host result" }
+})
+assert(host_cancel_stream:next().type == "tool_call_requested")
+host_cancel_stream:close()
+assert_error(function()
+    host_cancel_stream:submit_tool_result("host-cancel-call", {
+        ok = true,
+        result = "must not be accepted"
+    })
+end, "Chat stream is closed")
+assert(host_cancel_provider_calls == 1, "cancelled host call must not resume the provider")
+host_cancel_runtime:stop()
 
 assert_error(function()
     Aither.new({
