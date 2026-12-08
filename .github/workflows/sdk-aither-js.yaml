@@ -13,50 +13,24 @@ permissions:
   contents: read
 
 jobs:
-  runtime-compatibility:
+  native-build:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
-            runtime: node
-            node-version: "22"
-          - os: ubuntu-22.04
-            runtime: node
-            node-version: "24"
+            native-artifact: js-native-linux-x64
           - os: windows-2022
-            runtime: node
-            node-version: "22"
-          - os: windows-2022
-            runtime: node
-            node-version: "24"
-          - os: ubuntu-22.04
-            runtime: bun
-            node-version: "22"
-          - os: windows-2022
-            runtime: bun
-            node-version: "22"
-          - os: ubuntu-22.04
-            runtime: deno
-            node-version: "22"
-          - os: windows-2022
-            runtime: deno
-            node-version: "22"
+            native-artifact: js-native-windows-x64
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v6
         with:
-          node-version: ${{ matrix.node-version }}
-
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.runtime == 'bun'
-
-      - uses: denoland/setup-deno@v2
-        if: matrix.runtime == 'deno'
-        with:
-          deno-version: v2.x
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: sdks/aither-js/package-lock.json
 
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
@@ -145,8 +119,38 @@ jobs:
       - name: Build native Lua modules
         run: cmake --build build/native --target aither_transport_native aither_fs_native
 
+      - name: Upload Linux native test build
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: js-native-linux-x64
+          path: |
+            build/native/aither_napi.node
+            build/native/libaither_shim.so
+            build/native/lua/aither/transport/_native.so
+            build/native/lua/aither/fs/_native.so
+            native/.deps/lua-5.5.1/liblua5.5.so.0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload Windows native test build
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: js-native-windows-x64
+          path: |
+            build/native/aither_napi.node
+            build/native/aither_shim.dll
+            build/native/lua/aither/transport/_native.dll
+            build/native/lua/aither/fs/_native.dll
+            build/native/libssl*.dll
+            build/native/libcrypto*.dll
+            .lua/bin/lua55.dll
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Stage Windows npm prebuild
-        if: inputs.package_prebuilds && matrix.runtime == 'node' && matrix.node-version == '22' && runner.os == 'Windows'
+        if: inputs.package_prebuilds && runner.os == 'Windows'
         shell: pwsh
         run: |
           $platformRoot = Join-Path $env:GITHUB_WORKSPACE "sdks\aither-js\prebuilds\win32-x64"
@@ -193,7 +197,7 @@ jobs:
             -Destination (Join-Path $platformRoot "OPENSSL-LICENSE.txt")
 
       - name: Stage Linux npm prebuild
-        if: inputs.package_prebuilds && matrix.runtime == 'node' && matrix.node-version == '22' && runner.os == 'Linux'
+        if: inputs.package_prebuilds && runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -209,7 +213,7 @@ jobs:
           cp /usr/share/doc/libssl3/copyright "$platform_root/OPENSSL-LICENSE.txt"
 
       - uses: actions/upload-artifact@v7
-        if: inputs.package_prebuilds && matrix.runtime == 'node' && matrix.node-version == '22' && runner.os == 'Windows'
+        if: inputs.package_prebuilds && runner.os == 'Windows'
         with:
           name: npm-prebuild-win32-x64
           path: sdks/aither-js/prebuilds
@@ -217,16 +221,111 @@ jobs:
           retention-days: 1
 
       - uses: actions/upload-artifact@v7
-        if: inputs.package_prebuilds && matrix.runtime == 'node' && matrix.node-version == '22' && runner.os == 'Linux'
+        if: inputs.package_prebuilds && runner.os == 'Linux'
         with:
           name: npm-prebuild-linux-x64
           path: sdks/aither-js/prebuilds
           if-no-files-found: error
           retention-days: 1
 
+  sdk-static-checks:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            sdks/aither-js/package-lock.json
+            examples/quickstart/javascript/package-lock.json
+            examples/quickstart/web/package-lock.json
+
       - name: Type-check public SDK
         working-directory: sdks/aither-js
-        run: npm run typecheck
+        run: |
+          npm ci
+          npm run typecheck
+
+      - name: Validate JavaScript quickstart with the published SDK
+        working-directory: examples/quickstart/javascript
+        run: |
+          npm ci
+          npm run check
+
+      - name: Build shared quickstart web application
+        working-directory: examples/quickstart/web
+        run: |
+          npm ci
+          npm run check
+
+  runtime-compatibility:
+    needs: native-build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            native-artifact: js-native-linux-x64
+            runtime: node
+            node-version: "22"
+          - os: ubuntu-22.04
+            native-artifact: js-native-linux-x64
+            runtime: node
+            node-version: "24"
+          - os: windows-2022
+            native-artifact: js-native-windows-x64
+            runtime: node
+            node-version: "22"
+          - os: windows-2022
+            native-artifact: js-native-windows-x64
+            runtime: node
+            node-version: "24"
+          - os: ubuntu-22.04
+            native-artifact: js-native-linux-x64
+            runtime: bun
+            node-version: "22"
+          - os: windows-2022
+            native-artifact: js-native-windows-x64
+            runtime: bun
+            node-version: "22"
+          - os: ubuntu-22.04
+            native-artifact: js-native-linux-x64
+            runtime: deno
+            node-version: "22"
+          - os: windows-2022
+            native-artifact: js-native-windows-x64
+            runtime: deno
+            node-version: "22"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.native-artifact }}
+          path: ${{ github.workspace }}
+
+      - uses: actions/setup-node@v6
+        if: matrix.runtime == 'node'
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.runtime == 'bun'
+
+      - uses: denoland/setup-deno@v2
+        if: matrix.runtime == 'deno'
+        with:
+          deno-version: v2.x
+
+      - name: Add Windows native runtime DLLs to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:GITHUB_WORKSPACE "build\native")
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:GITHUB_WORKSPACE ".lua\bin")
 
       - name: Test with Node.js
         if: matrix.runtime == 'node'
@@ -255,17 +354,3 @@ jobs:
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
         run: deno test --no-check --allow-ffi --allow-read --allow-env tests
-
-      - name: Validate JavaScript quickstart with the published SDK
-        if: matrix.runtime == 'node' && matrix.node-version == '22'
-        working-directory: examples/quickstart/javascript
-        run: |
-          npm ci
-          npm run check
-
-      - name: Build shared quickstart web application
-        if: matrix.runtime == 'node' && matrix.node-version == '22'
-        working-directory: examples/quickstart/web
-        run: |
-          npm ci
-          npm run check
