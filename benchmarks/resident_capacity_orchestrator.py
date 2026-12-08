@@ -445,11 +445,40 @@ class BenchmarkRunner:
         pct = int(100 * completed / total)
         return f"[PROGRESS] {bar} {pct:3d}% {completed}/{total}"
 
+    @staticmethod
+    def _median(values: list[float]) -> float:
+        if not values:
+            return 0.0
+        ordered = sorted(values)
+        n = len(ordered)
+        mid = n // 2
+        if n % 2 == 1:
+            return ordered[mid]
+        return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+    def _estimate_for_group(
+        self,
+        path: str,
+        profile: str,
+        durations_by_group: dict[tuple[str, str], list[float]],
+    ) -> float:
+        group_key = (path, profile)
+        group_durations = durations_by_group.get(group_key, [])
+        if group_durations:
+            return self._median(group_durations[-5:])
+        # Fallback: global median when no group history exists yet.
+        all_durations = [
+            d
+            for group in durations_by_group.values()
+            for d in group
+        ]
+        return self._median(all_durations[-5:]) if all_durations else 0.0
+
     def run_matrix(self) -> None:
         total = len(self.paths) * len(self.profiles) * len(self.scales)
         completed = 0
         matrix_started = time.monotonic()
-        phase_durations: list[float] = []
+        durations_by_group: dict[tuple[str, str], list[float]] = {}
         for path in self.paths:
             for profile in self.profiles:
                 if self.stop_reason and "memory" in (self.stop_reason or "").lower():
@@ -460,20 +489,23 @@ class BenchmarkRunner:
                         break
                     completed += 1
                     elapsed_total = time.monotonic() - matrix_started
-                    avg_duration = (
-                        statistics.fmean(phase_durations) if phase_durations else 0.0
+                    est_for_group = self._estimate_for_group(
+                        path, profile, durations_by_group
                     )
                     remaining = total - completed
-                    est_remaining = avg_duration * remaining
+                    est_remaining = est_for_group * remaining
                     print(self._progress_bar(completed, total), flush=True)
                     print("[CURRENT RUN]", flush=True)
                     print(f"  Path:       {path}", flush=True)
                     print(f"  Profile:    {profile}", flush=True)
                     print(f"  Scale:      {scale:,} residents", flush=True)
+                    print(f"  Est. run:   {est_for_group:.1f}s", flush=True)
                     run_started = time.monotonic()
                     self.run_one(path, profile, scale)
                     run_elapsed = time.monotonic() - run_started
-                    phase_durations.append(run_elapsed)
+                    durations_by_group.setdefault((path, profile), []).append(
+                        run_elapsed
+                    )
                     last = self.results[-1]
                     status = (
                         f"STOPPED: {last['stop_reason']}"
@@ -482,10 +514,16 @@ class BenchmarkRunner:
                     )
                     print(f"  Status:     {status}", flush=True)
                     print(f"  Duration:   {run_elapsed:.1f}s", flush=True)
+                    if est_for_group > 0 and run_elapsed > est_for_group * 3.0:
+                        print(
+                            f"  WARNING: run took {run_elapsed:.1f}s, "
+                            f"more than 3x the estimated {est_for_group:.1f}s",
+                            flush=True,
+                        )
                     print("", flush=True)
                     print("[OVERALL]", flush=True)
                     print(f"  Elapsed:    {elapsed_total:.1f}s", flush=True)
-                    print(f"  Avg. Run:   {avg_duration:.1f}s", flush=True)
+                    print(f"  Avg. Run:   {statistics.fmean(d for group in durations_by_group.values() for d in group) if any(durations_by_group.values()) else 0.0:.1f}s", flush=True)
                     print(f"  ETA:        {est_remaining:.1f}s", flush=True)
                     print("", flush=True)
                     if last["stop_reason"] and "memory" in last["stop_reason"].lower():
