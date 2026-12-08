@@ -114,3 +114,35 @@ paths and is called out in each report.
 See [metric-matrix.md](metric-matrix.md) for which lifecycle, memory, agent,
 scheduler, streaming, shim, system, and module metrics can be compared with
 Python/LangChain and where the semantics differ.
+
+## Resident Aitheron capacity benchmark
+
+A separate benchmark determines the maximum number of fully functional resident
+Aitherons supported by the Lua Runtime. It does not modify Runtime behavior, C
+Shim limits, or SDK behavior, and each scale runs in its own process.
+
+Two execution paths are measured independently and reported separately:
+
+- `lua` — direct Lua Runtime (`benchmarks/resident_capacity.lua`)
+- `cshim` — the C Shim with its existing memory and instruction budgets
+  (`benchmarks/resident_capacity_host.c`, built as
+  `aither_resident_capacity_host`)
+
+Workload profiles: `empty`, `instructions`, `history_one_turn`, `functional`,
+`operations`. Each resident gets a unique id/name/instructions, an independent
+conversation history, at least one completed synthetic chat turn, and (for the
+functional profiles) a second operation confirming the resident remains
+functional. State isolation is verified by sampling retained histories.
+
+Run a targeted matrix (each scale is a separate process):
+
+```powershell
+python .\benchmarks\resident_capacity_orchestrator.py `
+  --scales 20000 50000 100000 --profiles functional --paths lua cshim
+```
+
+Custom scales are supported via `--scales`; output is written to
+`benchmarks/results/resident/<run-id>/` as `results.json`, `results.csv`, and
+`report.md`, together with `environment.json` capturing machine metadata and
+configuration. Results describe tested capacity on the measured machine only,
+not a universal supported-capacity guarantee.
