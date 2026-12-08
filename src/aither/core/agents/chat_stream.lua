@@ -67,6 +67,16 @@ function AgentChatStream.new(
         self.source:close()
     end
 
+    function stream:submit_tool_result(call_id, result)
+        if self.closed or self.completed then
+            error("Aitheron chat stream is not active", 2)
+        end
+        if type(self.source.submit_tool_result) ~= "function" then
+            error("Aitheron chat stream does not have a pending host tool call", 2)
+        end
+        return self.source:submit_tool_result(call_id, result)
+    end
+
     function stream:next()
         if self.closed then
             return nil

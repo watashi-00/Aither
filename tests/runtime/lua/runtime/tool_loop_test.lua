@@ -856,4 +856,285 @@ assert(#failed_session_store:load("failed-tool-session", { max_turns = 10 }) == 
 failed_session_runtime:destroy_aitheron(failed_session_agent)
 failed_session_runtime:stop()
 
+local host_provider_calls = 0
+local host_provider = {
+    supports_tools = true,
+    chat = function()
+        error("Synchronous chat must not execute a host tool directly")
+    end,
+    chat_stream = function(_, messages)
+        host_provider_calls = host_provider_calls + 1
+        local position = 0
+        if host_provider_calls == 1 then
+            local events = {
+                {
+                    type = "completed",
+                    response = {
+                        model = "host-tool-model",
+                        finish_reason = "tool_calls",
+                        message = {
+                            role = "assistant",
+                            content = "",
+                            tool_calls = {
+                                {
+                                    id = "host-call-1",
+                                    name = "get_host_order",
+                                    arguments = { id = "order-42" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return {
+                next = function()
+                    position = position + 1
+                    return events[position]
+                end,
+                close = function() end
+            }
+        end
+        local events = {
+            {
+                type = "completed",
+                response = {
+                    model = "host-tool-model",
+                    finish_reason = "stop",
+                    message = {
+                        role = "assistant",
+                        content = "order ready"
+                    }
+                }
+            }
+        }
+        return {
+            next = function()
+                position = position + 1
+                return events[position]
+            end,
+            close = function() end
+        }
+    end
+}
+
+local host_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = host_provider,
+    tools = {
+        allow = { "get_host_order" },
+        host = {
+            {
+                name = "get_host_order",
+                description = "Look up an application order",
+                input_schema = {
+                    type = "object",
+                    properties = { id = { type = "string" } },
+                    required = { "id" }
+                },
+                timeout_ms = 500
+            }
+        }
+    }
+})
+host_runtime:start()
+
+local host_stream = host_runtime:chat_stream({
+    { role = "user", content = "look up order 42" }
+})
+local host_request = host_stream:next()
+assert(host_request.type == "tool_call_requested")
+assert(host_request.id == "host-call-1")
+assert(host_request.name == "get_host_order")
+assert(host_request.arguments.id == "order-42")
+assert(host_request.timeout_ms >= 1)
+
+assert(host_stream:submit_tool_result("host-call-1", {
+    ok = true,
+    result = { status = "paid", total = 42 }
+}))
+
+local host_completion = host_stream:next()
+assert(host_completion.type == "completed")
+assert(host_completion.response.message.content == "order ready")
+assert_error(function()
+    host_stream:submit_tool_result("host-call-1", {
+        ok = true,
+        result = "duplicate"
+    })
+end, "Chat stream is closed")
+host_stream:close()
+host_runtime:stop()
+
+assert_error(function()
+    Aither.new({
+        debug = false,
+        timeout = 3,
+        chat_provider = host_provider,
+        tools = {
+            host = {
+                {
+                    name = "get_host_order",
+                    input_schema = { type = "object" },
+                    handler = function() end
+                }
+            }
+        }
+    })
+end, "unsupported option")
+
+local host_failure_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = {
+        supports_tools = true,
+        chat = function()
+            error("Host failure test must use chat_stream")
+        end,
+        chat_stream = function(_, messages)
+            local call_index = 0
+            if #messages == 1 then
+                return {
+                    next = function()
+                        call_index = call_index + 1
+                        if call_index == 1 then
+                            return {
+                                type = "completed",
+                                response = {
+                                    model = "host-tool-model",
+                                    finish_reason = "tool_calls",
+                                    message = {
+                                        role = "assistant",
+                                        content = "",
+                                        tool_calls = {
+                                            {
+                                                id = "host-failure-call",
+                                                name = "get_host_order",
+                                                arguments = { id = "order-42" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        end
+                        return nil
+                    end,
+                    close = function() end
+                }
+            end
+            return {
+                next = function()
+                    call_index = call_index + 1
+                    if call_index == 1 then
+                        return {
+                            type = "completed",
+                            response = {
+                                model = "host-tool-model",
+                                finish_reason = "stop",
+                                message = {
+                                    role = "assistant",
+                                    content = "tool failure handled"
+                                }
+                            }
+                        }
+                    end
+                    return nil
+                end,
+                close = function() end
+            }
+        end
+    },
+    tools = {
+        allow = { "get_host_order" },
+        host = {
+            {
+                name = "get_host_order",
+                input_schema = {
+                    type = "object",
+                    properties = { id = { type = "string" } },
+                    required = { "id" }
+                }
+            }
+        }
+    }
+})
+host_failure_runtime:start()
+local host_failure_stream = host_failure_runtime:chat_stream({
+    { role = "user", content = "look up another order" }
+})
+local host_failure_request = host_failure_stream:next()
+assert(host_failure_request.type == "tool_call_requested")
+assert(host_failure_stream:submit_tool_result("host-failure-call", {
+    ok = false,
+    error = { code = "order_not_found", message = "The order was not found" }
+}))
+local host_failure_completion = host_failure_stream:next()
+assert(host_failure_completion.type == "completed")
+assert(host_failure_completion.response.message.content == "tool failure handled")
+host_failure_stream:close()
+host_failure_runtime:stop()
+
+local host_mismatch_runtime = Aither.new({
+    debug = false,
+    timeout = 3,
+    chat_provider = {
+        supports_tools = true,
+        chat = function()
+            error("Host mismatch test must use chat_stream")
+        end,
+        chat_stream = function()
+            local position = 0
+            local events = {
+                {
+                    type = "completed",
+                    response = {
+                        model = "host-tool-model",
+                        finish_reason = "tool_calls",
+                        message = {
+                            role = "assistant",
+                            content = "",
+                            tool_calls = {
+                                {
+                                    id = "host-mismatch-call",
+                                    name = "get_host_order",
+                                    arguments = { id = "order-42" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return {
+                next = function()
+                    position = position + 1
+                    return events[position]
+                end,
+                close = function() end
+            }
+        end
+    },
+    tools = {
+        allow = { "get_host_order" },
+        host = {
+            {
+                name = "get_host_order",
+                input_schema = { type = "object", properties = { id = { type = "string" } } }
+            }
+        }
+    }
+})
+host_mismatch_runtime:start()
+local host_mismatch_stream = host_mismatch_runtime:chat_stream({
+    { role = "user", content = "look up mismatch" }
+})
+assert(host_mismatch_stream:next().type == "tool_call_requested")
+assert_error(function()
+    host_mismatch_stream:submit_tool_result("wrong-call-id", {
+        ok = true,
+        result = "wrong"
+    })
+end, "host_tool_call_id_mismatch")
+host_mismatch_stream:close()
+host_mismatch_runtime:stop()
+
 print("Tool loop tests passed")

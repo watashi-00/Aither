@@ -19,6 +19,7 @@ return function(config)
         total_timeout = config.total_timeout or config.timeout or 90,
         concurrency = config.concurrency,
         limits = config.limits,
+        tools = config.tools,
         provider_configs = {
             chat = config.chat,
             embedding = config.embedding,

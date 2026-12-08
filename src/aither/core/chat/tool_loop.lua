@@ -328,6 +328,12 @@ local function execute_tool(
     if not tool or not tool.allowed then
         tool_error = "tool_not_available"
     else
+        if tool.host then
+            error(
+                "host_tool_requires_stream: use open_chat_stream and submit_tool_result",
+                3
+            )
+        end
         local arguments = Hooks.before_tool(
             runtime,
             call.arguments,
@@ -386,6 +392,168 @@ local function execute_tool(
         tool_call_id = call.id
     })
     return tool_error == nil, total_timeout
+end
+
+local function host_tool_request(self, call)
+    local state = self.state
+    local tool = state.runtime.tool_registry.entries[call.name]
+    if not tool or not tool.allowed or not tool.host then
+        return nil
+    end
+
+    reserve_tool_step(state)
+    local started = monotonic_ms(state.runtime)
+    record_event(state, {
+        type = "tool_call_started",
+        id = call.id,
+        name = call.name
+    })
+
+    local arguments = Hooks.before_tool(state.runtime, call.arguments, tool.name)
+    if type(arguments) ~= "table" then
+        error("hook_failed: before_tool", 3)
+    end
+    local arguments_valid = Schema.matches(arguments, tool.input_schema)
+    if not arguments_valid then
+        local finished = monotonic_ms(state.runtime)
+        record_event(state, {
+            type = "tool_call_finished",
+            id = call.id,
+            name = call.name,
+            ok = false,
+            duration_ms = math.max(0, finished - started)
+        })
+        append_tool_message(state, {
+            role = "tool",
+            content = "invalid_arguments",
+            tool_call_id = call.id
+        })
+        return {
+            type = "tool_call_finished",
+            id = call.id,
+            name = call.name,
+            ok = false,
+            duration_ms = math.max(0, finished - started)
+        }
+    end
+
+    local remaining_ms = state.deadline_ms - started
+    if remaining_ms <= 0 then
+        error("total_timeout exceeded", 3)
+    end
+    local timeout_ms = math.min(tool.timeout, remaining_ms)
+    self.pending_host_call = {
+        call = copy_value(call),
+        tool = tool,
+        arguments = copy_value(arguments),
+        started = started,
+        deadline_ms = started + timeout_ms
+    }
+    return {
+        type = "tool_call_requested",
+        id = call.id,
+        name = call.name,
+        arguments = copy_value(arguments),
+        timeout_ms = math.max(1, math.floor(timeout_ms))
+    }
+end
+
+local function validate_host_tool_result(envelope)
+    if type(envelope) ~= "table" or type(envelope.ok) ~= "boolean" then
+        error("invalid_host_tool_result: expected an object with boolean ok", 3)
+    end
+    for key in pairs(envelope) do
+        if key ~= "ok" and key ~= "result" and key ~= "error" then
+            error("invalid_host_tool_result: unsupported field '" .. tostring(key) .. "'", 3)
+        end
+    end
+
+    if envelope.ok then
+        if envelope.error ~= nil then
+            error("invalid_host_tool_result: successful result cannot include error", 3)
+        end
+        return true, envelope.result
+    end
+
+    if envelope.result ~= nil
+        or type(envelope.error) ~= "table"
+        or not Validation.is_non_empty_string(envelope.error.code)
+        or type(envelope.error.message) ~= "string" then
+        error(
+            "invalid_host_tool_result: failure requires an error code and message",
+            3
+        )
+    end
+    return false, envelope.error
+end
+
+function ToolStream:submit_tool_result(call_id, envelope)
+    if self.closed or self.completed then
+        error("Chat stream is not active", 2)
+    end
+    local pending = self.pending_host_call
+    if not pending then
+        error("No host tool result is pending for this chat stream", 2)
+    end
+    if call_id ~= pending.call.id then
+        error("host_tool_call_id_mismatch: result does not match the pending call", 2)
+    end
+    remaining_seconds(self.state)
+    if monotonic_ms(self.state.runtime) >= pending.deadline_ms then
+        error("tool_timeout exceeded", 2)
+    end
+
+    local ok, value = validate_host_tool_result(envelope)
+    local result
+    local tool_error
+    if ok then
+        local encoded_ok, encoded = pcall(encode_result, value)
+        if not encoded_ok then
+            error("invalid_host_tool_result: result is not JSON serializable", 2)
+        end
+        result = truncate_result(
+            encoded,
+            self.state.runtime.config.max_tool_result_bytes
+        )
+    else
+        tool_error = value.code
+        local encoded_ok, encoded = pcall(JSON.encode, {
+            error = {
+                code = value.code,
+                message = value.message
+            }
+        })
+        if not encoded_ok then
+            error("invalid_host_tool_result: error is not JSON serializable", 2)
+        end
+        result = truncate_result(
+            encoded,
+            self.state.runtime.config.max_tool_result_bytes
+        )
+    end
+
+    local finished = monotonic_ms(self.state.runtime)
+    Hooks.after(self.state.runtime, "after_tool", {
+        name = pending.tool.name,
+        arguments = pending.arguments,
+        result = ok and result or nil,
+        error = tool_error,
+        ok = ok
+    })
+    record_event(self.state, {
+        type = "tool_call_finished",
+        id = pending.call.id,
+        name = pending.tool.name,
+        ok = ok,
+        duration_ms = math.max(0, finished - pending.started)
+    })
+    append_tool_message(self.state, {
+        role = "tool",
+        content = result,
+        tool_call_id = pending.call.id
+    })
+    self.pending_host_call = nil
+    return true
 end
 
 local function prepare_calls(state, response)
@@ -479,6 +647,9 @@ function ToolStream:next()
     if self.closed or self.completed then
         return nil
     end
+    if self.pending_host_call then
+        error("host_tool_result_required: submit the pending tool result before reading again", 2)
+    end
     if self.pending_failure then
         local failure = self.pending_failure
         self.pending_failure = nil
@@ -508,6 +679,10 @@ function ToolStream:next()
             if self.call_index <= #self.calls then
                 local call = self.calls[self.call_index]
                 self.call_index = self.call_index + 1
+                local host_event = host_tool_request(self, call)
+                if host_event then
+                    return host_event
+                end
                 reserve_tool_step(self.state)
                 self.active_call = call
                 record_event(self.state, {

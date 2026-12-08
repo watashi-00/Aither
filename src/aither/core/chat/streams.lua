@@ -85,6 +85,42 @@ function Streams:next(id)
 end
 
 ---@param id integer
+---@param call_id string
+---@param result table
+function Streams:submit_tool_result(id, call_id, result)
+    if not Validation.is_positive_integer(id) then
+        error("Chat stream identifier must be a positive integer", 2)
+    end
+    local record = self.active[id]
+    if not record then
+        error("Chat stream is not active", 2)
+    end
+    if type(record.stream.submit_tool_result) ~= "function" then
+        error("Chat stream does not have a pending host tool call", 2)
+    end
+
+    local ok, response = pcall(
+        record.stream.submit_tool_result,
+        record.stream,
+        call_id,
+        result
+    )
+    if not ok then
+        self.active[id] = nil
+        local close_ok, close_error = pcall(close_record, record)
+        if not close_ok then
+            error(
+                tostring(response) .. "; failed to close chat stream: "
+                    .. tostring(close_error),
+                0
+            )
+        end
+        error(response, 0)
+    end
+    return response
+end
+
+---@param id integer
 function Streams:close(id)
     local record = self.active[id]
     if not record then
@@ -109,6 +145,12 @@ function Streams:reader(id)
                 closed = true
             end
             return event
+        end,
+        submit_tool_result = function(_, call_id, result)
+            if closed then
+                error("Chat stream is closed", 2)
+            end
+            return streams:submit_tool_result(id, call_id, result)
         end,
         close = function()
             if closed then
