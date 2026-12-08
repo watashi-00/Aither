@@ -235,9 +235,26 @@ def total_memory_bytes() -> int:
 
 def parse_csv_output(output: str) -> list[dict]:
     rows = []
-    reader = csv.DictReader(
-        line for line in output.splitlines() if line and not line.startswith("#")
-    )
+    csv_lines = []
+    for line in output.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        # Skip non-CSV control lines emitted by the C host (READY, BYE, etc.)
+        if line in ("READY", "BYE"):
+            continue
+        # Keep only lines that look like CSV data (start with a known phase
+        # name or the header row).
+        if line.startswith("phase,") or line.split(",")[0] in (
+            "create",
+            "operation",
+            "validate",
+            "destroy",
+            "cleanup",
+        ):
+            csv_lines.append(line)
+    if not csv_lines:
+        return rows
+    reader = csv.DictReader(csv_lines)
     for row in reader:
         rows.append(row)
     return rows
