@@ -250,6 +250,10 @@ def parse_csv_output(output: str) -> list[dict]:
             "validate",
             "destroy",
             "cleanup",
+            "abi_overhead",
+            "abi_create_single",
+            "abi_destroy_single",
+            "abi_chat_single",
         ):
             csv_lines.append(line)
     if not csv_lines:

@@ -167,6 +167,52 @@ static int destroy_aitheron(aither_shim *shim, int id, aither_shim_error *error)
     return ok;
 }
 
+/* Measure the fixed cost of a single ABI round-trip: create + destroy one
+   resident through the Shim. This isolates the per-invoke overhead (argument
+   conversion, stack construction, result parsing) from the per-resident work
+   that scales with the number of residents. */
+static int abi_overhead_test(aither_shim *shim, int with_instructions,
+                             double *out_elapsed, aither_shim_error *error) {
+    int id = 0;
+    double started = timer_seconds();
+    if (!create_aitheron(shim, 1, with_instructions, &id, error)) {
+        return 0;
+    }
+    if (!destroy_aitheron(shim, id, error)) {
+        return 0;
+    }
+    *out_elapsed = timer_seconds() - started;
+    return 1;
+}
+
+/* Measure a single create_aitheron invoke through the ABI. */
+static int abi_create_single(aither_shim *shim, int with_instructions,
+                             int *out_id, double *out_elapsed,
+                             aither_shim_error *error) {
+    double started = timer_seconds();
+    int ok = create_aitheron(shim, 1, with_instructions, out_id, error);
+    *out_elapsed = timer_seconds() - started;
+    return ok;
+}
+
+/* Measure a single destroy_aitheron invoke through the ABI. */
+static int abi_destroy_single(aither_shim *shim, int id,
+                              double *out_elapsed, aither_shim_error *error) {
+    double started = timer_seconds();
+    int ok = destroy_aitheron(shim, id, error);
+    *out_elapsed = timer_seconds() - started;
+    return ok;
+}
+
+/* Measure a single aitheron_chat invoke through the ABI. */
+static int abi_chat_single(aither_shim *shim, int id,
+                           double *out_elapsed, aither_shim_error *error) {
+    double started = timer_seconds();
+    int ok = aitheron_chat(shim, id, "abi-chat-single", error);
+    *out_elapsed = timer_seconds() - started;
+    return ok;
+}
+
 static int create_shim(const char *model, aither_shim **out_shim) {
     aither_shim_value provider_name = {
         AITHER_SHIM_VALUE_STRING,
@@ -351,6 +397,113 @@ int main(int argc, char **argv) {
             run_seen = 1;
             print_csv_header();
 
+            /* Phase: abi_overhead -- fixed cost of a single C->Lua round-trip
+               (create + destroy one resident through the Shim). */
+            double abi_elapsed = 0.0;
+            aither_shim_error abi_error = { 0 };
+            int abi_ok = abi_overhead_test(shim, with_instructions,
+                                           &abi_elapsed, &abi_error);
+            if (!abi_ok) {
+                const char *message =
+                    abi_error.message ? abi_error.message : "unknown error";
+                fprintf(stderr, "ABI overhead test failed: %s\n", message);
+                aither_shim_error_clear(&abi_error);
+                exit_code = 1;
+                break;
+            }
+            aither_shim_error_clear(&abi_error);
+            print_csv_row("abi_overhead", g_scale, g_profile, 1,
+                          abi_elapsed,
+                          abi_elapsed > 0 ? 1.0 / abi_elapsed : 0.0,
+                          abi_ok ? 1 : 0, abi_ok ? 0 : 1, 0, 0,
+                          0.0, 0.0, 0.0);
+
+            /* Phase: abi_create_single / abi_destroy_single / abi_chat_single
+               Isolate the cost of each individual ABI invoke type. */
+            int single_id = 0;
+            double abi_create_elapsed = 0.0, abi_destroy_elapsed = 0.0,
+                   abi_chat_elapsed = 0.0;
+            aither_shim_error single_error = { 0 };
+            int create_ok = abi_create_single(shim, with_instructions,
+                                              &single_id, &abi_create_elapsed,
+                                              &single_error);
+            if (!create_ok) {
+                const char *message =
+                    single_error.message ? single_error.message : "unknown error";
+                fprintf(stderr, "ABI create single failed: %s\n", message);
+                aither_shim_error_clear(&single_error);
+                exit_code = 1;
+                break;
+            }
+            aither_shim_error_clear(&single_error);
+            int destroy_ok = abi_destroy_single(shim, single_id,
+                                                &abi_destroy_elapsed,
+                                                &single_error);
+            if (!destroy_ok) {
+                const char *message =
+                    single_error.message ? single_error.message : "unknown error";
+                fprintf(stderr, "ABI destroy single failed: %s\n", message);
+                aither_shim_error_clear(&single_error);
+                exit_code = 1;
+                break;
+            }
+            aither_shim_error_clear(&single_error);
+
+            /* Re-create for the chat single test. */
+            int chat_id = 0;
+            int chat_create_ok = abi_create_single(shim, with_instructions,
+                                                   &chat_id, &abi_create_elapsed,
+                                                   &single_error);
+            if (!chat_create_ok) {
+                const char *message =
+                    single_error.message ? single_error.message : "unknown error";
+                fprintf(stderr, "ABI create for chat single failed: %s\n", message);
+                aither_shim_error_clear(&single_error);
+                exit_code = 1;
+                break;
+            }
+            aither_shim_error_clear(&single_error);
+            int chat_ok = abi_chat_single(shim, chat_id,
+                                          &abi_chat_elapsed, &single_error);
+            if (!chat_ok) {
+                const char *message =
+                    single_error.message ? single_error.message : "unknown error";
+                fprintf(stderr, "ABI chat single failed: %s\n", message);
+                aither_shim_error_clear(&single_error);
+                exit_code = 1;
+                break;
+            }
+            aither_shim_error_clear(&single_error);
+            /* Destroy the chat test resident. */
+            int chat_destroy_ok = abi_destroy_single(shim, chat_id,
+                                                     &abi_destroy_elapsed,
+                                                     &single_error);
+            if (!chat_destroy_ok) {
+                const char *message =
+                    single_error.message ? single_error.message : "unknown error";
+                fprintf(stderr, "ABI destroy for chat single failed: %s\n", message);
+                aither_shim_error_clear(&single_error);
+                exit_code = 1;
+                break;
+            }
+            aither_shim_error_clear(&single_error);
+
+            print_csv_row("abi_create_single", g_scale, g_profile, 1,
+                          abi_create_elapsed,
+                          abi_create_elapsed > 0 ? 1.0 / abi_create_elapsed : 0.0,
+                          create_ok ? 1 : 0, create_ok ? 0 : 1, 0, 0,
+                          0.0, 0.0, 0.0);
+            print_csv_row("abi_destroy_single", g_scale, g_profile, 1,
+                          abi_destroy_elapsed,
+                          abi_destroy_elapsed > 0 ? 1.0 / abi_destroy_elapsed : 0.0,
+                          destroy_ok ? 1 : 0, destroy_ok ? 0 : 1, 0, 0,
+                          0.0, 0.0, 0.0);
+            print_csv_row("abi_chat_single", g_scale, g_profile, 1,
+                          abi_chat_elapsed,
+                          abi_chat_elapsed > 0 ? 1.0 / abi_chat_elapsed : 0.0,
+                          chat_ok ? 1 : 0, chat_ok ? 0 : 1, 0, 0,
+                          0.0, 0.0, 0.0);
+
             int *ids = (int *)malloc((size_t)g_scale * sizeof(int));
             if (!ids) {
                 fprintf(stderr, "Out of memory allocating resident ids\n");
@@ -481,6 +634,26 @@ int main(int argc, char **argv) {
 
             free(ids);
             free(latencies);
+
+            /* Phase: validate -- confirm all created residents were destroyed.
+               The C Shim does not expose per-Aitheron introspection via the
+               generic invoke API, so validation is based on created/destroyed
+               counts matching the requested scale. */
+            long validate_successes = 0, validate_failures = 0;
+            double validate_started = timer_seconds();
+            int validate_create_ok = (created_count == g_scale);
+            int validate_destroy_ok = (destroy_successes == created_count);
+            if (validate_create_ok && validate_destroy_ok) {
+                validate_successes = 1;
+            } else {
+                validate_failures = 1;
+            }
+            double validate_elapsed = timer_seconds() - validate_started;
+            print_csv_row("validate", g_scale, g_profile, 1,
+                          validate_elapsed,
+                          validate_elapsed > 0 ? 1.0 / validate_elapsed : 0.0,
+                          validate_successes, validate_failures, 0, 0,
+                          0.0, 0.0, 0.0);
         }
     }
 

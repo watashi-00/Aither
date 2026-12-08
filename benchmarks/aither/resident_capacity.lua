@@ -390,6 +390,37 @@ local function destroy_residents(runtime, ids, batch_size)
 end
 
 ----------------------------------------------------------------------
+-- ABI-equivalent overhead test (Lua direct path)
+-- Creates and destroys a single resident to measure the base cost of
+-- create+destroy without batching. Used as a baseline to compare against
+-- the C Shim's abi_overhead phase (which includes the C->Lua ABI crossing).
+----------------------------------------------------------------------
+local function abi_overhead_test(runtime, with_instructions)
+    local config = {
+        name = "abi-overhead-resident"
+    }
+    if with_instructions then
+        config.instructions = string.format(INSTRUCTION_TEMPLATE, 1)
+    end
+    local started = now_seconds()
+    local ok, id_or_error = pcall(runtime.create_aitheron, runtime, config)
+    local create_ok = ok
+    local id = ok and id_or_error or nil
+    if ok then
+        local ok2, err2 = pcall(runtime.destroy_aitheron, runtime, id)
+        if not ok2 then
+            -- destroy failed, but create succeeded; still count the round trip
+        end
+    end
+    local elapsed = now_seconds() - started
+    return {
+        ok = create_ok,
+        elapsed = elapsed,
+        ops_per_second = (elapsed > 0) and (1.0 / elapsed) or 0
+    }
+end
+
+----------------------------------------------------------------------
 -- Phase measurement wrapper
 ----------------------------------------------------------------------
 local function heap_kib()
@@ -448,6 +479,27 @@ local function record_row(phase, metrics, extras)
     end
     rows[#rows + 1] = row
 end
+
+-- Phase: abi_overhead (Lua direct baseline)
+-- Creates and destroys a single resident to measure the base cost of
+-- create+destroy without batching. Baseline to compare against the C Shim's
+-- abi_overhead phase (which includes the C->Lua ABI crossing).
+local abi_overhead_metrics = abi_overhead_test(runtime,
+    config.profile == "instructions"
+    or config.profile == "functional"
+    or config.profile == "operations")
+record_row("abi_overhead", {
+    count = 1,
+    elapsed = abi_overhead_metrics.elapsed,
+    ops_per_second = abi_overhead_metrics.ops_per_second,
+    heap_before = 0,
+    heap_after = 0,
+    heap_delta = 0,
+    gc_seconds = 0,
+    successes = abi_overhead_metrics.ok and 1 or 0,
+    failures = abi_overhead_metrics.ok and 0 or 1,
+    rejections = 0
+})
 
 -- Phase: creation
 local heap_before_create = heap_kib()
