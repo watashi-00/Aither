@@ -25,6 +25,7 @@ const methods = {
 export class AitherRuntime {
   #adapter;
   #handle;
+  #hostTools;
   #state = "created";
   #queue = Promise.resolve();
   #streams = new Set();
@@ -32,12 +33,13 @@ export class AitherRuntime {
   #closing = false;
   #closePromise;
 
-  constructor(adapter, handle) {
+  constructor(adapter, handle, hostTools = new Map()) {
     this.#adapter = adapter;
     this.#handle = handle;
+    this.#hostTools = hostTools;
   }
 
-  static async create(hostConfiguration, { adapter } = {}) {
+  static async create(hostConfiguration, { adapter, tools } = {}) {
     if (!isRecord(hostConfiguration)) {
       throw new TypeError("hostConfiguration must be an object");
     }
@@ -46,8 +48,18 @@ export class AitherRuntime {
         || typeof adapter.close !== "function") {
       throw new TypeError("adapter must implement create, invoke, and close");
     }
-    const handle = await adapter.create(hostConfiguration);
-    return new AitherRuntime(adapter, handle);
+    const hostTools = normalizeHostTools(tools);
+    const normalizedConfiguration = hostTools.size === 0
+      ? hostConfiguration
+      : {
+          ...hostConfiguration,
+          tools: {
+            allow: [...hostTools.keys()],
+            host: [...hostTools.values()].map((tool) => tool.descriptor)
+          }
+        };
+    const handle = await adapter.create(normalizedConfiguration);
+    return new AitherRuntime(adapter, handle, hostTools);
   }
 
   get status() {
@@ -140,6 +152,19 @@ export class AitherRuntime {
   }
 
   async chat(messages, options = {}) {
+    if (this.#hostTools.size > 0) {
+      const stream = await this.chatStream(messages, options);
+      try {
+        for await (const event of stream) {
+          if (event.type === "completed") {
+            return event.response;
+          }
+        }
+        throw new Error("Aither chat stream ended without a completion event");
+      } finally {
+        await stream.return();
+      }
+    }
     return this.#call(methods.chat, [messages, options]);
   }
 
@@ -177,10 +202,26 @@ export class AitherRuntime {
       throw new Error("Runtime returned an invalid Aitheron identifier");
     }
     return new Aitheron(id, publicConfiguration, {
-      chat: (aitheronId, message, options) => this.#call(
-        methods.aitheronChat,
-        [aitheronId, message, options]
-      ),
+      chat: async (aitheronId, message, options) => {
+        if (this.#hostTools.size === 0) {
+          return this.#call(methods.aitheronChat, [aitheronId, message, options]);
+        }
+        const stream = await this.#openChatStream(
+          "open_aitheron_chat_stream",
+          [aitheronId, message, options],
+          {}
+        );
+        try {
+          for await (const event of stream) {
+            if (event.type === "completed") {
+              return event.response;
+            }
+          }
+          throw new Error("Aitheron chat stream ended without a completion event");
+        } finally {
+          await stream.return();
+        }
+      },
       chatStream: (aitheronId, message, options, streamOptions, onClose) =>
         this.#openChatStream(
           "open_aitheron_chat_stream",
@@ -326,6 +367,53 @@ export class AitherRuntime {
   async _nextStream(streamId) {
     this.#ensureRunning();
     return this.#invoke("next_chat_stream", [streamId]);
+  }
+
+  async _dispatchHostToolStreamEvent(streamId, event) {
+    if (!event || event.type !== "tool_call_requested") {
+      return false;
+    }
+    if (typeof event.id !== "string" || !event.id.trim()) {
+      throw new Error("Host tool request has an invalid call identifier");
+    }
+    if (typeof event.name !== "string" || !event.name.trim()) {
+      throw new Error("Host tool request has an invalid tool name");
+    }
+    if (!isRecord(event.arguments)) {
+      throw new Error("Host tool request has invalid arguments");
+    }
+
+    const tool = this.#hostTools.get(event.name);
+    let envelope;
+    if (!tool) {
+      envelope = {
+        ok: false,
+        error: {
+          code: "tool_not_available",
+          message: `No JavaScript host tool is registered for ${event.name}`
+        }
+      };
+    } else {
+      try {
+        const result = await tool.handler(event.arguments);
+        envelope = { ok: true, result };
+      } catch (error) {
+        const failure = isRecord(error) ? error : normalizeError(error);
+        envelope = {
+          ok: false,
+          error: {
+            code: typeof failure.code === "string" && failure.code
+              ? failure.code
+              : "tool_failed",
+            message: typeof failure.message === "string" && failure.message
+              ? failure.message
+              : "Aither host tool failed"
+          }
+        };
+      }
+    }
+    await this.#invoke("submit_tool_result", [streamId, event.id, envelope]);
+    return true;
   }
 
   async _closeStream(streamId, token, stream) {
@@ -541,6 +629,49 @@ function normalizeAitheronConfiguration(configuration) {
       sessionId: configuration.sessionId
     }
   };
+}
+
+function normalizeHostTools(tools) {
+  if (tools === undefined) {
+    return new Map();
+  }
+  if (!Array.isArray(tools)) {
+    throw new TypeError("tools must be an array");
+  }
+  const normalized = new Map();
+  for (const tool of tools) {
+    if (!isRecord(tool)
+        || typeof tool.name !== "string"
+        || !tool.name.trim()) {
+      throw new TypeError("Each host tool must have a non-empty name");
+    }
+    if (typeof tool.handler !== "function") {
+      throw new TypeError(`Host tool '${tool.name}' must provide a handler`);
+    }
+    if (!isRecord(tool.inputSchema)
+        || tool.inputSchema.type !== "object") {
+      throw new TypeError(`Host tool '${tool.name}' inputSchema must have type 'object'`);
+    }
+    if (normalized.has(tool.name)) {
+      throw new TypeError(`Host tool '${tool.name}' is already registered`);
+    }
+    const timeoutMs = tool.timeoutMs ?? 30000;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+      throw new TypeError(`Host tool '${tool.name}' timeoutMs must be positive`);
+    }
+    normalized.set(tool.name, {
+      handler: tool.handler,
+      descriptor: {
+        name: tool.name,
+        ...(typeof tool.description === "string"
+          ? { description: tool.description }
+          : {}),
+        input_schema: tool.inputSchema,
+        timeout_ms: timeoutMs
+      }
+    });
+  }
+  return normalized;
 }
 
 function isRecord(value) {

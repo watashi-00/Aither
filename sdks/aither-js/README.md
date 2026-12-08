@@ -133,6 +133,39 @@ The provider names and models above are examples; configure providers that are
 available to the host. Chat is stateless: each call receives the conversation
 messages it should use. It does not create or retain an Aitheron conversation.
 
+Application-owned tools can be registered separately from the host
+configuration:
+
+```js
+const runtime = await createRuntime({
+  chat: { provider: "ollama", model: "llama3.2:latest" }
+}, {
+  tools: [{
+    name: "get_order",
+    description: "Look up an application order",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"]
+    },
+    timeoutMs: 5000,
+    async handler({ id }) {
+      return { status: "paid", id };
+    }
+  }]
+});
+
+await runtime.start();
+const response = await runtime.chat([
+  { role: "user", content: "Look up order order-42" }
+]);
+```
+
+Host handlers return JSON-compatible values. Throw an object or `Error` with
+`code` and `message` to return a structured tool failure to the model.
+`runtime.chatStream(...)` dispatches the same registered handlers while keeping
+the public stream events as `delta` and `completed`.
+
 Enable `aitherons_enabled` to create resident conversations. When a
 `session_store` is configured, supply a stable `sessionId`; closing the
 Aitheron releases the resident handle but does not delete its persisted

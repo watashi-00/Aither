@@ -50,6 +50,14 @@ export interface PersistenceStatus {
   max_bytes?: number | null;
 }
 
+export interface AitherTool {
+  name: string;
+  description?: string;
+  inputSchema: JsonValue & { type: "object" };
+  timeoutMs?: number;
+  handler(arguments: Record<string, JsonValue>): JsonValue | Promise<JsonValue>;
+}
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: JsonValue;
@@ -131,7 +139,7 @@ export class Aitheron {
 export class AitherRuntime<Handle = unknown, Token = unknown> {
   static create<Handle, Token>(
     hostConfiguration: RuntimeHostConfiguration,
-    options: { adapter: RuntimeAdapter<Handle, Token> }
+    options: { adapter: RuntimeAdapter<Handle, Token>; tools?: AitherTool[] }
   ): Promise<AitherRuntime<Handle, Token>>;
 
   readonly status: "created" | "starting" | "running" | "stopping" | "stopped" | "closed";
