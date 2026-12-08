@@ -1,6 +1,7 @@
 local Documents = require("aither.service.handlers.documents")
 local Chat = require("aither.service.handlers.chat")
 local ChatStream = require("aither.service.handlers.chat_stream")
+local DocumentDelete = require("aither.service.handlers.document_delete")
 local Embeddings = require("aither.service.handlers.embeddings")
 local Health = require("aither.service.handlers.health")
 local Metrics = require("aither.service.metrics")
@@ -59,6 +60,7 @@ function Routes.validate(runtime, options)
         or type(runtime.embed_async) ~= "function"
         or type(runtime.embed_many_async) ~= "function"
         or type(runtime.index_documents_async) ~= "function"
+        or type(runtime.delete_documents) ~= "function"
         or type(runtime.retrieve_async) ~= "function"
         or type(runtime.status) ~= "function" then
         error("Service routes require a Runtime with embedding and retrieval operations", 2)
@@ -113,6 +115,9 @@ function Routes.new(runtime, options)
         },
         ["/v1/documents/index"] = {
             POST = Documents.new(runtime, max_batch_size)
+        },
+        ["/v1/documents/delete"] = {
+            POST = DocumentDelete.new(runtime, max_batch_size)
         },
         ["/v1/retrieve"] = {
             POST = Retrieval.new(runtime, max_results)

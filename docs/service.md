@@ -6,9 +6,9 @@ transport provides the small TCP listen/accept primitive required by Lua; no
 additional Lua socket package is required.
 
 The route dispatcher maps each path to method-specific handler functions.
-Health, embeddings, document indexing, retrieval, and persistence status have
-separate handlers under `src/aither/service/handlers`; shared request and value
-validation helpers live in `src/aither/service/utils.lua`.
+Health, embeddings, document indexing and deletion, retrieval, chat, and
+persistence status have separate handlers under `src/aither/service/handlers`;
+shared request and value validation helpers live in `src/aither/service/utils.lua`.
 
 ## Deployment and client modes
 
@@ -296,6 +296,21 @@ Accepts up to 64 documents. Each document has a non-empty `id`, non-empty
 
 ```json
 {"indexed":1}
+```
+
+### `POST /v1/documents/delete`
+
+Deletes documents by ID from the configured VectorStore. Requests accept up to
+64 unique, non-empty IDs. The returned count is the number of deletions
+confirmed by the store; stores that defer deletion may report zero until it is
+confirmed.
+
+```json
+{"ids":["doc-1","doc-2"]}
+```
+
+```json
+{"deleted":2}
 ```
 
 ### `POST /v1/retrieve`

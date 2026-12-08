@@ -12,7 +12,7 @@ from 1.0; it does not promise backward compatibility for 0.x.
 | Native C Shim | `native/include/aither/shim.h` defines a generic host boundary, not a second typed SDK. It currently reports `AITHER_SHIM_ABI_VERSION` 1. |
 | Java SDK | `io.aither.sdk.*` provides typed embedded-Runtime APIs, including session persistence, document deletion, and lifecycle inspection. `io.aither.sdk.internal.*` is implementation detail. The optional `aither-service-client` artifact provides `AitherClient`, service health/readiness checks, and persistence status. |
 | JavaScript/TypeScript SDK | `sdks/aither-js` provides a typed embedded-Runtime API and async-iterable chat streams. Its capability inventory is in the [JavaScript SDK guide](../sdks/aither-js/README.md). |
-| Standalone HTTP service | A narrower `/v1` API for health, stateless text chat, embeddings, indexing, retrieval, metrics, and persistence status. Chat is available when the host configures a worker-transport-capable provider. |
+| Standalone HTTP service | A narrower `/v1` API for health, stateless text chat, embeddings, indexing, deletion, retrieval, metrics, and persistence status. Chat is available when the host configures a worker-transport-capable provider. |
 | Lua extensions | Extension manifests declare an `aither_api` compatibility range; the current extension contract uses API major version 1. |
 
 These are separate compatibility surfaces. A version for one surface does not
@@ -26,14 +26,14 @@ extension contract is in [extensions.md](extensions.md).
 | --- | --- | --- | --- | --- | --- | --- |
 | Chat and streaming | Yes; pull-based | Generic Runtime dispatch | Yes; pull-based | Yes; async iterable | Uses documented Lua Runtime methods when the Runtime is running; no automatic event broadcast | Stateless text chat; JSON and SSE |
 | Embeddings and batches | Yes | Generic Runtime dispatch | Yes | Yes | Calls documented Runtime methods | Yes |
-| Indexing and retrieval | Yes, including delete when the store supports it | Generic Runtime dispatch | Index, retrieve, and delete are typed | Index, retrieve, and delete | Calls documented Runtime methods | Index and retrieve |
-| Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Not in the typed API | Calls documented Runtime methods | Not exposed |
-| Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Not in the typed API | Calls documented Runtime methods | Status route; no retry route |
+| Indexing and retrieval | Yes, including delete when the store supports it | Generic Runtime dispatch | Index, retrieve, and delete are typed | Index, retrieve, and delete | Calls documented Runtime methods | Index, retrieve, and delete |
+| Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Typed Aitheron lifecycle and session operations | Calls documented Runtime methods | Not exposed |
+| Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Typed status and retry operations | Calls documented Runtime methods | Status route; no retry route |
 | Extensions | Load, inspect capabilities, and invoke operations | Generic Runtime dispatch | Load and invoke operations | Load and invoke operations | Declared operations and capabilities are invocable through the Runtime | No extension invocation route |
 
 The standalone HTTP routes for these operations are `POST /v1/chat`,
 `POST /v1/chat/stream`, `POST /v1/embeddings`,
-`POST /v1/documents/index`, `POST /v1/retrieve`, and
+`POST /v1/documents/index`, `POST /v1/documents/delete`, `POST /v1/retrieve`, and
 `GET /v1/persistence`. Health and metrics endpoints are operational routes;
 their request and response details are in [service.md](service.md).
 
@@ -99,6 +99,10 @@ callback arguments, lifecycle constraints, and tool event contents.
   implements the relevant status or retry operation. The Java service client
   returns typed persistence status from either its embedded Runtime or the
   standalone service.
+- **Aitherons:** the JavaScript SDK exposes the same explicit resident
+  lifecycle operations as the Java Runtime API. A stable `sessionId` is
+  required when a SessionStore is configured; destroying an Aitheron does not
+  delete its persisted session.
 - **Extensions:** manifests declare an `aither_api` range. The Runtime can
   load one or more trusted Lua extensions, report declared capabilities, and
   invoke named operations or capability operations. The extension contract

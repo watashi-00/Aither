@@ -5,15 +5,17 @@ export class ChatStream {
   #streamId;
   #token;
   #signal;
+  #onClose;
   #closed = false;
   #abortListener;
   #closePromise;
 
-  constructor(runtime, streamId, token, signal) {
+  constructor(runtime, streamId, token, signal, onClose) {
     this.#runtime = runtime;
     this.#streamId = streamId;
     this.#token = token;
     this.#signal = signal;
+    this.#onClose = onClose;
     if (signal) {
       this.#abortListener = () => runtime._cancelStreamToken(token);
       signal.addEventListener("abort", this.#abortListener, { once: true });
@@ -68,11 +70,17 @@ export class ChatStream {
     this.#closed = true;
     this.#signal?.removeEventListener("abort", this.#abortListener);
     this.#runtime._cancelStreamToken(this.#token);
-    this.#closePromise = this.#runtime._closeStream(
-      this.#streamId,
-      this.#token,
-      this
-    );
+    this.#closePromise = (async () => {
+      try {
+        await this.#runtime._closeStream(
+          this.#streamId,
+          this.#token,
+          this
+        );
+      } finally {
+        this.#onClose?.(this);
+      }
+    })();
     await this.#closePromise;
     return { done: true, value: undefined };
   }

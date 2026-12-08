@@ -5,6 +5,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
+import io.aither.sdk.chat.ChatEventStream;
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatOptions;
+import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
@@ -117,6 +121,8 @@ public final class AitherClientSmokeTest {
                 }
             } else if (path.equals("/v1/documents/index")) {
                 response = Map.of("indexed", request.withArray("documents").size());
+            } else if (path.equals("/v1/documents/delete")) {
+                response = Map.of("deleted", request.withArray("ids").size());
             } else if (path.equals("/v1/retrieve")) {
                 response = Map.of(
                     "results",
@@ -131,6 +137,43 @@ public final class AitherClientSmokeTest {
                         0.91
                     ))
                 );
+            } else if (path.equals("/v1/chat")) {
+                response = Map.of(
+                    "message",
+                    Map.of("role", "assistant", "content", "service reply"),
+                    "model",
+                    "service-chat-model",
+                    "finish_reason",
+                    "stop",
+                    "usage",
+                    Map.of(
+                        "prompt_tokens", 4,
+                        "completion_tokens", 2,
+                        "total_tokens", 6
+                    )
+                );
+            } else if (path.equals("/v1/chat/stream")) {
+                exchange.getResponseHeaders().set(
+                    "Content-Type",
+                    "text/event-stream; charset=utf-8"
+                );
+                exchange.getResponseHeaders().set(
+                    "X-Request-ID",
+                    "service-generated-request-id"
+                );
+                boolean streamError = request.path("messages").get(0)
+                    .path("content").asText().equals("stream-error");
+                String streamBody = streamError
+                    ? "event: error\ndata: {\"error\":{\"code\":\"provider_unavailable\",\"message\":\"provider failed\"}}\n\n"
+                    : "event: delta\ndata: {\"content\":\"service \"}\n\n"
+                        + "event: delta\ndata: {\"content\":\"stream\"}\n\n"
+                        + "event: completed\ndata: {\"message\":{\"role\":\"assistant\",\"content\":\"service stream\"},\"model\":\"service-chat-model\",\"finish_reason\":\"stop\",\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}}\n\n";
+                byte[] streamBytes = streamBody.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, streamBytes.length);
+                try (var output = exchange.getResponseBody()) {
+                    output.write(streamBytes);
+                }
+                return;
             } else {
                 status = 404;
                 response = Map.of(
@@ -166,6 +209,7 @@ public final class AitherClientSmokeTest {
                 testAutoDoesNotFallbackOnRuntimeErrors(serviceUri, requestCount);
             }
             testCloseWaitsForInFlightOperation();
+            testClientCloseCancelsChatStreamRead();
             System.out.println("Java AitherClient smoke tests passed");
         } finally {
             server.stop(0);
@@ -240,6 +284,54 @@ public final class AitherClientSmokeTest {
             check(results.get(0).document().metadata().get("source").equals("test"),
                 "retrieved metadata");
 
+            var chat = client.chat(
+                List.of(ChatMessage.user("hello")),
+                ChatOptions.builder().option("temperature", 0.25).build()
+            );
+            check(chat.message().content().equals("service reply"), "service chat content");
+            check(chat.model().equals("service-chat-model"), "service chat model");
+            check(chat.usage().totalTokens() == 6L, "service chat usage");
+
+            try (ChatEventStream stream = client.chatStream(
+                List.of(ChatMessage.user("hello"))
+            )) {
+                ChatStreamEvent first = stream.next();
+                check(first.type().equals("delta"), "first service stream event");
+                check(first.content().equals("service "), "service stream delta");
+                check(stream.next().content().equals("stream"), "second service stream delta");
+                ChatStreamEvent completed = stream.next();
+                check(completed.type().equals("completed"), "service stream completion event");
+                check(
+                    completed.response().message().content().equals("service stream"),
+                    "service stream completion response"
+                );
+                check(!stream.hasNext(), "service stream ends after completion");
+            }
+
+            try (ChatEventStream stream = client.chatStream(
+                List.of(ChatMessage.user("stream-error"))
+            )) {
+                try {
+                    stream.hasNext();
+                    throw new AssertionError("Expected service chat stream error");
+                } catch (AitherClient.ServiceException error) {
+                    check(error.errorCode().equals("provider_unavailable"),
+                        "service stream error code");
+                }
+            }
+
+            check(client.deleteDocuments(List.of("doc-1", "doc-2")) == 2,
+                "deleted document count");
+            check(client.deleteDocuments(List.of()) == 0, "empty delete batch");
+            expectIllegalArgument(
+                () -> client.deleteDocuments(List.of("duplicate", "duplicate")),
+                "must not contain duplicates"
+            );
+            expectIllegalArgument(
+                () -> client.chat(List.of(ChatMessage.tool("unsupported"))),
+                "supports only system, user, and assistant roles"
+            );
+
             try {
                 client.embed("http-error");
                 throw new AssertionError("Expected service operation failure");
@@ -252,7 +344,7 @@ public final class AitherClientSmokeTest {
                 );
             }
         }
-        check(requestCount.get() == 8, "SERVICE_ONLY request count");
+        check(requestCount.get() == 13, "SERVICE_ONLY request count");
     }
 
     private static void testServiceOnlyFailsWhenUnavailable() throws IOException {
@@ -651,6 +743,59 @@ public final class AitherClientSmokeTest {
             }
         } finally {
             releaseResponse.countDown();
+            client.close();
+            server.stop(0);
+            clientExecutor.shutdownNow();
+            serverExecutor.shutdownNow();
+        }
+    }
+
+    private static void testClientCloseCancelsChatStreamRead() throws Exception {
+        CountDownLatch responseStarted = new CountDownLatch(1);
+        CountDownLatch releaseServer = new CountDownLatch(1);
+        ExecutorService serverExecutor = Executors.newSingleThreadExecutor();
+        ExecutorService clientExecutor = Executors.newSingleThreadExecutor();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(serverExecutor);
+        server.createContext("/v1/chat/stream", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            responseStarted.countDown();
+            try (var output = exchange.getResponseBody()) {
+                if (!releaseServer.await(5, TimeUnit.SECONDS)) {
+                    throw new IOException("Timed out waiting to release test stream");
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+
+        AitherClient client = AitherClient.builder()
+            .mode(AitherClient.Mode.SERVICE_ONLY)
+            .serviceUri(URI.create(
+                "http://127.0.0.1:" + server.getAddress().getPort()
+            ))
+            .build();
+        try {
+            ChatEventStream stream = client.chatStream(
+                List.of(ChatMessage.user("wait for a delta"))
+            );
+            check(responseStarted.await(3, TimeUnit.SECONDS),
+                "chat stream response headers reached the client");
+            Future<?> read = clientExecutor.submit(() -> {
+                try {
+                    stream.hasNext();
+                } catch (RuntimeException expected) {
+                    // Closing the client must interrupt the blocked SSE read.
+                }
+            });
+            Thread.sleep(100);
+            client.close();
+            read.get(3, TimeUnit.SECONDS);
+        } finally {
+            releaseServer.countDown();
             client.close();
             server.stop(0);
             clientExecutor.shutdownNow();

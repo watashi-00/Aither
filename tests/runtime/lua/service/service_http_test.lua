@@ -694,6 +694,22 @@ assert(response.results[1].document.id == "second")
 assert(response.results[1].document.metadata == nil)
 assert(response.results[2].document.metadata.source == "test")
 
+status, response = post("/v1/documents/delete", {
+    ids = JSON.array({ "first", "second" })
+})
+assert(status == 200 and response.deleted == 2)
+
+status, response = post("/v1/documents/delete", {
+    ids = JSON.array({ "first", "first" })
+})
+assert(status == 400 and response.error.code == "invalid_request")
+
+status, response = post("/v1/retrieve", {
+    query = "second",
+    limit = 2
+})
+assert(status == 200 and #response.results == 0)
+
 status, response, response_headers = post("/v1/chat", {
     messages = JSON.array({
         { role = "system", content = "Be concise." },

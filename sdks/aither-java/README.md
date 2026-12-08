@@ -3,9 +3,9 @@
 `AitherRuntime` manages the embedded Runtime lifecycle and provides typed APIs
 for chat, embeddings, retrieval, persistence, and opt-in resident Aitherons.
 The optional `aither-service-client` artifact adds `AitherClient` for typed
-embedding and retrieval operations over either the embedded Runtime or
-standalone HTTP service. Applications that only use the embedded Runtime do
-not need Jackson.
+chat, streaming, embedding, retrieval, and document deletion over either the
+embedded Runtime or standalone HTTP service. Applications that only use the
+embedded Runtime do not need Jackson.
 
 ## Maven modules
 
@@ -195,10 +195,12 @@ synchronous and streaming chat through Spring AI's `EmbeddingModel` and
 
 The adapter uses the shared Runtime and `AitherClient` managed by
 `aither-spring-boot-starter`. Embeddings support embedded and service
-transports. Chat currently requires embedded transport; remote chat depends on
-the future service chat route and client. There is no default provider or
-model. See the [Spring AI module README](./spring-ai/README.md) for dependency
-versions, configuration, capability and error matrices, and the
+transports. Chat currently requires embedded transport in the Spring AI
+adapter; the standalone HTTP service and `AitherClient` support remote
+stateless text chat. There is no default provider or model.
+See the
+[Spring AI module README](./spring-ai/README.md) for dependency versions,
+configuration, capability and error matrices, and the
 [Java quickstart](../../examples/quickstart/java/README.md).
 
 | Spring AI API | Synchronous | Asynchronous | Streaming |
@@ -251,13 +253,15 @@ are rejected by the typed Java option APIs.
 
 ## Standalone service client
 
-The standalone service exposes embeddings, indexing, and retrieval over local
-HTTP. It must already be running; `AitherClient` from the optional
+The standalone service exposes chat, embeddings, indexing, deletion, and
+retrieval over local HTTP. It must already be running; `AitherClient` from the optional
 `aither-service-client` artifact never starts or stops the service and does not
 invoke Docker.
 
 ```java
 import io.aither.sdk.client.AitherClient;
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
@@ -267,6 +271,10 @@ try (AitherClient client = AitherClient.builder()
     .mode(AitherClient.Mode.SERVICE_ONLY)
     .serviceUri("http://127.0.0.1:8080")
     .build()) {
+    ChatResponse response = client.chat(
+        List.of(ChatMessage.user("What is Aither?"))
+    );
+    System.out.println(response.message().content());
     Embedding embedding = client.embed("Text to embed");
     System.out.println(embedding.model() + ": " + embedding.dimensions());
     client.indexDocuments(List.of(
@@ -364,9 +372,11 @@ authentication via `AitherClient.builder().bearerToken(token)` is allowed only
 over HTTPS or loopback HTTP. HTTPS uses the JVM's standard certificate and
 hostname verification; `AitherClient.builder().sslContext(context)` can supply
 private trust roots, and `sslParameters(...)` cannot disable hostname
-verification. Remote plaintext HTTP with a bearer token is rejected. The
-client does not provide chat. Keep bearer tokens in a secret store rather than
-source control.
+verification. Remote plaintext HTTP with a bearer token is rejected.
+Service chat supports plain-text `system`, `user`, and `assistant` messages;
+tool and structured content remain available through the embedded Runtime.
+`chatStream(...)` returns a pull-based `ChatEventStream`. Keep bearer tokens in
+a secret store rather than source control.
 See [docs/service.md](../../docs/service.md) for routes, limits, and the
 declarative Docker/Compose deployment.
 
@@ -619,27 +629,22 @@ service-only client mode does not initialize the native Runtime.
 
 ## Build and package on Windows
 
-Build the native binaries first. CMake locates `lua55.dll` beside the `lua.exe`
-on `PATH`; if that is unavailable, pass its path explicitly:
+The validated Windows configuration uses Visual Studio 2022 C++ Build Tools,
+Ninja, and the repository-pinned vcpkg/OpenSSL toolchain. Follow
+[`docs/BUILDING.md`](../../docs/BUILDING.md) to prepare the dependencies and
+run the repository build script from the repository root:
 
 ```powershell
-$env:JAVA_HOME = "C:\Path\To\JDK"
-cmake -S .\native -B .\build\native -G Ninja `
-  -DCMAKE_C_COMPILER=clang-cl `
-  -DAITHER_BUILD_JAVA_SDK=ON `
-  -DLUA_INCLUDE_DIR="$PWD\native\.deps\lua-5.5.1\include" `
-  -DLUA_LIBRARIES="$PWD\native\.deps\lua-5.5.1\lua55.lib"
-cmake --build .\build\native
-mvn -f .\sdks\aither-java\build\pom.xml clean install
+.\scripts\test-all.ps1
 ```
 
-If CMake cannot locate the DLL beside `lua.exe`, add
-`-DAITHER_LUA_RUNTIME_LIBRARY="C:\Path\To\Lua\lua55.dll"` to the configure
-command.
+The script configures native targets with `cl` and the vcpkg toolchain, then
+builds and installs the Java artifacts. It also runs the repository test suite
+and recreates selected generated build directories.
 
 The local Windows build produces the `aither-sdk`,
 `aither-service-client`, `aither-spring-boot-starter`, and `aither-spring-ai`
-JARs at version `0.3.0`. Only the core SDK JAR contains native Runtime assets;
+JARs at version `0.3.1`. Only the core SDK JAR contains native Runtime assets;
 the other artifacts depend on it without duplicating those assets. The release
 workflow combines the Windows and Linux native bundles in the core JAR.
 Examples and test fixtures stay outside the published JARs.

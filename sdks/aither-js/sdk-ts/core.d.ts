@@ -19,6 +19,10 @@ export interface RuntimeHostConfiguration {
   aitherons_enabled?: boolean;
   max_resident_aitherons?: number;
   max_aitheron_history_turns?: number;
+  limits?: {
+    max_memory_bytes?: number;
+    max_instructions_per_call?: number;
+  };
   debug?: boolean;
   timeout?: number;
   total_timeout?: number;
@@ -30,6 +34,20 @@ export interface RuntimeHostConfiguration {
     provider_limits?: Record<string, number>;
   };
   [option: string]: JsonValue | undefined;
+}
+
+export interface AitheronConfiguration {
+  name: string;
+  instructions?: string;
+  sessionId?: string;
+}
+
+export interface PersistenceStatus {
+  pending: number;
+  failed: number;
+  oldest_pending_sequence?: number | null;
+  bytes: number;
+  max_bytes?: number | null;
 }
 
 export interface ChatMessage {
@@ -94,6 +112,22 @@ export class ChatStream implements AsyncIterableIterator<ChatStreamEvent> {
   cancel(): Promise<IteratorResult<ChatStreamEvent>>;
 }
 
+export class Aitheron {
+  private constructor();
+  readonly id: number;
+  readonly name: string;
+  readonly instructions: string;
+  readonly sessionId?: string;
+  chat(message: ChatMessage, options?: Record<string, JsonValue>): Promise<ChatResponse>;
+  chatStream(
+    message: ChatMessage,
+    options?: Record<string, JsonValue>,
+    streamOptions?: { signal?: AbortSignal }
+  ): Promise<ChatStream>;
+  clearHistory(): Promise<void>;
+  close(): Promise<void>;
+}
+
 export class AitherRuntime<Handle = unknown, Token = unknown> {
   static create<Handle, Token>(
     hostConfiguration: RuntimeHostConfiguration,
@@ -110,6 +144,10 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   embedMany(inputs: string[]): Promise<Embedding[]>;
   indexDocuments(documents: Document[]): Promise<number>;
   deleteDocuments(documentIds: string[]): Promise<number>;
+  persistenceStatus(): Promise<Record<string, PersistenceStatus>>;
+  retryPersistence(options?: { force?: boolean }): Promise<Record<string, JsonValue>>;
+  createAitheron(configuration: AitheronConfiguration): Promise<Aitheron>;
+  deleteAitheronSession(sessionId: string): Promise<void>;
   retrieve(
     query: string,
     options?: Record<string, JsonValue>
