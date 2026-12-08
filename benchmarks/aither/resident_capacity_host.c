@@ -125,6 +125,104 @@ static int create_aitheron(aither_shim *shim, int index,
     return 1;
 }
 
+/* Create multiple residents through a single ABI call. Each config entry gets
+   its own result: {id=...} on success or {error=...} on failure. */
+static int create_aitherons_batch(aither_shim *shim, int count,
+                                  int with_instructions, int *out_ids,
+                                  long *out_successes, long *out_failures,
+                                  long *out_rejections,
+                                  aither_shim_error *error) {
+    /* Static storage so string pointers remain valid during the invoke call.
+       Process in chunks of BATCH_CHUNK to avoid fixed-size limits. */
+    #define BATCH_CHUNK 1024
+    static aither_shim_value configs[BATCH_CHUNK];
+    static aither_shim_value names[BATCH_CHUNK];
+    static aither_shim_value instrs[BATCH_CHUNK];
+    static aither_shim_entry entries[BATCH_CHUNK][2];
+    static char name_bufs[BATCH_CHUNK][64];
+    static char instr_bufs[BATCH_CHUNK][256];
+
+    long successes = 0, failures = 0, rejections = 0;
+    int total_created = 0;
+
+    for (int chunk_start = 0; chunk_start < count; chunk_start += BATCH_CHUNK) {
+        int chunk_count = count - chunk_start;
+        if (chunk_count > BATCH_CHUNK) chunk_count = BATCH_CHUNK;
+
+        for (int index = 0; index < chunk_count; index++) {
+            int resident_index = chunk_start + index + 1;
+            snprintf(name_bufs[index], sizeof(name_bufs[index]),
+                     "resident-%d", resident_index);
+            snprintf(instr_bufs[index], sizeof(instr_bufs[index]),
+                     "Benchmark instructions for resident %d. "
+                     "Unique instruction payload. Unique instruction payload. "
+                     "Unique instruction payload. Unique instruction payload. "
+                     "Unique instruction payload. Unique instruction payload. "
+                     "Unique instruction payload. Unique instruction payload.",
+                     resident_index);
+
+            names[index] = (aither_shim_value){
+                AITHER_SHIM_VALUE_STRING,
+                { .string = { name_bufs[index], strlen(name_bufs[index]) } }
+            };
+            entries[index][0] = (aither_shim_entry){ "name", &names[index] };
+            size_t entry_count = 1;
+            if (with_instructions) {
+                instrs[index] = (aither_shim_value){
+                    AITHER_SHIM_VALUE_STRING,
+                    { .string = { instr_bufs[index], strlen(instr_bufs[index]) } }
+                };
+                entries[index][1] = (aither_shim_entry){ "instructions", &instrs[index] };
+                entry_count = 2;
+            }
+            configs[index] = (aither_shim_value){
+                AITHER_SHIM_VALUE_OBJECT,
+                { .object = { entries[index], entry_count } }
+            };
+        }
+
+        aither_shim_value arguments = {
+            AITHER_SHIM_VALUE_ARRAY, { .array = { configs, chunk_count } }
+        };
+        aither_shim_value result = { 0 };
+        int ok = invoke(shim, "create_aitherons_batch", &arguments, &result, error);
+        if (!ok || result.type != AITHER_SHIM_VALUE_ARRAY) {
+            aither_shim_value_clear(&result);
+            return 0;
+        }
+
+        size_t result_count = result.as.array.count;
+        fprintf(stderr, "DEBUG: result array count=%zu\n", result_count);
+        for (size_t i = 0; i < result_count; i++) {
+            aither_shim_value *item = &result.as.array.values[i];
+            if (item->type == AITHER_SHIM_VALUE_NUMBER) {
+                out_ids[chunk_start + i] = (int)item->as.number;
+                successes++;
+                total_created++;
+            } else if (item->type == AITHER_SHIM_VALUE_OBJECT) {
+                const aither_shim_value *err = object_get(item, "error");
+                const char *msg = err ? err->as.string.data : "unknown error";
+                if (strstr(msg, "Maximum number of resident Aitherons")) {
+                    rejections++;
+                } else {
+                    failures++;
+                }
+                out_ids[chunk_start + i] = 0;
+            } else {
+                failures++;
+                out_ids[chunk_start + i] = 0;
+            }
+        }
+
+        aither_shim_value_clear(&result);
+    }
+
+    *out_successes = successes;
+    *out_failures = failures;
+    *out_rejections = rejections;
+    return 1;
+}
+
 static int aitheron_chat(aither_shim *shim, int id, const char *content,
                          aither_shim_error *error) {
     aither_shim_value role = {
@@ -511,29 +609,25 @@ int main(int argc, char **argv) {
                 break;
             }
 
-            /* Phase: create */
+            aither_shim_error error = { 0 };
+
+            /* Phase: create (batch via single ABI call) */
             long create_successes = 0, create_failures = 0,
                  create_rejections = 0;
             int created_count = 0;
             double create_started = timer_seconds();
-            for (int index = 1; index <= g_scale; index++) {
-                int id = 0;
-                aither_shim_error error = { 0 };
-                if (create_aitheron(shim, index, with_instructions, &id,
-                                    &error)) {
-                    ids[created_count++] = id;
-                    create_successes++;
-                } else {
-                    const char *message =
-                        error.message ? error.message : "unknown error";
-                    if (strstr(message, "Maximum number of resident Aitherons")) {
-                        create_rejections++;
-                    } else {
-                        create_failures++;
-                    }
-                    aither_shim_error_clear(&error);
-                }
+            if (!create_aitherons_batch(shim, g_scale, with_instructions, ids,
+                                        &create_successes, &create_failures,
+                                        &create_rejections, &error)) {
+                const char *message =
+                    error.message ? error.message : "unknown error";
+                fprintf(stderr, "create_aitherons_batch failed: %s\n", message);
+                aither_shim_error_clear(&error);
+                exit_code = 1;
+                free(ids);
+                break;
             }
+            created_count = create_successes;
             double create_elapsed = timer_seconds() - create_started;
             print_csv_row("create", g_scale, g_profile, created_count,
                           create_elapsed,
