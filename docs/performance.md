@@ -28,13 +28,20 @@ lua .\benchmarks\agent_scale.lua 1000 10000 20000
 ```
 
 These results measure Lua GC heap only. They exclude native allocations,
-process RSS, provider/model memory, and active network requests. Instructions
-are unique per Aitheron and include its ID; the history case contains one short
-turn. This is a reproducible baseline, not a supported capacity guarantee.
-Measuring process-level memory, active provider concurrency, and representative
-long histories remains open work tracked in [#62](https://github.com/watashi-00/Aither/issues/62).
+provider/model memory, and active network requests. Instructions are unique per
+Aitheron and include its ID; the history case contains one short turn. This is a
+reproducible baseline, not a supported capacity guarantee. The unified runner
+also samples process RSS/private bytes by benchmark phase, but does not attribute
+native bytes per Aitheron or provide a process-memory budget. Representative
+long histories and end-to-end provider concurrency remain outside this baseline
+and are tracked in [#62](https://github.com/watashi-00/Aither/issues/62).
 
 See [concurrency and scale](concurrency.md) for the scheduler prototype's
-separate synthetic baseline and measurement limits. End-to-end model
-benchmarks are described in [benchmarks/README.md](../benchmarks/README.md);
-they are not cold-start measurements.
+separate synthetic baseline and measurement limits. The unified runner now
+records a burst-queue profile with deterministic virtual service delays,
+queue-wait and completion-latency p50/p95/p99, CPU/simulated throughput, heap,
+and machine metadata. Each run's `report.md`, `scheduler.csv`, and
+`environment.json` are generated under the ignored results directory rather
+than committed as portable results. End-to-end model benchmarks are described
+in [benchmarks/README.md](../benchmarks/README.md); they are not cold-start
+measurements.

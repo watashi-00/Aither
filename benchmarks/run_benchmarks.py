@@ -48,6 +48,10 @@ CHAT_CLIENTS = (
 )
 CHAT_PROMPT = "Reply with one short sentence explaining what an embedding is."
 CHAT_TEMPERATURE = 0.0
+DEFAULT_AGENT_COUNTS = (1000, 10000, 20000)
+DEFAULT_SCHEDULER_CAPACITIES = (1, 16, 64, 256, 1024, 10000, 20000)
+DEFAULT_SCHEDULER_QUEUE_MULTIPLIER = 2
+SCHEDULER_FAKE_SERVICE_DELAY_MS = (8, 18)
 GPU_PROCESS_COLUMNS = [
     "timestamp",
     "phase",
@@ -941,11 +945,12 @@ def write_report(
             "",
             "## 5. Agent management",
             "",
-            "Agent creation workload (Aither Runtime; `os.clock` CPU time):",
+            "Resident Aitheron workload (creation/history complete before the "
+            "retained-state measurement; `os.clock` CPU time):",
             "",
-            "| Scenario | Agents | Create CPU seconds | Create ops/s | History CPU seconds | "
-            "Retained Lua heap KiB | Bytes/agent |",
-            "|---|---:|---:|---:|---:|---:|---:|",
+            "| Scenario | Agents | Create CPU s | Create ops/s | One-turn CPU s | "
+            "History turns/s | Retained Lua heap KiB | Bytes/agent |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     for row in agent_rows:
@@ -955,46 +960,70 @@ def write_report(
             f"| {row['scenario']} | {agent_count} | {create_seconds:.6f} | "
             f"{operations_per_second(agent_count, create_seconds)} | "
             f"{float(row['history_seconds']):.6f} | "
+            f"{operations_per_second(agent_count, float(row['history_seconds']))} | "
             f"{float(row['retained_heap_kib']):.3f} | "
             f"{float(row['bytes_per_agent']):.1f} |"
         )
     lines.extend(
         [
             "",
-            "These rows report aggregate creation time and Lua GC heap only; "
-            "they do not measure create p50/p95/p99, destroy/lookup latency, "
-            "native allocations, or process RSS. LangChain has no matching "
-            "persistent Agent Registry, so this is Aither-specific.",
+            "Each row is a separate resident-state scenario; history is added "
+            "before heap measurement and is not active provider work. These "
+            "rows report aggregate CPU throughput and Lua GC heap. Per-phase "
+            "process RSS/private bytes are in the resource samples. They do not "
+            "measure create p50/p95/p99 or destroy/lookup latency. LangChain "
+            "has no matching persistent Agent Registry, so this is Aither-specific.",
             "",
             "## 6. Execution and scheduler",
             "",
-            "Scheduler prototype workload (deterministic fake transport; "
-            "`os.clock` CPU time):",
+            "Scheduler prototype workload (burst submissions, deterministic "
+            "8–18 ms virtual fake-service delays):",
             "",
-            "| In flight | Submit CPU seconds | Submit ops/s | Complete CPU seconds | "
-            "Complete ops/s | Lua heap KiB | Bytes/execution | Cleanup heap delta KiB |",
-            "|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Active limit | Queue slots | Runs | Completed | Peak active/queued | "
+            "Virtual completions/s | Submit ops/CPU-s | Complete ops/CPU-s | "
+            "Queue wait p50/p95/p99 ms | End-to-end p50/p95/p99 ms | "
+            "Pending heap KiB | Bytes/task |",
+            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     for row in scheduler_rows:
-        execution_count = int(row["in_flight"])
-        submit_seconds = float(row["submit_seconds"])
-        complete_seconds = float(row["complete_seconds"])
+        execution_count = int(row["max_in_flight"])
         lines.append(
-            f"| {execution_count} | {submit_seconds:.6f} | "
-            f"{operations_per_second(execution_count, submit_seconds)} | "
-            f"{complete_seconds:.6f} | "
-            f"{operations_per_second(execution_count, complete_seconds)} | "
-            f"{float(row['in_flight_heap_kib']):.3f} | "
-            f"{float(row['bytes_per_execution']):.1f} | "
-            f"{float(row['cleanup_heap_delta_kib']):.3f} |"
+            f"| {execution_count} | {int(row['queue_capacity'])} | "
+            f"{int(row['repetitions'])} | "
+            f"{int(row['completed'])} | "
+            f"{int(row['peak_in_flight'])}/{int(row['peak_queued'])} | "
+            f"{float(row['completed_per_virtual_second']):.1f} | "
+            f"{float(row['submit_ops_per_cpu_second']):.1f} | "
+            f"{float(row['completion_ops_per_cpu_second']):.1f} | "
+            f"{int(row['queue_wait_p50_ms'])}/{int(row['queue_wait_p95_ms'])}/"
+            f"{int(row['queue_wait_p99_ms'])} | "
+            f"{int(row['latency_p50_ms'])}/{int(row['latency_p95_ms'])}/"
+            f"{int(row['latency_p99_ms'])} | "
+            f"{float(row['pending_heap_kib']):.3f} | "
+            f"{float(row['bytes_per_execution']):.1f} |"
         )
     lines.extend(
         [
             "",
-            "This measures the standalone scheduler prototype with fake "
-            "requests, not concurrent provider calls through the Runtime. "
-            "It is not a LangChain comparison and excludes sockets and RSS.",
+            "CPU rates cover scheduler plus fake-driver bookkeeping; virtual "
+            "throughput and latency use the deterministic fake-service clock. "
+            "This measures burst admission and queue behavior in the standalone "
+            "scheduler prototype, not provider calls through the Runtime. "
+            "Pending Lua heap includes scheduler and fake-driver state; it is not "
+            "a LangChain comparison and excludes sockets, TLS, kernel memory, "
+            "and provider/model memory. Submit/drive CPU seconds, simulated "
+            "elapsed time, and cleanup heap deltas are in `scheduler.csv`.",
+            "Run-specific measured ceilings (separate profiles, not simultaneous "
+            "loads): "
+            f"{metadata['capacity_envelope']['resident_aitherons_max_tested']:,} "
+            "resident Aitherons and a scheduler burst of "
+            f"{metadata['capacity_envelope']['scheduler_in_flight_max_tested']:,} "
+            "active plus "
+            f"{metadata['capacity_envelope']['scheduler_queue_capacity_at_max']:,} "
+            "queued executions. These describe only the tested machine and "
+            "configuration; they are not universal defaults or a guarantee of "
+            "matching end-to-end provider concurrency.",
             "",
             "## 7. Chat and streaming",
             "",
@@ -1133,6 +1162,26 @@ def main() -> int:
     parser.add_argument("--chat-warmups", type=int, default=2)
     parser.add_argument("--chat-max-tokens", type=int, default=64)
     parser.add_argument(
+        "--agent-counts",
+        type=int,
+        nargs="+",
+        default=list(DEFAULT_AGENT_COUNTS),
+        help="resident Aitheron counts used for independent workload scenarios",
+    )
+    parser.add_argument(
+        "--scheduler-capacities",
+        type=int,
+        nargs="+",
+        default=list(DEFAULT_SCHEDULER_CAPACITIES),
+        help="simulated active scheduler limits used for queue/load scenarios",
+    )
+    parser.add_argument(
+        "--scheduler-queue-multiplier",
+        type=int,
+        default=DEFAULT_SCHEDULER_QUEUE_MULTIPLIER,
+        help="queued slots per active scheduler slot in the fake-transport workload",
+    )
+    parser.add_argument(
         "--input-chars",
         type=int,
         nargs="+",
@@ -1171,6 +1220,23 @@ def main() -> int:
         )
     if any(value < 64 or value > 32768 for value in arguments.input_chars):
         parser.error("--input-chars values must be between 64 and 32768")
+    if not arguments.agent_counts or any(
+        count <= 0 for count in arguments.agent_counts
+    ):
+        parser.error("--agent-counts values must be positive integers")
+    if not arguments.scheduler_capacities or any(
+        capacity <= 0 for capacity in arguments.scheduler_capacities
+    ):
+        parser.error("--scheduler-capacities values must be positive integers")
+    if arguments.scheduler_queue_multiplier <= 0:
+        parser.error("--scheduler-queue-multiplier must be a positive integer")
+    if any(
+        capacity * (arguments.scheduler_queue_multiplier + 1) > 65536
+        for capacity in arguments.scheduler_capacities
+    ):
+        parser.error(
+            "scheduler capacity plus queued work must not exceed the 65536-event limit"
+        )
 
     with httpx.Client(timeout=90.0, trust_env=False) as metadata_client:
         model = ollama_model_metadata(
@@ -1253,6 +1319,13 @@ def main() -> int:
             "chat_max_tokens": arguments.chat_max_tokens,
             "chat_temperature": CHAT_TEMPERATURE,
             "max_outstanding_requests": 1,
+            "resident_agent_counts": arguments.agent_counts,
+            "scheduler_in_flight_capacities": arguments.scheduler_capacities,
+            "scheduler_queue_multiplier": arguments.scheduler_queue_multiplier,
+            "scheduler_fake_service_delay_ms": {
+                "minimum": SCHEDULER_FAKE_SERVICE_DELAY_MS[0],
+                "maximum": SCHEDULER_FAKE_SERVICE_DELAY_MS[1],
+            },
             "gpu_idle_threshold_percent": arguments.gpu_idle_threshold_percent,
             "system_cpu_idle_threshold_percent": (
                 arguments.system_cpu_idle_threshold_percent
@@ -1470,19 +1543,41 @@ def main() -> int:
             "bytes_per_agent",
         ],
         environment,
+        [str(count) for count in arguments.agent_counts],
     )
     resource_monitor.set_phase("scheduler")
     scheduler_rows = run_lua_workload(
         "scheduler_scale.lua",
         [
-            "in_flight",
-            "submit_seconds",
-            "complete_seconds",
-            "in_flight_heap_kib",
+            "max_in_flight",
+            "queue_capacity",
+            "repetitions",
+            "submitted",
+            "completed",
+            "peak_in_flight",
+            "peak_queued",
+            "submit_cpu_seconds",
+            "drive_cpu_seconds",
+            "elapsed_virtual_ms",
+            "submit_ops_per_cpu_second",
+            "completion_ops_per_cpu_second",
+            "completed_per_virtual_second",
+            "queue_wait_p50_ms",
+            "queue_wait_p95_ms",
+            "queue_wait_p99_ms",
+            "latency_p50_ms",
+            "latency_p95_ms",
+            "latency_p99_ms",
+            "pending_heap_kib",
             "bytes_per_execution",
             "cleanup_heap_delta_kib",
         ],
         environment,
+        [
+            *(str(capacity) for capacity in arguments.scheduler_capacities),
+            "--queue-multiplier",
+            str(arguments.scheduler_queue_multiplier),
+        ],
     )
     resource_metrics = resource_monitor.stop()
 
@@ -1525,6 +1620,31 @@ def main() -> int:
     metadata["chat_summaries"] = chat_summaries
     metadata["lifecycle"] = lifecycle
     metadata["resource_metrics"] = resource_metrics
+    maximum_resident_agents = max(int(row["agents"]) for row in agent_rows)
+    maximum_scheduler_row = max(
+        scheduler_rows,
+        key=lambda row: int(row["max_in_flight"]),
+    )
+    capacity_envelope = {
+        "resident_aitherons_max_tested": maximum_resident_agents,
+        "scheduler_in_flight_max_tested": int(
+            maximum_scheduler_row["max_in_flight"]
+        ),
+        "scheduler_queue_capacity_at_max": int(
+            maximum_scheduler_row["queue_capacity"]
+        ),
+        "scheduler_repetitions_at_max": int(maximum_scheduler_row["repetitions"]),
+        "scheduler_accepted_per_burst_at_max": (
+            int(maximum_scheduler_row["max_in_flight"])
+            + int(maximum_scheduler_row["queue_capacity"])
+        ),
+        "interpretation": (
+            "Machine-specific tested envelope for resident Lua state and the "
+            "deterministic scheduler prototype; not a universal provider or "
+            "Runtime concurrency guarantee."
+        ),
+    }
+    metadata["capacity_envelope"] = capacity_envelope
     (output_dir / "environment.json").write_text(
         json.dumps(metadata, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -1546,6 +1666,7 @@ def main() -> int:
         "chat_model": chat_model,
         "lifecycle": lifecycle,
         "resources": resource_metrics,
+        "capacity_envelope": capacity_envelope,
         "agents": agent_rows,
         "scheduler": scheduler_rows,
         "summaries": summaries,

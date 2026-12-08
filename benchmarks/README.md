@@ -23,6 +23,16 @@ scaling workloads with synthetic providers and writes their samples into the
 same report. These Aither-specific results are not presented as LangChain
 equivalents.
 
+Capacity profiles keep resident state and scheduled work separate. The
+`agent_scale.lua` workload measures empty residents, residents with instructions,
+and residents with one completed history turn at the requested counts. The
+`scheduler_scale.lua` workload submits a burst with a configurable active limit
+and queue multiplier (default 2), then drives a deterministic fake transport
+with 8–18 ms virtual service delays. It reports accepted/completed work,
+peak active/queued counts, simulated throughput, queue-wait and completion
+latency p50/p95/p99, Lua heap, and scheduler/driver CPU throughput. These are
+synthetic scheduler measurements, not provider or socket concurrency.
+
 Each workload uses the same endpoint, model, input, and serial request order
 for all three clients. The harness warms each path, randomizes client order per
 sample, checks embedding dimensions and hashes, and records raw measurements.
@@ -70,6 +80,12 @@ default. `--output-dir` overrides that location. `--chat-model`,
 configure the streaming workload; defaults are 20 samples, 2 warm-ups, and a
 64-token output limit. Generated results and local Python bytecode are
 excluded from Git.
+
+Use `--agent-counts 1000 10000 20000` and
+`--scheduler-capacities 1 16 64 256 1024 10000 20000` to select the scale
+matrix. `--scheduler-queue-multiplier` controls queued slots per active slot;
+the total admitted burst must stay within the Runtime's 65,536 pending-event
+bound. Each report records these settings and the measured machine metadata.
 
 `--wait-for-gpu-idle` waits until NVIDIA GPU utilization and total system CPU
 both stay at or below 10% for 60 seconds (up to 15 minutes) before capturing

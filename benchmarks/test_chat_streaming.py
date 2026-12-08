@@ -309,9 +309,70 @@ class ChatStreamingSmokeTest(unittest.TestCase):
             report = (output_dir / "report.md").read_text(encoding="utf-8")
             self.assertIn("## 7. Chat and streaming", report)
             self.assertIn("## 8. Shim and interoperability", report)
+            self.assertIn("Run-specific measured ceilings", report)
             self.assertLess(
                 report.index("## 7. Chat and streaming"),
                 report.index("## 8. Shim and interoperability"),
+            )
+            with (output_dir / "summary.json").open(encoding="utf-8") as summary_file:
+                summary = json.load(summary_file)
+            with (output_dir / "environment.json").open(
+                encoding="utf-8"
+            ) as environment_file:
+                environment = json.load(environment_file)
+            self.assertEqual(
+                environment["configuration"]["resident_agent_counts"],
+                [1000, 10000, 20000],
+            )
+            self.assertEqual(
+                environment["configuration"]["scheduler_fake_service_delay_ms"],
+                {"minimum": 8, "maximum": 18},
+            )
+            self.assertEqual(
+                environment["configuration"]["scheduler_in_flight_capacities"],
+                [1, 16, 64, 256, 1024, 10000, 20000],
+            )
+            self.assertEqual(
+                environment["configuration"]["scheduler_queue_multiplier"],
+                2,
+            )
+            self.assertEqual(
+                summary["capacity_envelope"]["resident_aitherons_max_tested"],
+                20000,
+            )
+            self.assertEqual(
+                summary["capacity_envelope"]["scheduler_in_flight_max_tested"],
+                20000,
+            )
+            self.assertEqual(
+                summary["capacity_envelope"]["scheduler_queue_capacity_at_max"],
+                40000,
+            )
+            self.assertEqual(
+                summary["capacity_envelope"]["scheduler_accepted_per_burst_at_max"],
+                60000,
+            )
+            self.assertEqual(len(summary["scheduler"]), 7)
+            for scheduler_row in summary["scheduler"]:
+                self.assertEqual(
+                    int(scheduler_row["submitted"]),
+                    int(scheduler_row["completed"]),
+                )
+                self.assertGreaterEqual(
+                    int(scheduler_row["latency_p99_ms"]),
+                    int(scheduler_row["latency_p95_ms"]),
+                )
+            with (output_dir / "scheduler.csv").open(
+                encoding="utf-8",
+                newline="",
+            ) as scheduler_file:
+                scheduler_rows = list(csv.DictReader(scheduler_file))
+            self.assertEqual(len(scheduler_rows), 7)
+            self.assertTrue(
+                all(
+                    int(row["completed"]) == int(row["submitted"])
+                    for row in scheduler_rows
+                )
             )
             with (output_dir / "chat_streams.csv").open(
                 encoding="utf-8",
