@@ -1,0 +1,2 @@
+langchain-ollama==1.2.0
+psutil>=6.0,<8

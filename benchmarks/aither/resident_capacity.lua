@@ -134,7 +134,7 @@ end
 -- Runtime construction
 ----------------------------------------------------------------------
 local function make_runtime(scale)
-    local provider_module = require("benchmarks.fixtures.lua.synthetic_chat_provider")
+    local provider_module = require("fixtures.lua.synthetic_chat_provider")
     local provider = provider_module.new({ model = "synthetic-benchmark-model" })
 
     return Aither.new({

@@ -38,16 +38,77 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
-try:  # benchmark utilities live next to this file
-    from benchmark_utils import percentile, powershell_metadata
-except Exception:  # pragma: no cover - fallback when run from another cwd
-    sys.path.insert(0, str(ROOT / "benchmarks"))
-    from benchmark_utils import (  # type: ignore[no-redef]
-        percentile,
-        powershell_metadata,
+
+def percentile(values: list[float], percentage: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    n = len(ordered)
+    idx = max(1, __import__("math").ceil(n * percentage / 100.0))
+    return ordered[idx - 1]
+
+
+def powershell_metadata() -> dict:
+    script = r"""
+$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+$os = Get-CimInstance Win32_OperatingSystem
+$computer = Get-CimInstance Win32_ComputerSystem
+$memory = Get-CimInstance Win32_PhysicalMemory | Measure-Object -Property Capacity -Sum
+$gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object {
+    [pscustomobject]@{
+        name = $_.Name
+        driver = $_.DriverVersion
+    }
+})
+$drive = Get-Volume -DriveLetter C
+$power = (powercfg /GETACTIVESCHEME | Out-String).Trim()
+[pscustomobject]@{
+    system_manufacturer = $computer.Manufacturer
+    system_model = $computer.Model
+    cpu = $cpu.Name
+    physical_cores = $cpu.NumberOfCores
+    logical_processors = $cpu.NumberOfLogicalProcessors
+    reported_max_clock_mhz = $cpu.MaxClockSpeed
+    installed_memory_gib = [math]::Round($memory.Sum / 1GB, 2)
+    visible_memory_gib = [math]::Round($os.TotalVisibleMemorySize * 1KB / 1GB, 2)
+    free_memory_gib = [math]::Round($os.FreePhysicalMemory * 1KB / 1GB, 2)
+    os = $os.Caption
+    os_version = $os.Version
+    os_build = $os.BuildNumber
+    gpus = $gpus
+    c_drive_filesystem = $drive.FileSystem
+    c_drive_free_gib = [math]::Round($drive.SizeRemaining / 1GB, 1)
+    power_scheme = $power
+} | ConvertTo-Json -Compress -Depth 5
+"""
+    try:
+        output = run_command(
+            ["powershell.exe", "-NoProfile", "-Command", script]
+        )
+        return json.loads(output)
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+        return {"collection_error": str(error)}
+
+
+def run_command(
+    arguments: list[str],
+    cwd: Path = ROOT,
+    env: dict[str, str] | None = None,
+) -> str:
+    completed = subprocess.run(
+        arguments,
+        cwd=cwd,
+        env=env,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
+    return completed.stdout.strip()
 
 
 def collect_git_metadata() -> dict:
@@ -239,6 +300,10 @@ class BenchmarkRunner:
             str(ROOT / "src" / "?.lua")
             + ";"
             + str(ROOT / "src" / "?" / "init.lua")
+            + ";"
+            + str(ROOT / "benchmarks" / "aither" / "?.lua")
+            + ";"
+            + str(ROOT / "benchmarks" / "aither" / "?" / "init.lua")
             + ";;"
         )
         env["LUA_CPATH"] = (
@@ -253,7 +318,7 @@ class BenchmarkRunner:
         """Return (returncode, stdout, stderr, elapsed, mem)."""
         cmd = [
             self._lua_exe,
-            str(ROOT / "benchmarks" / "resident_capacity.lua"),
+            str(ROOT / "benchmarks" / "aither" / "resident_capacity.lua"),
             str(scale),
             profile,
             "--batch-size",
@@ -788,7 +853,7 @@ def main() -> int:
     scales = sorted(set(arguments.scales))
     run_id = datetime.now().astimezone().strftime("%Y%m%dT%H%M%S%z")
     output_dir = arguments.output_dir or (
-        ROOT / "benchmarks" / "results" / "resident" / run_id
+        ROOT / "benchmarks" / "aither" / "results" / "resident" / run_id
     )
     output_dir.mkdir(parents=True, exist_ok=False)
 
