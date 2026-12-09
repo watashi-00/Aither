@@ -426,7 +426,15 @@ export class AitherRuntime {
 
   async pollAsyncTools() {
     this.#ensureRunning();
-    return this.#invoke(methods.pollAsyncTools, []);
+    const result = await this.#invoke(methods.pollAsyncTools, []);
+    if (result === null || result === undefined) {
+      return [];
+    }
+    if (Array.isArray(result)) {
+      return result;
+    }
+    // Lua returns { completions: [...], cancellations: [...] }
+    return Array.isArray(result.completions) ? result.completions : [];
   }
 
   async _nextStream(streamId) {
