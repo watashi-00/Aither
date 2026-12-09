@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { AlertCircle, Check, PanelLeftClose, X } from 'lucide-react'
 import { ChatPage } from './components/ChatPage'
 import { KnowledgePage } from './components/KnowledgePage'
@@ -9,6 +9,7 @@ import type {
   KnowledgeDocument,
   SessionSummary,
   ViewId,
+  RuntimeStatus,
 } from './types'
 import './App.css'
 
@@ -18,12 +19,14 @@ function App() {
     () => !window.matchMedia('(max-width: 700px)').matches,
   )
   const [sessions, setSessions] = useState<SessionSummary[]>([])
+  const [lastMessages, setLastMessages] = useState<Map<string, string>>(new Map())
   const [documents, setDocuments] = useState<KnowledgeDocument[]>([])
   const [activeSession, setActiveSession] = useState<ChatSession>()
   const [isSending, setIsSending] = useState(false)
   const [indexingCount, setIndexingCount] = useState(0)
   const [error, setError] = useState<string>()
   const [notice, setNotice] = useState<string>()
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus>()
 
   useEffect(() => {
     void refreshWorkspace()
@@ -41,8 +44,18 @@ function App() {
       setSessions(overview.sessions)
       setDocuments(overview.documents)
       setError(undefined)
+      setRuntimeStatus({
+        status: 'online',
+        modelsLoaded: 1,
+        chatProvider: overview.runtime.chatProvider,
+        chatModel: overview.runtime.chatModel,
+        embeddingProvider: overview.runtime.embeddingProvider,
+        embeddingModel: overview.runtime.embeddingModel,
+        toolCalls: overview.runtime.toolCalls,
+      })
     } catch (caught) {
       setError(errorMessage(caught))
+      setRuntimeStatus(undefined)
     }
   }
 
@@ -66,6 +79,12 @@ function App() {
       setActiveView('chat')
       closeMobileNavigation()
       setError(undefined)
+      setLastMessages((current) => {
+        const next = new Map(current)
+        const last = session.messages[session.messages.length - 1]
+        if (last) next.set(id, last.content)
+        return next
+      })
     } catch (caught) {
       setError(errorMessage(caught))
     }
@@ -77,6 +96,11 @@ function App() {
       if (!result.deleted) throw new Error('The session was not deleted.')
       setSessions((current) => current.filter((session) => session.id !== id))
       setActiveSession((current) => current?.id === id ? undefined : current)
+      setLastMessages((current) => {
+        const next = new Map(current)
+        next.delete(id)
+        return next
+      })
       setNotice('Session deleted.')
       setError(undefined)
     } catch (caught) {
@@ -97,6 +121,12 @@ function App() {
       const result = await api.sendMessage(session.id, content)
       setActiveSession(result.session)
       setSessions((current) => upsertSession(current, result.session))
+      setLastMessages((current) => {
+        const next = new Map(current)
+        const last = result.session.messages[result.session.messages.length - 1]
+        if (last) next.set(result.session.id, last.content)
+        return next
+      })
     } catch (caught) {
       setError(errorMessage(caught))
     } finally {
@@ -142,9 +172,14 @@ function App() {
     }
   }
 
+  const handleModelChange = useCallback((model: string) => {
+    setNotice(`Chat model set to ${model}.`)
+  }, [])
+
   const page = activeView === 'chat'
     ? <ChatPage
           sessions={sessions}
+          lastMessages={lastMessages}
           activeSession={activeSession}
           isSending={isSending}
           isIndexing={indexingCount > 0}
@@ -153,6 +188,9 @@ function App() {
           onDeleteSession={removeSession}
           onSend={sendMessage}
           onUpload={uploadFile}
+          chatModel={runtimeStatus?.chatModel ?? 'llama3.2:latest'}
+          embeddingModel={runtimeStatus?.embeddingModel ?? 'nomic-embed-text:latest'}
+          onModelChange={handleModelChange}
         />
     : <KnowledgePage
           documents={documents}
@@ -186,6 +224,8 @@ function App() {
         activeView={activeView}
         onNavigate={navigate}
         onNewChat={startNewChat}
+        runtimeOnline={runtimeStatus?.status === 'online'}
+        modelsLoaded={runtimeStatus?.modelsLoaded ?? 0}
       />
       <div className="app-main">
         {error && (
