@@ -685,10 +685,15 @@ public final class AitherRuntime implements AutoCloseable {
                     try {
                         asyncAgentChats.cancelAllOnOwner(currentHandle);
                         if (stopRuntime) {
+                            Map<String, Object> shimOptions = new java.util.HashMap<>();
+                            shimOptions.put("mode", mode);
+                            if (timeoutSec != null) {
+                                shimOptions.put("timeout", timeoutSec);
+                            }
                             nativeInvoke(
                                 currentHandle,
                                 "stop",
-                                new Object[] { Map.of("mode", mode, "timeout", timeoutSec) },
+                                new Object[] { shimOptions },
                                 false
                             );
                         }
