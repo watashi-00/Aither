@@ -346,6 +346,29 @@ allowed tools.
 `providerOptions` are merged over the Runtime-level provider options for that
 Aitheron's chat calls.
 
+### Context budget
+
+An Aitheron can optionally declare a `contextBudget` (an integer token limit).
+The estimated token usage of the messages sent to the provider is accumulated
+across turns. Before sending a turn, the Runtime trims the oldest complete
+turns when usage exceeds the budget, always preserving the first system message
+and tool-call/tool-result pairs (it never cuts in the middle of a pair). Token
+usage is summed from the provider's `prompt_tokens`/`completion_tokens` when
+present, otherwise estimated from message size (roughly 1 token per 4 bytes).
+
+```java
+Aitheron budgetAgent = runtime.createAitheron(
+    AitheronConfig.builder()
+        .name("budget-agent")
+        .instructions("You are a concise assistant.")
+        .contextBudget(100)
+        .build()
+);
+```
+
+Read the current usage through `Aitheron.contextBudget()` (the configured limit).
+Omit `contextBudget()` to retain unlimited history.
+
 ## Spring AI integration
 
 The optional `aither-spring-ai` artifact targets Spring AI 2.1.0, Spring Boot

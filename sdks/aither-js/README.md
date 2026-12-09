@@ -238,6 +238,27 @@ only use the intersection of its allowed tools and the globally allowed tools.
 `providerOptions` are merged over the Runtime-level provider options for that
 Aitheron's chat calls.
 
+### Context budget
+
+An Aitheron can optionally declare a `contextBudget` (an integer token limit).
+The estimated token usage of the messages sent to the provider is accumulated
+across turns. Before sending a turn, the Runtime trims the oldest complete
+turns when usage exceeds the budget, always preserving the first system message
+and tool-call/tool-result pairs (it never cuts in the middle of a pair). Token
+usage is summed from the provider's `prompt_tokens`/`completion_tokens` when
+present, otherwise estimated from message size (roughly 1 token per 4 bytes).
+
+```js
+const budgetAgent = await runtime.createAitheron({
+  name: "budget-agent",
+  instructions: "You are a concise assistant.",
+  contextBudget: 100
+});
+```
+
+Read the current limit through `aitheron.contextBudget`. Omit `contextBudget`
+to retain unlimited history.
+
 `embedMany(inputs)` returns embeddings in input order. It uses a provider's
 batch operation when available and otherwise embeds each input sequentially.
 An empty list returns an empty list; a failed item rejects the whole operation.
