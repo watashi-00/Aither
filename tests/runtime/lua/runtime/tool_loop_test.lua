@@ -1365,4 +1365,57 @@ end, "host_tool_call_id_mismatch")
 host_mismatch_stream:close()
 host_mismatch_runtime:stop()
 
+-- Truncation must not split a multibyte UTF-8 character.
+for _, case in ipairs({
+    { maximum = 4, result = "abc\u{E9}", expected = "abc" },
+    { maximum = 5, result = "abc\u{E9}f", expected = "abc\u{E9}" },
+    { maximum = 4, result = "a\u{1F600}", expected = "a" },
+    { maximum = 3, result = "\u{20AC}\u{20AC}", expected = "\u{20AC}" }
+}) do
+    local calls = 0
+    local received
+    local runtime = Aither.new({
+        debug = false,
+        timeout = 3,
+        max_tool_result_bytes = case.maximum,
+        tools = { allow = { "multibyte" } },
+        chat_provider = {
+            supports_tools = true,
+            chat = function(_, messages)
+                calls = calls + 1
+                if calls == 1 then
+                    return {
+                        model = "fake-model",
+                        finish_reason = "tool_calls",
+                        message = {
+                            role = "assistant",
+                            content = "",
+                            tool_calls = {
+                                { id = "multibyte-call", name = "multibyte", arguments = {} }
+                            }
+                        }
+                    }
+                end
+                received = messages[3].content
+                return {
+                    model = "fake-model",
+                    finish_reason = "stop",
+                    message = { role = "assistant", content = "done" }
+                }
+            end
+        }
+    })
+    runtime:register_tool({
+        name = "multibyte",
+        input_schema = { type = "object" },
+        handler = function()
+            return case.result
+        end
+    })
+    runtime:start()
+    runtime:chat({ { role = "user", content = "truncate" } })
+    assert(received == case.expected, "unexpected truncation: " .. tostring(received))
+    runtime:stop()
+end
+
 print("Tool loop tests passed")
