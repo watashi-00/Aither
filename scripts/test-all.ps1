@@ -267,9 +267,14 @@ try {
     )
     $env:PYTHONDONTWRITEBYTECODE = "1"
     Write-Host "Running GPU-free benchmark integration tests..."
-    Invoke-External $testPython @(
-        "-m", "unittest", "discover", "-s", "benchmarks", "-p", "test_*.py"
-    )
+    foreach ($subdir in @("legacy", "aither")) {
+        $testDir = Join-Path "benchmarks" $subdir
+        if (Test-Path -LiteralPath $testDir) {
+            Invoke-External $testPython @(
+                "-m", "unittest", "discover", "-s", $testDir, "-p", "test_*.py"
+            )
+        }
+    }
 
     Write-Host "All configured test and build steps passed."
 } finally {
