@@ -126,11 +126,13 @@ local function cancel_task(self, task, reason)
         finish_task(self, task, reason)
         return
     end
-    -- When a WAITING_IO task is cancelled or times out, complete it directly.
     -- Agent streams cannot be acknowledged via acknowledge_cancel (it errors
-    -- for Runtime-managed streams), so routing through CANCELLING would leave
-    -- the task stranded forever without emitting a terminal event.
-    if (reason == "TIMED_OUT" or reason == "CANCELLED") and task.state == "WAITING_IO" then
+    -- for Runtime-managed streams), so complete directly instead of
+    -- stranding the task in CANCELLING forever. Direct executions (no
+    -- aitheron_id) keep the normal CANCELLING path.
+    if (reason == "TIMED_OUT" or reason == "CANCELLED")
+        and task.state == "WAITING_IO"
+        and task.aitheron_id ~= nil then
         finish_task(self, task, reason)
         return
     end
