@@ -169,6 +169,18 @@ public final class AitherRuntime implements AutoCloseable {
         if (configuration.sessionId() != null) {
             aitheronConfiguration.put("session_id", configuration.sessionId());
         }
+        if (configuration.provider() != null) {
+            aitheronConfiguration.put("provider", configuration.provider());
+        }
+        if (configuration.providerOptions() != null) {
+            aitheronConfiguration.put("provider_options", configuration.providerOptions());
+        }
+        if (configuration.tools() != null) {
+            aitheronConfiguration.put("tools", configuration.tools());
+        }
+        if (configuration.contextBudget() != null) {
+            aitheronConfiguration.put("context_budget", configuration.contextBudget());
+        }
         Object result = invokeInternal(
             "create_aitheron",
             new Object[] { aitheronConfiguration },

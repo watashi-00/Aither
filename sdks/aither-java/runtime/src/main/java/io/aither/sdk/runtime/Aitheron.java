@@ -40,6 +40,14 @@ public final class Aitheron implements AutoCloseable {
         return configuration.instructions();
     }
 
+    /**
+     * Returns the configured context budget for this Aitheron, or {@code null}
+     * when no budget is configured.
+     */
+    public Integer contextBudget() {
+        return configuration.contextBudget();
+    }
+
     /** Sends a user message and returns the completed response. */
     public synchronized ChatResponse chat(ChatMessage message) {
         return chat(message, Map.of());

@@ -597,6 +597,14 @@ export class Aitheron {
     return this.#configuration.sessionId;
   }
 
+  get contextBudget() {
+    return this.#configuration.contextBudget;
+  }
+
+  get contextUsage() {
+    return this.#configuration.contextUsage;
+  }
+
   async chat(message, options = {}) {
     this.#ensureOpen();
     return this.#dispatch.chat(this.#id, message, options);
@@ -712,6 +720,13 @@ function normalizeAitheronConfiguration(configuration) {
   if (configuration.tools !== undefined) {
     normalized.tools = configuration.tools;
   }
+  if (configuration.contextBudget !== undefined) {
+    if (typeof configuration.contextBudget !== "number"
+        || configuration.contextBudget <= 0) {
+      throw new TypeError("Aitheron contextBudget must be a positive number");
+    }
+    normalized.context_budget = configuration.contextBudget;
+  }
   return {
     normalized,
     publicConfiguration: {
@@ -720,7 +735,8 @@ function normalizeAitheronConfiguration(configuration) {
       sessionId: configuration.sessionId,
       provider: configuration.provider,
       providerOptions: configuration.providerOptions,
-      tools: configuration.tools
+      tools: configuration.tools,
+      contextBudget: configuration.contextBudget
     }
   };
 }

@@ -51,6 +51,7 @@ end
 ---@field provider string? Named Runtime provider; defaults to the Runtime-level chat provider.
 ---@field provider_options table? Provider-specific options merged over the Runtime-level options.
 ---@field tools string[]? Allowed subset of Runtime-registered tool names for this Aitheron.
+---@field context_budget integer? Maximum estimated token budget for this Aitheron's context.
 
 ---@class AitheronBatchResult
 ---@field id integer? Created aitheron ID when successful.
@@ -199,6 +200,112 @@ local function copy_history(history, max_turns)
     return result
 end
 
+local function estimate_tokens(text)
+    if type(text) ~= "string" then
+        return 0
+    end
+    return math.ceil(#text / 4)
+end
+
+local function estimate_message_tokens(message)
+    if type(message) ~= "table" then
+        return 0
+    end
+    local total = estimate_tokens(message.role or "")
+    if type(message.content) == "string" then
+        total = total + estimate_tokens(message.content)
+    elseif type(message.content) == "table" then
+        for _, block in ipairs(message.content) do
+            if type(block) == "table" and type(block.text) == "string" then
+                total = total + estimate_tokens(block.text)
+            end
+        end
+    end
+    return total
+end
+
+local function estimate_tokens_for_messages(messages)
+    local total = 0
+    for _, message in ipairs(messages) do
+        total = total + estimate_message_tokens(message)
+    end
+    return total
+end
+
+-- Returns the inclusive end index of the atomic unit beginning at start_index.
+-- A unit is either a single message, or an assistant message that issued tool
+-- calls together with the tool results that immediately follow it.
+local function removable_unit_end(messages, start_index)
+    local message = messages[start_index]
+    if type(message) ~= "table" then
+        return start_index
+    end
+    if message.role == "assistant"
+        and type(message.tool_calls) == "table"
+        and #message.tool_calls > 0 then
+        local end_index = start_index
+        while end_index + 1 <= #messages do
+            local next_message = messages[end_index + 1]
+            if type(next_message) == "table" and next_message.role == "tool" then
+                end_index = end_index + 1
+            else
+                break
+            end
+        end
+        return end_index
+    end
+    return start_index
+end
+
+--- Removes the oldest complete units of a message list until the estimated
+-- token count fits within max_tokens. The first system message is always
+-- preserved, and tool-call / tool-result pairs are never split: an assistant
+-- message that issued tool calls is grouped with the tool results that follow
+-- it, so the trim never cuts in the middle of a pair.
+local function trim_context_to_budget(messages, max_tokens)
+    if not max_tokens or max_tokens <= 0 then
+        return messages
+    end
+
+    local total = estimate_tokens_for_messages(messages)
+    if total <= max_tokens then
+        return messages
+    end
+
+    -- Shallow copy so the caller's list (and the Aitheron history) is not mutated.
+    local working = {}
+    for _, message in ipairs(messages) do
+        working[#working + 1] = message
+    end
+
+    -- Preserve the first system message; it is never removed.
+    local system_index = nil
+    for i, message in ipairs(working) do
+        if message.role == "system" then
+            system_index = i
+            break
+        end
+    end
+
+    while true do
+        local current = estimate_tokens_for_messages(working)
+        if current <= max_tokens then
+            break
+        end
+        local start_index = (system_index or 0) + 1
+        if start_index > #working then
+            break -- only the system message remains
+        end
+
+        local end_index = removable_unit_end(working, start_index)
+        for i = end_index, start_index, -1 do
+            table.remove(working, i)
+        end
+    end
+
+    return working
+end
+
 ---@param config AitheronConfig
 ---@return integer aitheron_id
 function AgentManager:create(config)
@@ -232,6 +339,12 @@ function AgentManager:create(config)
                     .. "' for Aitheron '" .. config.name .. "'",
                 2
             )
+        end
+    end
+
+    if config.context_budget ~= nil then
+        if not Validation.is_positive_integer(config.context_budget) then
+            error("Aitheron context_budget must be a positive integer", 2)
         end
     end
 
@@ -301,7 +414,10 @@ function AgentManager:create(config)
         session_id = config.session_id,
         provider = config.provider,
         provider_options = config.provider_options,
-        allowed_tools = config.tools
+        allowed_tools = config.tools,
+        context_budget = config.context_budget,
+        context_usage = 0,
+        context_usage_history = {}
     }
     if self.session_store then
         self.active_session_ids[config.session_id] = self.next_id
@@ -369,6 +485,14 @@ function AgentManager:create_batch(configs)
             if not provider_registry or not provider_registry:has(config.provider) then
                 result.error = "Unknown provider '" .. tostring(config.provider)
                     .. "' for Aitheron '" .. config.name .. "'"
+                results[index] = result
+                goto continue
+            end
+        end
+
+        if config.context_budget ~= nil then
+            if not Validation.is_positive_integer(config.context_budget) then
+                result.error = "Aitheron context_budget must be a positive integer"
                 results[index] = result
                 goto continue
             end
@@ -444,7 +568,10 @@ function AgentManager:create_batch(configs)
             session_id = config.session_id,
             provider = config.provider,
             provider_options = config.provider_options,
-            allowed_tools = config.tools
+            allowed_tools = config.tools,
+            context_budget = config.context_budget,
+            context_usage = 0,
+            context_usage_history = {}
         }
         if self.session_store then
             self.active_session_ids[config.session_id] = self.next_id
@@ -590,6 +717,12 @@ function AgentManager:chat(id, message, options)
     end
 
     local messages, user_message = prepare_messages(aitheron, message)
+
+    local context_budget = aitheron.context_budget
+    if context_budget and context_budget > 0 then
+        messages = trim_context_to_budget(messages, context_budget)
+    end
+
     local response
     local tool_messages
     if self.tool_runtime then
@@ -607,6 +740,24 @@ function AgentManager:chat(id, message, options)
         }, messages, merged_options)
         tool_messages = {}
     end
+
+    local usage = response.usage or {}
+    local prompt_tokens = usage.prompt_tokens or 0
+    local completion_tokens = usage.completion_tokens or 0
+    local turn_tokens = prompt_tokens + completion_tokens
+    if turn_tokens == 0 then
+        turn_tokens = estimate_tokens_for_messages(messages) + estimate_tokens_for_messages({response.message})
+    end
+
+    local aitheron = self.aitherons[id]
+    aitheron.context_usage = (aitheron.context_usage or 0) + turn_tokens
+    table.insert(aitheron.context_usage_history or {}, {
+        turn_tokens = turn_tokens,
+        prompt_tokens = prompt_tokens,
+        completion_tokens = completion_tokens,
+        total_usage = aitheron.context_usage
+    })
+
     self:append_history_turn(id, user_message, response.message, tool_messages)
     return response
 end
@@ -645,6 +796,12 @@ local function create_chat_stream(self, id, message, options, defer_history_comm
     end
 
     local messages, user_message = prepare_messages(aitheron, message)
+
+    local context_budget = aitheron.context_budget
+    if context_budget and context_budget > 0 then
+        messages = trim_context_to_budget(messages, context_budget)
+    end
+
     local source
     if self.tool_runtime then
         source = ToolLoop.open_stream(

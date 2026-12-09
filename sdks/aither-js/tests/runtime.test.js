@@ -147,6 +147,42 @@ test("runtime exposes typed Aitheron and persistence operations", async () => {
   );
 });
 
+test("aitheron contextBudget validation and propagation", async () => {
+  const { adapter, calls } = createAdapter();
+  const runtime = await AitherRuntime.create(
+    { aitherons_enabled: true },
+    { adapter }
+  );
+  await runtime.start();
+
+  const aitheron = await runtime.createAitheron({
+    name: "budget",
+    instructions: "Be concise.",
+    contextBudget: 10
+  });
+  assert.equal(aitheron.contextBudget, 10);
+
+  const createCall = calls.find(({ method }) => method === "create_aitheron");
+  assert.ok(createCall, "create_aitheron should be invoked");
+  assert.equal(createCall.args[0].context_budget, 10);
+
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", instructions: "i", contextBudget: 0 }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", instructions: "i", contextBudget: -3 }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", instructions: "i", contextBudget: "10" }),
+    TypeError
+  );
+
+  await aitheron.close();
+  await runtime.close();
+});
+
 test("closing an Aitheron closes its streams before destroying it", async () => {
   const trace = [];
   const token = { id: 21 };

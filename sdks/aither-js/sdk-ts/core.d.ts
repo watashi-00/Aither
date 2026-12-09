@@ -43,6 +43,7 @@ export interface AitheronConfiguration {
   provider?: string;
   providerOptions?: Record<string, JsonValue>;
   tools?: string[];
+  contextBudget?: number;
 }
 
 export interface PersistenceStatus {

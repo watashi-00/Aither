@@ -61,8 +61,35 @@ final class AitheronConfigPolicyTest {
         assertNull(config.provider());
         assertNull(config.providerOptions());
         assertNull(config.tools());
+        assertNull(config.contextBudget());
         assertEquals("a", config.name());
         assertEquals("i", config.instructions());
+    }
+
+    @Test
+    void acceptsPositiveContextBudget() {
+        AitheronConfig config = AitheronConfig.builder()
+            .name("a")
+            .instructions("i")
+            .contextBudget(10)
+            .build();
+        assertEquals(Integer.valueOf(10), config.contextBudget());
+    }
+
+    @Test
+    void rejectsZeroContextBudget() {
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AitheronConfig.builder().name("a").instructions("i").contextBudget(0).build()
+        );
+    }
+
+    @Test
+    void rejectsNegativeContextBudget() {
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AitheronConfig.builder().name("a").instructions("i").contextBudget(-5).build()
+        );
     }
 
     @Test
