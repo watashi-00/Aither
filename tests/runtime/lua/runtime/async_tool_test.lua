@@ -332,24 +332,26 @@ do
         timeout_ms = 5000
     }))
 
-    -- stop() should fail because there is a pending async tool
-    local ok, err = pcall(function()
-        runtime:stop()
-    end)
-    assert(not ok, "stop should fail with pending async tool")
-    assert(tostring(err):find("pending", 1, true) or tostring(err):find("scheduled", 1, true),
-        "wrong error: " .. tostring(err))
+    -- Deliver the request so the task enters WAITING_IO.
+    runtime:poll_executions()
 
-    -- Cancel and then stop
-    runtime:cancel_async_tool(id)
-    runtime:poll_async_tools()
-    runtime.scheduler:poll()
-    local ok, err = pcall(function()
-        runtime:stop()
-    end)
-    assert(ok, "stop should succeed after cancel: " .. tostring(err))
+    -- stop() with cancel mode should cancel the pending async tool and stop.
+    runtime:stop({ mode = "cancel" })
+    assert(runtime:status() == "STOPPED", "runtime should be stopped after cancel stop")
 
-    assert(runtime:status() == "STOPPED", "runtime should be stopped")
+    -- Verify the tool was cancelled: scheduler should have no remaining tasks.
+    local scheduler_tasks = runtime.scheduler.tasks
+    local task_count = 0
+    for _ in pairs(scheduler_tasks) do
+        task_count = task_count + 1
+    end
+    assert(task_count == 0, "scheduler should have no remaining tasks after cancel stop")
+
+    -- stop() is idempotent on a stopped runtime.
+    local ok, err = pcall(function()
+        runtime:stop({ mode = "drain" })
+    end)
+    assert(ok, "stop on stopped runtime should not error: " .. tostring(err))
 end
 
 --------------------------------------------------------------

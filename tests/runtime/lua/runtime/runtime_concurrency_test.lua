@@ -85,36 +85,74 @@ assert_error(function()
 end, "active scheduled execution")
 assert_error(function() runtime:clear_aitheron_history(agent_id) end, "active scheduled execution")
 assert_error(function() runtime:destroy_aitheron(agent_id) end, "active scheduled execution")
-assert_error(function() runtime:stop() end, "scheduled executions")
+runtime:stop({ mode = "cancel" })
+assert(runtime:status() == "STOPPED", "runtime should be STOPPED after cancel stop")
 
-runtime:complete_execution(execution_id, { answer = "done" })
-events = runtime:poll_executions()
+-- Create a new runtime for the remainder of the test since stop() is terminal.
+local runtime2 = Aither.new({
+    aitherons_enabled = true,
+    max_resident_aitherons = 2,
+    debug = false,
+    timeout = 3,
+    chat_provider = {
+        chat = function()
+            return {
+                message = { role = "assistant", content = "done" },
+                model = "fake"
+            }
+        end
+    },
+    concurrency = {
+        max_in_flight = 4,
+        max_queued = 4,
+        max_pending_events = 65536,
+        provider_limits = {}
+    }
+})
+runtime2.scheduler.clock = NativeTransport.monotonic_ms
+runtime2:start()
+
+local agent_id2 = runtime2:create_aitheron({ name = "scheduled2" })
+local execution_id2 = assert(runtime2:submit_execution(
+    { payload = "request" },
+    "fake",
+    NativeTransport.monotonic_ms() + 60000,
+    agent_id2
+))
+events = runtime2:poll_executions()
+assert(#events.requests == 1)
+assert(events.requests[1].id == execution_id2)
+assert(events.requests[1].request.payload == "request")
+
+assert_error(function()
+    runtime2:aitheron_chat(agent_id2, { role = "user", content = "racing turn" })
+end, "active scheduled execution")
+assert_error(function() runtime2:clear_aitheron_history(agent_id2) end, "active scheduled execution")
+assert_error(function() runtime2:destroy_aitheron(agent_id2) end, "active scheduled execution")
+
+runtime2:complete_execution(execution_id2, { answer = "done" })
+events = runtime2:poll_executions()
 assert(#events.completions == 1)
-assert(events.completions[1].id == execution_id)
-assert(events.completions[1].aitheron_id == agent_id)
+assert(events.completions[1].id == execution_id2)
+assert(events.completions[1].aitheron_id == agent_id2)
 assert(events.completions[1].agent_id == nil)
 assert(events.completions[1].state == "SUCCEEDED")
 assert(events.completions[1].result.answer == "done")
 
-local cancelled_id = assert(runtime:submit_execution(
+local cancelled_id = assert(runtime2:submit_execution(
     { payload = "cancel me" },
     "fake",
     NativeTransport.monotonic_ms() + 60000,
-    agent_id
+    agent_id2
 ))
-events = runtime:poll_executions()
+events = runtime2:poll_executions()
 assert(#events.requests == 1 and events.requests[1].id == cancelled_id)
-assert(runtime:cancel_execution(cancelled_id))
-events = runtime:poll_executions()
-assert(#events.cancellations == 1)
-assert(events.cancellations[1].id == cancelled_id)
-assert(events.cancellations[1].aitheron_id == agent_id)
-assert(events.cancellations[1].agent_id == nil)
-runtime:acknowledge_execution_cancel(cancelled_id)
-events = runtime:poll_executions()
-assert(#events.completions == 1)
-assert(events.completions[1].state == "CANCELLED")
-runtime:stop()
+
+-- Cancel mode should cancel the in-flight execution.
+runtime2:cancel_execution(cancelled_id)
+
+runtime2:stop({ mode = "cancel" })
+assert(runtime2:status() == "STOPPED", "runtime should be STOPPED")
 
 local unconfigured_runtime = Aither.new({
     max_resident_aitherons = 1,

@@ -655,16 +655,110 @@ function Runtime:drain_async_events()
     end
 end
 
+--- Cancel every queued and in-flight execution tracked by the scheduler and
+--- async tools, then drain terminal events. Used by stop() in cancel mode and
+--- as a fallback when the drain deadline expires.
 ---@return nil
-function Runtime:stop()
+function Runtime:cancel_all_executions()
+    if not self.scheduler then
+        return
+    end
+    -- Cancel every scheduler task. Agent-stream tasks (aitheron_id ~= nil)
+    -- are completed directly by cancel_task; direct executions (no aitheron_id)
+    -- move to CANCELLING and are completed by the next poll_executions via
+    -- acknowledge_cancel. Executions.cancel also closes the async tool stream
+    -- and cancels the worker transport for async agent streams.
+    for id in pairs(self.scheduler.tasks) do
+        Executions.cancel(self, id)
+    end
+    self:poll_executions()
+    -- Acknowledge any remaining CANCELLING direct executions so they reach a
+    -- terminal state.
+    for id in pairs(self.scheduler.tasks) do
+        local task = self.scheduler.tasks[id]
+        if task and task.state == "CANCELLING" then
+            self.scheduler:acknowledge_cancel(id)
+        end
+    end
+end
+
+--- Stop the Runtime with a bounded drain/cancel contract.
+---
+--- Modes:
+---   * "drain" (default): let in-flight executions run to completion, reject
+---     new submissions, cancel queued executions. Stops once the scheduler is
+---     idle or the deadline expires.
+---   * "cancel": cancel every queued and in-flight execution immediately, then
+---     stop.
+---
+--- In both modes every accepted execution receives exactly one terminal result
+--- (SUCCEEDED, FAILED, TIMED_OUT, or CANCELLED). Cleanup (chat streams,
+--- extensions, storage providers, worker pool) is idempotent: stopping an
+--- already-stopped Runtime is a no-op.
+---
+---@param options table? { mode="drain"|"cancel"? , timeout=number? } timeout in
+---   seconds; when the deadline expires the Runtime stops anyway, cancelling any
+---   remaining in-flight work.
+---@return nil
+function Runtime:stop(options)
+    options = options or {}
+    if type(options) ~= "table" then
+        error("stop options must be a table", 2)
+    end
+    local mode = options.mode or "drain"
+    if mode ~= "drain" and mode ~= "cancel" then
+        error("stop mode must be 'drain' or 'cancel'", 2)
+    end
+    local deadline_ms = nil
+    if options.timeout ~= nil then
+        if not Validation.is_finite_positive_number(options.timeout) then
+            error("stop timeout must be a finite positive number", 2)
+        end
+        deadline_ms = self.scheduler.clock() + math.ceil(options.timeout * 1000)
+    end
+
+    if self.state == RuntimeState.STOPPED then
+        -- Idempotent: already stopped.
+        return
+    end
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime can only be stopped from RUNNING state", 2)
     end
-    if self.scheduler and not self.scheduler:is_idle() then
-        error("Cannot stop Runtime while scheduled executions or events remain", 2)
+
+    if mode == "cancel" then
+        self:cancel_all_executions()
     end
-    if next(self.async_tasks) ~= nil then
-        error("Cannot stop Runtime while asynchronous Agent streams remain", 2)
+
+    -- Drain: poll until no active executions remain or the deadline expires.
+    -- Bounded to a fixed number of polls so a stuck execution cannot block
+    -- shutdown forever; after the deadline expires remaining work is cancelled.
+    if self.scheduler then
+        local polls = 0
+        while true do
+            if deadline_ms and self.scheduler.clock() >= deadline_ms then
+                break
+            end
+            if self.scheduler:is_idle() then
+                break
+            end
+            polls = polls + 1
+            if polls > 1000 then
+                break
+            end
+            self:poll_executions()
+        end
+    end
+
+    -- Cancel anything still in flight (cancel mode, or drain past deadline, or
+    -- any work that did not complete during the bounded drain loop).
+    if mode == "cancel" or (deadline_ms and self.scheduler.clock() >= deadline_ms) or
+       (self.scheduler and not self.scheduler:is_idle()) then
+        self:cancel_all_executions()
+    end
+
+    -- Final drain poll to deliver terminal completion events.
+    if self.scheduler then
+        self:poll_executions()
     end
 
     local stream_error = self.chat_streams:close_all()

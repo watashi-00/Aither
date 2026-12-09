@@ -158,8 +158,8 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
 
   readonly status: "created" | "starting" | "running" | "stopping" | "stopped" | "closed";
   start(): Promise<this>;
-  stop(): Promise<void>;
-  close(): Promise<void>;
+  stop(options?: { mode?: "drain" | "cancel"; timeout?: number }): Promise<void>;
+  close(options?: { mode?: "drain" | "cancel"; timeout?: number }): Promise<void>;
   invoke(method: string, args?: unknown[]): Promise<unknown>;
   chat(messages: ChatMessage[], options?: Record<string, JsonValue>): Promise<ChatResponse>;
   embed(input: string): Promise<Embedding>;

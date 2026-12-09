@@ -192,9 +192,21 @@ Enable it with a `concurrency` Runtime option containing `max_in_flight` and
 `max_queued`, plus optional `max_pending_events` and `provider_limits`.
 Deadlines are absolute values from the native monotonic clock, in milliseconds.
 This API only owns scheduling; it does not yet turn the existing synchronous
-HTTP provider into concurrent I/O. `Runtime:stop()` rejects shutdown while
-executions or undrained events remain. Aitherons with scheduled work cannot be
-chatted with, cleared, or destroyed until that work reaches a terminal state.
+HTTP provider into concurrent I/O. `Runtime:stop()` supports a bounded
+drain/cancel contract:
+
+- **drain** (default): stops accepting new submissions, lets in-flight
+  executions run to completion, cancels queued executions, and stops once the
+  scheduler is idle or the timeout expires.
+- **cancel**: cancels every queued and in-flight execution immediately, then
+  stops.
+
+In both modes every accepted execution receives exactly one terminal result
+(`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`). Cleanup is idempotent:
+stopping an already-stopped Runtime is a no-op. Options: `mode`
+(`"drain"` or `"cancel"`, default `"drain"`) and `timeout` in seconds; when the
+deadline expires the Runtime stops anyway, cancelling any remaining in-flight
+work.
 
 The Runtime also exposes an active stream API for providers that explicitly
 support the worker transport. The built-in Ollama, OpenAI, and Anthropic chat

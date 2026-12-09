@@ -87,13 +87,29 @@ export class AitherRuntime {
     }
   }
 
-  async stop() {
+  /**
+   * Stop the Runtime with a bounded drain/cancel contract.
+   *
+   * Modes:
+   *   * "drain" (default): let in-flight executions run to completion, reject
+   *     new submissions, cancel queued executions. Stops once the scheduler is
+   *     idle or the deadline expires.
+   *   * "cancel": cancel every queued and in-flight execution immediately, then
+   *     stop.
+   *
+   * @param options { mode?: "drain" | "cancel", timeout?: number }
+   *   timeout in seconds; when the deadline expires the Runtime stops anyway,
+   *   cancelling any remaining in-flight work.
+   */
+  async stop(options = {}) {
     this.#ensureRunning();
     this.#state = "stopping";
     const cleanupErrors = await this.#closeStreams();
     let stopError;
     try {
-      await this.#enqueue(() => this.#adapter.invoke(this.#handle, "stop", []));
+      await this.#enqueue(() =>
+        this.#adapter.invoke(this.#handle, "stop", [options])
+      );
     } catch (error) {
       stopError = normalizeError(error);
     } finally {
@@ -105,7 +121,7 @@ export class AitherRuntime {
     );
   }
 
-  async close() {
+  async close(options = {}) {
     if (this.#closePromise) {
       return this.#closePromise;
     }
@@ -121,7 +137,9 @@ export class AitherRuntime {
       if (this.#state === "running") {
         this.#state = "stopping";
         try {
-          await this.#enqueue(() => this.#adapter.invoke(this.#handle, "stop", []));
+          await this.#enqueue(() =>
+            this.#adapter.invoke(this.#handle, "stop", [options])
+          );
         } catch (error) {
           errors.push(normalizeError(error));
         }
