@@ -179,6 +179,7 @@ assert(events.completions[1].state == "TIMED_OUT")
 assert(#events.cancellations == 0)
 
 now_ms = 1000
+deadlines:acknowledge_cancel(waiting)
 events = deadlines:poll()
 assert(#events.completions == 1)
 assert(events.completions[1].id == waiting)
