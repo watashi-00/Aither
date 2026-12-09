@@ -15,6 +15,7 @@ local Hooks = require("aither.core.chat.hooks")
 local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
 local AsyncTools = require("aither.core.runtime.async_tools")
+local Events = require("aither.core.events")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -39,6 +40,9 @@ local AsyncTools = require("aither.core.runtime.async_tools")
 ---@field chat_stream fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatStream
 ---@field use_hook fun(self: AitherRuntime, point: string, callback: function): AitherRuntime
 ---@field hook_errors fun(self: AitherRuntime): table[]
+---@field use_event fun(self: AitherRuntime, callback: function): AitherRuntime
+---@field poll_events fun(self: AitherRuntime): table, integer
+---@field event_count fun(self: AitherRuntime): integer
 ---@field register_stream_cancel_token fun(self: AitherRuntime, token_id: integer, token: userdata)
 ---@field unregister_stream_cancel_token fun(self: AitherRuntime, token_id: integer)
 ---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
@@ -287,6 +291,7 @@ function Runtime.new(config)
         after_tool = {}
     }
     self.hook_error_records = {}
+    self.events = Events.EventDrain.new(self.config.events)
     self.aitherons = nil
     register_builtin_providers(self.provider_registries)
     self.provider_specs = {}
@@ -466,6 +471,33 @@ end
 
 function Runtime:hook_errors()
     return Hooks.errors(self)
+end
+
+--- Register a callback for lifecycle and operation events.
+-- Callbacks are frozen after start (like hooks).
+---@param callback function
+---@return AitherRuntime
+function Runtime:use_event(callback)
+    if self.state ~= RuntimeState.CREATED then
+        error("registry_frozen: event callbacks are frozen", 2)
+    end
+    if type(callback) ~= "function" then
+        error("Event callback must be a function", 2)
+    end
+    self.events:use_event(callback)
+    return self
+end
+
+--- Drain pending lifecycle and operation events since the last call.
+---@return table events, integer dropped number of events dropped due to buffer overflow
+function Runtime:poll_events()
+    return self.events:poll()
+end
+
+--- Return the number of buffered events.
+---@return integer
+function Runtime:event_count()
+    return self.events:size()
 end
 
 function Runtime:register_tool(tool)

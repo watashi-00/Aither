@@ -213,7 +213,7 @@ local function transport_monotonic_ms(transport)
     return require("aither.transport.native").monotonic_ms()
 end
 
-local function execute_with_retry(fn, config, options, provider_name)
+local function execute_with_retry(fn, config, options, provider_name, on_retry)
     local max_attempts = 1
     if options.retry_max_attempts ~= nil then
         if not Validation.is_positive_integer(options.retry_max_attempts) then
@@ -285,6 +285,12 @@ local function execute_with_retry(fn, config, options, provider_name)
             transport.sleep_ms(delay_ms)
         else
             sleep_ms(transport, delay_ms)
+        end
+        if type(on_retry) == "function" then
+            local ok_cb, err_cb = pcall(on_retry, attempt, delay_ms, last_error)
+            if not ok_cb then
+                -- on_retry failures never break the retry loop.
+            end
         end
     end
 end
@@ -383,7 +389,7 @@ function ProviderHTTP.request_json(config, method, path, payload, options, provi
                 http_options
             )
         end)
-    end, config, options, provider_name)
+    end, config, options, provider_name, options.on_retry)
     return decode_json_response(
         response.status, response.body, provider_name, response.headers
     ), attempt
@@ -419,7 +425,7 @@ function ProviderHTTP.request_json_async(
                 http_options
             )
         end)
-    end, config, options, provider_name)
+    end, config, options, provider_name, options.on_retry)
     local response_body = read_and_close(response, provider_name)
     return decode_json_response(
         response.status, response_body, provider_name, response.headers
@@ -440,7 +446,7 @@ function ProviderHTTP.open_stream(config, path, payload, options, provider_name)
                 http_options
             )
         end)
-    end, config, options, provider_name)
+    end, config, options, provider_name, options.on_retry)
     if response.status >= 200 and response.status < 300 then
         return stream_response(response, provider_name), attempt
     end

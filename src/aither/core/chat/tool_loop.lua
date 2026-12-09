@@ -4,6 +4,7 @@ local Hooks = require("aither.core.chat.hooks")
 local JSON = require("aither.codecs.json")
 local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
+local Errors = require("aither.errors")
 
 local ToolLoop = {}
 local ToolStream = {}
@@ -137,6 +138,23 @@ local function start_state(runtime, messages, options, streaming, allowed_tool_n
     else
         provider_options.tools = nil
     end
+    -- Configure retry event callback so retry attempts are observable.
+    provider_options.on_retry = function(attempt, delay_ms, last_error)
+        local err_kind = "unknown"
+        if Errors.is(last_error) then
+            err_kind = last_error.kind or "unknown"
+        end
+        runtime.events:push({
+            type = "retry",
+            operation = "chat",
+            provider = provider.model or "unknown",
+            model = provider.model or "unknown",
+            duration_ms = delay_ms,
+            outcome = "error",
+            error_code = err_kind,
+            attempt = attempt,
+        })
+    end
     local total_timeout = provider_options.total_timeout
     if not Validation.is_finite_positive_number(total_timeout) then
         error("total_timeout must be a finite positive number", 3)
@@ -215,10 +233,43 @@ local function parse_structured_response(state, response)
 end
 
 local function request_chat(state)
-    local response = Contract.validate_response(
-        state.provider:chat(provider_messages(state), provider_options(state))
-    )
+    local runtime = state.runtime
+    local id = state.runtime.config.chat_provider and tostring(state.runtime.config.chat_provider.model) or "unknown"
+    local started = monotonic_ms(runtime)
+    local ok, response_or_err = pcall(function()
+        return Contract.validate_response(
+            state.provider:chat(provider_messages(state), provider_options(state))
+        )
+    end)
+    local duration_ms = math.max(0, monotonic_ms(runtime) - started)
+    if not ok then
+        runtime.events:push({
+            type = "provider",
+            id = id,
+            operation = "chat",
+            provider = state.provider.model or "unknown",
+            model = state.provider.model or "unknown",
+            duration_ms = duration_ms,
+            outcome = "error",
+            error_code = Errors.is(response_or_err) and response_or_err.kind or "unknown",
+            attempt = nil,
+            timestamp = nil,
+        })
+        error(response_or_err, 0)
+    end
+    local response = response_or_err
     observe_provider_response(state, response)
+    runtime.events:push({
+        type = "provider",
+        id = id,
+        operation = "chat",
+        provider = state.provider.model or "unknown",
+        model = state.provider.model or "unknown",
+        duration_ms = duration_ms,
+        outcome = "success",
+        attempt = nil,
+        timestamp = nil,
+    })
     return response
 end
 
