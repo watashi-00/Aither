@@ -314,6 +314,40 @@ The first options object is passed to the chat provider; the third argument
 contains stream controls. Provider support for streaming and prompt
 cancellation depends on the configured provider and transport.
 
+### Cross-provider chat options
+
+The Runtime validates a small provider-neutral option set against each
+provider's declared support. Passing a neutral option a provider does not
+support fails explicitly rather than being silently ignored:
+
+| Option | Ollama | OpenAI | Anthropic |
+|--------|--------|--------|-----------|
+| `temperature` | Yes | Yes | No |
+| `top_p` | Yes | Yes | No |
+| `max_output_tokens` | No | Yes | Yes (as `max_tokens`) |
+| `seed` | Yes | No | No |
+| `stop` | Yes | No | No |
+
+Provider-specific options continue to live under the `options` key, e.g.
+`{ options: { num_ctx: 4096 } }` for Ollama generation options.
+
+### Retry policy
+
+Transient provider failures (HTTP 429, 503, transport timeouts, and busy
+errors) are retried with bounded exponential backoff when
+`retry_max_attempts` is greater than 1:
+
+| Option | Type | Default | Notes |
+|--------|------|---------|-------|
+| `retry_max_attempts` | number | 1 | Maximum attempts including the first |
+| `retry_base_delay` | number | 1.0 | Base delay in seconds |
+| `retry_max_delay` | number | 30.0 | Maximum delay in seconds |
+
+`Retry-After` is honored when the provider returns it, and all retries remain
+within `total_timeout`. Streaming retries only before the first delta; an
+already-executed tool is never retried. Attempt count is included in final
+diagnostics.
+
 ## Async host tools and storage operations
 
 When concurrency is configured, the Runtime accepts asynchronous host-tool and
