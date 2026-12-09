@@ -640,7 +640,7 @@ public final class AitherRuntime implements AutoCloseable {
         if (options == null) {
             options = Map.of();
         }
-        String mode = "drain";
+        final String mode;
         if (options.containsKey("mode")) {
             Object m = options.get("mode");
             if (!(m instanceof String)) {
@@ -650,8 +650,10 @@ public final class AitherRuntime implements AutoCloseable {
             if (!mode.equals("drain") && !mode.equals("cancel")) {
                 throw new IllegalArgumentException("stop mode must be 'drain' or 'cancel'");
             }
+        } else {
+            mode = "drain";
         }
-        Double timeoutSec = null;
+        final Double timeoutSec;
         if (options.containsKey("timeout")) {
             Object t = options.get("timeout");
             if (!(t instanceof Number)) {
@@ -661,6 +663,8 @@ public final class AitherRuntime implements AutoCloseable {
             if (timeoutSec <= 0 || Double.isInfinite(timeoutSec) || Double.isNaN(timeoutSec)) {
                 throw new IllegalArgumentException("stop timeout must be a finite positive number");
             }
+        } else {
+            timeoutSec = null;
         }
 
         cancelAllStreamTokens();
