@@ -95,6 +95,12 @@ function Contract.validate_chat_option_support(provider, neutral)
     if type(supported) ~= "table" then
         supported = {}
     end
+    -- If the provider declares no supported_chat_options at all, skip
+    -- validation to preserve compatibility with providers that have not yet
+    -- opted into the explicit declaration.
+    if next(supported) == nil then
+        return
+    end
     for name in pairs(neutral) do
         if supported[name] ~= true then
             error(
