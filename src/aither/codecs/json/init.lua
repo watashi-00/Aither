@@ -298,6 +298,9 @@ function JSON.decode(source)
 end
 
 local function encode_string(value)
+    if not utf8.len(value) then
+        error("JSON strings must be valid UTF-8", 0)
+    end
     local escaped = value:gsub('[%z\1-\31\\"]', function(character)
         local replacements = {
             ['"'] = '\\"',

@@ -20,4 +20,16 @@ local text = "a\u{E9}\u{20AC}\u{1F600}"
 assert(JSON.decode('"' .. text .. '"') == text)
 assert(JSON.decode('"\\u00e9\\u20ac\\ud83d\\ude00"') == "\u{E9}\u{20AC}\u{1F600}")
 
+for _, value in ipairs({
+    "\xFF",
+    { content = "\xED\xA0\x80" },
+    { ["\xC0\xAF"] = true },
+    JSON.array({ "ok", "\xE2\x82" })
+}) do
+    local ok, failure = pcall(JSON.encode, value)
+    assert(not ok, "invalid UTF-8 was encoded")
+    assert(tostring(failure) == "JSON strings must be valid UTF-8", tostring(failure))
+end
+assert(JSON.decode(JSON.encode(text)) == text)
+
 print("JSON codec tests passed")
