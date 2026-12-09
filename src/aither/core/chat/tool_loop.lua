@@ -304,6 +304,9 @@ end
 
 local function encode_result(value)
     if type(value) == "string" then
+        if not utf8.len(value) then
+            error("tool result must be valid UTF-8", 0)
+        end
         return value
     end
     if value == nil then
