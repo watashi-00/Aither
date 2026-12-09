@@ -4,6 +4,7 @@ local Hooks = require("aither.core.chat.hooks")
 local JSON = require("aither.codecs.json")
 local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
+local Errors = require("aither.errors")
 
 local ToolLoop = {}
 local ToolStream = {}
@@ -77,6 +78,12 @@ local function start_state(runtime, messages, options, streaming, allowed_tool_n
     if type(options) ~= "table" then
         error("Chat options must be a table", 3)
     end
+
+    -- Split provider-neutral options from provider-specific ones, then validate
+    -- that the configured provider supports every neutral option requested.
+    local neutral_options, provider_options_raw = Contract.normalize_chat_options(options)
+    Contract.validate_chat_option_support(provider, neutral_options)
+
     local response_format = options.response_format
     local max_repairs = options.max_repairs
     if response_format ~= nil then
@@ -109,8 +116,33 @@ local function start_state(runtime, messages, options, streaming, allowed_tool_n
         return nil
     end
 
-    local provider_options = Contract.copy_options(
-        options,
+    local provider_options = {}
+    -- Provider-neutral options go at the top level.
+    for key, value in pairs(neutral_options) do
+        provider_options[key] = value
+    end
+    -- Provider-specific options go under the `options` sub-table, as each
+    -- provider already expects (see each provider's GENERATION_OPTIONS).
+    -- Internal _aither_* keys (e.g. _aither_transport) must stay at the top
+    -- level of provider_options; response_format, max_repairs, tools, and
+    -- on_retry are handled at the top level too.
+    local provider_specific = {}
+    for key, value in pairs(provider_options_raw) do
+        if key ~= "response_format"
+            and key ~= "max_repairs"
+            and key ~= "tools"
+            and key ~= "on_retry"
+            and key:sub(1, 8) ~= "_aither_" then
+            provider_specific[key] = value
+        else
+            provider_options[key] = value
+        end
+    end
+    if next(provider_specific) ~= nil then
+        provider_options.options = provider_specific
+    end
+    provider_options = Contract.copy_options(
+        provider_options,
         runtime.config.timeout,
         runtime.config.total_timeout
     )
@@ -120,6 +152,23 @@ local function start_state(runtime, messages, options, streaming, allowed_tool_n
         provider_options.tools = tools
     else
         provider_options.tools = nil
+    end
+    -- Configure retry event callback so retry attempts are observable.
+    provider_options.on_retry = function(attempt, delay_ms, last_error)
+        local err_kind = "unknown"
+        if Errors.is(last_error) then
+            err_kind = last_error.kind or "unknown"
+        end
+        runtime.events:push({
+            type = "retry",
+            operation = "chat",
+            provider = provider.model or "unknown",
+            model = provider.model or "unknown",
+            duration_ms = delay_ms,
+            outcome = "error",
+            error_code = err_kind,
+            attempt = attempt,
+        })
     end
     local total_timeout = provider_options.total_timeout
     if not Validation.is_finite_positive_number(total_timeout) then
@@ -199,10 +248,43 @@ local function parse_structured_response(state, response)
 end
 
 local function request_chat(state)
-    local response = Contract.validate_response(
-        state.provider:chat(provider_messages(state), provider_options(state))
-    )
+    local runtime = state.runtime
+    local id = state.runtime.config.chat_provider and tostring(state.runtime.config.chat_provider.model) or "unknown"
+    local started = monotonic_ms(runtime)
+    local ok, response_or_err = pcall(function()
+        return Contract.validate_response(
+            state.provider:chat(provider_messages(state), provider_options(state))
+        )
+    end)
+    local duration_ms = math.max(0, monotonic_ms(runtime) - started)
+    if not ok then
+        runtime.events:push({
+            type = "provider",
+            id = id,
+            operation = "chat",
+            provider = state.provider.model or "unknown",
+            model = state.provider.model or "unknown",
+            duration_ms = duration_ms,
+            outcome = "error",
+            error_code = Errors.is(response_or_err) and response_or_err.kind or "unknown",
+            attempt = nil,
+            timestamp = nil,
+        })
+        error(response_or_err, 0)
+    end
+    local response = response_or_err
     observe_provider_response(state, response)
+    runtime.events:push({
+        type = "provider",
+        id = id,
+        operation = "chat",
+        provider = state.provider.model or "unknown",
+        model = state.provider.model or "unknown",
+        duration_ms = duration_ms,
+        outcome = "success",
+        attempt = nil,
+        timestamp = nil,
+    })
     return response
 end
 

@@ -179,15 +179,13 @@ assert(events.completions[1].state == "TIMED_OUT")
 assert(#events.cancellations == 0)
 
 now_ms = 1000
-events = deadlines:poll()
-assert(#events.cancellations == 1)
-assert(events.cancellations[1].id == waiting)
-assert(events.cancellations[1].reason == "TIMED_OUT")
+deadlines:poll()
 deadlines:acknowledge_cancel(waiting)
 events = deadlines:poll()
 assert(#events.completions == 1)
 assert(events.completions[1].id == waiting)
 assert(events.completions[1].state == "TIMED_OUT")
+assert(#events.cancellations == 0)
 
 local bounded_events = new_scheduler({
     max_in_flight = 1,

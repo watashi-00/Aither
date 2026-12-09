@@ -1,4 +1,5 @@
 local now_ms = 0
+local monotonic_tick = 0
 local next_native_id = 0
 local cancellations = {}
 local pool = {
@@ -38,7 +39,8 @@ local pool = {
 package.preload["aither.transport._native"] = function()
     return {
         monotonic_ms = function()
-            return now_ms
+            monotonic_tick = monotonic_tick + 1
+            return monotonic_tick
         end,
         new_worker_pool = function()
             return pool
@@ -238,15 +240,18 @@ local timeout_execution = assert(timeout_runtime:submit_aitheron_chat_stream(
     { total_timeout = 0.005 }
 ))
 local timeout_stream_events = {}
-for _ = 1, 3 do
+local timeout_completed = false
+for _ = 1, 20 do
     events = timeout_runtime:poll_executions()
     for _, event in ipairs(events.stream_events) do
         timeout_stream_events[#timeout_stream_events + 1] = event
     end
     if #events.completions > 0 then
+        timeout_completed = true
         break
     end
 end
+assert(timeout_completed, "timeout execution did not complete")
 assert(timeout_stream_events[1].event.type == "tool_call_started")
 assert(timeout_stream_events[2].event.type == "tool_call_finished")
 assert(timeout_stream_events[#timeout_stream_events].type == "timed_out")

@@ -126,6 +126,16 @@ local function cancel_task(self, task, reason)
         finish_task(self, task, reason)
         return
     end
+    -- Agent streams cannot be acknowledged via acknowledge_cancel (it errors
+    -- for Runtime-managed streams), so complete directly instead of
+    -- stranding the task in CANCELLING forever. Direct executions (no
+    -- aitheron_id) keep the normal CANCELLING path.
+    if (reason == "TIMED_OUT" or reason == "CANCELLED")
+        and task.state == "WAITING_IO"
+        and task.aitheron_id ~= nil then
+        finish_task(self, task, reason)
+        return
+    end
     if task.state == "CANCELLING" then
         return
     end
@@ -377,7 +387,9 @@ end
 function RuntimeScheduler:acknowledge_cancel(id)
     local task = self.tasks[id]
     if not task or task.state ~= "CANCELLING" then
-        error("execution is not awaiting cancellation", 2)
+        -- Task was already completed directly (e.g. cancelled while WAITING_IO).
+        -- Nothing to acknowledge.
+        return
     end
     finish_task(self, task, task.cancel_reason)
     dispatch(self, now_ms(self))

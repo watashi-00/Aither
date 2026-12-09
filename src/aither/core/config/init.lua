@@ -119,6 +119,7 @@ function Config.new(config)
     self.max_tool_steps = config.max_tool_steps or DEFAULT_MAX_TOOL_STEPS
     self.max_tool_result_bytes = config.max_tool_result_bytes
         or DEFAULT_MAX_TOOL_RESULT_BYTES
+    self.events = config.events
 
     return self
 end
@@ -194,6 +195,17 @@ function Config.validate(config)
         and (not Validation.is_positive_integer(config.max_tool_result_bytes)
             or config.max_tool_result_bytes > 16777216) then
         return false, "max_tool_result_bytes must be a positive integer no greater than 16777216"
+    end
+
+    if config.events ~= nil then
+        if type(config.events) ~= "table" then
+            return false, "events must be a table"
+        end
+        if config.events.max_events ~= nil
+            and (not Validation.is_positive_integer(config.events.max_events)
+                or config.events.max_events > 65536) then
+            return false, "events.max_events must be a positive integer no greater than 65536"
+        end
     end
 
     if config.tools ~= nil then
@@ -338,6 +350,9 @@ end
 ---@class AitherRuntimeLimits
 ---@field max_memory_bytes integer? Defaults to 67108864 bytes per Lua state.
 ---@field max_instructions_per_call integer? Defaults to 10000000 instructions.
+
+---@class AitherEventsConfig
+---@field max_events integer? Maximum buffered events; defaults to 1024.
 
 ---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
 

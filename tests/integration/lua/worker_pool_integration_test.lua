@@ -136,6 +136,18 @@ assert(timed_out.completions[timeout_id] == "TIMED_OUT")
 
 local batch_agents = {}
 local batch_ids = {}
+-- Drain the native pool before the batch to ensure enough slots.
+-- Requests from earlier tests may still be in flight.
+local drain_deadline = NativeTransport.monotonic_ms() + 10000
+while NativeTransport.monotonic_ms() < drain_deadline do
+    runtime:poll_executions()
+    local drain_stats = runtime:concurrency_diagnostics()
+    if drain_stats.workers_busy == 0 then
+        break
+    end
+end
+assert(runtime:concurrency_diagnostics().workers_busy == 0,
+    "native pool should be idle before batch submission")
 for index = 1, 20 do
     batch_agents[index] = runtime:create_aitheron({ name = "pool-batch-" .. index })
     batch_ids[index] = assert(runtime:submit_aitheron_chat_stream(

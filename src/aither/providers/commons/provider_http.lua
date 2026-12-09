@@ -177,6 +177,124 @@ local function transport_failure(provider_name, cause)
     })
 end
 
+local function retryable_error(err)
+    return Errors.is(err) and err.retryable == true
+end
+
+local function retry_after_seconds(err)
+    if type(err.retry_after) == "number" and err.retry_after > 0 then
+        return err.retry_after
+    end
+    return nil
+end
+
+local function sleep_ms(transport, milliseconds)
+    if milliseconds <= 0 then
+        return
+    end
+    if type(transport.monotonic_ms) ~= "function" then
+        return
+    end
+    local deadline = transport.monotonic_ms() + milliseconds
+    while transport.monotonic_ms() < deadline do
+        -- busy-wait: transports in this codebase are synchronous; yield is not
+        -- available at this layer. Keep the loop tight.
+    end
+end
+
+local function transport_of(config)
+    return config and config.transport
+end
+
+local function transport_monotonic_ms(transport)
+    if transport and type(transport.monotonic_ms) == "function" then
+        return transport.monotonic_ms()
+    end
+    return require("aither.transport.native").monotonic_ms()
+end
+
+local function execute_with_retry(fn, config, options, provider_name, on_retry)
+    local max_attempts = 1
+    if options.retry_max_attempts ~= nil then
+        if not Validation.is_positive_integer(options.retry_max_attempts) then
+            error(provider_name .. " retry_max_attempts must be a positive integer", 3)
+        end
+        max_attempts = options.retry_max_attempts
+    end
+    local base_delay_ms = 1000
+    if options.retry_base_delay ~= nil then
+        if not Validation.is_positive_integer(options.retry_base_delay) then
+            error(provider_name .. " retry_base_delay must be a positive integer", 3)
+        end
+        base_delay_ms = options.retry_base_delay * 1000
+    end
+    local max_delay_ms = 30000
+    if options.retry_max_delay ~= nil then
+        if not Validation.is_positive_integer(options.retry_max_delay) then
+            error(provider_name .. " retry_max_delay must be a positive integer", 3)
+        end
+        max_delay_ms = options.retry_max_delay * 1000
+    end
+
+    local total_timeout_ms = timeout_to_milliseconds(
+        options.total_timeout or options.timeout,
+        provider_name
+    )
+    local started_at_ms = transport_monotonic_ms(transport_of(config))
+    local deadline_ms = started_at_ms + total_timeout_ms
+
+    local attempt = 0
+    local last_error = nil
+    while true do
+        attempt = attempt + 1
+        local ok, result = pcall(fn)
+        if ok then
+            return result, attempt
+        end
+        last_error = result
+        if not retryable_error(last_error) then
+            error(last_error, 0)
+        end
+        if attempt >= max_attempts then
+            error(last_error, 0)
+        end
+        local now = transport_monotonic_ms(transport_of(config))
+        if now >= deadline_ms then
+            error(last_error, 0)
+        end
+
+        local delay_ms = base_delay_ms
+        local ra = retry_after_seconds(last_error)
+        if ra then
+            delay_ms = math.floor(ra * 1000)
+        else
+            delay_ms = math.floor(base_delay_ms * (2 ^ (attempt - 1)))
+        end
+        if delay_ms > max_delay_ms then
+            delay_ms = max_delay_ms
+        end
+        local remaining_ms = deadline_ms - now
+        if remaining_ms <= 0 then
+            error(last_error, 0)
+        end
+        if delay_ms > remaining_ms then
+            delay_ms = remaining_ms
+        end
+        local transport = transport_of(config)
+        if transport and type(transport.sleep_ms) == "function" then
+            transport.sleep_ms(delay_ms)
+        else
+            sleep_ms(transport, delay_ms)
+        end
+        if type(on_retry) == "function" then
+            local ok_cb, err_cb = pcall(on_retry, attempt, delay_ms, last_error)
+            if not ok_cb then
+                -- on_retry failures never break the retry loop.
+            end
+        end
+    end
+end
+
 local function call_transport(provider_name, callback)
     local ok, response = pcall(callback)
     if not ok then
@@ -185,16 +303,26 @@ local function call_transport(provider_name, callback)
     return response
 end
 
-local function decode_json_response(status, body, provider_name)
+local function decode_json_response(status, body, provider_name, headers)
     local decoded_ok, decoded_body = pcall(JSON.decode, body)
     if status < 200 or status >= 300 then
-        error(Errors.new("upstream_http", {
+        local fields = {
             provider = provider_name,
             status = status,
             message = provider_name .. " API returned HTTP " .. status
                 .. (error_detail(body) or ""),
-            retryable = status >= 500
-        }), 3)
+            retryable = status >= 500 or status == 429
+        }
+        if headers and type(headers) == "table" then
+            local retry_after = headers["Retry-After"] or headers["retry-after"]
+            if retry_after then
+                local seconds = tonumber(retry_after)
+                if seconds and seconds > 0 then
+                    fields.retry_after = seconds
+                end
+            end
+        end
+        error(Errors.new("upstream_http", fields), 3)
     end
     if not decoded_ok then
         error(provider_name .. " API returned invalid JSON: " .. tostring(decoded_body), 3)
@@ -248,19 +376,24 @@ local function stream_response(response, provider_name)
 end
 
 function ProviderHTTP.request_json(config, method, path, payload, options, provider_name)
+    options = options or {}
     local body = payload and JSON.encode(payload) or ""
     local http_options = request_options(config, options, provider_name)
-    local response = call_transport(provider_name, function()
-        return HTTP.request(
-            config.transport,
-            config.base_url .. path,
-            method,
-            headers_for(config, payload ~= nil),
-            body,
-            http_options
-        )
-    end)
-    return decode_json_response(response.status, response.body, provider_name)
+    local response, attempt = execute_with_retry(function()
+        return call_transport(provider_name, function()
+            return HTTP.request(
+                config.transport,
+                config.base_url .. path,
+                method,
+                headers_for(config, payload ~= nil),
+                body,
+                http_options
+            )
+        end)
+    end, config, options, provider_name, options.on_retry)
+    return decode_json_response(
+        response.status, response.body, provider_name, response.headers
+    ), attempt
 end
 
 function ProviderHTTP.request_json_async(
@@ -282,43 +415,50 @@ function ProviderHTTP.request_json_async(
 
     local body = payload and JSON.encode(payload) or ""
     local http_options = request_options(config, options, provider_name, response_limit)
-    local response = call_transport(provider_name, function()
-        return HTTP.open_stream(
-            options._aither_transport,
-            config.base_url .. path,
-            method,
-            headers_for(config, payload ~= nil),
-            body,
-            http_options
-        )
-    end)
+    local response, attempt = execute_with_retry(function()
+        return call_transport(provider_name, function()
+            return HTTP.open_stream(
+                options._aither_transport,
+                config.base_url .. path,
+                method,
+                headers_for(config, payload ~= nil),
+                body,
+                http_options
+            )
+        end)
+    end, config, options, provider_name, options.on_retry)
     local response_body = read_and_close(response, provider_name)
-    return decode_json_response(response.status, response_body, provider_name)
+    return decode_json_response(
+        response.status, response_body, provider_name, response.headers
+    ), attempt
 end
 
 function ProviderHTTP.open_stream(config, path, payload, options, provider_name)
+    options = options or {}
     local http_options = request_options(config, options, provider_name)
     local body = JSON.encode(payload)
-    local response = call_transport(provider_name, function()
-        return HTTP.open_stream(
-            options and options._aither_transport or config.transport,
-            config.base_url .. path,
-            "POST",
-            headers_for(config, true),
-            body,
-            http_options
-        )
-    end)
+    local response, attempt = execute_with_retry(function()
+        return call_transport(provider_name, function()
+            return HTTP.open_stream(
+                options and options._aither_transport or config.transport,
+                config.base_url .. path,
+                "POST",
+                headers_for(config, true),
+                body,
+                http_options
+            )
+        end)
+    end, config, options, provider_name, options.on_retry)
     if response.status >= 200 and response.status < 300 then
-        return stream_response(response, provider_name)
+        return stream_response(response, provider_name), attempt
     end
 
-    local body = read_and_close(response, provider_name)
-    decode_json_response(response.status, body, provider_name)
+    local response_body = read_and_close(response, provider_name)
+    decode_json_response(response.status, response_body, provider_name, response.headers)
 end
 
-function ProviderHTTP.decode_json_response(status, body, provider_name)
-    return decode_json_response(status, body, provider_name)
+function ProviderHTTP.decode_json_response(status, body, provider_name, headers)
+    return decode_json_response(status, body, provider_name, headers)
 end
 
 function ProviderHTTP.model_ready(config, _model, path, options, provider_name)
@@ -352,5 +492,8 @@ function ProviderHTTP.client(settings)
         url_component = ProviderHTTP.url_component
     }
 end
+
+-- Exported for testing only.
+ProviderHTTP._execute_with_retry = execute_with_retry
 
 return ProviderHTTP

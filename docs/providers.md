@@ -17,6 +17,47 @@ Streaming support and request features are provider-specific. Unsupported
 operations fail explicitly rather than returning an empty response. See the
 [public API contract](sdk-contract.md) for stream event and error behavior.
 
+## Cross-provider chat options
+
+The Runtime defines a small set of provider-neutral chat options that work
+across Ollama, OpenAI, and Anthropic:
+
+| Option | Ollama | OpenAI | Anthropic | Notes |
+|--------|--------|--------|-----------|-------|
+| `temperature` | Yes | Yes | No | Sampling temperature |
+| `top_p` | Yes | Yes | No | Nucleus sampling |
+| `max_output_tokens` | No (use `num_predict`) | Yes | Yes (as `max_tokens`) | Max tokens to generate |
+| `seed` | Yes | No | No | Deterministic sampling seed |
+| `stop` | Yes | No | No | Stop sequences |
+
+Each provider declares which neutral options it supports via
+`supported_chat_options`. Requesting a neutral option the provider does not
+support fails explicitly with `Unsupported chat option: <name>` rather than
+being silently ignored.
+
+Provider-specific options continue to live under the `options` sub-table (each
+provider's `GENERATION_OPTIONS`). For example, Ollama generation options such as
+`num_ctx`, `top_k`, and `repeat_penalty` are passed as
+`{ options = { num_ctx = 4096 } }`.
+
+## Retry policy
+
+The Runtime supports a bounded retry policy for transient provider failures
+(HTTP 429, 503, transport timeouts, and busy errors). Retry is configured per
+chat call via options:
+
+| Option | Type | Default | Notes |
+|--------|------|---------|-------|
+| `retry_max_attempts` | integer | 1 | Maximum attempts including the first |
+| `retry_base_delay` | number | 1 | Base delay in seconds |
+| `retry_max_delay` | number | 30 | Maximum delay in seconds |
+
+Retry uses exponential backoff (`base_delay * 2^(attempt-1)`, capped at
+`max_delay`) and honors the `Retry-After` header when present. Streaming retries
+only before the first delta; once a stream has started, transient failures are
+reported as errors. A tool that has already been executed is never retried.
+Attempt count is included in final diagnostics.
+
 ## Ollama
 
 Ollama uses its `/api/chat` and `/api/embed` endpoints. The default local URL
