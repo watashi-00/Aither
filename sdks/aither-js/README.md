@@ -251,6 +251,96 @@ The first options object is passed to the chat provider; the third argument
 contains stream controls. Provider support for streaming and prompt
 cancellation depends on the configured provider and transport.
 
+## Async host tools and storage operations
+
+When concurrency is configured, the Runtime accepts asynchronous host-tool and
+storage-adapter operations through bounded request/result paths. Native worker
+threads perform the work and report results back to the owner thread; Lua state
+is never accessed from a worker.
+
+Enable concurrency in the Runtime host configuration:
+
+```js
+import { createRuntime } from "@aither-runtime/sdk-js";
+
+const runtime = await createRuntime({
+  chat: { provider: "ollama", model: "llama3.2:latest" },
+  concurrency: {
+    max_in_flight: 4,
+    max_queued: 8,
+    worker_count: 4,
+    max_pending_events: 65536
+  },
+  timeout: 90
+});
+
+try {
+  await runtime.start();
+
+  const id = await runtime.submitAsyncTool({
+    name: "slow_host_tool",
+    arguments: { order: "order-42" },
+    timeoutMs: 5000
+  });
+
+  // The host performs slow I/O elsewhere and delivers a terminal result:
+  const accepted = await runtime.completeAsyncTool(
+    id,
+    { status: "paid" },
+    null
+  );
+
+  const results = await runtime.pollAsyncTools();
+  for (const result of results) {
+    console.log(`${result.id}: ${result.state}`);
+  }
+} finally {
+  await runtime.close();
+}
+```
+
+Operations reject submissions that exceed the `max_pending_events` bound with
+`EVENT_BUFFER_FULL`. Each accepted operation reaches exactly one terminal state:
+`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`. A subsequent completion or
+cancellation for the same id is rejected.
+
+`close()` rejects while pending async operations remain. Complete or cancel
+pending operations before closing:
+
+```js
+const cancelled = await runtime.cancelAsyncTool(id);
+await runtime.pollAsyncTools();
+await runtime.close(); // OK after pending operations reach a terminal state
+```
+
+Storage adapters use the same path:
+
+```js
+const storageId = await runtime.submitAsyncStorage({
+  capability: "session_store",
+  operation: "get",
+  arguments: { session_id: "sess-1" },
+  timeoutMs: 5000
+});
+
+// Complete with success:
+await runtime.completeAsyncTool(storageId, { data: "session-value" }, null);
+
+// Or with failure:
+await runtime.completeAsyncTool(
+  storageId,
+  null,
+  { code: "store_unavailable", message: "Session store is down" }
+);
+```
+
+`timeoutMs` defaults to 30 seconds when omitted. Per-operation deadlines are
+enforced by the scheduler; `stop()` / `close()` refuses to stop while any
+operation is still pending.
+
+See the [public API and SDK contract](../../docs/sdk-contract.md) for the
+cross-language async contract.
+
 ## Lifecycle and errors
 
 `AitherRuntime.create(configuration, { adapter })` creates a Runtime with a

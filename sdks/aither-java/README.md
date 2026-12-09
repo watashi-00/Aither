@@ -218,6 +218,87 @@ the provider's native batch operation when available, otherwise it falls back
 to sequential single-text embeddings. A failed input fails the whole batch;
 an empty input list returns an empty list.
 
+## Async host tools and storage operations
+
+When concurrency is configured, the Runtime accepts asynchronous host-tool and
+storage-adapter operations through bounded request/result paths. Native worker
+threads perform the work and report results back to the owner thread; Lua state
+is never accessed from a worker.
+
+Enable concurrency before starting:
+
+```java
+import io.aither.sdk.runtime.AitherRuntime;
+import java.util.List;
+import java.util.Map;
+
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", "llama3.2:latest")
+    .concurrency(4, 8, 4, 65536)
+    .build()
+    .start()) {
+    long id = runtime.submitAsyncTool(Map.of(
+        "name", "slow_host_tool",
+        "arguments", Map.of("order", "order-42"),
+        "timeout_ms", 5000
+    ));
+
+    // The host performs slow I/O elsewhere and delivers a terminal result:
+    boolean accepted = runtime.completeAsyncTool(
+        id,
+        Map.of("status", "paid"),
+        null
+    );
+
+    List<AsyncToolResult> results = runtime.pollAsyncTools();
+    for (AsyncToolResult result : results) {
+        System.out.println(result.id() + ": " + result.state());
+    }
+}
+```
+
+Operations reject submissions that exceed the `max_pending_events` bound with
+`EVENT_BUFFER_FULL`. Each accepted operation reaches exactly one terminal state:
+`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`. A subsequent completion or
+cancellation for the same id is rejected.
+
+`close()` rejects while pending async operations remain. Complete or cancel
+pending operations before closing:
+
+```java
+boolean cancelled = runtime.cancelAsyncTool(id);
+runtime.pollAsyncTools();
+runtime.close(); // OK after pending operations reach a terminal state
+```
+
+Storage adapters use the same path:
+
+```java
+long storageId = runtime.submitAsyncStorage(Map.of(
+    "capability", "session_store",
+    "operation", "get",
+    "arguments", Map.of("session_id", "sess-1"),
+    "timeout_ms", 5000
+));
+
+// Complete with success:
+runtime.completeAsyncTool(storageId, Map.of("data", "session-value"), null);
+
+// Or with failure:
+runtime.completeAsyncTool(
+    storageId,
+    null,
+    Map.of("code", "store_unavailable", "message", "Session store is down")
+);
+```
+
+`timeout_ms` defaults to 30 seconds when omitted. Per-operation deadlines are
+enforced by the scheduler; `stop()` / `close()` refuses to stop while any
+operation is still pending.
+
+See [docs/sdk-contract.md](../../docs/sdk-contract.md) for the cross-language
+async contract.
+
 ## Spring AI integration
 
 The optional `aither-spring-ai` artifact targets Spring AI 2.1.0, Spring Boot
