@@ -1,100 +1,61 @@
 # Aither Runtime benchmark suite
 
-Run one command to generate one Markdown report with the suite's sections:
-machine/software, lifecycle, memory/resources, agents/scheduler, chat/streaming,
-shim/interoperability, modules/extensions, and workload results. Sections
-without a valid implemented measurement are explicitly marked as not measured.
+This directory contains benchmark workloads for the Aither Runtime. Each
+subdirectory is an independent benchmark with its own scripts, reports, and
+dependencies.
 
-The suite compares three embedding clients against one Ollama model:
+## Structure
 
-- Aither's C host and native shim.
-- LangChain's `OllamaEmbeddings.embed_query`.
-- Direct Python HTTPX as a client-overhead control.
+| Directory | Purpose |
+|-----------|---------|
+| `aither/` | Resident Aitheron capacity benchmark. Direct Lua Runtime and C Shim paths. Deterministic synthetic provider. No real model inference. |
+| `langchain/` | Comparative benchmark using LangChain's `ChatOllama` against a local Ollama endpoint. Python workload that simulates resident sessions client-side. |
+| `legacy/` | Pre-existing benchmarks moved out of the root during reorganization (agent scale, scheduler scale, embedding/chat hosts, etc.). |
 
-It also compares three serial chat-streaming paths against a local Ollama chat
-model:
+## Resident Aitheron capacity benchmark (`aither/`)
 
-- Aither's Runtime chat stream through the C shim host.
-- LangChain's `ChatOllama.stream`.
-- Direct Python HTTPX consuming Ollama's NDJSON stream.
+Determines the maximum number of fully functional resident Aitherons supported
+by the Lua Runtime. Each scale runs in an independent process through two
+execution paths:
 
-The same run also executes Aither's Agent Registry and scheduler-prototype
-scaling workloads with synthetic providers and writes their samples into the
-same report. These Aither-specific results are not presented as LangChain
-equivalents.
+- `lua` — direct Lua Runtime.
+- `cshim` — C Shim with its existing resource limits (not modified or bypassed).
 
-Each workload uses the same endpoint, model, input, and serial request order
-for all three clients. The harness warms each path, randomizes client order per
-sample, checks embedding dimensions and hashes, and records raw measurements.
-Chat uses matched prompt, temperature, seed, and output limit. Streaming
-chunks are not guaranteed to be individual tokens, so the report calls their
-interval and rate metrics inter-delta latency and deltas per second. Aither is
-timed inside its C hosts with `QueryPerformanceCounter`; Python clients use
-`perf_counter_ns`.
-
-## Windows prerequisites
-
-- Build Aither's native targets with `cmake --build .\build\native`.
-- Have CMake, a C compiler, Python, Lua, and Ollama on `PATH`.
-- Start Ollama and install the models to benchmark (defaults:
-  `nomic-embed-text:latest` and `llama3.2:latest`).
-- Use an isolated Python environment for the pinned LangChain dependency:
+Run a targeted matrix (each scale is a separate process):
 
 ```powershell
-python -m venv "$env:TEMP\aither-bench"
-& "$env:TEMP\aither-bench\Scripts\python.exe" -m pip install `
-  -r .\benchmarks\requirements.txt
-& "$env:TEMP\aither-bench\Scripts\python.exe" `
-  .\benchmarks\run_benchmarks.py --wait-for-gpu-idle
+python .\benchmarks\aither\resident_capacity_orchestrator.py `
+  --scales 20000 50000 --profiles functional --paths lua cshim
 ```
 
-The GPU-free integration checks use a local fake Ollama endpoint and exercise
-both native hosts, LangChain, HTTPX, and report generation:
+Output is written to `benchmarks/aither/results/resident/<run-id>/` as
+`results.json`, `results.csv`, and `report.md`, together with
+`environment.json` capturing machine metadata and configuration.
+
+The scales reached are machine-specific measurements (tested capacity), not a
+universal supported-capacity guarantee.
+
+## LangChain comparative benchmark (`langchain/`)
+
+Mirrors the resident capacity structure but uses LangChain's `ChatOllama`
+against a local Ollama endpoint. Useful for comparing the cost of sustaining
+many independent conversation sessions through LangChain + Ollama versus
+Aither's resident Aitherons.
 
 ```powershell
-& "$env:TEMP\aither-bench\Scripts\python.exe" `
-  -m unittest discover -s benchmarks -p "test_*.py"
+python -m venv "$env:TEMP\aither-langchain-bench"
+& "$env:TEMP\aither-langchain-bench\Scripts\python.exe" -m pip install `
+  -r .\benchmarks\langchain\requirements.txt
+
+& "$env:TEMP\aither-langchain-bench\Scripts\python.exe" `
+  .\benchmarks\langchain\benchmark.py 1000 functional --no-ollama
 ```
 
-By default, the run measures 100 samples after 5 warm-ups for each of 128,
-1,024, and 4,096 character inputs. Use `--samples`, `--warmups`,
-`--input-chars`, `--model`, or `--output-dir` to configure the run. Each run
-produces exactly one `report.md`, with the measured embedding, lifecycle,
-chat-streaming, Agent Registry, scheduler, and isolated resource sections plus
-clearly labeled unmeasured sections. `samples.csv`, `chat_streams.csv`,
-`agents.csv`, `scheduler.csv`,
-`resource_samples.csv`, `gpu_process_samples.csv`, and JSON files are
-supporting data saved alongside it under `benchmarks/results/<run-id>/` by
-default. `--output-dir` overrides that location. `--chat-model`,
-`--chat-samples`, `--chat-warmups`, `--chat-max-tokens`, and `--ollama-url`
-configure the streaming workload; defaults are 20 samples, 2 warm-ups, and a
-64-token output limit. Generated results and local Python bytecode are
-excluded from Git.
+See `benchmarks/langchain/README.md` for details.
 
-`--wait-for-gpu-idle` waits until NVIDIA GPU utilization and total system CPU
-both stay at or below 10% for 60 seconds (up to 15 minutes) before capturing
-the baseline. Adjust the GPU/CPU thresholds, stable period, and timeout with
-the `--gpu-idle-*` and `--system-cpu-idle-threshold-percent` options.
+## Legacy benchmarks (`legacy/`)
 
-Resource samples separate the benchmark Python process, native Aither host,
-Lua workload processes, and Ollama. CPU, RSS, private bytes, and thread peaks
-are reported by process group and phase; the residual system CPU estimate and
-available RAM expose unrelated system load. Windows GPU Engine and Process
-Memory counters attribute GPU activity/memory by PID when available; NVIDIA
-device totals are recorded separately. The runner also waits for a quiet
-baseline and records GPU activity throughout the run.
-`gpu_process_samples.csv` includes the sampled PID, process name, group,
-adapter LUIDs, engine types, and dedicated/shared memory counters.
-
-The current Aither embedding API is synchronous, so embedding requests and chat
-streams are measured serially; this does not measure same-Runtime concurrency.
-Embedding results are warm steady-state latency, not cold model startup or
-semantic-quality scores. Lifecycle setup phases are reported independently
-and are not presented as equivalent cold-start numbers. Python HTTP clients
-can reuse connections, while the current Aither HTTP implementation closes
-each connection; that difference is part of the measured real-world client
-paths and is called out in each report.
-
-See [metric-matrix.md](metric-matrix.md) for which lifecycle, memory, agent,
-scheduler, streaming, shim, system, and module metrics can be compared with
-Python/LangChain and where the semantics differ.
+Pre-existing benchmarks (`agent_scale.lua`, `scheduler_scale.lua`,
+`run_benchmarks.py`, `test_capacity.py`, `test_chat_streaming.py`, C hosts,
+etc.) were moved here during reorganization. They are preserved for reference
+but are not part of the current resident-capacity benchmark focus.

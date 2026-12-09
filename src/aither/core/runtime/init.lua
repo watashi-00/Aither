@@ -46,6 +46,7 @@ local Validation = require("aither.utils.validation")
 ---@field extension_capabilities fun(self: AitherRuntime): table
 ---@field invoke_extension_capability fun(self: AitherRuntime, capability: string, name: string, operation: string, arguments: table?): any
 ---@field create_aitheron fun(self: AitherRuntime, config: AitheronConfig): integer
+---@field create_aitherons_batch fun(self: AitherRuntime, configs: AitheronConfig[]): AitheronBatchResult[]
 ---@field aitheron_chat fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
 ---@field aitheron_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field clear_aitheron_history fun(self: AitherRuntime, id: integer)
@@ -881,6 +882,15 @@ function Runtime:create_aitheron(config)
         error("Runtime must be RUNNING to create an Aitheron", 2)
     end
     return require_aitherons(self, 2):create(config)
+end
+
+---@param configs AitheronConfig[]
+---@return AitheronBatchResult[]
+function Runtime:create_aitherons_batch(configs)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to create Aitherons", 2)
+    end
+    return require_aitherons(self, 2):create_batch(configs)
 end
 
 ---@param id integer

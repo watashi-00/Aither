@@ -49,6 +49,10 @@ end
 ---@field instructions string?
 ---@field session_id string? Stable host-provided ID required when session_store is configured.
 
+---@class AitheronBatchResult
+---@field id integer? Created aitheron ID when successful.
+---@field error string? Error message when creation failed.
+
 ---@class AitheronManager
 ---@field max_resident_aitherons integer
 ---@field max_history_turns integer
@@ -62,6 +66,7 @@ end
 ---@field active_streams table<integer, table>
 ---@field active_session_ids table<string, integer>
 ---@field create fun(self: AitheronManager, config: AitheronConfig): integer
+---@field create_batch fun(self: AitheronManager, configs: AitheronConfig[]): AitheronBatchResult[]
 ---@field chat fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
 ---@field chat_stream fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field chat_stream_deferred fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
@@ -231,6 +236,94 @@ function AgentManager:create(config)
         self.active_session_ids[config.session_id] = self.next_id
     end
     return self.next_id
+end
+
+---@param configs AitheronConfig[]
+---@return AitheronBatchResult[]
+function AgentManager:create_batch(configs)
+    if type(configs) ~= "table" then
+        error("create_batch requires a table of configs", 2)
+    end
+
+    local results = {}
+    local session_ids_seen = {}
+
+    for index = 1, #configs do
+        local config = configs[index]
+        local result = {}
+
+        -- Validate individual config.
+        if type(config) ~= "table"
+            or not Validation.is_non_empty_string(config.name) then
+            result.error = "Aitheron requires a non-empty name"
+            results[index] = result
+            goto continue
+        end
+        if config.instructions ~= nil
+            and type(config.instructions) ~= "string" then
+            result.error = "Agent instructions must be a string"
+            results[index] = result
+            goto continue
+        end
+        if config.session_id ~= nil
+            and not Validation.is_non_empty_string(config.session_id) then
+            result.error = "Aitheron session_id must be a non-empty string"
+            results[index] = result
+            goto continue
+        end
+        if self.session_store and config.session_id == nil then
+            result.error = "Aitheron requires a stable session_id when session_store is configured"
+            results[index] = result
+            goto continue
+        end
+        if self.session_store and self.active_session_ids[config.session_id] then
+            result.error = "Aitheron session_id is already active"
+            results[index] = result
+            goto continue
+        end
+        if session_ids_seen[config.session_id] then
+            result.error = "Duplicate session_id in batch"
+            results[index] = result
+            goto continue
+        end
+        if not self.chat_provider then
+            result.error = "Cannot create an Aitheron without a chat provider"
+            results[index] = result
+            goto continue
+        end
+        if self.active_count + index - 1 > self.max_resident_aitherons then
+            result.error = "Maximum number of resident Aitherons reached"
+            results[index] = result
+            goto continue
+        end
+
+        local history = {}
+        if self.session_store then
+            history = copy_history(
+                self.session_store:load(config.session_id, session_store_options(self)),
+                self.max_history_turns
+            )
+        end
+
+        self.next_id = self.next_id + 1
+        self.active_count = self.active_count + 1
+        self.aitherons[self.next_id] = {
+            name = config.name,
+            instructions = config.instructions or "",
+            history = history,
+            session_id = config.session_id
+        }
+        if self.session_store then
+            self.active_session_ids[config.session_id] = self.next_id
+            session_ids_seen[config.session_id] = true
+        end
+        result.id = self.next_id
+        results[index] = result
+
+        ::continue::
+    end
+
+    return results
 end
 
 local function prepare_messages(agent, message)

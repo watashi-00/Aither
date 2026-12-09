@@ -295,9 +295,8 @@ buffers. Provider-specific concurrency and rate limits must be honored.
 
 ## Measurement plan
 
-Start with the deterministic benchmark at `benchmarks/agent_scale.lua`, then
-add a fake asynchronous transport before repeating with the native transport
-and a local model. Run the initial resident-Aitheron matrix with:
+The current suite measures resident state and the scheduler prototype in
+separate deterministic workloads. Repeat the resident-Aitheron matrix with:
 
 ```powershell
 $env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
@@ -319,16 +318,29 @@ and RSS. Record:
 - Cancellation and deadline latency under load.
 - Memory and latency after repeated create/destroy and completion cycles.
 
-The scheduler prototype also has a deterministic in-flight benchmark:
+The scheduler prototype also has a deterministic active-plus-queued benchmark:
 
 ```powershell
 $env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
 lua .\benchmarks\scheduler_scale.lua
 ```
 
-It drives the scheduler with a fake transport up to 20,000 pending executions.
-This measures scheduler bookkeeping and Lua heap, not real socket, TLS, kernel,
-provider, or process-RSS costs.
+By default, the benchmark steps through active limits of 1, 16, 64, 256, 1,024,
+10,000, and 20,000. It submits a burst containing the active limit plus twice
+that many queued requests, then drives them with a deterministic 8–18 ms virtual
+service delay. The report includes queue wait and end-to-end latency p50/p95/p99,
+CPU and simulated throughput, and pending Lua heap. For example, at an active
+limit of 20,000 the synthetic burst has 40,000 queue slots and 60,000 accepted
+tasks, within the 65,536 event bound. This measures scheduler bookkeeping and
+the fake driver's state, not real socket, TLS, kernel, provider, or process-RSS
+costs. Do not describe it as 20,000 concurrent provider calls.
+
+The unified benchmark report records the selected scales, queue multiplier,
+fake-service delay range, machine/software metadata, and phase-level process
+resource samples. Resident-Aitheron and scheduler scenarios run separately; the
+largest successful scales in a report are a machine-specific measurement, not
+portable defaults or a universal support guarantee. No CI timing threshold is
+set until a stable cross-run baseline exists.
 
 ### Initial resident-Aitheron baseline
 
@@ -348,22 +360,27 @@ This is a baseline for Lua-managed state only, not a Runtime capacity guarantee:
 it excludes native allocations and process RSS, and does not include active
 network requests. The instruction scenario includes a unique Aitheron identifier
 in addition to the repeated characters. The history scenario is one short turn,
-not a representative long conversation. Re-run on both CI platforms and add
-process-level memory measurement before setting capacity defaults.
+not a representative long conversation. The unified report captures process
+RSS/private bytes by benchmark phase, but does not attribute native memory per
+Aitheron. Re-run on both CI platforms and include representative long histories
+and end-to-end provider load before setting capacity defaults.
 
-### Initial in-flight scheduler baseline
+### Initial in-flight-only scheduler baseline
 
-The scheduler prototype was also measured on Windows with Lua 5.5.1 and a
-deterministic fake transport. At 20,000 in-flight executions it retained
-5,708 KiB of Lua heap, approximately 292 bytes per execution, and completed
-the submit and completion loops in 0.039 and 0.020 CPU seconds respectively.
-After completions were polled and references collected, the measured heap
-delta was 0.06 KiB.
+The scheduler prototype was previously measured on Windows with Lua 5.5.1 and a
+deterministic fake transport without a queued burst. At 20,000 in-flight
+executions it retained 5,708 KiB of Lua heap, approximately 292 bytes per
+execution, and completed the submit and completion loops in 0.039 and 0.020 CPU
+seconds respectively. After completions were polled and references collected,
+the measured heap delta was 0.06 KiB. That historical profile is not directly
+comparable to the current burst-and-queue profile.
 
-The benchmark shares one small request table and models no socket buffers,
-TLS state, kernel resources, unique request bodies, or process RSS. This
-validates scheduler bookkeeping only; it is not evidence that a provider or
-native transport can sustain 20,000 concurrent requests.
+That historical benchmark shared one small request table. The current fake
+profile creates a small unique request body per accepted execution, but models
+no socket buffers, TLS state, kernel resources, provider behavior, or per-row
+process RSS. Both profiles validate scheduler bookkeeping only; neither is
+evidence that a provider or native transport can sustain 20,000 concurrent
+requests.
 
 Use a fake provider to isolate Aither's scheduling overhead from model
 throughput. Use a real local model/provider to establish the actual end-to-end
