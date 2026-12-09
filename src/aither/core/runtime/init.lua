@@ -53,6 +53,7 @@ local AsyncTools = require("aither.core.runtime.async_tools")
 ---@field clear_aitheron_history fun(self: AitherRuntime, id: integer)
 ---@field delete_aitheron_session fun(self: AitherRuntime, session_id: string)
 ---@field destroy_aitheron fun(self: AitherRuntime, id: integer)
+---@field aitheron_context_usage fun(self: AitherRuntime, id: integer): table
 ---@field chat_streams AitherChatStreams
 ---@field scheduler AitherScheduler?
 ---@field worker_pool AitherNativeWorkerPool?
@@ -1006,6 +1007,16 @@ function Runtime:destroy_aitheron(id)
     if stream_error then
         error(stream_error, 2)
     end
+end
+
+---@param id integer
+---@return table context_usage { context_budget, context_usage, context_usage_history }
+function Runtime:aitheron_context_usage(id)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to read Aitheron context usage", 2)
+    end
+    local aitherons = require_aitherons(self, 2)
+    return aitherons:context_usage(id)
 end
 
 return Runtime

@@ -88,6 +88,15 @@ do
     assert(aitheron.context_usage_history[1].turn_tokens == 10)
     assert(aitheron.context_usage_history[2].total_usage == 20)
 
+    -- read-only snapshot via the Runtime; mutating it must not affect state
+    local snapshot = runtime:aitheron_context_usage(id)
+    assert(snapshot.context_budget == 100)
+    assert(snapshot.context_usage == 20)
+    assert(#snapshot.context_usage_history == 2)
+    snapshot.context_usage = 999999
+    local snapshot2 = runtime:aitheron_context_usage(id)
+    assert(snapshot2.context_usage == 20, "snapshot must be read-only")
+
     -- under budget: nothing trimmed, both turns retained in history
     local history = aitheron.history
     assert(#history == 4, "expected 4 history messages, got " .. #history)

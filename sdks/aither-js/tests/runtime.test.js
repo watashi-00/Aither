@@ -25,6 +25,13 @@ function createAdapter(overrides = {}) {
       if (method === "open_aitheron_chat_stream") {
         return 8;
       }
+      if (method === "aitheron_context_usage") {
+        return {
+          context_budget: 10,
+          context_usage: 5,
+          context_usage_history: []
+        };
+      }
       if (method === "persistence_status") {
         return {
           session_store: {
@@ -178,6 +185,13 @@ test("aitheron contextBudget validation and propagation", async () => {
     runtime.createAitheron({ name: "bad", instructions: "i", contextBudget: "10" }),
     TypeError
   );
+
+  const usage = await aitheron.contextUsage();
+  assert.equal(usage, 5);
+
+  const usageCall = calls.find(({ method }) => method === "aitheron_context_usage");
+  assert.ok(usageCall, "aitheron_context_usage should be invoked");
+  assert.equal(usageCall.args[0], 9);
 
   await aitheron.close();
   await runtime.close();

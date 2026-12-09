@@ -138,6 +138,7 @@ export class Aitheron {
   readonly name: string;
   readonly instructions: string;
   readonly sessionId?: string;
+  readonly contextBudget?: number;
   chat(message: ChatMessage, options?: Record<string, JsonValue>): Promise<ChatResponse>;
   chatStream(
     message: ChatMessage,
@@ -145,6 +146,7 @@ export class Aitheron {
     streamOptions?: { signal?: AbortSignal }
   ): Promise<ChatStream>;
   clearHistory(): Promise<void>;
+  contextUsage(): Promise<number | null>;
   close(): Promise<void>;
 }
 

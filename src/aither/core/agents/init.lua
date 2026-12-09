@@ -844,6 +844,22 @@ function AgentManager:chat_stream_deferred(id, message, options)
     return create_chat_stream(self, id, message, options, true)
 end
 
+--- Returns a read-only snapshot of this Aitheron's context budget and usage.
+--- The returned table is a copy, so callers cannot mutate Runtime state.
+---@param id integer
+---@return table context_usage { context_budget, context_usage, context_usage_history }
+function AgentManager:context_usage(id)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        error("Aitheron is not active", 2)
+    end
+    return {
+        context_budget = aitheron.context_budget,
+        context_usage = aitheron.context_usage,
+        context_usage_history = copy_value(aitheron.context_usage_history or {})
+    }
+end
+
 ---@param id integer
 function AgentManager:clear_history(id)
     local aitheron = self.aitherons[id]

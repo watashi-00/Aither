@@ -3,6 +3,7 @@ package io.aither.sdk.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatProviderConfig;
@@ -60,6 +61,34 @@ final class AitheronPolicyIntegrationTest {
             ChatResponse response = aitheron.chat(ChatMessage.user("hello"));
             assertNotNull(response);
             assertNotNull(response.message());
+        }
+    }
+
+    @Test
+    void reportsContextUsage() {
+        String modulePath = fixturePath("policy_test_provider.lua").toString();
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .chatProvider(ChatProviderConfig.builder("custom")
+                .modulePath(modulePath)
+                .model("policy-test-model")
+                .build())
+            .enableAitherons()
+            .concurrency(4, 4, 4, 65536)
+            .build()
+            .start()) {
+
+            Aitheron aitheron = runtime.createAitheron(AitheronConfig.builder()
+                .name("usage-agent")
+                .instructions("instructions")
+                .contextBudget(100)
+                .build());
+            assertEquals(Integer.valueOf(100), aitheron.contextBudget());
+
+            aitheron.chat(ChatMessage.user("hello"));
+
+            Integer usage = aitheron.contextUsage();
+            assertNotNull(usage);
+            assertTrue(usage >= 0);
         }
     }
 
