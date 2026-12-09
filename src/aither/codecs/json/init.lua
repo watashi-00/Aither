@@ -61,6 +61,12 @@ function JSON.decode(source)
         error(string.format("JSON decode error at byte %d: %s", position, message), 0)
     end
 
+    local valid_length, invalid_position = utf8.len(source)
+    if not valid_length then
+        position = invalid_position
+        fail("invalid UTF-8")
+    end
+
     local function skip_whitespace()
         while true do
             local character = source:sub(position, position)
@@ -292,6 +298,9 @@ function JSON.decode(source)
 end
 
 local function encode_string(value)
+    if not utf8.len(value) then
+        error("JSON strings must be valid UTF-8", 0)
+    end
     local escaped = value:gsub('[%z\1-\31\\"]', function(character)
         local replacements = {
             ['"'] = '\\"',

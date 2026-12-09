@@ -249,9 +249,12 @@ local function retry_delay(base_delay, max_delay, attempts)
 end
 
 local function normalized_error(message)
-    message = tostring(message)
-    if #message > 1024 then
-        return message:sub(1, 1024)
+    message = tostring(message):sub(1, 1024)
+    -- Errors are persisted as JSON, so replace split or invalid UTF-8 bytes.
+    local valid, position = utf8.len(message)
+    while not valid do
+        message = message:sub(1, position - 1) .. "?" .. message:sub(position + 1)
+        valid, position = utf8.len(message)
     end
     return message
 end

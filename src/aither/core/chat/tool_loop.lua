@@ -304,6 +304,9 @@ end
 
 local function encode_result(value)
     if type(value) == "string" then
+        if not utf8.len(value) then
+            error("tool result must be valid UTF-8", 0)
+        end
         return value
     end
     if value == nil then
@@ -313,10 +316,19 @@ local function encode_result(value)
 end
 
 local function truncate_result(text, maximum)
-    if #text > maximum then
-        return text:sub(1, maximum)
+    if #text <= maximum then
+        return text
     end
-    return text
+    -- Do not split a UTF-8 sequence, which has at most three continuation bytes.
+    local last = maximum
+    while last > 0 and maximum - last < 3 do
+        local following = text:byte(last + 1)
+        if following < 0x80 or following > 0xbf then
+            break
+        end
+        last = last - 1
+    end
+    return text:sub(1, last)
 end
 
 local function invoke_handler(state, tool, arguments)

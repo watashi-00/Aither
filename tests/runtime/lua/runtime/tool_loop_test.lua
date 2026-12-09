@@ -1365,4 +1365,119 @@ end, "host_tool_call_id_mismatch")
 host_mismatch_stream:close()
 host_mismatch_runtime:stop()
 
+-- Truncation must not split a multibyte UTF-8 character.
+for _, case in ipairs({
+    { maximum = 4, result = "abc\u{E9}", expected = "abc" },
+    { maximum = 5, result = "abc\u{E9}f", expected = "abc\u{E9}" },
+    { maximum = 4, result = "a\u{1F600}", expected = "a" },
+    { maximum = 3, result = "\u{20AC}\u{20AC}", expected = "\u{20AC}" }
+}) do
+    local calls = 0
+    local received
+    local runtime = Aither.new({
+        debug = false,
+        timeout = 3,
+        max_tool_result_bytes = case.maximum,
+        tools = { allow = { "multibyte" } },
+        chat_provider = {
+            supports_tools = true,
+            chat = function(_, messages)
+                calls = calls + 1
+                if calls == 1 then
+                    return {
+                        model = "fake-model",
+                        finish_reason = "tool_calls",
+                        message = {
+                            role = "assistant",
+                            content = "",
+                            tool_calls = {
+                                { id = "multibyte-call", name = "multibyte", arguments = {} }
+                            }
+                        }
+                    }
+                end
+                received = messages[3].content
+                return {
+                    model = "fake-model",
+                    finish_reason = "stop",
+                    message = { role = "assistant", content = "done" }
+                }
+            end
+        }
+    })
+    runtime:register_tool({
+        name = "multibyte",
+        input_schema = { type = "object" },
+        handler = function()
+            return case.result
+        end
+    })
+    runtime:start()
+    runtime:chat({ { role = "user", content = "truncate" } })
+    assert(received == case.expected, "unexpected truncation: " .. tostring(received))
+    runtime:stop()
+end
+
+-- Invalid UTF-8 from a tool fails the call and never reaches the history.
+for _, invalid in ipairs({ "\xFF\xFE", { data = "\xFF" } }) do
+    local calls = 0
+    local received_error
+    local runtime = Aither.new({
+        debug = false,
+        timeout = 3,
+        aitherons_enabled = true,
+        tools = { allow = { "binary" } },
+        chat_provider = {
+            supports_tools = true,
+            chat = function(_, messages)
+                calls = calls + 1
+                for _, message in ipairs(messages) do
+                    assert(type(message.content) ~= "string" or utf8.len(message.content),
+                        "invalid UTF-8 reached the provider")
+                end
+                if calls == 1 then
+                    return {
+                        model = "fake-model",
+                        finish_reason = "tool_calls",
+                        message = {
+                            role = "assistant",
+                            content = "",
+                            tool_calls = {
+                                { id = "binary-call", name = "binary", arguments = {} }
+                            }
+                        }
+                    }
+                end
+                if calls == 2 then
+                    received_error = messages[#messages].content
+                end
+                return {
+                    model = "fake-model",
+                    finish_reason = "stop",
+                    message = { role = "assistant", content = "done" }
+                }
+            end
+        }
+    })
+    runtime:register_tool({
+        name = "binary",
+        input_schema = { type = "object" },
+        handler = function()
+            return invalid
+        end
+    })
+    runtime:start()
+    local id = runtime:create_aitheron({ name = "binary" })
+    runtime:aitheron_chat(id, { role = "user", content = "one" })
+    local failed = false
+    for _, event in ipairs(runtime:tool_events()) do
+        failed = failed or (event.type == "tool_call_finished" and event.ok == false)
+    end
+    assert(failed, "invalid tool result must fail the tool call")
+    runtime:aitheron_chat(id, { role = "user", content = "two" })
+    assert(calls == 3)
+    assert(received_error == "tool_failed", tostring(received_error))
+    runtime:stop()
+end
+
 print("Tool loop tests passed")

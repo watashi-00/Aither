@@ -263,4 +263,30 @@ assert(runtime:retry_persistence().vector_store.remaining == 0)
 runtime:stop()
 remove_path(host_path)
 
+-- A remote error cut inside a character, or holding raw bytes, stays persistable.
+for _, case in ipairs({
+    { message = string.rep("a", 1023) .. "\u{E9}", expected = string.rep("a", 1023) .. "?" },
+    { message = "n\u{E3}o \xFF", expected = "n\u{E3}o ?" }
+}) do
+    local path = new_path()
+    local store = OutboxStore.new("session", {
+        load = function() return {} end,
+        append_turn = function() return false, case.message end,
+        clear = function() return true end,
+        delete = function() return true end
+    }, { path = path, retry_base_delay = 3600, retry_max_delay = 7200 })
+    assert(store:append_turn(
+        "utf8-error",
+        { role = "user", content = "question" },
+        { role = "assistant", content = "answer" },
+        { max_turns = 4 }
+    ) == true)
+    assert(store:status().last_error == case.expected, store:status().last_error)
+    store:close()
+    local reopened = OutboxStore.new("session", session_backend, { path = path })
+    assert(reopened:status().last_error == case.expected)
+    reopened:close()
+    remove_path(path)
+end
+
 print("Persistence outbox tests passed")
