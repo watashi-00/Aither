@@ -156,6 +156,13 @@ function Executions.poll(self)
     }
 
     local function finish_task(task, result, failure)
+        -- A task may have already been completed by the scheduler (for example
+        -- when a WAITING_IO task times out directly in cancel_task). In that
+        -- case it is no longer tracked by the scheduler and must not be
+        -- completed again.
+        if not self.scheduler.tasks[task.id] then
+            return nil, false
+        end
         local state = self.scheduler:complete(task.id, result, failure)
         if state == "TIMED_OUT" then
             task.cancel_requested = true
