@@ -102,9 +102,11 @@ do
     local provider_no_support = {
         model = "test-model",
     }
-    assert_error(function()
+    -- Provider without supported_chat_options: skip validation (permissive).
+    local ok, err = pcall(function()
         Contract.validate_chat_option_support(provider_no_support, { temperature = 0.7 })
-    end, "provider without supported_chat_options should error")
+    end)
+    assert(ok, "provider without supported_chat_options should not error: " .. tostring(err))
 end
 
 print(string.format("Results: %d passed, %d failed", passed, failed))
