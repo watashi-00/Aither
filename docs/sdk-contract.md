@@ -231,9 +231,19 @@ opt-in and require the Runtime to be started with concurrency configured
 - **Terminal state:** each accepted operation reaches exactly one terminal
   state: `SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`. A subsequent
   `submit_async_tool` for the same execution id is rejected.
-- **Lifecycle:** `Runtime:stop()` (Lua), `AitherRuntime.close()` (Java), and
-  `AitherRuntime.close()` (JavaScript) reject while pending async operations
-  remain. Cancel or complete pending operations before stopping.
+- **Lifecycle:** `Runtime:stop(options?)` (Lua), `AitherRuntime.stop(options?)`
+  (Java), and `AitherRuntime.stop(options?)` (JavaScript) accept a bounded
+  drain/cancel contract:
+
+  - `mode` (`"drain"` default, or `"cancel"`): drain lets in-flight executions
+    run to completion, rejects new submissions, cancels queued executions;
+    cancel cancels every queued and in-flight execution immediately.
+  - `timeout` (number, seconds): deadline for the shutdown; when it expires
+    the Runtime stops anyway, cancelling remaining in-flight work.
+
+  Every accepted execution receives exactly one terminal result
+  (`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`). Cleanup is idempotent:
+  stopping an already-stopped Runtime is a no-op.
 - **Not HTTP-exposed:** async tool and storage operations are embedded-Runtime
   only; the standalone HTTP service does not expose them.
 

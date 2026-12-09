@@ -280,6 +280,40 @@ long storageId = runtime.submitAsyncStorage(Map.of(
     "arguments", Map.of("session_id", "sess-1"),
     "timeout_ms", 5000
 ));
+```
+
+### Stopping the Runtime
+
+`Runtime:stop()` supports a bounded drain/cancel contract:
+
+| Option | Type | Default | Notes |
+|--------|------|---------|-------|
+| `mode` | String | `"drain"` | `"drain"` lets in-flight executions complete and cancels queued work; `"cancel"` cancels everything immediately |
+| `timeout` | double | none | Seconds; when the deadline expires the Runtime stops anyway, cancelling remaining in-flight work |
+
+In both modes every accepted execution receives exactly one terminal result
+(`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`). Cleanup is idempotent:
+stopping an already-stopped Runtime is a no-op.
+
+```java
+import io.aither.sdk.runtime.AitherRuntime;
+
+// Drain: let active work finish, cancel queued work
+runtime.stop(Map.of("mode", "drain", "timeout", 30.0));
+
+// Cancel: stop immediately, canceling everything
+runtime.stop(Map.of("mode", "cancel"));
+```
+
+Storage adapters use the same path:
+
+```java
+long storageId = runtime.submitAsyncStorage(Map.of(
+    "capability", "session_store",
+    "operation", "get",
+    "arguments", Map.of("session_id", "sess-1"),
+    "timeout_ms", 5000
+));
 
 // Complete with success:
 runtime.completeAsyncTool(storageId, Map.of("data", "session-value"), null);

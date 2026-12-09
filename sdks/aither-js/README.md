@@ -414,6 +414,38 @@ Storage adapters use the same path:
 
 ```js
 const storageId = await runtime.submitAsyncStorage({
+    capability: "session_store",
+    operation: "get",
+    arguments: { session_id: "sess-1" },
+    timeoutMs: 5000
+});
+```
+
+### Stopping the Runtime
+
+`runtime.stop()` supports a bounded drain/cancel contract:
+
+| Option | Type | Default | Notes |
+|--------|------|---------|-------|
+| `mode` | `"drain" \| "cancel"` | `"drain"` | `"drain"` lets in-flight executions complete and cancels queued work; `"cancel"` cancels everything immediately |
+| `timeout` | number | none | Seconds; when the deadline expires the Runtime stops anyway, cancelling remaining in-flight work |
+
+In both modes every accepted execution receives exactly one terminal result
+(`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`). Cleanup is idempotent:
+stopping an already-stopped Runtime is a no-op.
+
+```js
+// Drain: let active work finish, cancel queued work
+await runtime.stop({ mode: "drain", timeout: 30 });
+
+// Cancel: stop immediately, canceling everything
+await runtime.stop({ mode: "cancel" });
+```
+
+Storage adapters use the same path:
+
+```js
+const storageId = await runtime.submitAsyncStorage({
   capability: "session_store",
   operation: "get",
   arguments: { session_id: "sess-1" },
