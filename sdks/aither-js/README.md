@@ -196,6 +196,48 @@ await runtime.deleteAitheronSession("support-session-1");
 destroying its resident handle. `persistenceStatus()` reports store outbox
 counts, while `retryPersistence({ force })` retries pending writes.
 
+## Per-Aitheron provider and tool policy
+
+By default, all Aitherons share the Runtime-level chat provider and the global
+tool allowlist. You can configure per-Aitheron policy to give different
+Aitherons different providers, provider options, or allowed tool subsets:
+
+```js
+const runtime = await createRuntime({
+  chat: { provider: "ollama", model: "llama3.2:latest" },
+  tools: [{
+    name: "get_order",
+    inputSchema: { type: "object", properties: { id: { type: "string" } } },
+    handler: async ({ id }) => ({ status: "paid", id })
+  }]
+});
+
+await runtime.start();
+
+// This Aitheron uses the default provider and can call get_order
+const defaultAgent = await runtime.createAitheron({
+  name: "default-agent",
+  instructions: "You are a helpful assistant."
+});
+
+// This Aitheron uses a different named provider and is restricted to a
+// subset of tools
+const restrictedAgent = await runtime.createAitheron({
+  name: "restricted-agent",
+  instructions: "You are a restricted assistant.",
+  provider: "custom-provider",
+  providerOptions: { temperature: 0.3 },
+  tools: ["get_order"]
+});
+```
+
+The `provider` must name a provider registered in the Runtime. Tools listed in
+`tools` must be registered and allowed at the Runtime level; the Aitheron can
+only use the intersection of its allowed tools and the globally allowed tools.
+
+`providerOptions` are merged over the Runtime-level provider options for that
+Aitheron's chat calls.
+
 `embedMany(inputs)` returns embeddings in input order. It uses a provider's
 batch operation when available and otherwise embeds each input sequentially.
 An empty list returns an empty list; a failed item rejects the whole operation.

@@ -20,9 +20,12 @@ local function copy_messages(messages)
     return copied
 end
 
-local function allowed_tools(runtime)
+local function allowed_tools(runtime, allowed_tool_names)
     local tools = {}
     for _, name in ipairs(runtime:list_tools()) do
+        if allowed_tool_names and not allowed_tool_names[name] then
+            goto continue
+        end
         local tool = runtime.tool_registry:get(name)
         tools[#tools + 1] = {
             type = "function",
@@ -32,6 +35,7 @@ local function allowed_tools(runtime)
                 parameters = tool.input_schema
             }
         }
+        ::continue::
     end
     return tools
 end
@@ -55,14 +59,14 @@ local function monotonic_ms(runtime)
     return require("aither.transport.native").monotonic_ms()
 end
 
-local function start_state(runtime, messages, options, streaming)
+local function start_state(runtime, messages, options, streaming, allowed_tool_names)
     Contract.validate_messages(messages)
     local provider = runtime.config.chat_provider
     if not provider then
         error("No chat provider is configured", 3)
     end
 
-    local tools = allowed_tools(runtime)
+    local tools = allowed_tools(runtime, allowed_tool_names)
     if #tools > 0 and provider.supports_tools == false then
         error("Configured chat provider does not support tools", 3)
     end
@@ -600,8 +604,8 @@ local function complete_with_state(state)
     end
 end
 
-function ToolLoop.complete_turn(runtime, messages, options)
-    local state = start_state(runtime, messages, options)
+function ToolLoop.complete_turn(runtime, messages, options, allowed_tool_names)
+    local state = start_state(runtime, messages, options, false, allowed_tool_names)
     if not state then
         return Chat.complete(runtime.config, messages, options), {}
     end
@@ -742,8 +746,8 @@ function ToolStream:next()
     end
 end
 
-function ToolLoop.open_stream(runtime, messages, options)
-    local state = start_state(runtime, messages, options, true)
+function ToolLoop.open_stream(runtime, messages, options, allowed_tool_names)
+    local state = start_state(runtime, messages, options, true, allowed_tool_names)
     if not state then
         return Chat.open_stream(runtime.config, messages, options)
     end

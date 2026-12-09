@@ -495,7 +495,7 @@ public final class JniBoundarySmokeTest {
             "reserved for the Aither Runtime"
         );
         assertIllegalArgument(
-            () -> new AitheronConfig("assistant", "", "  "),
+            () -> AitheronConfig.builder().name("assistant").instructions("").sessionId("  ").build(),
             "sessionId must not be blank"
         );
     }

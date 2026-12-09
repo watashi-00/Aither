@@ -40,6 +40,9 @@ export interface AitheronConfiguration {
   name: string;
   instructions?: string;
   sessionId?: string;
+  provider?: string;
+  providerOptions?: Record<string, JsonValue>;
+  tools?: string[];
 }
 
 export interface PersistenceStatus {

@@ -1,5 +1,7 @@
 package io.aither.sdk.runtime;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -8,14 +10,24 @@ import java.util.Objects;
  * @param name unique host-selected name for this Aitheron
  * @param instructions system instructions applied to its chat turns
  * @param sessionId stable host-selected session ID when a SessionStore is configured
+ * @param provider optional named Runtime provider; defaults to the Runtime-level chat provider
+ * @param providerOptions optional provider-specific options merged over Runtime-level options
+ * @param tools optional allowed subset of Runtime-registered tool names for this Aitheron
  */
-public record AitheronConfig(String name, String instructions, String sessionId) {
+public record AitheronConfig(
+    String name,
+    String instructions,
+    String sessionId,
+    String provider,
+    Map<String, Object> providerOptions,
+    List<String> tools
+) {
     /** Retains the original constructor for Aitherons without a SessionStore. */
     public AitheronConfig(String name, String instructions) {
-        this(name, instructions, null);
+        this(name, instructions, null, null, null, null);
     }
 
-    /** Validates the identity and instruction fields. */
+    /** Validates the identity, instruction, and policy fields. */
     public AitheronConfig {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(instructions, "instructions");
@@ -24,6 +36,20 @@ public record AitheronConfig(String name, String instructions, String sessionId)
         }
         if (sessionId != null && sessionId.isBlank()) {
             throw new IllegalArgumentException("sessionId must not be blank");
+        }
+        if (provider != null && provider.isBlank()) {
+            throw new IllegalArgumentException("provider must not be blank");
+        }
+        if (tools != null) {
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (String tool : tools) {
+                if (tool == null || tool.isBlank()) {
+                    throw new IllegalArgumentException("tool name must not be blank");
+                }
+                if (!seen.add(tool)) {
+                    throw new IllegalArgumentException("duplicate tool name: " + tool);
+                }
+            }
         }
     }
 
@@ -36,6 +62,9 @@ public record AitheronConfig(String name, String instructions, String sessionId)
         private String name;
         private String instructions = "";
         private String sessionId;
+        private String provider;
+        private Map<String, Object> providerOptions;
+        private List<String> tools;
 
         private Builder() {}
 
@@ -57,9 +86,34 @@ public record AitheronConfig(String name, String instructions, String sessionId)
             return this;
         }
 
+        /**
+         * Sets the named Runtime provider for this Aitheron. Defaults to the
+         * Runtime-level chat provider when not set.
+         */
+        public Builder provider(String provider) {
+            this.provider = provider;
+            return this;
+        }
+
+        /**
+         * Sets provider-specific options merged over Runtime-level options.
+         */
+        public Builder providerOptions(Map<String, Object> providerOptions) {
+            this.providerOptions = providerOptions;
+            return this;
+        }
+
+        /**
+         * Sets the allowed subset of Runtime-registered tool names for this Aitheron.
+         */
+        public Builder tools(List<String> tools) {
+            this.tools = tools;
+            return this;
+        }
+
         /** Validates and builds the configuration. */
         public AitheronConfig build() {
-            return new AitheronConfig(name, instructions, sessionId);
+            return new AitheronConfig(name, instructions, sessionId, provider, providerOptions, tools);
         }
     }
 }
