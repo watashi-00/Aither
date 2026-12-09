@@ -14,6 +14,7 @@ local ToolLoop = require("aither.core.chat.tool_loop")
 local Hooks = require("aither.core.chat.hooks")
 local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
+local AsyncTools = require("aither.core.runtime.async_tools")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -55,6 +56,7 @@ local Validation = require("aither.utils.validation")
 ---@field chat_streams AitherChatStreams
 ---@field scheduler AitherScheduler?
 ---@field worker_pool AitherNativeWorkerPool?
+---@field async_tools AitherAsyncTools?
 ---@field async_tasks table<integer, table>
 ---@field async_agent_tasks table<integer, integer>
 ---@field native_tasks table<integer, table>
@@ -65,11 +67,16 @@ local Validation = require("aither.utils.validation")
 ---@field complete_execution fun(self: AitherRuntime, id: integer, result: any, failure: any?)
 ---@field cancel_execution fun(self: AitherRuntime, id: integer): boolean, string?
 ---@field acknowledge_execution_cancel fun(self: AitherRuntime, id: integer)
+---@field submit_async_tool fun(self: AitherRuntime, request: table): integer?, string?
+---@field submit_async_storage fun(self: AitherRuntime, request: table): integer?, string?
+---@field cancel_async_tool fun(self: AitherRuntime, id: integer): boolean, string?
+---@field poll_async_tools fun(self: AitherRuntime): table
 
 ---@class Runtime : AitherRuntime
 ---@field chat_streams AitherChatStreams
 ---@field scheduler AitherScheduler?
 ---@field worker_pool AitherNativeWorkerPool?
+---@field async_tools AitherAsyncTools?
 local Runtime = {}
 Runtime.__index = Runtime
 
@@ -309,6 +316,7 @@ function Runtime.new(config)
     self.chat_streams = ChatStreams.new()
     self.scheduler = nil
     self.worker_pool = nil
+    self.async_tools = nil
     self.async_tasks = {}
     self.async_agent_tasks = {}
     self.native_tasks = {}
@@ -322,6 +330,7 @@ function Runtime.new(config)
             provider_limits = self.config.concurrency.provider_limits,
             clock = transport.monotonic_ms
         })
+        self.async_tools = AsyncTools.new(self)
     end
     return self
 end
@@ -557,6 +566,56 @@ function Runtime:acknowledge_execution_cancel(id)
     return Executions.acknowledge_cancel(self, id)
 end
 
+---@param request table { name, arguments?, timeout_ms? }
+---@return integer execution_id
+---@return string? error_code
+function Runtime:submit_async_tool(request)
+    if not self.async_tools then
+        error("Async tools are not available; configure concurrency", 2)
+    end
+    return self.async_tools:submit_tool(request)
+end
+
+---@param request table { capability, operation, arguments?, timeout_ms? }
+---@return integer execution_id
+---@return string? error_code
+function Runtime:submit_async_storage(request)
+    if not self.async_tools then
+        error("Async storage is not available; configure concurrency", 2)
+    end
+    return self.async_tools:submit_storage(request)
+end
+
+---@param id integer
+---@return boolean cancelled
+---@return string? error_code
+function Runtime:cancel_async_tool(id)
+    if not self.async_tools then
+        error("Async tools are not available; configure concurrency", 2)
+    end
+    return self.async_tools:cancel(id)
+end
+
+---@param id integer
+---@param result any?
+---@param failure any?
+---@return boolean ok
+---@return string? error_code
+function Runtime:complete_async_tool(id, result, failure)
+    if not self.async_tools then
+        error("Async tools are not available; configure concurrency", 2)
+    end
+    return self.async_tools:complete(id, result, failure)
+end
+
+---@return table events
+function Runtime:poll_async_tools()
+    if not self.async_tools then
+        return { completions = {}, cancellations = {} }
+    end
+    return self.async_tools:poll()
+end
+
 ---@return nil
 function Runtime:stop()
     if self.state ~= RuntimeState.RUNNING then
@@ -567,6 +626,12 @@ function Runtime:stop()
     end
     if next(self.async_tasks) ~= nil then
         error("Cannot stop Runtime while asynchronous Agent streams remain", 2)
+    end
+    if self.async_tools then
+        local pending = self.async_tools:pending_list()
+        if #pending > 0 then
+            error("Cannot stop Runtime while pending async tools remain", 2)
+        end
     end
 
     local stream_error = self.chat_streams:close_all()
