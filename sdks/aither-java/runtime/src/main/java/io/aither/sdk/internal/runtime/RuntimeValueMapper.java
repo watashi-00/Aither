@@ -190,16 +190,16 @@ public final class RuntimeValueMapper {
      * @return immutable list of async tool results
      */
     public static List<AsyncToolResult> readAsyncToolResults(Object value) {
-        List<?> values;
-        if (value instanceof List<?> list) {
-            values = list;
-        } else if (value == null || value instanceof Map<?, ?>) {
-            return List.of();
+        Map<?, ?> raw = requireMap(value, "async tool results");
+        Object completionsRaw = raw.get("completions");
+        List<?> completions;
+        if (completionsRaw == null || !(completionsRaw instanceof List<?>)) {
+            completions = List.of();
         } else {
-            throw new IllegalStateException("Async tool results must be a list");
+            completions = (List<?>) completionsRaw;
         }
-        List<AsyncToolResult> results = new ArrayList<>(values.size());
-        for (Object item : values) {
+        List<AsyncToolResult> results = new ArrayList<>(completions.size());
+        for (Object item : completions) {
             Map<?, ?> rawItem = requireMap(item, "async tool result");
             long id = requirePositiveLong(rawItem.get("id"), "async tool result id");
             String name = optionalString(rawItem.get("name"), "async tool result name");
@@ -308,6 +308,13 @@ public final class RuntimeValueMapper {
             return map;
         }
         throw new IllegalStateException("Expected a map for " + description);
+    }
+
+    private static List<?> requireList(Object value, String description) {
+        if (value instanceof List<?> list) {
+            return list;
+        }
+        throw new IllegalStateException("Expected a list for " + description);
     }
 
     private static String requireString(Object value, String description) {
