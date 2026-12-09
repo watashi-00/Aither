@@ -130,6 +130,13 @@ local function cancel_task(self, task, reason)
         finish_task(self, task, reason)
         return
     end
+    if reason == "CANCELLED" and task.state == "WAITING_IO" then
+        -- Agent streams cannot be acknowledged via acknowledge_cancel (it
+        -- errors for Runtime-managed streams), so complete directly instead of
+        -- stranding the task in CANCELLING forever.
+        finish_task(self, task, reason)
+        return
+    end
     if task.state == "CANCELLING" then
         return
     end
