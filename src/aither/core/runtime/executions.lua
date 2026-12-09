@@ -190,8 +190,8 @@ function Executions.poll(self)
         local state = finish_task(task, nil, task.failure)
         if state == nil then
             -- Task was already completed by the scheduler directly (e.g.
-            -- cancelled or timed out while WAITING_IO). Its state was already
-            -- set by the scheduler.
+            -- timed out while WAITING_IO). Its state was already set by the
+            -- scheduler.
             state = task.state
         end
         if state == "TIMED_OUT" then

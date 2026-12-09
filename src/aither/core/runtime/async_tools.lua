@@ -219,6 +219,20 @@ function AsyncTools:complete(id, result, failure)
     end
     -- Ensure the scheduler has dispatched the task before completing
     self.runtime.scheduler:poll()
+    local scheduler_task = self.runtime.scheduler.tasks[entry.scheduler_id]
+    if scheduler_task == nil then
+        -- Task was already completed by the scheduler directly (e.g. timed out
+        -- while WAITING_IO). It is already in a terminal state.
+        entry.state = "completed"
+        self.completed_events[#self.completed_events + 1] = {
+            id = entry.id,
+            name = entry.name,
+            capability = entry.capability,
+            state = entry.state or "completed",
+            result = result
+        }
+        return true
+    end
     local state, err = self.runtime.scheduler:complete(entry.scheduler_id, result, failure)
     if state == "SUCCEEDED" or state == "FAILED" or state == "TIMED_OUT" or state == "CANCELLED" then
         entry.state = "completed"
