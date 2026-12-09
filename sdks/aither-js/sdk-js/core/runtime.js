@@ -19,7 +19,12 @@ const methods = {
   loadExtensions: "load_extensions",
   invokeExtension: "invoke_extension",
   extensionCapabilities: "extension_capabilities",
-  invokeExtensionCapability: "invoke_extension_capability"
+  invokeExtensionCapability: "invoke_extension_capability",
+  submitAsyncTool: "submit_async_tool",
+  submitAsyncStorage: "submit_async_storage",
+  cancelAsyncTool: "cancel_async_tool",
+  completeAsyncTool: "complete_async_tool",
+  pollAsyncTools: "poll_async_tools"
 };
 
 export class AitherRuntime {
@@ -362,6 +367,66 @@ export class AitherRuntime {
 
   async invokeExtensionCapability(...args) {
     return this.#call(methods.invokeExtensionCapability, args);
+  }
+
+  async submitAsyncTool(request) {
+    this.#ensureRunning();
+    if (!isRecord(request) || typeof request.name !== "string") {
+      throw new TypeError("submitAsyncTool requires a request object with a name");
+    }
+    const normalized = {
+      name: request.name,
+      ...(request.arguments !== undefined ? { arguments: request.arguments } : {}),
+      ...(request.timeoutMs !== undefined ? { timeout_ms: request.timeoutMs } : {})
+    };
+    const id = await this.#invoke(methods.submitAsyncTool, [normalized]);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new Error("Runtime returned an invalid async tool execution identifier");
+    }
+    return id;
+  }
+
+  async submitAsyncStorage(request) {
+    this.#ensureRunning();
+    if (!isRecord(request)
+        || typeof request.capability !== "string"
+        || typeof request.operation !== "string") {
+      throw new TypeError(
+        "submitAsyncStorage requires capability and operation strings"
+      );
+    }
+    const normalized = {
+      capability: request.capability,
+      operation: request.operation,
+      ...(request.arguments !== undefined ? { arguments: request.arguments } : {}),
+      ...(request.timeoutMs !== undefined ? { timeout_ms: request.timeoutMs } : {})
+    };
+    const id = await this.#invoke(methods.submitAsyncStorage, [normalized]);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new Error("Runtime returned an invalid async storage execution identifier");
+    }
+    return id;
+  }
+
+  async cancelAsyncTool(id) {
+    this.#ensureRunning();
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new TypeError("cancelAsyncTool requires a positive integer id");
+    }
+    return this.#invoke(methods.cancelAsyncTool, [id]);
+  }
+
+  async completeAsyncTool(id, result, failure) {
+    this.#ensureRunning();
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new TypeError("completeAsyncTool requires a positive integer id");
+    }
+    return this.#invoke(methods.completeAsyncTool, [id, result, failure]);
+  }
+
+  async pollAsyncTools() {
+    this.#ensureRunning();
+    return this.#invoke(methods.pollAsyncTools, []);
   }
 
   async _nextStream(streamId) {

@@ -50,6 +50,14 @@ export interface PersistenceStatus {
   max_bytes?: number | null;
 }
 
+export interface AsyncToolResult {
+  id: number;
+  name?: string;
+  capability?: string;
+  state: "SUCCEEDED" | "FAILED" | "TIMED_OUT" | "CANCELLED";
+  result?: JsonValue | null;
+}
+
 export interface AitherTool {
   name: string;
   description?: string;
@@ -175,4 +183,22 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
     operation: string,
     arguments?: Record<string, JsonValue>
   ): Promise<JsonValue>;
+  submitAsyncTool(request: {
+    name: string;
+    arguments?: Record<string, JsonValue>;
+    timeoutMs?: number;
+  }): Promise<number>;
+  submitAsyncStorage(request: {
+    capability: string;
+    operation: string;
+    arguments?: Record<string, JsonValue>;
+    timeoutMs?: number;
+  }): Promise<number>;
+  cancelAsyncTool(id: number): Promise<boolean>;
+  completeAsyncTool(
+    id: number,
+    result?: JsonValue | null,
+    failure?: { code: string; message: string } | null
+  ): Promise<boolean>;
+  pollAsyncTools(): Promise<AsyncToolResult[]>;
 }

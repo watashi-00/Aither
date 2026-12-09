@@ -446,6 +446,101 @@ public final class AitherRuntime implements AutoCloseable {
         );
     }
 
+    /**
+     * Submits an asynchronous host tool operation to the Runtime scheduler.
+     *
+     * @param request tool request with {@code name}, optional {@code arguments},
+     *     and optional {@code timeout_ms}
+     * @return the async execution identifier assigned by the Runtime
+     */
+    public long submitAsyncTool(Map<String, Object> request) {
+        Objects.requireNonNull(request, "request");
+        ensureStarted();
+        Object result = invokeInternal(
+            "submit_async_tool",
+            new Object[] { request },
+            true
+        );
+        return RuntimeValueMapper.requirePositiveLong(result, "async tool execution identifier");
+    }
+
+    /**
+     * Submits an asynchronous storage operation to the Runtime scheduler.
+     *
+     * @param request storage request with {@code capability}, {@code operation},
+     *     optional {@code arguments}, and optional {@code timeout_ms}
+     * @return the async execution identifier assigned by the Runtime
+     */
+    public long submitAsyncStorage(Map<String, Object> request) {
+        Objects.requireNonNull(request, "request");
+        ensureStarted();
+        Object result = invokeInternal(
+            "submit_async_storage",
+            new Object[] { request },
+            true
+        );
+        return RuntimeValueMapper.requirePositiveLong(result, "async storage execution identifier");
+    }
+
+    /**
+     * Cancels a pending asynchronous tool or storage operation.
+     *
+     * @param id async execution identifier returned by {@link #submitAsyncTool}
+     *     or {@link #submitAsyncStorage}
+     * @return {@code true} if the operation was cancelled, {@code false} if it
+     *     was not found or already completed
+     */
+    public boolean cancelAsyncTool(long id) {
+        ensureStarted();
+        Object result = invokeInternal(
+            "cancel_async_tool",
+            new Object[] { id },
+            true
+        );
+        return RuntimeValueMapper.requireBoolean(result, "async tool cancellation result");
+    }
+
+    /**
+     * Delivers a terminal result for a completed asynchronous tool or storage
+     * operation.
+     *
+     * @param id async execution identifier
+     * @param result successful result value, or null on failure
+     * @param failure failure information, or null on success
+     * @return {@code true} if the result was accepted, {@code false} if the
+     *     operation was not found or already completed
+     */
+    public boolean completeAsyncTool(long id, Object result, Object failure) {
+        ensureStarted();
+        Object r = invokeInternal(
+            "complete_async_tool",
+            new Object[] { id, result, failure },
+            true
+        );
+        return RuntimeValueMapper.requireBoolean(r, "async tool completion result");
+    }
+
+    /**
+     * Drains completion and cancellation events for asynchronous tools and
+     * storage operations.
+     *
+     * @return immutable list of async tool results; may be empty
+     */
+    public java.util.List<AsyncToolResult> pollAsyncTools() {
+        ensureStarted();
+        Object raw = invokeInternal("poll_async_tools", new Object[0], true);
+        return RuntimeValueMapper.readAsyncToolResults(raw);
+    }
+
+    /**
+     * Drains scheduler events so the Runtime can be stopped cleanly after
+     * asynchronous operations complete.
+     */
+    void drainAsyncEvents() {
+        ensureStarted();
+        invokeInternal("drain_async_events", new Object[0], false);
+    }
+
     /** Invokes a Runtime method by name for advanced integrations. */
     public Object invoke(String method, Object... arguments) {
         Objects.requireNonNull(method, "method");

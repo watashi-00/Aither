@@ -14,6 +14,7 @@ local ToolLoop = require("aither.core.chat.tool_loop")
 local Hooks = require("aither.core.chat.hooks")
 local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
+local AsyncTools = require("aither.core.runtime.async_tools")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -322,6 +323,7 @@ function Runtime.new(config)
             provider_limits = self.config.concurrency.provider_limits,
             clock = transport.monotonic_ms
         })
+        self.async_tools = AsyncTools.new(self)
     end
     return self
 end
@@ -555,6 +557,68 @@ end
 ---@param id integer
 function Runtime:acknowledge_execution_cancel(id)
     return Executions.acknowledge_cancel(self, id)
+end
+
+---@param request table { name, arguments?, timeout_ms? }
+---@return integer execution_id
+---@return string? error_code
+function Runtime:submit_async_tool(request)
+    if not self.async_tools then
+        error("Async tools are not available; configure concurrency", 2)
+    end
+    return self.async_tools:submit_tool(request)
+end
+
+---@param request table { capability, operation, arguments?, timeout_ms? }
+---@return integer execution_id
+---@return string? error_code
+function Runtime:submit_async_storage(request)
+    if not self.async_tools then
+        error("Async storage is not available; configure concurrency", 2)
+    end
+    return self.async_tools:submit_storage(request)
+end
+
+---@param id integer
+---@return boolean cancelled
+---@return string? error_code
+function Runtime:cancel_async_tool(id)
+    if not self.async_tools then
+        error("Async tools are not available; configure concurrency", 2)
+    end
+    return self.async_tools:cancel(id)
+end
+
+---@param id integer
+---@param result any?
+---@param failure any?
+---@return boolean ok
+---@return string? error_code
+function Runtime:complete_async_tool(id, result, failure)
+    if not self.async_tools then
+        error("Async tools are not available; configure concurrency", 2)
+    end
+    return self.async_tools:complete(id, result, failure)
+end
+
+---@return table events
+function Runtime:poll_async_tools()
+    if not self.async_tools then
+        return { completions = {}, cancellations = {} }
+    end
+    return self.async_tools:poll()
+end
+
+--- Drain scheduler events so the Runtime can be stopped cleanly.
+---@return nil
+function Runtime:drain_async_events()
+    if self.scheduler then
+        self.scheduler:poll()
+        self.scheduler:poll()
+    end
+    if self.async_tools then
+        self.async_tools:poll()
+    end
 end
 
 ---@return nil

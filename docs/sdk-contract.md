@@ -187,3 +187,37 @@ error types; the C Shim and HTTP service retain their own status/code sets.
   Implementation packages, scheduler plumbing, and undocumented methods
   reachable through the generic Shim may change without being treated as
   supported public APIs.
+
+## Asynchronous host tools and storage
+
+The Runtime supports bounded asynchronous request/result paths for host-owned
+tools and storage adapters (`session_store`, `vector_store`). These are
+opt-in and require the Runtime to be started with concurrency configured
+(`max_in_flight`, `max_queued`, `max_pending_events`).
+
+| Operation | Lua Runtime | Java typed API | JavaScript typed API |
+| --- | --- | --- | --- |
+| Submit async tool | `runtime:submit_async_tool(request)` | `submitAsyncTool(request)` | `submitAsyncTool(request)` |
+| Submit async storage | `runtime:submit_async_storage(request)` | `submitAsyncStorage(request)` | `submitAsyncStorage(request)` |
+| Cancel async operation | `runtime:cancel_async_tool(id)` | `cancelAsyncTool(id)` | `cancelAsyncTool(id)` |
+| Complete async operation | `runtime:complete_async_tool(id, result, failure)` | `completeAsyncTool(id, result, failure)` | `completeAsyncTool(id, result, failure)` |
+| Poll events | `runtime:poll_async_tools()` | `pollAsyncTools()` | `pollAsyncTools()` |
+
+- **Ownership:** results and cancellations are delivered through local event
+  queues drained by `poll_async_tools` / `pollAsyncTools()`. Native I/O workers
+  never call into Lua state; they perform transport work and report results back
+  to the owner thread.
+- **Deadlines:** each submission carries a `timeout_ms` (default 30s). The
+  Runtime enforces the deadline and rejects submissions that would exceed the
+  configured `max_pending_events` bound with `EVENT_BUFFER_FULL`.
+- **Terminal state:** each accepted operation reaches exactly one terminal
+  state: `SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`. A subsequent
+  `submit_async_tool` for the same execution id is rejected.
+- **Lifecycle:** `Runtime:stop()` (Lua), `AitherRuntime.close()` (Java), and
+  `AitherRuntime.close()` (JavaScript) reject while pending async operations
+  remain. Cancel or complete pending operations before stopping.
+- **Not HTTP-exposed:** async tool and storage operations are embedded-Runtime
+  only; the standalone HTTP service does not expose them.
+
+See the [concurrency guide](concurrency.md) for scheduler limits and
+backpressure semantics.

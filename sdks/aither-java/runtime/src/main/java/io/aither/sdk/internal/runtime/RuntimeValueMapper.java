@@ -7,6 +7,7 @@ import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
+import io.aither.sdk.runtime.AsyncToolResult;
 import io.aither.sdk.runtime.PersistenceStatus;
 import java.util.ArrayList;
 import java.util.List;
@@ -180,6 +181,63 @@ public final class RuntimeValueMapper {
             results.put(capability, Map.copyOf(fields));
         }
         return Map.copyOf(results);
+    }
+
+    /**
+     * Converts native async tool results to their public SDK representation.
+     *
+     * @param value native poll_async_tools result (a list of completion maps)
+     * @return immutable list of async tool results
+     */
+    public static List<AsyncToolResult> readAsyncToolResults(Object value) {
+        List<?> values;
+        if (value instanceof List<?> list) {
+            values = list;
+        } else if (value == null || value instanceof Map<?, ?>) {
+            return List.of();
+        } else {
+            throw new IllegalStateException("Async tool results must be a list");
+        }
+        List<AsyncToolResult> results = new ArrayList<>(values.size());
+        for (Object item : values) {
+            Map<?, ?> rawItem = requireMap(item, "async tool result");
+            long id = requirePositiveLong(rawItem.get("id"), "async tool result id");
+            String name = optionalString(rawItem.get("name"), "async tool result name");
+            String capability = optionalString(rawItem.get("capability"), "async tool result capability");
+            AsyncToolResult.AsyncToolState state = requireAsyncToolState(rawItem.get("state"));
+            Object result = rawItem.get("result");
+            results.add(new AsyncToolResult(id, name, capability, state, result));
+        }
+        return List.copyOf(results);
+    }
+
+    private static AsyncToolResult.AsyncToolState requireAsyncToolState(Object value) {
+        if (!(value instanceof String state)) {
+            throw new IllegalStateException("Async tool result state must be a string");
+        }
+        return switch (state) {
+            case "SUCCEEDED" -> AsyncToolResult.AsyncToolState.SUCCEEDED;
+            case "FAILED" -> AsyncToolResult.AsyncToolState.FAILED;
+            case "TIMED_OUT" -> AsyncToolResult.AsyncToolState.TIMED_OUT;
+            case "CANCELLED" -> AsyncToolResult.AsyncToolState.CANCELLED;
+            default -> throw new IllegalStateException(
+                "Unsupported async tool result state: " + state
+            );
+        };
+    }
+
+    /**
+     * Validates and converts a boolean returned by the native Runtime.
+     *
+     * @param value native value
+     * @param description field description for validation errors
+     * @return validated boolean
+     */
+    public static boolean requireBoolean(Object value, String description) {
+        if (value instanceof Boolean booleanValue) {
+            return booleanValue;
+        }
+        throw new IllegalStateException("Expected a boolean for " + description);
     }
 
     /**
