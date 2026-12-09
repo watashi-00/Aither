@@ -1,0 +1,46 @@
+package io.aither.sdk.runtime;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import io.aither.sdk.chat.ChatProviderConfig;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+
+final class AitheronPolicyIntegrationTest {
+
+    @Test
+    void rejectsUnknownNamedProvider() {
+        String modulePath = fixturePath("policy_test_provider.lua").toString();
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .chatProvider(ChatProviderConfig.builder("custom")
+                .modulePath(modulePath)
+                .model("policy-test-model")
+                .build())
+            .concurrency(4, 4, 4, 65536)
+            .build()
+            .start()) {
+
+            assertThrows(
+                IllegalStateException.class,
+                () -> runtime.createAitheron(AitheronConfig.builder()
+                    .name("agent-with-unknown-provider")
+                    .instructions("instructions")
+                    .provider("nonexistent-provider")
+                    .build())
+            );
+        }
+    }
+
+    private static Path fixturePath(String name) {
+        Path directory = Path.of("").toAbsolutePath();
+        while (directory != null) {
+            Path candidate = directory.resolve(Path.of("tests", "fixtures", "lua", name));
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+            directory = directory.getParent();
+        }
+        throw new IllegalStateException("Could not locate Lua test fixture: " + name);
+    }
+}

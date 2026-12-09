@@ -209,7 +209,8 @@ local function initialize_aitherons(self)
             self.config.total_timeout,
             self.config.max_aitheron_history_turns,
             self.config.session_store,
-            self
+            self,
+            self.tool_registry
         )
     end
 end

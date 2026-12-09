@@ -680,18 +680,39 @@ function normalizeAitheronConfiguration(configuration) {
         || !configuration.sessionId.trim())) {
     throw new TypeError("Aitheron sessionId must be a non-empty string");
   }
+  if (configuration.provider !== undefined
+      && (typeof configuration.provider !== "string"
+        || !configuration.provider.trim())) {
+    throw new TypeError("Aitheron provider must be a non-empty string");
+  }
+  if (configuration.tools !== undefined
+      && !Array.isArray(configuration.tools)) {
+    throw new TypeError("Aitheron tools must be an array of strings");
+  }
 
   const instructions = configuration.instructions ?? "";
   const normalized = { name: configuration.name, instructions };
   if (configuration.sessionId !== undefined) {
     normalized.session_id = configuration.sessionId;
   }
+  if (configuration.provider !== undefined) {
+    normalized.provider = configuration.provider;
+  }
+  if (configuration.providerOptions !== undefined) {
+    normalized.provider_options = configuration.providerOptions;
+  }
+  if (configuration.tools !== undefined) {
+    normalized.tools = configuration.tools;
+  }
   return {
     normalized,
     publicConfiguration: {
       name: configuration.name,
       instructions,
-      sessionId: configuration.sessionId
+      sessionId: configuration.sessionId,
+      provider: configuration.provider,
+      providerOptions: configuration.providerOptions,
+      tools: configuration.tools
     }
   };
 }

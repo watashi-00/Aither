@@ -25,6 +25,11 @@ public final class Aitheron implements AutoCloseable {
         this.configuration = configuration;
     }
 
+    /** Returns the Aitheron identifier assigned by the Runtime. */
+    public long id() {
+        return id;
+    }
+
     /** Returns the host-selected Aitheron name. */
     public String name() {
         return configuration.name();

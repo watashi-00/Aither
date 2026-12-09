@@ -48,6 +48,9 @@ end
 ---@field name string
 ---@field instructions string?
 ---@field session_id string? Stable host-provided ID required when session_store is configured.
+---@field provider string? Named Runtime provider; defaults to the Runtime-level chat provider.
+---@field provider_options table? Provider-specific options merged over the Runtime-level options.
+---@field tools string[]? Allowed subset of Runtime-registered tool names for this Aitheron.
 
 ---@class AitheronBatchResult
 ---@field id integer? Created aitheron ID when successful.
@@ -65,6 +68,7 @@ end
 ---@field aitherons table<integer, Aitheron>
 ---@field active_streams table<integer, table>
 ---@field active_session_ids table<string, integer>
+---@field tool_registry AitherToolRegistry?
 ---@field create fun(self: AitheronManager, config: AitheronConfig): integer
 ---@field create_batch fun(self: AitheronManager, configs: AitheronConfig[]): AitheronBatchResult[]
 ---@field chat fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
@@ -81,12 +85,16 @@ end
 ---@field instructions string
 ---@field history AitherChatMessage[]
 ---@field session_id string?
+---@field provider string?
+---@field provider_options table?
+---@field allowed_tools string[]?
 
 ---@param max_resident_aitherons integer
 ---@param chat_provider AitherChatModel?
 ---@param timeout number
 ---@param total_timeout number
 ---@param max_history_turns integer
+---@param tool_registry AitherToolRegistry?
 ---@return AitheronManager
 function Agents.new(
     max_resident_aitherons,
@@ -95,7 +103,8 @@ function Agents.new(
     total_timeout,
     max_history_turns,
     session_store,
-    tool_runtime
+    tool_runtime,
+    tool_registry
 )
     return setmetatable({
         max_resident_aitherons = max_resident_aitherons,
@@ -103,6 +112,7 @@ function Agents.new(
         chat_provider = chat_provider,
         session_store = session_store,
         tool_runtime = tool_runtime,
+        tool_registry = tool_registry,
         timeout = timeout,
         total_timeout = total_timeout,
         next_id = 0,
@@ -209,6 +219,64 @@ function AgentManager:create(config)
     if self.session_store and self.active_session_ids[config.session_id] then
         error("Aitheron session_id is already active", 2)
     end
+
+    if config.provider ~= nil then
+        if type(config.provider) ~= "string" or config.provider == "" then
+            error("Aitheron provider must be a non-empty string", 2)
+        end
+        local provider_registry = self.tool_runtime.provider_registries
+            and self.tool_runtime.provider_registries.chat
+        if not provider_registry or not provider_registry:has(config.provider) then
+            error(
+                "Unknown provider '" .. tostring(config.provider)
+                    .. "' for Aitheron '" .. config.name .. "'",
+                2
+            )
+        end
+    end
+
+    if config.tools ~= nil then
+        if type(config.tools) ~= "table" then
+            error("Aitheron tools must be a table", 2)
+        end
+        if not self.tool_registry then
+            error(
+                "Aitheron tool policy requires a tool registry",
+                2
+            )
+        end
+        local seen_tools = {}
+        for _, name in ipairs(config.tools) do
+            if type(name) ~= "string" or name == "" then
+                error("Aitheron tool name must be a non-empty string", 2)
+            end
+            if seen_tools[name] then
+                error(
+                    "Duplicate tool name '" .. name .. "' in Aitheron policy",
+                    2
+                )
+            end
+            seen_tools[name] = true
+            local ok, tool_or_err = pcall(function()
+                return self.tool_registry:get(name)
+            end)
+            if not ok then
+                error(
+                    "Unknown tool '" .. name .. "' for Aitheron '"
+                        .. config.name .. "'",
+                    2
+                )
+            end
+            if not tool_or_err.allowed then
+                error(
+                    "Tool '" .. name .. "' is not allowed for Aitheron '"
+                        .. config.name .. "'",
+                    2
+                )
+            end
+        end
+    end
+
     if not self.chat_provider then
         error("Cannot create an Aitheron without a chat provider", 2)
     end
@@ -230,7 +298,10 @@ function AgentManager:create(config)
         name = config.name,
         instructions = config.instructions or "",
         history = history,
-        session_id = config.session_id
+        session_id = config.session_id,
+        provider = config.provider,
+        provider_options = config.provider_options,
+        allowed_tools = config.tools
     }
     if self.session_store then
         self.active_session_ids[config.session_id] = self.next_id
@@ -286,6 +357,65 @@ function AgentManager:create_batch(configs)
             results[index] = result
             goto continue
         end
+
+        if config.provider ~= nil then
+            if type(config.provider) ~= "string" or config.provider == "" then
+                result.error = "Aitheron provider must be a non-empty string"
+                results[index] = result
+                goto continue
+            end
+            local provider_registry = self.tool_runtime.provider_registries
+                and self.tool_runtime.provider_registries.chat
+            if not provider_registry or not provider_registry:has(config.provider) then
+                result.error = "Unknown provider '" .. tostring(config.provider)
+                    .. "' for Aitheron '" .. config.name .. "'"
+                results[index] = result
+                goto continue
+            end
+        end
+
+        if config.tools ~= nil then
+            if type(config.tools) ~= "table" then
+                result.error = "Aitheron tools must be a table"
+                results[index] = result
+                goto continue
+            end
+            if not self.tool_registry then
+                result.error = "Aitheron tool policy requires a tool registry"
+                results[index] = result
+                goto continue
+            end
+            local seen_tools = {}
+            for _, name in ipairs(config.tools) do
+                if type(name) ~= "string" or name == "" then
+                    result.error = "Aitheron tool name must be a non-empty string"
+                    results[index] = result
+                    goto continue
+                end
+                if seen_tools[name] then
+                    result.error = "Duplicate tool name '" .. name .. "' in Aitheron policy"
+                    results[index] = result
+                    goto continue
+                end
+                seen_tools[name] = true
+                local ok, tool_or_err = pcall(function()
+                    return self.tool_registry:get(name)
+                end)
+                if not ok then
+                    result.error = "Unknown tool '" .. name .. "' for Aitheron '"
+                        .. config.name .. "'"
+                    results[index] = result
+                    goto continue
+                end
+                if not tool_or_err.allowed then
+                    result.error = "Tool '" .. name .. "' is not allowed for Aitheron '"
+                        .. config.name .. "'"
+                    results[index] = result
+                    goto continue
+                end
+            end
+        end
+
         if not self.chat_provider then
             result.error = "Cannot create an Aitheron without a chat provider"
             results[index] = result
@@ -311,7 +441,10 @@ function AgentManager:create_batch(configs)
             name = config.name,
             instructions = config.instructions or "",
             history = history,
-            session_id = config.session_id
+            session_id = config.session_id,
+            provider = config.provider,
+            provider_options = config.provider_options,
+            allowed_tools = config.tools
         }
         if self.session_store then
             self.active_session_ids[config.session_id] = self.next_id
@@ -432,6 +565,30 @@ function AgentManager:chat(id, message, options)
         error("Aitheron already has an active chat stream", 2)
     end
 
+    local provider = aitheron.provider or self.chat_provider
+    if not provider then
+        error("No chat provider is configured", 2)
+    end
+
+    local merged_options = options
+    if aitheron.provider_options then
+        merged_options = {}
+        for key, value in pairs(options or {}) do
+            merged_options[key] = value
+        end
+        for key, value in pairs(aitheron.provider_options) do
+            merged_options[key] = value
+        end
+    end
+
+    local allowed_tool_names
+    if aitheron.allowed_tools then
+        allowed_tool_names = {}
+        for _, name in ipairs(aitheron.allowed_tools) do
+            allowed_tool_names[name] = true
+        end
+    end
+
     local messages, user_message = prepare_messages(aitheron, message)
     local response
     local tool_messages
@@ -439,14 +596,15 @@ function AgentManager:chat(id, message, options)
         response, tool_messages = ToolLoop.complete_turn(
             self.tool_runtime,
             messages,
-            options
+            merged_options,
+            allowed_tool_names
         )
     else
         response = Chat.complete({
-            chat_provider = self.chat_provider,
+            chat_provider = provider,
             timeout = self.timeout,
             total_timeout = self.total_timeout
-        }, messages, options)
+        }, messages, merged_options)
         tool_messages = {}
     end
     self:append_history_turn(id, user_message, response.message, tool_messages)
@@ -462,16 +620,45 @@ local function create_chat_stream(self, id, message, options, defer_history_comm
         error("Aitheron already has an active chat stream", 2)
     end
 
+    local provider = aitheron.provider or self.chat_provider
+    if not provider then
+        error("No chat provider is configured", 2)
+    end
+
+    local merged_options = options
+    if aitheron.provider_options then
+        merged_options = {}
+        for key, value in pairs(options or {}) do
+            merged_options[key] = value
+        end
+        for key, value in pairs(aitheron.provider_options) do
+            merged_options[key] = value
+        end
+    end
+
+    local allowed_tool_names
+    if aitheron.allowed_tools then
+        allowed_tool_names = {}
+        for _, name in ipairs(aitheron.allowed_tools) do
+            allowed_tool_names[name] = true
+        end
+    end
+
     local messages, user_message = prepare_messages(aitheron, message)
     local source
     if self.tool_runtime then
-        source = ToolLoop.open_stream(self.tool_runtime, messages, options)
+        source = ToolLoop.open_stream(
+            self.tool_runtime,
+            messages,
+            merged_options,
+            allowed_tool_names
+        )
     else
         source = Chat.open_stream({
-            chat_provider = self.chat_provider,
+            chat_provider = provider,
             timeout = self.timeout,
             total_timeout = self.total_timeout
-        }, messages, options)
+        }, messages, merged_options)
     end
     local stream = AgentChatStream.new(
         self,
