@@ -123,9 +123,9 @@ Shim limits, or SDK behavior, and each scale runs in its own process.
 
 Two execution paths are measured independently and reported separately:
 
-- `lua` — direct Lua Runtime (`benchmarks/resident_capacity.lua`)
+- `lua` — direct Lua Runtime (`benchmarks/aither/resident_capacity.lua`)
 - `cshim` — the C Shim with its existing memory and instruction budgets
-  (`benchmarks/resident_capacity_host.c`, built as
+  (`benchmarks/aither/resident_capacity_host.c`, built as
   `aither_resident_capacity_host`)
 
 Workload profiles: `empty`, `instructions`, `history_one_turn`, `functional`,
@@ -137,7 +137,7 @@ functional. State isolation is verified by sampling retained histories.
 Run a targeted matrix (each scale is a separate process):
 
 ```powershell
-python .\benchmarks\resident_capacity_orchestrator.py `
+python .\benchmarks\aither\resident_capacity_orchestrator.py `
   --scales 20000 50000 100000 --profiles functional --paths lua cshim
 ```
 

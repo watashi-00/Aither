@@ -38,6 +38,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from ascii_ui import (
+    header,
+    progress_bar,
+    separator,
+    status_block,
+    status_line,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -523,15 +531,6 @@ class BenchmarkRunner:
         return entry
 
     @staticmethod
-    def _progress_bar(completed: int, total: int, width: int = 26) -> str:
-        if total <= 0:
-            return ""
-        filled = int(width * completed / total)
-        bar = "█" * filled + "░" * (width - filled)
-        pct = int(100 * completed / total)
-        return f"[PROGRESS] {bar} {pct:3d}% {completed}/{total}"
-
-    @staticmethod
     def _median(values: list[float]) -> float:
         if not values:
             return 0.0
@@ -580,12 +579,21 @@ class BenchmarkRunner:
                     )
                     remaining = total - completed
                     est_remaining = est_for_group * remaining
-                    print(self._progress_bar(completed, total), flush=True)
-                    print("[CURRENT RUN]", flush=True)
-                    print(f"  Path:       {path}", flush=True)
-                    print(f"  Profile:    {profile}", flush=True)
-                    print(f"  Scale:      {scale:,} residents", flush=True)
-                    print(f"  Est. run:   {est_for_group:.1f}s", flush=True)
+                    print(
+                        progress_bar(completed, total), flush=True
+                    )
+                    print(
+                        status_block(
+                            f"Current run ({completed}/{total})",
+                            [
+                                ("Path", path),
+                                ("Profile", profile),
+                                ("Scale", f"{scale:,} residents"),
+                                ("Est. run", f"{est_for_group:.1f}s"),
+                            ],
+                        ),
+                        flush=True,
+                    )
                     run_started = time.monotonic()
                     self.run_one(path, profile, scale)
                     run_elapsed = time.monotonic() - run_started
@@ -598,19 +606,33 @@ class BenchmarkRunner:
                         if last.get("stop_reason")
                         else "COMPLETED"
                     )
-                    print(f"  Status:     {status}", flush=True)
-                    print(f"  Duration:   {run_elapsed:.1f}s", flush=True)
+                    print(
+                        status_line("Status", status), flush=True
+                    )
+                    print(
+                        status_line("Duration", f"{run_elapsed:.1f}s"), flush=True
+                    )
                     if est_for_group > 0 and run_elapsed > est_for_group * 3.0:
                         print(
-                            f"  WARNING: run took {run_elapsed:.1f}s, "
+                            f"WARNING: run took {run_elapsed:.1f}s, "
                             f"more than 3x the estimated {est_for_group:.1f}s",
                             flush=True,
                         )
                     print("", flush=True)
-                    print("[OVERALL]", flush=True)
-                    print(f"  Elapsed:    {elapsed_total:.1f}s", flush=True)
-                    print(f"  Avg. Run:   {statistics.fmean(d for group in durations_by_group.values() for d in group) if any(durations_by_group.values()) else 0.0:.1f}s", flush=True)
-                    print(f"  ETA:        {est_remaining:.1f}s", flush=True)
+                    print(
+                        status_block(
+                            "Overall matrix",
+                            [
+                                ("Elapsed", f"{elapsed_total:.1f}s"),
+                                (
+                                    "Avg. run",
+                                    f"{statistics.fmean(d for group in durations_by_group.values() for d in group) if any(durations_by_group.values()) else 0.0:.1f}s",
+                                ),
+                                ("ETA", f"{est_remaining:.1f}s"),
+                            ],
+                        ),
+                        flush=True,
+                    )
                     print("", flush=True)
                     if last["stop_reason"] and "memory" in last["stop_reason"].lower():
                         break
@@ -901,13 +923,17 @@ def main() -> int:
         output_dir=output_dir,
         lua_path=arguments.lua_path,
     )
+    total_runs = len(scales) * len(arguments.profiles) * len(arguments.paths)
     print(
-        f"Starting resident capacity matrix: {len(scales)} scales x "
-        f"{len(arguments.profiles)} profiles x {len(arguments.paths)} paths "
-        f"= {len(scales) * len(arguments.profiles) * len(arguments.paths)} runs",
+        header(
+            "Resident capacity benchmark",
+            f"{len(scales)} scales x {len(arguments.profiles)} profiles x "
+            f"{len(arguments.paths)} paths = {total_runs} runs",
+        ),
         flush=True,
     )
-    print(f"Output dir: {output_dir}", flush=True)
+    print(status_line("Output dir", str(output_dir)), flush=True)
+    print("", flush=True)
     runner.run_matrix()
 
     report = build_report(metadata, runner.results, runner.stop_reason)
@@ -953,11 +979,27 @@ def main() -> int:
 
     generate_markdown(report, output_dir / "report.md")
 
-    print(f"Resident capacity benchmark complete: {output_dir}")
-    print(f"Results: {output_dir / 'results.json'}")
-    print(f"Report: {output_dir / 'report.md'}")
-    if runner.stop_reason:
-        print(f"Stopped early: {runner.stop_reason}")
+    completed = sum(
+        1 for e in runner.results if not e.get("stop_reason")
+    )
+    stopped = sum(1 for e in runner.results if e.get("stop_reason"))
+    print(
+        status_block(
+            "Benchmark complete",
+            [
+                ("Output dir", str(output_dir)),
+                ("Results", str(output_dir / "results.json")),
+                ("Report", str(output_dir / "report.md")),
+                ("Completed runs", str(completed)),
+                ("Stopped runs", str(stopped)),
+                (
+                    "Stop reason",
+                    runner.stop_reason or "none",
+                ),
+            ],
+        ),
+        flush=True,
+    )
     return 0
 
 

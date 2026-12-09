@@ -35,6 +35,9 @@ from benchmark_utils import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "benchmarks" / "aither"))
+from ascii_ui import header, status_line, status_block
+
 OLLAMA_URL = "http://127.0.0.1:11434"
 TEXT_BODY = (
     "Semantic retrieval maps a question to relevant technical documentation "
@@ -1238,6 +1241,25 @@ def main() -> int:
             "scheduler capacity plus queued work must not exceed the 65536-event limit"
         )
 
+    total_runs = (
+        len(arguments.input_chars)
+        * arguments.samples
+        * len(CLIENTS)
+        + arguments.chat_samples
+        * len(CHAT_CLIENTS)
+    )
+    print(
+        header(
+            "Aither Runtime benchmark suite",
+            f"{len(arguments.input_chars)} input sizes x {arguments.samples} samples "
+            f"x {len(CLIENTS)} clients + {arguments.chat_samples} chat samples "
+            f"x {len(CHAT_CLIENTS)} chat clients = {total_runs} runs",
+        ),
+        flush=True,
+    )
+    print(status_line("Output dir", str(output_dir)), flush=True)
+    print("", flush=True)
+
     with httpx.Client(timeout=90.0, trust_env=False) as metadata_client:
         model = ollama_model_metadata(
             metadata_client,
@@ -1693,7 +1715,13 @@ def main() -> int:
         arguments.warmups,
     )
 
-    print(f"Benchmark report: {output_dir / 'report.md'}")
+    print(
+        header(
+            "Benchmark results",
+            f"Run ID: {run_id} | Output dir: {output_dir}",
+        ),
+        flush=True,
+    )
     print("input_chars,client,samples,mean_ms,median_ms,p95_ms,serial_calls_per_second")
     for item in summaries:
         print(
@@ -1713,11 +1741,25 @@ def main() -> int:
     print(f"Vector hash mismatches: {len(mismatches)}")
     if gpu_start:
         print(
-            "GPU before run: "
-            f"{gpu_start.get('utilization_percent')}% utilization, "
-            f"{gpu_start.get('memory_used_mib')}/"
-            f"{gpu_start.get('memory_total_mib')} MiB used"
+            status_line(
+                "GPU before run",
+                f"{gpu_start.get('utilization_percent')}% utilization, "
+                f"{gpu_start.get('memory_used_mib')}/"
+                f"{gpu_start.get('memory_total_mib')} MiB used",
+            )
         )
+    print(
+        status_block(
+            "Benchmark complete",
+            [
+                ("Output dir", str(output_dir)),
+                ("Report", str(output_dir / "report.md")),
+                ("Summary JSON", str(output_dir / "summary.json")),
+                ("Mismatches", str(len(mismatches))),
+            ],
+        ),
+        flush=True,
+    )
     return 0
 
 

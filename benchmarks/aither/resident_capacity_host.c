@@ -192,7 +192,6 @@ static int create_aitherons_batch(aither_shim *shim, int count,
         }
 
         size_t result_count = result.as.array.count;
-        fprintf(stderr, "DEBUG: result array count=%zu\n", result_count);
         for (size_t i = 0; i < result_count; i++) {
             aither_shim_value *item = &result.as.array.values[i];
             if (item->type == AITHER_SHIM_VALUE_NUMBER) {
