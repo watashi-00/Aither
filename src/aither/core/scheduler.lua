@@ -126,6 +126,10 @@ local function cancel_task(self, task, reason)
         finish_task(self, task, reason)
         return
     end
+    if reason == "TIMED_OUT" and task.state == "WAITING_IO" then
+        finish_task(self, task, reason)
+        return
+    end
     if task.state == "CANCELLING" then
         return
     end
