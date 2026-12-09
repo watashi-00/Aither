@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LUA_WORKLOAD = ROOT / "benchmarks" / "resident_capacity.lua"
+LUA_WORKLOAD = ROOT / "resident_capacity.lua"
 CSHIM_HOST = ROOT / "build" / "embedding-benchmark" / "aither_resident_capacity_host.exe"
 if not CSHIM_HOST.exists():
     CSHIM_HOST = ROOT / "build" / "embedding-benchmark" / "Release" / "aither_resident_capacity_host.exe"

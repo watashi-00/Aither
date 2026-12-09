@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# When running from benchmarks/legacy/, ROOT points to benchmarks/
 EXPECTED_FIELDS = [
     "max_in_flight",
     "queue_capacity",
@@ -41,7 +42,7 @@ class CapacityBenchmarkTest(unittest.TestCase):
         completed = subprocess.run(
             [
                 "lua",
-                str(ROOT / "benchmarks" / "scheduler_scale.lua"),
+                str(ROOT / "legacy" / "scheduler_scale.lua"),
                 *arguments,
             ],
             cwd=ROOT,
