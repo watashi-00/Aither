@@ -622,8 +622,47 @@ public final class AitherRuntime implements AutoCloseable {
         );
     }
 
-    @Override
-    public void close() {
+    /**
+     * Stop the Runtime with a bounded drain/cancel contract.
+     *
+     * Modes:
+     *   * "drain" (default): let in-flight executions run to completion, reject
+     *     new submissions, cancel queued executions. Stops once the scheduler is
+     *     idle or the deadline expires.
+     *   * "cancel": cancel every queued and in-flight execution immediately, then
+     *     stop.
+     *
+     * @param options {@code mode} ("drain" or "cancel", default "drain") and
+     *     {@code timeout} in seconds (optional; when the deadline expires the
+     *     Runtime stops anyway, cancelling any remaining in-flight work).
+     */
+    public void stop(Map<String, ?> options) {
+        if (options == null) {
+            options = Map.of();
+        }
+        String mode = "drain";
+        if (options.containsKey("mode")) {
+            Object m = options.get("mode");
+            if (!(m instanceof String)) {
+                throw new IllegalArgumentException("stop mode must be a string");
+            }
+            mode = (String) m;
+            if (!mode.equals("drain") && !mode.equals("cancel")) {
+                throw new IllegalArgumentException("stop mode must be 'drain' or 'cancel'");
+            }
+        }
+        Double timeoutSec = null;
+        if (options.containsKey("timeout")) {
+            Object t = options.get("timeout");
+            if (!(t instanceof Number)) {
+                throw new IllegalArgumentException("stop timeout must be a number");
+            }
+            timeoutSec = ((Number) t).doubleValue();
+            if (timeoutSec <= 0 || Double.isInfinite(timeoutSec) || Double.isNaN(timeoutSec)) {
+                throw new IllegalArgumentException("stop timeout must be a finite positive number");
+            }
+        }
+
         cancelAllStreamTokens();
         Future<?> operation;
         synchronized (lifecycleLock) {
@@ -642,7 +681,12 @@ public final class AitherRuntime implements AutoCloseable {
                     try {
                         asyncAgentChats.cancelAllOnOwner(currentHandle);
                         if (stopRuntime) {
-                            nativeInvoke(currentHandle, "stop", new Object[0], false);
+                            nativeInvoke(
+                                currentHandle,
+                                "stop",
+                                new Object[] { Map.of("mode", mode, "timeout", timeoutSec) },
+                                false
+                            );
                         }
                     } finally {
                         nativeDestroy(currentHandle);
@@ -652,11 +696,16 @@ public final class AitherRuntime implements AutoCloseable {
             }
         }
         try {
-            awaitOperation(operation, "Could not close the Aither Runtime");
+            awaitOperation(operation, "Could not stop the Aither Runtime");
         } finally {
             ownerExecutor.shutdown();
             releaseAllStreamCancellationTokens();
         }
+    }
+
+    @Override
+    public void close() {
+        stop(Map.of("mode", "cancel"));
     }
 
     ChatResponse chatAitheron(
