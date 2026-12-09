@@ -123,15 +123,19 @@ local function start_state(runtime, messages, options, streaming, allowed_tool_n
     end
     -- Provider-specific options go under the `options` sub-table, as each
     -- provider already expects (see each provider's GENERATION_OPTIONS).
-    -- response_format, max_repairs, tools, and on_retry are handled at the
-    -- top level of provider_options, so they must not leak into options.
+    -- Internal _aither_* keys (e.g. _aither_transport) must stay at the top
+    -- level of provider_options; response_format, max_repairs, tools, and
+    -- on_retry are handled at the top level too.
     local provider_specific = {}
     for key, value in pairs(provider_options_raw) do
         if key ~= "response_format"
             and key ~= "max_repairs"
             and key ~= "tools"
-            and key ~= "on_retry" then
+            and key ~= "on_retry"
+            and key:sub(1, 8) ~= "_aither_" then
             provider_specific[key] = value
+        else
+            provider_options[key] = value
         end
     end
     if next(provider_specific) ~= nil then
