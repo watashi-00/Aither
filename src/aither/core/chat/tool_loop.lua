@@ -123,8 +123,19 @@ local function start_state(runtime, messages, options, streaming, allowed_tool_n
     end
     -- Provider-specific options go under the `options` sub-table, as each
     -- provider already expects (see each provider's GENERATION_OPTIONS).
-    if next(provider_options_raw) ~= nil then
-        provider_options.options = provider_options_raw
+    -- response_format, max_repairs, tools, and on_retry are handled at the
+    -- top level of provider_options, so they must not leak into options.
+    local provider_specific = {}
+    for key, value in pairs(provider_options_raw) do
+        if key ~= "response_format"
+            and key ~= "max_repairs"
+            and key ~= "tools"
+            and key ~= "on_retry" then
+            provider_specific[key] = value
+        end
+    end
+    if next(provider_specific) ~= nil then
+        provider_options.options = provider_specific
     end
     provider_options = Contract.copy_options(
         provider_options,

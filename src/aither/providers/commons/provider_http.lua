@@ -376,6 +376,7 @@ local function stream_response(response, provider_name)
 end
 
 function ProviderHTTP.request_json(config, method, path, payload, options, provider_name)
+    options = options or {}
     local body = payload and JSON.encode(payload) or ""
     local http_options = request_options(config, options, provider_name)
     local response, attempt = execute_with_retry(function()
@@ -433,6 +434,7 @@ function ProviderHTTP.request_json_async(
 end
 
 function ProviderHTTP.open_stream(config, path, payload, options, provider_name)
+    options = options or {}
     local http_options = request_options(config, options, provider_name)
     local body = JSON.encode(payload)
     local response, attempt = execute_with_retry(function()
