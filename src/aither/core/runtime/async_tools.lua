@@ -248,7 +248,10 @@ function AsyncTools:poll()
         end
     end
 
-    return completions, cancellations
+    return {
+        completions = completions,
+        cancellations = cancellations
+    }
 end
 
 ---@return table pending list
