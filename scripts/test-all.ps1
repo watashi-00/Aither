@@ -267,7 +267,7 @@ try {
     )
     $env:PYTHONDONTWRITEBYTECODE = "1"
     Write-Host "Running GPU-free benchmark integration tests..."
-    foreach ($subdir in @("legacy", "aither")) {
+    foreach ($subdir in @("aither")) {
         $testDir = Join-Path "benchmarks" $subdir
         if (Test-Path -LiteralPath $testDir) {
             Invoke-External $testPython @(

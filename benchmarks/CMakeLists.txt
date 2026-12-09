@@ -20,4 +20,3 @@ else()
 endif()
 
 add_subdirectory(aither)
-add_subdirectory(legacy)

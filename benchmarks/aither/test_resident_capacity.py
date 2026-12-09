@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
-LUA_WORKLOAD = ROOT / "resident_capacity.lua"
+ROOT = Path(__file__).resolve().parents[2]
+LUA_WORKLOAD = ROOT / "benchmarks" / "aither" / "resident_capacity.lua"
 CSHIM_HOST = ROOT / "build" / "embedding-benchmark" / "aither_resident_capacity_host.exe"
 if not CSHIM_HOST.exists():
     CSHIM_HOST = ROOT / "build" / "embedding-benchmark" / "Release" / "aither_resident_capacity_host.exe"
@@ -36,7 +36,8 @@ EXPECTED_FIELDS = [
 def env():
     environment = os.environ.copy()
     environment["LUA_PATH"] = (
-        f"{ROOT / 'src' / '?.lua'};{ROOT / 'src' / '?' / 'init.lua'};;"
+        f"{ROOT / 'src' / '?.lua'};{ROOT / 'src' / '?' / 'init.lua'};"
+        f"{ROOT / 'benchmarks' / 'aither' / '?.lua'};;"
     )
     environment["LUA_CPATH"] = (
         f"{ROOT / 'build' / 'native' / 'lua' / '?.dll'};;"
