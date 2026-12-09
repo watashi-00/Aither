@@ -55,12 +55,20 @@ These are separate mechanisms, and availability differs by surface:
 | Provider/tool hooks | `before_provider`, `after_provider`, `before_tool`, `after_tool` | Not in the typed API | Not in the typed API | Register hooks before Runtime start | Not exposed |
 | Chat stream | `delta`, optional tool-call events, and `completed` | `delta` and `completed` | `delta` and `completed` | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | `delta` and `completed`; internal tool events are not forwarded |
 | Tool-call event inspection | `Runtime:tool_events()` and Lua stream/scheduled execution events | Not in the typed API | Not in the typed API | Available through the Runtime method and applicable Lua stream APIs | Not exposed |
+| Bounded lifecycle & operation events | `Runtime:use_event(callback)`, `Runtime:poll_events()`, `Runtime:event_count()` | Not in the typed API | Not in the typed API | Not exposed | Not exposed |
 
 Java and JavaScript currently type only `delta` and `completed` chat stream
 events. A Runtime event is not automatically a callback to extensions:
 extensions receive lifecycle callbacks, register hook callbacks, or consume
 events from a specific stream. See the [extension guide](extensions.md) for
 callback arguments, lifecycle constraints, and tool event contents.
+
+The bounded event drain emits provider, tool, retry, persistence, and lifecycle
+events. Each event carries an operation, provider, model, duration, outcome,
+and optional error code and attempt number. Events never include prompts, tool
+arguments, credentials, or response content by default. The buffer is bounded
+(`events.max_events`, default 1024); overflow drops the oldest events and
+reports the drop count on the next drain.
 
 ## Data and operation semantics
 
@@ -78,6 +86,16 @@ callback arguments, lifecycle constraints, and tool event contents.
   fields can pass through. The normalized response contains an assistant
   message and model, with finish reason and usage when available. Stateless
   chat uses only the history supplied for that request.
+- **Cross-provider chat options:** a small provider-neutral option set
+  (`temperature`, `top_p`, `max_output_tokens`, `seed`, `stop`) is validated
+  against each provider's declared support (`supported_chat_options`).
+  Unsupported neutral options fail explicitly rather than being silently
+  ignored. Provider-specific options live under the `options` sub-table.
+- **Retry:** transient provider failures (HTTP 429, 503, transport timeouts,
+  busy errors) are retried with bounded exponential backoff when
+  `retry_max_attempts` is greater than 1. `Retry-After` is honored when
+  present, and all retries remain within `total_timeout`. Streaming retries
+  only before the first delta; an already-executed tool is never retried.
 - **HTTP chat:** the service accepts stateless plain-text messages with
   `system`, `user`, or `assistant` roles. It does not accept tool calls,
   multimodal content, provider/model selection, or internal `_aither_*`
