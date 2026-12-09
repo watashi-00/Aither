@@ -169,6 +169,18 @@ public final class AitherRuntime implements AutoCloseable {
         if (configuration.sessionId() != null) {
             aitheronConfiguration.put("session_id", configuration.sessionId());
         }
+        if (configuration.provider() != null) {
+            aitheronConfiguration.put("provider", configuration.provider());
+        }
+        if (configuration.providerOptions() != null) {
+            aitheronConfiguration.put("provider_options", configuration.providerOptions());
+        }
+        if (configuration.tools() != null) {
+            aitheronConfiguration.put("tools", configuration.tools());
+        }
+        if (configuration.contextBudget() != null) {
+            aitheronConfiguration.put("context_budget", configuration.contextBudget());
+        }
         Object result = invokeInternal(
             "create_aitheron",
             new Object[] { aitheronConfiguration },
@@ -868,6 +880,22 @@ public final class AitherRuntime implements AutoCloseable {
         }
         ensureStarted();
         invokeInternal("destroy_aitheron", new Object[] { id }, false);
+    }
+
+    /**
+     * Returns a read-only snapshot of this Aitheron's context budget and usage.
+     * The map keys are {@code context_budget}, {@code context_usage}, and
+     * {@code context_usage_history}.
+     */
+    Map<String, Object> contextAitheronUsage(long id) {
+        ensureStarted();
+        Object result = invokeInternal("aitheron_context_usage", new Object[] { id }, true);
+        if (!(result instanceof Map<?, ?> map)) {
+            throw new IllegalStateException("Runtime returned an invalid Aitheron context usage");
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> usage = (Map<String, Object>) map;
+        return Map.copyOf(usage);
     }
 
     private long createStreamCancellationToken(long agentId) {

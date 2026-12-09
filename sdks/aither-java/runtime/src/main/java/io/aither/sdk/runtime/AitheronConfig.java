@@ -13,6 +13,7 @@ import java.util.Objects;
  * @param provider optional named Runtime provider; defaults to the Runtime-level chat provider
  * @param providerOptions optional provider-specific options merged over Runtime-level options
  * @param tools optional allowed subset of Runtime-registered tool names for this Aitheron
+ * @param contextBudget optional maximum estimated token budget for this Aitheron's context
  */
 public record AitheronConfig(
     String name,
@@ -20,14 +21,15 @@ public record AitheronConfig(
     String sessionId,
     String provider,
     Map<String, Object> providerOptions,
-    List<String> tools
+    List<String> tools,
+    Integer contextBudget
 ) {
     /** Retains the original constructor for Aitherons without a SessionStore. */
     public AitheronConfig(String name, String instructions) {
-        this(name, instructions, null, null, null, null);
+        this(name, instructions, null, null, null, null, null);
     }
 
-    /** Validates the identity, instruction, and policy fields. */
+    /** Validates the identity, instruction, policy, and budget fields. */
     public AitheronConfig {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(instructions, "instructions");
@@ -51,6 +53,9 @@ public record AitheronConfig(
                 }
             }
         }
+        if (contextBudget != null && contextBudget <= 0) {
+            throw new IllegalArgumentException("contextBudget must be a positive integer");
+        }
     }
 
     /** Returns a builder for a named Aitheron configuration. */
@@ -65,6 +70,7 @@ public record AitheronConfig(
         private String provider;
         private Map<String, Object> providerOptions;
         private List<String> tools;
+        private Integer contextBudget;
 
         private Builder() {}
 
@@ -111,9 +117,18 @@ public record AitheronConfig(
             return this;
         }
 
+        /**
+         * Sets the maximum estimated token budget for this Aitheron's context.
+         * Must be a positive integer when provided.
+         */
+        public Builder contextBudget(Integer contextBudget) {
+            this.contextBudget = contextBudget;
+            return this;
+        }
+
         /** Validates and builds the configuration. */
         public AitheronConfig build() {
-            return new AitheronConfig(name, instructions, sessionId, provider, providerOptions, tools);
+            return new AitheronConfig(name, instructions, sessionId, provider, providerOptions, tools, contextBudget);
         }
     }
 }

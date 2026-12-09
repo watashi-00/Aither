@@ -24,7 +24,8 @@ const methods = {
   submitAsyncStorage: "submit_async_storage",
   cancelAsyncTool: "cancel_async_tool",
   completeAsyncTool: "complete_async_tool",
-  pollAsyncTools: "poll_async_tools"
+  pollAsyncTools: "poll_async_tools",
+  aitheronContextUsage: "aitheron_context_usage"
 };
 
 export class AitherRuntime {
@@ -241,7 +242,16 @@ export class AitherRuntime {
       destroy: (aitheronId) => this.#call(
         methods.destroyAitheron,
         [aitheronId]
-      )
+      ),
+      contextUsage: async (aitheronId) => {
+        const result = await this.#call(methods.aitheronContextUsage, [
+          aitheronId
+        ]);
+        if (!result || typeof result !== "object") {
+          throw new Error("Runtime returned an invalid Aitheron context usage");
+        }
+        return result.context_usage;
+      }
     });
   }
 
@@ -597,6 +607,19 @@ export class Aitheron {
     return this.#configuration.sessionId;
   }
 
+  get contextBudget() {
+    return this.#configuration.contextBudget;
+  }
+
+  /**
+   * Reads the accumulated estimated token usage for this Aitheron from the
+   * Runtime. Resolves to null when usage is not available.
+   */
+  async contextUsage() {
+    this.#ensureOpen();
+    return this.#dispatch.contextUsage(this.#id);
+  }
+
   async chat(message, options = {}) {
     this.#ensureOpen();
     return this.#dispatch.chat(this.#id, message, options);
@@ -712,6 +735,13 @@ function normalizeAitheronConfiguration(configuration) {
   if (configuration.tools !== undefined) {
     normalized.tools = configuration.tools;
   }
+  if (configuration.contextBudget !== undefined) {
+    if (typeof configuration.contextBudget !== "number"
+        || configuration.contextBudget <= 0) {
+      throw new TypeError("Aitheron contextBudget must be a positive number");
+    }
+    normalized.context_budget = configuration.contextBudget;
+  }
   return {
     normalized,
     publicConfiguration: {
@@ -720,7 +750,8 @@ function normalizeAitheronConfiguration(configuration) {
       sessionId: configuration.sessionId,
       provider: configuration.provider,
       providerOptions: configuration.providerOptions,
-      tools: configuration.tools
+      tools: configuration.tools,
+      contextBudget: configuration.contextBudget
     }
   };
 }

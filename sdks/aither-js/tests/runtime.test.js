@@ -25,6 +25,13 @@ function createAdapter(overrides = {}) {
       if (method === "open_aitheron_chat_stream") {
         return 8;
       }
+      if (method === "aitheron_context_usage") {
+        return {
+          context_budget: 10,
+          context_usage: 5,
+          context_usage_history: []
+        };
+      }
       if (method === "persistence_status") {
         return {
           session_store: {
@@ -145,6 +152,49 @@ test("runtime exposes typed Aitheron and persistence operations", async () => {
       { method: "delete_aitheron_session", args: ["conversation-1"] }
     ]
   );
+});
+
+test("aitheron contextBudget validation and propagation", async () => {
+  const { adapter, calls } = createAdapter();
+  const runtime = await AitherRuntime.create(
+    { aitherons_enabled: true },
+    { adapter }
+  );
+  await runtime.start();
+
+  const aitheron = await runtime.createAitheron({
+    name: "budget",
+    instructions: "Be concise.",
+    contextBudget: 10
+  });
+  assert.equal(aitheron.contextBudget, 10);
+
+  const createCall = calls.find(({ method }) => method === "create_aitheron");
+  assert.ok(createCall, "create_aitheron should be invoked");
+  assert.equal(createCall.args[0].context_budget, 10);
+
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", instructions: "i", contextBudget: 0 }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", instructions: "i", contextBudget: -3 }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", instructions: "i", contextBudget: "10" }),
+    TypeError
+  );
+
+  const usage = await aitheron.contextUsage();
+  assert.equal(usage, 5);
+
+  const usageCall = calls.find(({ method }) => method === "aitheron_context_usage");
+  assert.ok(usageCall, "aitheron_context_usage should be invoked");
+  assert.equal(usageCall.args[0], 9);
+
+  await aitheron.close();
+  await runtime.close();
 });
 
 test("closing an Aitheron closes its streams before destroying it", async () => {

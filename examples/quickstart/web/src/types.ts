@@ -5,6 +5,7 @@ export interface SessionSummary {
   title: string
   createdAt: string
   updatedAt: string
+  lastMessage?: string
 }
 
 export interface ChatMessage {
@@ -36,6 +37,16 @@ export interface KnowledgeSource {
 export interface ToolUse {
   name: string
   label: string
+}
+
+export interface RuntimeStatus {
+  status: 'online' | 'offline' | 'degraded'
+  modelsLoaded: number
+  chatProvider: string
+  chatModel: string
+  embeddingProvider: string
+  embeddingModel: string
+  toolCalls: number
 }
 
 export interface OverviewSnapshot {
