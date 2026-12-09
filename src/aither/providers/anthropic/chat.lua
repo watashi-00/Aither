@@ -138,6 +138,10 @@ local function build_payload(self, messages, options, stream)
                 .. tostring(name), 3)
         end
     end
+    -- Provider-neutral max_tokens lives at the top level of options.
+    if options.max_tokens ~= nil then
+        payload.max_tokens = options.max_tokens
+    end
     if options.options and options.options.max_tokens ~= nil then
         payload.max_tokens = options.options.max_tokens
     end
@@ -161,6 +165,9 @@ function AnthropicChat.new(options)
     config.supports_tools = true
     config.supports_structured_output = true
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
+    config.supported_chat_options = {
+        max_tokens = true,
+    }
     return setmetatable(config, AnthropicChat)
 end
 

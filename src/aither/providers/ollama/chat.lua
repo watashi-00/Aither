@@ -1,6 +1,7 @@
 local Ollama = require("aither.providers.ollama.common")
 local ChatResponse = require("aither.providers.ollama.chat_response")
 local ChatStream = require("aither.providers.ollama.chat_stream")
+local Contract = require("aither.core.chat.contract")
 
 local OllamaChat = {}
 OllamaChat.__index = OllamaChat
@@ -98,6 +99,20 @@ local function build_payload(model, messages, options, stream)
         stream = stream
     }
 
+    -- Provider-neutral options go into the Ollama `options` sub-table.
+    local generation_options = {}
+    for name, value in pairs(options) do
+        if Contract.chat_option_names()[name] then
+            generation_options[name] = value
+        end
+    end
+    for name, value in pairs(options.options or {}) do
+        generation_options[name] = value
+    end
+    if next(generation_options) ~= nil then
+        payload.options = generation_options
+    end
+
     for name in pairs(PROVIDER_OPTIONS) do
         if options[name] ~= nil then
             payload[name] = options[name]
@@ -125,6 +140,14 @@ function OllamaChat.new(options)
     config.supports_tools = true
     config.supports_structured_output = true
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
+    config.supported_chat_options = {
+        temperature = true,
+        top_p = true,
+        seed = true,
+        stop = true,
+        num_predict = true,
+        top_k = true,
+    }
     return setmetatable(config, OllamaChat)
 end
 

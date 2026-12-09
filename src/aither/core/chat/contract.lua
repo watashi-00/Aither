@@ -35,6 +35,77 @@ function Contract.validate_messages(messages)
     end
 end
 
+-- Provider-neutral chat option names. These are the only options the Runtime
+-- validates cross-provider. Anything else is provider-specific and lives under
+-- the `options` sub-table (see each provider's GENERATION_OPTIONS).
+local CHAT_OPTION_NAMES = {
+    temperature = true,
+    top_p = true,
+    max_output_tokens = true,
+    seed = true,
+    stop = true,
+}
+
+--- Return the set of provider-neutral chat option names.
+---@return table<string, true>
+function Contract.chat_option_names()
+    return CHAT_OPTION_NAMES
+end
+
+--- Split chat options into provider-neutral and provider-specific groups.
+--
+-- Neutral options (temperature, top_p, ...) are validated against the
+-- provider's declared support. Provider-specific options are passed through
+-- under the `options` key, as each provider already expects.
+--
+---@param options table? Raw chat options from the caller.
+---@return table neutral Provider-neutral options (may be empty).
+---@return table provider Provider-specific options (may be empty).
+function Contract.normalize_chat_options(options)
+    if options == nil then
+        options = {}
+    end
+    if type(options) ~= "table" then
+        error("Chat options must be a table", 3)
+    end
+
+    local neutral = {}
+    local provider = {}
+    for key, value in pairs(options) do
+        if CHAT_OPTION_NAMES[key] then
+            neutral[key] = value
+        else
+            provider[key] = value
+        end
+    end
+    return neutral, provider
+end
+
+--- Validate that the provider supports every neutral chat option.
+--
+-- Providers declare which neutral options they support via
+-- `config.supported_chat_options` (a table mapping option name to true).
+-- Unsupported neutral options are reported explicitly rather than silently
+-- ignored.
+--
+---@param provider table The configured chat provider.
+---@param neutral table Provider-neutral options to validate.
+function Contract.validate_chat_option_support(provider, neutral)
+    local supported = provider.supported_chat_options
+    if type(supported) ~= "table" then
+        supported = {}
+    end
+    for name in pairs(neutral) do
+        if supported[name] ~= true then
+            error(
+                "Unsupported chat option: " .. tostring(name)
+                    .. " is not supported by provider " .. tostring(provider.model or "unknown"),
+                3
+            )
+        end
+    end
+end
+
 function Contract.copy_options(options, timeout, total_timeout)
     if options == nil then
         options = {}

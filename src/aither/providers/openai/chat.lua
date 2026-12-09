@@ -121,6 +121,16 @@ local function build_payload(self, messages, options, stream)
     if options.options ~= nil and type(options.options) ~= "table" then
         error("OpenAI generation options must be a table", 3)
     end
+    -- Provider-neutral options live at the top level of options.
+    if options.temperature ~= nil then
+        payload.temperature = options.temperature
+    end
+    if options.top_p ~= nil then
+        payload.top_p = options.top_p
+    end
+    if options.max_output_tokens ~= nil then
+        payload.max_output_tokens = options.max_output_tokens
+    end
     if type(options.options) == "table" then
         for name in pairs(options.options) do
             if not GENERATION_OPTIONS[name] then
@@ -143,6 +153,11 @@ function OpenAIChat.new(options)
     config.supports_tools = true
     config.supports_structured_output = true
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
+    config.supported_chat_options = {
+        temperature = true,
+        top_p = true,
+        max_output_tokens = true,
+    }
     return setmetatable(config, OpenAIChat)
 end
 

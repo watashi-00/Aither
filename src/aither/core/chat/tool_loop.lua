@@ -77,6 +77,12 @@ local function start_state(runtime, messages, options, streaming, allowed_tool_n
     if type(options) ~= "table" then
         error("Chat options must be a table", 3)
     end
+
+    -- Split provider-neutral options from provider-specific ones, then validate
+    -- that the configured provider supports every neutral option requested.
+    local neutral_options, provider_options_raw = Contract.normalize_chat_options(options)
+    Contract.validate_chat_option_support(provider, neutral_options)
+
     local response_format = options.response_format
     local max_repairs = options.max_repairs
     if response_format ~= nil then
@@ -109,8 +115,18 @@ local function start_state(runtime, messages, options, streaming, allowed_tool_n
         return nil
     end
 
-    local provider_options = Contract.copy_options(
-        options,
+    local provider_options = {}
+    -- Provider-neutral options go at the top level.
+    for key, value in pairs(neutral_options) do
+        provider_options[key] = value
+    end
+    -- Provider-specific options go under the `options` sub-table, as each
+    -- provider already expects (see each provider's GENERATION_OPTIONS).
+    if next(provider_options_raw) ~= nil then
+        provider_options.options = provider_options_raw
+    end
+    provider_options = Contract.copy_options(
+        provider_options,
         runtime.config.timeout,
         runtime.config.total_timeout
     )
