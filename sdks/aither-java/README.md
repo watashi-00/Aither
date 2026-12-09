@@ -299,6 +299,53 @@ operation is still pending.
 See [docs/sdk-contract.md](../../docs/sdk-contract.md) for the cross-language
 async contract.
 
+## Per-Aitheron provider and tool policy
+
+By default, all Aitherons share the Runtime-level chat provider and the global
+tool allowlist. You can configure per-Aitheron policy to give different
+Aitherons different providers, provider options, or allowed tool subsets:
+
+```java
+import io.aither.sdk.runtime.AitherRuntime;
+import java.util.List;
+import java.util.Map;
+
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", "llama3.2:latest")
+    .concurrency(4, 8, 4, 65536)
+    .build()
+    .start()) {
+
+    // This Aitheron uses the default provider and the global tool allowlist.
+    Aitheron defaultAgent = runtime.createAitheron(
+        AitheronConfig.builder()
+            .name("default-agent")
+            .instructions("You are a helpful assistant.")
+            .build()
+    );
+
+    // This Aitheron uses a different named provider, provider options, and is
+    // restricted to a subset of tools.
+    Aitheron restrictedAgent = runtime.createAitheron(
+        AitheronConfig.builder()
+            .name("restricted-agent")
+            .instructions("You are a restricted assistant.")
+            .provider("custom-provider")
+            .providerOptions(Map.of("temperature", 0.3))
+            .tools(List.of("get_order"))
+            .build()
+    );
+}
+```
+
+The `provider` must name a provider registered in the Runtime before `start()`.
+Tools listed in `tools` must be registered and allowed at the Runtime level;
+the Aitheron can only use the intersection of its allowed tools and the globally
+allowed tools.
+
+`providerOptions` are merged over the Runtime-level provider options for that
+Aitheron's chat calls.
+
 ## Spring AI integration
 
 The optional `aither-spring-ai` artifact targets Spring AI 2.1.0, Spring Boot
