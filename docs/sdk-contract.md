@@ -63,8 +63,8 @@ extensions receive lifecycle callbacks, register hook callbacks, or consume
 events from a specific stream. See the [extension guide](extensions.md) for
 callback arguments, lifecycle constraints, and tool event contents.
 
-The bounded event drain emits provider, tool, retry, persistence, and lifecycle
-events. Each event carries an operation, provider, model, duration, outcome,
+The bounded event drain emits provider, tool, retry, persistence, lifecycle,
+and hook failure events. Each event carries an operation, provider, model, duration, outcome,
 and optional error code and attempt number. Events never include prompts, tool
 arguments, credentials, or response content by default. The buffer is bounded
 (`events.max_events`, default 1024); overflow drops the oldest events and

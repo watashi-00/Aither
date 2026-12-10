@@ -310,6 +310,8 @@ name; it may return replacement arguments. Both `before_*` points can return
 exhaustion in a `before_*` hook fails closed with `hook_failed` or
 `hook_aborted`. `after_provider` and `after_tool` are observers; their errors do
 not change the result and are available through `runtime:hook_errors()`.
+Each observer failure also emits a Runtime event with `type = "hook"`, the hook
+point as `operation`, and `error_code = "hook_failed"`.
 `hook_errors()` retains the most recent 128 errors. `after_tool` receives the
 tool name, arguments, result, and short error code.
 

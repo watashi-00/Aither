@@ -127,6 +127,15 @@ local hook_errors = runtime:hook_errors()
 assert(#hook_errors == 2)
 assert(hook_errors[1].point == "after_provider")
 assert(hook_errors[1].error == "hook_failed")
+local hook_events = 0
+for _, event in ipairs((runtime:poll_events())) do
+    if event.type == "hook" then
+        assert(event.operation == "after_provider")
+        assert(event.error_code == "hook_failed")
+        hook_events = hook_events + 1
+    end
+end
+assert(hook_events == 2)
 assert_error(function()
     runtime:use_hook("before_provider", function() end)
 end, "registry_frozen")
