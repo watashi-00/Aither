@@ -215,7 +215,10 @@ local function initialize_aitherons(self)
             self.config.max_aitheron_history_turns,
             self.config.session_store,
             self,
-            self.tool_registry
+            self.tool_registry,
+            function(name)
+                return self.provider_registries.chat:has(name)
+            end
         )
     end
 end

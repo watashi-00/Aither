@@ -90,7 +90,7 @@ function Executions.submit(self, request, provider, deadline_ms, agent_id)
         if not self.aitherons then
             error("Aitheron management is not enabled; configure aitherons_enabled = true", 3)
         end
-        if not self.aitherons.aitherons[agent_id] then
+        if not self.aitherons:is_active(agent_id) then
             error("Aitheron is not active", 3)
         end
     end
@@ -110,7 +110,7 @@ function Executions.submit_aitheron_chat_stream(self, id, message, options)
     if not Validation.is_positive_integer(id) then
         error("Aitheron identifier must be a positive integer", 3)
     end
-    if not self.aitherons.aitherons[id] then
+    if not self.aitherons:is_active(id) then
         error("Aitheron is not active", 3)
     end
     local provider = self.config.chat_provider

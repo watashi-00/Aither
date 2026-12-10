@@ -96,6 +96,7 @@ end
 ---@param total_timeout number
 ---@param max_history_turns integer
 ---@param tool_registry AitherToolRegistry?
+---@param has_chat_provider (fun(name: string): boolean)?
 ---@return AitheronManager
 function Agents.new(
     max_resident_aitherons,
@@ -105,7 +106,8 @@ function Agents.new(
     max_history_turns,
     session_store,
     tool_runtime,
-    tool_registry
+    tool_registry,
+    has_chat_provider
 )
     return setmetatable({
         max_resident_aitherons = max_resident_aitherons,
@@ -114,6 +116,7 @@ function Agents.new(
         session_store = session_store,
         tool_runtime = tool_runtime,
         tool_registry = tool_registry,
+        has_chat_provider = has_chat_provider,
         timeout = timeout,
         total_timeout = total_timeout,
         next_id = 0,
@@ -331,9 +334,8 @@ function AgentManager:create(config)
         if type(config.provider) ~= "string" or config.provider == "" then
             error("Aitheron provider must be a non-empty string", 2)
         end
-        local provider_registry = self.tool_runtime.provider_registries
-            and self.tool_runtime.provider_registries.chat
-        if not provider_registry or not provider_registry:has(config.provider) then
+        if not self.has_chat_provider
+            or not self.has_chat_provider(config.provider) then
             error(
                 "Unknown provider '" .. tostring(config.provider)
                     .. "' for Aitheron '" .. config.name .. "'",
@@ -480,9 +482,8 @@ function AgentManager:create_batch(configs)
                 results[index] = result
                 goto continue
             end
-            local provider_registry = self.tool_runtime.provider_registries
-                and self.tool_runtime.provider_registries.chat
-            if not provider_registry or not provider_registry:has(config.provider) then
+            if not self.has_chat_provider
+                or not self.has_chat_provider(config.provider) then
                 result.error = "Unknown provider '" .. tostring(config.provider)
                     .. "' for Aitheron '" .. config.name .. "'"
                 results[index] = result
@@ -899,6 +900,12 @@ function AgentManager:delete_session(session_id)
     if deleted == false then
         error("SessionStore delete failed: " .. tostring(store_error), 2)
     end
+end
+
+---@param id integer
+---@return boolean
+function AgentManager:is_active(id)
+    return self.aitherons[id] ~= nil
 end
 
 ---@param id integer
