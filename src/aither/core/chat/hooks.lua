@@ -116,6 +116,13 @@ function Hooks.after(runtime, point, data)
                 index = index,
                 error = "hook_failed"
             }
+            runtime.events:push({
+                type = "hook",
+                operation = point,
+                provider = "runtime",
+                outcome = "error",
+                error_code = "hook_failed"
+            })
         end
     end
 end

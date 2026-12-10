@@ -112,6 +112,21 @@ do
     end, "use_event requires a function")
 end
 
+-- Test 9: callback error records are bounded
+do
+    local drain = EventDrain.new({ max_events = 4 })
+    local calls = 0
+    drain:use_event(function()
+        calls = calls + 1
+        error("cb " .. calls)
+    end)
+    for _ = 1, 200 do
+        drain:push({ type = "bounded" })
+    end
+    assert(#drain.callback_errors == 128, "callback errors are capped")
+    assert(drain.callback_errors[128]:find("cb 200", 1, true), "newest is kept")
+end
+
 print(string.format("Results: %d passed, %d failed", passed, failed))
 if failed > 0 then
     os.exit(1)

@@ -63,8 +63,8 @@ extensions receive lifecycle callbacks, register hook callbacks, or consume
 events from a specific stream. See the [extension guide](extensions.md) for
 callback arguments, lifecycle constraints, and tool event contents.
 
-The bounded event drain emits provider, tool, retry, persistence, and lifecycle
-events. Each event carries an operation, provider, model, duration, outcome,
+The bounded event drain emits provider, tool, retry, persistence, lifecycle,
+and hook failure events. Each event carries an operation, provider, model, duration, outcome,
 and optional error code and attempt number. Events never include prompts, tool
 arguments, credentials, or response content by default. The buffer is bounded
 (`events.max_events`, default 1024); overflow drops the oldest events and
@@ -221,6 +221,13 @@ opt-in and require the Runtime to be started with concurrency configured
 | Complete async operation | `runtime:complete_async_tool(id, result, failure)` | `completeAsyncTool(id, result, failure)` | `completeAsyncTool(id, result, failure)` |
 | Poll events | `runtime:poll_async_tools()` | `pollAsyncTools()` | `pollAsyncTools()` |
 
+- **Scope:** `submit_async_tool` is a request/result channel for work the host
+  executes. It does not consult the tool registry or allowlist, validate an
+  `input_schema`, or run tool hooks.
+- **Capacity:** async operations share the scheduler's `max_in_flight` with
+  other scheduled executions. Use `provider_limits` (`host_tool`,
+  `session_store`, `vector_store`, `chat`) to keep one kind from taking every
+  slot. Async operations do not use native transport workers.
 - **Ownership:** results and cancellations are delivered through local event
   queues drained by `poll_async_tools` / `pollAsyncTools()`. Native I/O workers
   never call into Lua state; they perform transport work and report results back

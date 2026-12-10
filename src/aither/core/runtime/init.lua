@@ -8,20 +8,22 @@ local Extensions = require("aither.core.extensions")
 local Scheduler = require("aither.core.scheduler")
 local Executions = require("aither.core.runtime.executions")
 local Registry = require("aither.registry")
-local ProviderCatalog = require("aither.providers.catalog")
 local ProviderFactory = require("aither.providers.factory")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local Hooks = require("aither.core.chat.hooks")
-local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
 local AsyncTools = require("aither.core.runtime.async_tools")
 local Events = require("aither.core.events")
+local Providers = require("aither.core.runtime.providers")
+local Tools = require("aither.core.runtime.tools")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
 ---@field state AitherRuntimeState
 ---@field aitherons AitheronManager?
 ---@field extensions AitherExtensionManager
+---@field tool_call_events table[]? Tool events of the most recent tool-loop turn.
+---@field transport_monotonic_ms (fun(): integer)? Clock override for deterministic tests.
 ---@field status fun(self: AitherRuntime): AitherRuntimeState
 ---@field retry_persistence fun(self: AitherRuntime, options?: table): table
 ---@field persistence_status fun(self: AitherRuntime): table
@@ -83,39 +85,8 @@ Runtime.__index = Runtime
 local RuntimeState = {
     CREATED = "CREATED",
     RUNNING = "RUNNING",
-    STOPPED = "STOPPED",
-    FAILED = "FAILED"
+    STOPPED = "STOPPED"
 }
-
-local PROVIDER_CAPABILITIES = {
-    chat = "chat_provider",
-    embedding = "embedding_provider",
-    vector_store = "vector_store",
-    session_store = "session_store"
-}
-local PROVIDER_CAPABILITY_ORDER = {
-    "chat",
-    "embedding",
-    "vector_store",
-    "session_store"
-}
-
-local function close_storage_provider(provider, closed_providers)
-    if type(provider) ~= "table"
-        or type(provider.close) ~= "function"
-        or closed_providers[provider] then
-        return nil
-    end
-    closed_providers[provider] = true
-    local ok, result, close_error = pcall(provider.close, provider)
-    if not ok then
-        return tostring(result)
-    end
-    if result == false then
-        return tostring(close_error or "provider close returned false")
-    end
-    return nil
-end
 
 local function ensure_aitheron_has_no_execution(self, id, level)
     if (self.scheduler and self.scheduler:has_aitheron_task(id))
@@ -131,80 +102,6 @@ local function require_aitherons(self, level)
     return self.aitherons
 end
 
-local function register_builtin_providers(registries)
-    for name, capabilities in pairs(ProviderCatalog) do
-        for capability, module_path in pairs(capabilities) do
-            local registered_module = module_path
-            registries[capability]:register(name, {
-                new = function(options)
-                    return require(registered_module).new(options)
-                end
-            })
-        end
-    end
-end
-
-local function provider_configuration(self, capability)
-    local configured = self.config.provider_configs[capability]
-    if configured ~= nil then
-        return configured
-    end
-    if capability ~= "chat" or type(self.config.chat_provider) ~= "string" then
-        return nil
-    end
-
-    local config = {}
-    for key, value in pairs(self.config.chat or {}) do
-        config[key] = value
-    end
-    config.provider = self.config.chat_provider
-    return config
-end
-
-local function resolve_provider(self, capability, defer_unknown)
-    local spec = self.provider_specs[capability]
-    if not spec then
-        return true
-    end
-
-    local registry = self.provider_registries[capability]
-    if not spec.module and not registry:has(spec.name) then
-        if defer_unknown then
-            if capability == "chat" then
-                self.config.chat_provider = spec.name
-            end
-            return false
-        end
-        error("Unsupported " .. capability .. " provider: " .. spec.name, 2)
-    end
-
-    local entry = spec.module or registry:get(spec.name)
-    local field = PROVIDER_CAPABILITIES[capability]
-    local provider = ProviderFactory.instantiate(spec, entry, capability)
-    self.config[field] = provider
-    local config_valid, config_error = Config.validate(self.config)
-    if not config_valid then
-        self.config[field] = nil
-        close_storage_provider(provider, {})
-        error("Invalid Aither Configuration: " .. config_error, 2)
-    end
-    self.provider_specs[capability] = nil
-    return true
-end
-
-local function validate_chat_provider(self)
-    if type(self.config.chat_provider) == "table"
-        and self.config.chat_provider.supports_tools == false
-        and self.config.tools
-        and self.config.tools.allow
-        and #self.config.tools.allow > 0 then
-        error(
-            "Invalid Aither Configuration: chat_provider does not support enabled tools",
-            2
-        )
-    end
-end
-
 local function initialize_aitherons(self)
     if self.config.aitherons_enabled and self.aitherons == nil then
         self.aitherons = Agents.new(
@@ -215,29 +112,11 @@ local function initialize_aitherons(self)
             self.config.max_aitheron_history_turns,
             self.config.session_store,
             self,
-            self.tool_registry
+            self.tool_registry,
+            function(name)
+                return self.provider_registries.chat:has(name)
+            end
         )
-    end
-end
-
-local function register_host_tools(self)
-    local configured = self.config.tools and self.config.tools.host or {}
-    local allowed_names = self.config.tools and self.config.tools.allow or {}
-    local allowed_by_name = {}
-    for _, name in ipairs(allowed_names) do
-        allowed_by_name[name] = true
-    end
-
-    for _, descriptor in ipairs(configured) do
-        self.tool_registry:register(descriptor.name, {
-            name = descriptor.name,
-            description = descriptor.description,
-            input_schema = descriptor.input_schema,
-            timeout = descriptor.timeout_ms or 30000,
-            permissions = {},
-            allowed = allowed_by_name[descriptor.name] == true,
-            host = true
-        })
     end
 end
 
@@ -278,12 +157,11 @@ function Runtime.new(config)
     self.config = Config.new(config)
     self.state = RuntimeState.CREATED
     self.provider_registries = {}
-    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
+    for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
         self.provider_registries[capability] = Registry.new(capability .. " provider")
     end
-    self.provider_registry = self.provider_registries.chat
     self.tool_registry = Registry.new("tool")
-    register_host_tools(self)
+    Tools.register_host(self)
     self.hooks = {
         before_provider = {},
         after_provider = {},
@@ -293,10 +171,10 @@ function Runtime.new(config)
     self.hook_error_records = {}
     self.events = Events.EventDrain.new(self.config.events)
     self.aitherons = nil
-    register_builtin_providers(self.provider_registries)
+    Providers.register_builtins(self.provider_registries)
     self.provider_specs = {}
-    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
-        local provider_config = provider_configuration(self, capability)
+    for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
+        local provider_config = Providers.configuration(self, capability)
         if provider_config then
             self.provider_specs[capability] =
                 ProviderFactory.prepare(provider_config, capability)
@@ -304,14 +182,14 @@ function Runtime.new(config)
     end
     self.config.provider_configs = {}
     local chat_provider_resolved = true
-    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
-        local resolved = resolve_provider(self, capability, true)
+    for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
+        local resolved = Providers.resolve(self, capability, true)
         if capability == "chat" then
             chat_provider_resolved = resolved
         end
     end
     if chat_provider_resolved then
-        validate_chat_provider(self)
+        Providers.validate_chat(self)
         initialize_aitherons(self)
     end
     self.chat_streams = ChatStreams.new()
@@ -345,10 +223,10 @@ function Runtime:prepare()
     if self.state ~= RuntimeState.CREATED then
         error("Runtime can only be prepared from CREATED state", 2)
     end
-    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
-        resolve_provider(self, capability, false)
+    for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
+        Providers.resolve(self, capability, false)
     end
-    validate_chat_provider(self)
+    Providers.validate_chat(self)
     initialize_aitherons(self)
     return self
 end
@@ -501,77 +379,12 @@ function Runtime:event_count()
 end
 
 function Runtime:register_tool(tool)
-    if self.state ~= RuntimeState.CREATED then
-        error("registry_frozen: tool registry is frozen", 2)
-    end
-    if type(tool) ~= "table" then
-        error("registry_invalid_entry: tool must be a table", 2)
-    end
-    if type(tool.name) ~= "string" then
-        error("registry_invalid_entry: tool name must be a string", 2)
-    end
-    if type(tool.handler) ~= "function" then
-        error("registry_invalid_entry: tool '" .. tool.name .. "' requires a handler function", 2)
-    end
-    if type(tool.input_schema) ~= "table"
-        or tool.input_schema.type ~= "object" then
-        error("registry_invalid_entry: tool '" .. tool.name .. "' input_schema must have type = 'object'", 2)
-    end
-    local schema_valid, schema_error = Schema.validate(tool.input_schema)
-    if not schema_valid then
-        error(
-            "registry_invalid_entry: tool '" .. tool.name .. "' input_schema: "
-                .. schema_error,
-            2
-        )
-    end
-    if tool.timeout ~= nil
-        and not Validation.is_finite_positive_number(tool.timeout) then
-        error("registry_invalid_entry: tool '" .. tool.name .. "' timeout must be positive", 2)
-    end
-    if tool.timeout == nil then
-        tool.timeout = 30000
-    end
-    if tool.permissions ~= nil then
-        if type(tool.permissions) ~= "table" then
-            error("registry_invalid_entry: tool '" .. tool.name .. "' permissions must be a list", 2)
-        end
-        for index, permission in ipairs(tool.permissions) do
-            if not Validation.is_non_empty_string(permission) then
-                error("registry_invalid_entry: tool '" .. tool.name .. "' permissions[" .. tostring(index) .. "] must be a non-empty string", 2)
-            end
-        end
-        if rawlen(tool.permissions) ~= #tool.permissions then
-            error("registry_invalid_entry: tool '" .. tool.name .. "' permissions must be a dense array", 2)
-        end
-    else
-        tool.permissions = {}
-    end
-    local allowed = self.config.tools and self.config.tools.allow
-    if type(allowed) == "table" then
-        tool.allowed = false
-        for _, name in ipairs(allowed) do
-            if name == tool.name then
-                tool.allowed = true
-                break
-            end
-        end
-    else
-        tool.allowed = false
-    end
-    return self.tool_registry:register(tool.name, tool)
+    local registered = Tools.register(self, tool)
+    return registered
 end
 
 function Runtime:list_tools()
-    local names = self.tool_registry:list()
-    local allowed = {}
-    for _, name in ipairs(names) do
-        local tool = self.tool_registry:get(name)
-        if tool.allowed then
-            allowed[#allowed + 1] = name
-        end
-    end
-    return allowed
+    return Tools.list_allowed(self)
 end
 
 ---@param id integer
@@ -668,17 +481,15 @@ function Runtime:cancel_all_executions()
     -- move to CANCELLING and are completed by the next poll_executions via
     -- acknowledge_cancel. Executions.cancel also closes the async tool stream
     -- and cancels the worker transport for async agent streams.
-    for id in pairs(self.scheduler.tasks) do
+    for _, id in ipairs(self.scheduler:task_ids()) do
         Executions.cancel(self, id)
     end
     self:poll_executions()
     -- Acknowledge any remaining CANCELLING direct executions so they reach a
     -- terminal state.
-    for id in pairs(self.scheduler.tasks) do
-        local task = self.scheduler.tasks[id]
-        if task and task.state == "CANCELLING" then
-            self.scheduler:acknowledge_cancel(id)
-        end
+    -- acknowledge_cancel ignores executions that are not CANCELLING.
+    for _, id in ipairs(self.scheduler:task_ids()) do
+        self.scheduler:acknowledge_cancel(id)
     end
 end
 
@@ -714,7 +525,11 @@ function Runtime:stop(options)
         if not Validation.is_finite_positive_number(options.timeout) then
             error("stop timeout must be a finite positive number", 2)
         end
-        deadline_ms = self.scheduler.clock() + math.ceil(options.timeout * 1000)
+        -- Without concurrency there is no scheduled work to bound.
+        if self.scheduler then
+            deadline_ms = self.scheduler.clock()
+                + math.ceil(options.timeout * 1000)
+        end
     end
 
     if self.state == RuntimeState.STOPPED then
@@ -764,16 +579,17 @@ function Runtime:stop(options)
     local stream_error = self.chat_streams:close_all()
     local extension_error = self.extensions:shutdown_all()
     local closed_providers = {}
-    local vector_store_error = close_storage_provider(
+    local vector_store_error = Providers.close_storage(
         self.config.vector_store,
         closed_providers
     )
-    local session_store_error = close_storage_provider(
+    local session_store_error = Providers.close_storage(
         self.config.session_store,
         closed_providers
     )
+    local aitheron_error
     if self.aitherons then
-        self.aitherons:destroy_all()
+        aitheron_error = self.aitherons:destroy_all()
     end
     Executions.close_worker_pool(self)
     self.state = RuntimeState.STOPPED
@@ -790,6 +606,9 @@ function Runtime:stop(options)
     if session_store_error then
         errors[#errors + 1] = "SessionStore close failed: " .. session_store_error
     end
+    if aitheron_error then
+        errors[#errors + 1] = aitheron_error
+    end
     if #errors > 0 then
         error(table.concat(errors, "; "), 2)
     end
@@ -801,11 +620,11 @@ function Runtime:dispose_unstarted()
     end
     local extension_error = self.extensions:shutdown_all()
     local closed_providers = {}
-    local vector_store_error = close_storage_provider(
+    local vector_store_error = Providers.close_storage(
         self.config.vector_store,
         closed_providers
     )
-    local session_store_error = close_storage_provider(
+    local session_store_error = Providers.close_storage(
         self.config.session_store,
         closed_providers
     )

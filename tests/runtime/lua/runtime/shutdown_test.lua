@@ -253,6 +253,41 @@ do
     end, "stop timeout must be")
 end
 
+----------------------------------------------------------------------
+-- stop accepts a timeout when concurrency is not configured
+----------------------------------------------------------------------
+do
+    local runtime = Aither.new({ debug = false, timeout = 3 })
+    runtime:start()
+    runtime:stop({ timeout = 1 })
+    assert(runtime:status() == "STOPPED", "runtime should be STOPPED")
+    runtime:stop({ timeout = 1 })
+end
+
+----------------------------------------------------------------------
+-- destroy_all closes active Aitheron streams and reports close failures
+----------------------------------------------------------------------
+do
+    local Agents = require("aither.core.agents")
+    local manager = Agents.new(2, nil, 3, 3, 1)
+    local closed = 0
+    manager.active_streams[1] = {
+        close = function()
+            closed = closed + 1
+            manager.active_streams[1] = nil
+        end
+    }
+    manager.active_streams[2] = {
+        close = function()
+            error("close boom")
+        end
+    }
+    local failure = manager:destroy_all()
+    assert(closed == 1, "active stream should be closed")
+    assert(failure and failure:find("close boom", 1, true), tostring(failure))
+    assert(next(manager.active_streams) == nil, "no streams should remain")
+end
+
 print(string.format("Results: %d passed, %d failed", passed, failed))
 if failed > 0 then
     os.exit(1)
