@@ -135,4 +135,33 @@ assert(events.completions[1].state == "SUCCEEDED")
 runtime:stop()
 assert(pool.closed)
 
+-- An async tool submitted after an Aitheron chat must not swallow its start.
+now_ms = 0
+local interleaved = Aither.new({
+    aitherons_enabled = true,
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 1,
+    total_timeout = 1,
+    chat_provider = provider,
+    concurrency = {
+        max_in_flight = 2,
+        max_queued = 0
+    }
+})
+interleaved:start()
+local actor_id = interleaved:create_aitheron({ name = "interleaved" })
+local chat_id = assert(interleaved:submit_aitheron_chat_stream(
+    actor_id,
+    { role = "user", content = "chat next to an async tool" }
+))
+assert(interleaved:submit_async_tool({ name = "x" }))
+events = interleaved:poll_executions()
+assert(#events.stream_events == 1)
+assert(events.stream_events[1].id == chat_id)
+assert(events.stream_events[1].event.type == "completed")
+assert(#events.completions == 1)
+assert(events.completions[1].id == chat_id)
+interleaved:stop({ mode = "cancel" })
+
 print("runtime async deadline tests passed")
