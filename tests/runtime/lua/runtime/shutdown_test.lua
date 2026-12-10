@@ -253,6 +253,17 @@ do
     end, "stop timeout must be")
 end
 
+----------------------------------------------------------------------
+-- stop accepts a timeout when concurrency is not configured
+----------------------------------------------------------------------
+do
+    local runtime = Aither.new({ debug = false, timeout = 3 })
+    runtime:start()
+    runtime:stop({ timeout = 1 })
+    assert(runtime:status() == "STOPPED", "runtime should be STOPPED")
+    runtime:stop({ timeout = 1 })
+end
+
 print(string.format("Results: %d passed, %d failed", passed, failed))
 if failed > 0 then
     os.exit(1)

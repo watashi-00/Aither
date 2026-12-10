@@ -714,7 +714,11 @@ function Runtime:stop(options)
         if not Validation.is_finite_positive_number(options.timeout) then
             error("stop timeout must be a finite positive number", 2)
         end
-        deadline_ms = self.scheduler.clock() + math.ceil(options.timeout * 1000)
+        -- Without concurrency there is no scheduled work to bound.
+        if self.scheduler then
+            deadline_ms = self.scheduler.clock()
+                + math.ceil(options.timeout * 1000)
+        end
     end
 
     if self.state == RuntimeState.STOPPED then
