@@ -419,7 +419,7 @@ local function execute_tool(
         })
     end
 
-    local tool = runtime.tool_registry.entries[call.name]
+    local tool = runtime.tool_registry:find(call.name)
     local result
     local tool_error
     local total_timeout = false
@@ -494,7 +494,7 @@ end
 
 local function host_tool_request(self, call)
     local state = self.state
-    local tool = state.runtime.tool_registry.entries[call.name]
+    local tool = state.runtime.tool_registry:find(call.name)
     if not tool or not tool.allowed or not tool.host then
         return nil
     end

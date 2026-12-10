@@ -41,12 +41,13 @@ function Registry:freeze()
     self.frozen = true
 end
 
-function Registry:is_frozen()
-    return self.frozen
-end
-
 function Registry:has(name)
     return self.entries[name] ~= nil
+end
+
+--- Return the entry for name, or nil when it is not registered.
+function Registry:find(name)
+    return self.entries[name]
 end
 
 function Registry:register(name, entry)
