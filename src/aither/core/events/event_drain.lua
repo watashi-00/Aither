@@ -15,6 +15,8 @@
 local EventDrain = {}
 EventDrain.__index = EventDrain
 
+local MAX_CALLBACK_ERRORS = 128
+
 ---@class EventDrainConfig
 ---@field max_events integer? Maximum buffered events; defaults to 1024.
 
@@ -55,6 +57,9 @@ function EventDrain:push(event)
             -- Callback failures are recorded in a non-recursive field so a
             -- failing callback cannot cause unbounded recursion.
             self.callback_errors = self.callback_errors or {}
+            if #self.callback_errors == MAX_CALLBACK_ERRORS then
+                table.remove(self.callback_errors, 1)
+            end
             self.callback_errors[#self.callback_errors + 1] = tostring(err)
         end
     end
