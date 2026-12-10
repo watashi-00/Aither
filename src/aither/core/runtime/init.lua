@@ -22,6 +22,8 @@ local Events = require("aither.core.events")
 ---@field state AitherRuntimeState
 ---@field aitherons AitheronManager?
 ---@field extensions AitherExtensionManager
+---@field tool_call_events table[]? Tool events of the most recent tool-loop turn.
+---@field transport_monotonic_ms (fun(): integer)? Clock override for deterministic tests.
 ---@field status fun(self: AitherRuntime): AitherRuntimeState
 ---@field retry_persistence fun(self: AitherRuntime, options?: table): table
 ---@field persistence_status fun(self: AitherRuntime): table
@@ -83,8 +85,7 @@ Runtime.__index = Runtime
 local RuntimeState = {
     CREATED = "CREATED",
     RUNNING = "RUNNING",
-    STOPPED = "STOPPED",
-    FAILED = "FAILED"
+    STOPPED = "STOPPED"
 }
 
 local PROVIDER_CAPABILITIES = {
@@ -284,7 +285,6 @@ function Runtime.new(config)
     for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
         self.provider_registries[capability] = Registry.new(capability .. " provider")
     end
-    self.provider_registry = self.provider_registries.chat
     self.tool_registry = Registry.new("tool")
     register_host_tools(self)
     self.hooks = {
