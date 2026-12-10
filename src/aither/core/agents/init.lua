@@ -918,10 +918,22 @@ function AgentManager:destroy(id)
     self.active_count = self.active_count - 1
 end
 
+---@return string?
 function AgentManager:destroy_all()
+    local errors = {}
+    for _, stream in pairs(self.active_streams) do
+        local ok, err = pcall(stream.close, stream)
+        if not ok then
+            errors[#errors + 1] = tostring(err)
+        end
+    end
+    self.active_streams = {}
     self.aitherons = {}
     self.active_session_ids = {}
     self.active_count = 0
+    if #errors > 0 then
+        return "Aitheron stream close failed: " .. table.concat(errors, "; ")
+    end
 end
 
 return Agents

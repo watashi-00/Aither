@@ -776,8 +776,9 @@ function Runtime:stop(options)
         self.config.session_store,
         closed_providers
     )
+    local aitheron_error
     if self.aitherons then
-        self.aitherons:destroy_all()
+        aitheron_error = self.aitherons:destroy_all()
     end
     Executions.close_worker_pool(self)
     self.state = RuntimeState.STOPPED
@@ -793,6 +794,9 @@ function Runtime:stop(options)
     end
     if session_store_error then
         errors[#errors + 1] = "SessionStore close failed: " .. session_store_error
+    end
+    if aitheron_error then
+        errors[#errors + 1] = aitheron_error
     end
     if #errors > 0 then
         error(table.concat(errors, "; "), 2)
