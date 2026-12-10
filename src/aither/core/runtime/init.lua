@@ -8,7 +8,6 @@ local Extensions = require("aither.core.extensions")
 local Scheduler = require("aither.core.scheduler")
 local Executions = require("aither.core.runtime.executions")
 local Registry = require("aither.registry")
-local ProviderCatalog = require("aither.providers.catalog")
 local ProviderFactory = require("aither.providers.factory")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local Hooks = require("aither.core.chat.hooks")
@@ -16,6 +15,7 @@ local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
 local AsyncTools = require("aither.core.runtime.async_tools")
 local Events = require("aither.core.events")
+local Providers = require("aither.core.runtime.providers")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -88,36 +88,6 @@ local RuntimeState = {
     STOPPED = "STOPPED"
 }
 
-local PROVIDER_CAPABILITIES = {
-    chat = "chat_provider",
-    embedding = "embedding_provider",
-    vector_store = "vector_store",
-    session_store = "session_store"
-}
-local PROVIDER_CAPABILITY_ORDER = {
-    "chat",
-    "embedding",
-    "vector_store",
-    "session_store"
-}
-
-local function close_storage_provider(provider, closed_providers)
-    if type(provider) ~= "table"
-        or type(provider.close) ~= "function"
-        or closed_providers[provider] then
-        return nil
-    end
-    closed_providers[provider] = true
-    local ok, result, close_error = pcall(provider.close, provider)
-    if not ok then
-        return tostring(result)
-    end
-    if result == false then
-        return tostring(close_error or "provider close returned false")
-    end
-    return nil
-end
-
 local function ensure_aitheron_has_no_execution(self, id, level)
     if (self.scheduler and self.scheduler:has_aitheron_task(id))
         or (self.async_agent_tasks and self.async_agent_tasks[id] ~= nil) then
@@ -130,80 +100,6 @@ local function require_aitherons(self, level)
         error("Aitheron management is not enabled; configure aitherons_enabled = true", level or 3)
     end
     return self.aitherons
-end
-
-local function register_builtin_providers(registries)
-    for name, capabilities in pairs(ProviderCatalog) do
-        for capability, module_path in pairs(capabilities) do
-            local registered_module = module_path
-            registries[capability]:register(name, {
-                new = function(options)
-                    return require(registered_module).new(options)
-                end
-            })
-        end
-    end
-end
-
-local function provider_configuration(self, capability)
-    local configured = self.config.provider_configs[capability]
-    if configured ~= nil then
-        return configured
-    end
-    if capability ~= "chat" or type(self.config.chat_provider) ~= "string" then
-        return nil
-    end
-
-    local config = {}
-    for key, value in pairs(self.config.chat or {}) do
-        config[key] = value
-    end
-    config.provider = self.config.chat_provider
-    return config
-end
-
-local function resolve_provider(self, capability, defer_unknown)
-    local spec = self.provider_specs[capability]
-    if not spec then
-        return true
-    end
-
-    local registry = self.provider_registries[capability]
-    if not spec.module and not registry:has(spec.name) then
-        if defer_unknown then
-            if capability == "chat" then
-                self.config.chat_provider = spec.name
-            end
-            return false
-        end
-        error("Unsupported " .. capability .. " provider: " .. spec.name, 2)
-    end
-
-    local entry = spec.module or registry:get(spec.name)
-    local field = PROVIDER_CAPABILITIES[capability]
-    local provider = ProviderFactory.instantiate(spec, entry, capability)
-    self.config[field] = provider
-    local config_valid, config_error = Config.validate(self.config)
-    if not config_valid then
-        self.config[field] = nil
-        close_storage_provider(provider, {})
-        error("Invalid Aither Configuration: " .. config_error, 2)
-    end
-    self.provider_specs[capability] = nil
-    return true
-end
-
-local function validate_chat_provider(self)
-    if type(self.config.chat_provider) == "table"
-        and self.config.chat_provider.supports_tools == false
-        and self.config.tools
-        and self.config.tools.allow
-        and #self.config.tools.allow > 0 then
-        error(
-            "Invalid Aither Configuration: chat_provider does not support enabled tools",
-            2
-        )
-    end
 end
 
 local function initialize_aitherons(self)
@@ -282,7 +178,7 @@ function Runtime.new(config)
     self.config = Config.new(config)
     self.state = RuntimeState.CREATED
     self.provider_registries = {}
-    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
+    for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
         self.provider_registries[capability] = Registry.new(capability .. " provider")
     end
     self.tool_registry = Registry.new("tool")
@@ -296,10 +192,10 @@ function Runtime.new(config)
     self.hook_error_records = {}
     self.events = Events.EventDrain.new(self.config.events)
     self.aitherons = nil
-    register_builtin_providers(self.provider_registries)
+    Providers.register_builtins(self.provider_registries)
     self.provider_specs = {}
-    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
-        local provider_config = provider_configuration(self, capability)
+    for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
+        local provider_config = Providers.configuration(self, capability)
         if provider_config then
             self.provider_specs[capability] =
                 ProviderFactory.prepare(provider_config, capability)
@@ -307,14 +203,14 @@ function Runtime.new(config)
     end
     self.config.provider_configs = {}
     local chat_provider_resolved = true
-    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
-        local resolved = resolve_provider(self, capability, true)
+    for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
+        local resolved = Providers.resolve(self, capability, true)
         if capability == "chat" then
             chat_provider_resolved = resolved
         end
     end
     if chat_provider_resolved then
-        validate_chat_provider(self)
+        Providers.validate_chat(self)
         initialize_aitherons(self)
     end
     self.chat_streams = ChatStreams.new()
@@ -348,10 +244,10 @@ function Runtime:prepare()
     if self.state ~= RuntimeState.CREATED then
         error("Runtime can only be prepared from CREATED state", 2)
     end
-    for _, capability in ipairs(PROVIDER_CAPABILITY_ORDER) do
-        resolve_provider(self, capability, false)
+    for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
+        Providers.resolve(self, capability, false)
     end
-    validate_chat_provider(self)
+    Providers.validate_chat(self)
     initialize_aitherons(self)
     return self
 end
@@ -769,11 +665,11 @@ function Runtime:stop(options)
     local stream_error = self.chat_streams:close_all()
     local extension_error = self.extensions:shutdown_all()
     local closed_providers = {}
-    local vector_store_error = close_storage_provider(
+    local vector_store_error = Providers.close_storage(
         self.config.vector_store,
         closed_providers
     )
-    local session_store_error = close_storage_provider(
+    local session_store_error = Providers.close_storage(
         self.config.session_store,
         closed_providers
     )
@@ -810,11 +706,11 @@ function Runtime:dispose_unstarted()
     end
     local extension_error = self.extensions:shutdown_all()
     local closed_providers = {}
-    local vector_store_error = close_storage_provider(
+    local vector_store_error = Providers.close_storage(
         self.config.vector_store,
         closed_providers
     )
-    local session_store_error = close_storage_provider(
+    local session_store_error = Providers.close_storage(
         self.config.session_store,
         closed_providers
     )
