@@ -14,6 +14,11 @@ local Validation = require("aither.utils.validation")
 ---@field request_delivered boolean
 ---@field queue_index integer?
 ---@field cancel_reason "CANCELLED"|"TIMED_OUT"?
+---@field on_finish AitherSchedulerFinish?
+
+--- Receives the terminal state of an execution whose events are not delivered
+--- through poll(). It must not call back into the scheduler.
+---@alias AitherSchedulerFinish fun(state: AitherSchedulerTaskState, result: any, failure: any)
 
 ---@class AitherScheduler
 ---@field max_in_flight integer
@@ -30,7 +35,10 @@ local Validation = require("aither.utils.validation")
 ---@field completions table[]
 ---@field queued_count integer
 ---@field in_flight_count integer
----@field submit fun(self: AitherScheduler, request: table, provider: string, deadline_ms: integer, agent_id: integer?): integer?, string?
+---@field submit fun(self: AitherScheduler, request: table, provider: string, deadline_ms: integer, agent_id: integer?, on_finish: AitherSchedulerFinish?): integer?, string?
+---@field advance fun(self: AitherScheduler)
+---@field is_dispatched fun(self: AitherScheduler, id: integer): boolean
+---@field pending_count fun(self: AitherScheduler): integer
 ---@field poll fun(self: AitherScheduler): table
 ---@field complete fun(self: AitherScheduler, id: integer, result: any, failure: any?): AitherSchedulerTaskState?
 ---@field cancel fun(self: AitherScheduler, id: integer): boolean, string?
@@ -103,6 +111,12 @@ local function finish_task(self, task, state, result, failure)
         self.agent_tasks[task.agent_id] = nil
     end
 
+    if task.on_finish then
+        release_idle_tables(self)
+        task.on_finish(state, result, failure)
+        return state
+    end
+
     local event = {
         id = task.id,
         aitheron_id = task.agent_id,
@@ -124,7 +138,10 @@ end
 ---@param task AitherSchedulerTask
 ---@param reason "CANCELLED"|"TIMED_OUT"
 local function cancel_task(self, task, reason)
-    if task.state == "QUEUED" or not task.request_delivered then
+    -- Self-delivered executions have no consumer to acknowledge a cancel.
+    if task.on_finish
+        or task.state == "QUEUED"
+        or not task.request_delivered then
         finish_task(self, task, reason)
         return
     end
@@ -167,7 +184,11 @@ local function dispatch(self, now_ms)
             task.state = "WAITING_IO"
             self.queued_count = self.queued_count - 1
             self.in_flight_count = self.in_flight_count + 1
-            self.requests[#self.requests + 1] = task.id
+            if task.on_finish then
+                task.request_delivered = true
+            else
+                self.requests[#self.requests + 1] = task.id
+            end
         end
     end
 end
@@ -258,9 +279,10 @@ end
 ---@param provider string
 ---@param deadline_ms integer
 ---@param agent_id integer?
+---@param on_finish AitherSchedulerFinish? Keeps this execution out of poll().
 ---@return integer? id
 ---@return string? error_code
-function RuntimeScheduler:submit(request, provider, deadline_ms, agent_id)
+function RuntimeScheduler:submit(request, provider, deadline_ms, agent_id, on_finish)
     if type(request) ~= "table" then
         error("execution request must be a table", 2)
     end
@@ -296,7 +318,8 @@ function RuntimeScheduler:submit(request, provider, deadline_ms, agent_id)
         request = request,
         deadline_ms = deadline_ms,
         state = "QUEUED",
-        request_delivered = false
+        request_delivered = false,
+        on_finish = on_finish
     }
     self.tasks[task.id] = task
     if agent_id ~= nil then
@@ -321,8 +344,9 @@ function RuntimeScheduler:submit(request, provider, deadline_ms, agent_id)
     return task.id
 end
 
----@return table events
-function RuntimeScheduler:poll()
+--- Expire overdue executions and dispatch queued ones. Pending events stay
+--- buffered for the next poll().
+function RuntimeScheduler:advance()
     local current_time = now_ms(self)
     local expired_ids = {}
     for id, task in pairs(self.tasks) do
@@ -338,6 +362,11 @@ function RuntimeScheduler:poll()
     end
 
     dispatch(self, current_time)
+end
+
+---@return table events
+function RuntimeScheduler:poll()
+    self:advance()
     return {
         requests = drain_requests(self),
         cancellations = drain_cancellations(self),
@@ -412,6 +441,20 @@ end
 ---@return boolean
 function RuntimeScheduler:has_task(id)
     return self.tasks[id] ~= nil
+end
+
+--- Whether the execution holds an in-flight slot and can be completed.
+---@param id integer
+---@return boolean
+function RuntimeScheduler:is_dispatched(id)
+    local task = self.tasks[id]
+    return task ~= nil and task.state == "WAITING_IO"
+end
+
+--- Executions and buffered completions counted against max_pending_events.
+---@return integer
+function RuntimeScheduler:pending_count()
+    return #self.completions + self.queued_count + self.in_flight_count
 end
 
 --- Snapshot of unfinished execution identifiers, safe to iterate while

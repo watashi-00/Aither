@@ -75,6 +75,66 @@ function AsyncTools.new(runtime)
     return self
 end
 
+local function record_outcome(self, entry, state)
+    if state == "CANCELLED" then
+        entry.state = "cancelled"
+        self.cancellation_events[#self.cancellation_events + 1] = {
+            id = entry.id,
+            name = entry.name,
+            capability = entry.capability,
+            reason = "CANCELLED"
+        }
+        return
+    end
+
+    entry.state = "completed"
+    local event = {
+        id = entry.id,
+        name = entry.name,
+        capability = entry.capability,
+        state = state
+    }
+    if state == "SUCCEEDED" or state == "FAILED" then
+        event.result = entry.result
+    end
+    self.completed_events[#self.completed_events + 1] = event
+end
+
+-- Async executions are self-delivered: the scheduler reports their outcome to
+-- record_outcome and never puts them in the batches of other executions.
+local function submit(self, scheduler_request, provider, timeout_ms, entry)
+    local scheduler = self.runtime.scheduler
+    scheduler:advance()
+    local undrained = #self.completed_events + #self.cancellation_events
+    if undrained + scheduler:pending_count() >= scheduler.max_pending_events then
+        return nil, "EVENT_BUFFER_FULL"
+    end
+
+    local started = monotonic_ms(self.runtime)
+    local deadline_ms = started + timeout_ms
+    local scheduler_id, err = scheduler:submit(
+        scheduler_request,
+        provider,
+        deadline_ms,
+        nil,
+        function(state)
+            record_outcome(self, entry, state)
+        end
+    )
+    if not scheduler_id then
+        return nil, err
+    end
+
+    self.next_id = self.next_id + 1
+    entry.id = self.next_id
+    entry.scheduler_id = scheduler_id
+    entry.deadline_ms = deadline_ms
+    entry.started_ms = started
+    entry.state = "submitted"
+    self.pending[entry.id] = entry
+    return entry.id
+end
+
 ---@param request table { name, arguments?, timeout_ms? }
 ---@return integer execution_id
 ---@return string? error_code
@@ -88,41 +148,17 @@ function AsyncTools:submit_tool(request)
     end
 
     local timeout_ms = validate_tool_request(request)
-    local started = monotonic_ms(runtime)
-    local deadline_ms = started + timeout_ms
-
-    local scheduler_request = {
+    local arguments = request.arguments or {}
+    return submit(self, {
         runtime_kind = ASYNC_TOOL_KIND,
         name = request.name,
-        arguments = request.arguments or {},
+        arguments = arguments,
         tool_name = request.name,
         timeout_ms = timeout_ms
-    }
-
-    local id, err = runtime.scheduler:submit(
-        scheduler_request,
-        "host_tool",
-        deadline_ms,
-        nil
-    )
-    if not id then
-        return nil, err
-    end
-
-    self.next_id = self.next_id + 1
-    local async_id = self.next_id
-    self.pending[async_id] = {
-        id = async_id,
-        scheduler_id = id,
+    }, "host_tool", timeout_ms, {
         name = request.name,
-        arguments = request.arguments or {},
-        deadline_ms = deadline_ms,
-        state = "submitted",
-        started_ms = started
-    }
-    -- Ensure the scheduler has dispatched the task so it can be completed later
-    runtime.scheduler:poll()
-    return async_id
+        arguments = arguments
+    })
 end
 
 ---@param request table { capability, operation, arguments?, timeout_ms? }
@@ -138,42 +174,18 @@ function AsyncTools:submit_storage(request)
     end
 
     local timeout_ms = validate_storage_request(request)
-    local started = monotonic_ms(runtime)
-    local deadline_ms = started + timeout_ms
-
-    local scheduler_request = {
+    local arguments = request.arguments or {}
+    return submit(self, {
         runtime_kind = ASYNC_STORAGE_KIND,
         capability = request.capability,
         operation = request.operation,
-        arguments = request.arguments or {},
+        arguments = arguments,
         timeout_ms = timeout_ms
-    }
-
-    local id, err = runtime.scheduler:submit(
-        scheduler_request,
-        request.capability,
-        deadline_ms,
-        nil
-    )
-    if not id then
-        return nil, err
-    end
-
-    self.next_id = self.next_id + 1
-    local async_id = self.next_id
-    self.pending[async_id] = {
-        id = async_id,
-        scheduler_id = id,
+    }, request.capability, timeout_ms, {
         capability = request.capability,
         operation = request.operation,
-        arguments = request.arguments or {},
-        deadline_ms = deadline_ms,
-        state = "submitted",
-        started_ms = started
-    }
-    -- Ensure the scheduler has dispatched the task so it can be completed later
-    runtime.scheduler:poll()
-    return async_id
+        arguments = arguments
+    })
 end
 
 ---@param id integer
@@ -184,71 +196,42 @@ function AsyncTools:cancel(id)
     if not entry then
         return false, "not_found"
     end
+    self.runtime.scheduler:advance()
     if entry.state ~= "submitted" then
         return false, "not_pending"
     end
-    -- Ensure the scheduler has dispatched the task before cancelling
-    self.runtime.scheduler:poll()
-    local ok, err = self.runtime.scheduler:cancel(entry.scheduler_id)
-    if ok then
-        -- Acknowledge the cancel so the scheduler can drop the task
-        self.runtime.scheduler:acknowledge_cancel(entry.scheduler_id)
-        entry.state = "cancelled"
-        self.cancellation_events[#self.cancellation_events + 1] = {
-            id = entry.id,
-            name = entry.name,
-            capability = entry.capability,
-            reason = "CANCELLED"
-        }
-    end
-    return ok, err
+    return self.runtime.scheduler:cancel(entry.scheduler_id)
 end
 
 ---@param id integer
 ---@param result any?
 ---@param failure any?
 ---@return boolean ok
----@return string? error_code
+---@return string? error_code "not_found", "not_pending" or "not_dispatched"
 function AsyncTools:complete(id, result, failure)
     local entry = self.pending[id]
     if not entry then
         return false, "not_found"
     end
+    local scheduler = self.runtime.scheduler
+    scheduler:advance()
     if entry.state ~= "submitted" then
         return false, "not_pending"
     end
-    -- Ensure the scheduler has dispatched the task before completing
-    self.runtime.scheduler:poll()
-    if not self.runtime.scheduler:has_task(entry.scheduler_id) then
-        -- Task was already completed by the scheduler directly (e.g. timed out
-        -- while WAITING_IO). It is already in a terminal state.
-        entry.state = "completed"
-        self.completed_events[#self.completed_events + 1] = {
-            id = entry.id,
-            name = entry.name,
-            capability = entry.capability,
-            state = entry.state or "completed",
-            result = result
-        }
-        return true
+    if not scheduler:is_dispatched(entry.scheduler_id) then
+        return false, "not_dispatched"
     end
-    local state, err = self.runtime.scheduler:complete(entry.scheduler_id, result, failure)
-    if state == "SUCCEEDED" or state == "FAILED" or state == "TIMED_OUT" or state == "CANCELLED" then
-        entry.state = "completed"
-        self.completed_events[#self.completed_events + 1] = {
-            id = entry.id,
-            name = entry.name,
-            capability = entry.capability,
-            state = state,
-            result = result
-        }
-        return true
+    entry.result = result
+    -- The deadline can pass between advance() and complete().
+    if scheduler:complete(entry.scheduler_id, result, failure) == "TIMED_OUT" then
+        return false, "not_pending"
     end
-    return false, err
+    return true
 end
 
 ---@return table events { completions = {}, cancellations = {} }
 function AsyncTools:poll()
+    self.runtime.scheduler:advance()
     local completions = self.completed_events
     local cancellations = self.cancellation_events
     self.completed_events = {}
