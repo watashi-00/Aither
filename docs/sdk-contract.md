@@ -221,6 +221,13 @@ opt-in and require the Runtime to be started with concurrency configured
 | Complete async operation | `runtime:complete_async_tool(id, result, failure)` | `completeAsyncTool(id, result, failure)` | `completeAsyncTool(id, result, failure)` |
 | Poll events | `runtime:poll_async_tools()` | `pollAsyncTools()` | `pollAsyncTools()` |
 
+- **Scope:** `submit_async_tool` is a request/result channel for work the host
+  executes. It does not consult the tool registry or allowlist, validate an
+  `input_schema`, or run tool hooks.
+- **Capacity:** async operations share the scheduler's `max_in_flight` with
+  other scheduled executions. Use `provider_limits` (`host_tool`,
+  `session_store`, `vector_store`, `chat`) to keep one kind from taking every
+  slot. Async operations do not use native transport workers.
 - **Ownership:** results and cancellations are delivered through local event
   queues drained by `poll_async_tools` / `pollAsyncTools()`. Native I/O workers
   never call into Lua state; they perform transport work and report results back

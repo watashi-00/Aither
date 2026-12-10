@@ -269,6 +269,10 @@ timeout in seconds and `context.deadline_ms` is its monotonic deadline. A
 handler that blocks in I/O blocks the owning thread and cannot be preempted
 while blocked. Tool results are truncated to `max_tool_result_bytes`.
 
+Lua tool handlers are trusted code running on the Runtime owner thread. The
+instruction and time limits guard against runaway Lua code; they are not a
+sandbox or a security boundary.
+
 Tool arguments and results are not added to debug logs or events. The Runtime
 exposes `tool_call_started` and `tool_call_finished` through
 `runtime:tool_events()`, chat streams, and scheduled Aitheron stream events.

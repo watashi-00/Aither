@@ -203,7 +203,9 @@ drain/cancel contract:
 
 In both modes every accepted execution receives exactly one terminal result
 (`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`). Cleanup is idempotent:
-stopping an already-stopped Runtime is a no-op. Options: `mode`
+stopping an already-stopped Runtime is a no-op. If a cleanup step fails, the
+remaining steps still run, the Runtime becomes `STOPPED`, and `stop()` then
+raises the collected errors. Options: `mode`
 (`"drain"` or `"cancel"`, default `"drain"`) and `timeout` in seconds; when the
 deadline expires the Runtime stops anyway, cancelling any remaining in-flight
 work.
