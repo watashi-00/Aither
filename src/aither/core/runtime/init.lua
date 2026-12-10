@@ -456,13 +456,10 @@ function Runtime:poll_async_tools()
     return self.async_tools:poll()
 end
 
---- Drain scheduler events so the Runtime can be stopped cleanly.
+--- Discard pending async tool and storage events. Events of other executions
+--- stay buffered for poll_executions().
 ---@return nil
 function Runtime:drain_async_events()
-    if self.scheduler then
-        self.scheduler:poll()
-        self.scheduler:poll()
-    end
     if self.async_tools then
         self.async_tools:poll()
     end

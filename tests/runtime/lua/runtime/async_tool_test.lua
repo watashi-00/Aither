@@ -462,4 +462,119 @@ do
     runtime:stop()
 end
 
+local function new_runtime(concurrency)
+    local runtime = Aither.new({
+        debug = false,
+        timeout = 3,
+        concurrency = concurrency
+    })
+    patch_runtime_clock(runtime)
+    runtime:start()
+    return runtime
+end
+
+--------------------------------------------------------------
+-- Test 11: async calls keep events of other executions (#147)
+--------------------------------------------------------------
+do
+    local runtime = new_runtime({ max_in_flight = 4, max_queued = 4 })
+
+    local execution = assert(runtime:submit_execution({}, "fake", now_ms + 5000))
+    local id = assert(runtime:submit_async_tool({ name = "interleaved" }))
+    local events = runtime:poll_executions()
+    assert(#events.requests == 1, "only the direct execution is requested")
+    assert(events.requests[1].id == execution)
+
+    runtime:complete_execution(execution, { ok = true })
+    local second = assert(runtime:submit_async_storage({
+        capability = "session_store",
+        operation = "get"
+    }))
+    assert(runtime:complete_async_tool(id, "done"))
+    assert(runtime:cancel_async_tool(second))
+    runtime:poll_async_tools()
+    runtime:drain_async_events()
+
+    events = runtime:poll_executions()
+    assert(#events.completions == 1, "direct completion must not be lost")
+    assert(events.completions[1].id == execution)
+    runtime:stop()
+end
+
+--------------------------------------------------------------
+-- Test 12: a queued operation cannot be completed (#148)
+--------------------------------------------------------------
+do
+    local runtime = new_runtime({ max_in_flight = 1, max_queued = 4 })
+
+    local first = assert(runtime:submit_async_tool({ name = "a" }))
+    local queued = assert(runtime:submit_async_tool({ name = "b" }))
+    local ok, code = runtime:complete_async_tool(queued, {})
+    assert(not ok and code == "not_dispatched", tostring(code))
+
+    assert(runtime:complete_async_tool(first, {}))
+    assert(runtime:complete_async_tool(queued, {}))
+    assert(#runtime:poll_async_tools().completions == 2)
+    runtime:stop()
+end
+
+--------------------------------------------------------------
+-- Test 13: expiry is reported once and late results dropped (#148)
+--------------------------------------------------------------
+do
+    local runtime = new_runtime({ max_in_flight = 1, max_queued = 4 })
+
+    local running = assert(runtime:submit_async_tool({
+        name = "a",
+        timeout_ms = 10
+    }))
+    local queued = assert(runtime:submit_async_tool({
+        name = "b",
+        timeout_ms = 10
+    }))
+    advance_clock(20)
+
+    local events = runtime:poll_async_tools()
+    assert(#events.completions == 2, "both operations expire")
+    for _, event in ipairs(events.completions) do
+        assert(event.id == running or event.id == queued)
+        assert(event.state == "TIMED_OUT")
+        assert(event.result == nil)
+    end
+    assert(not runtime:complete_async_tool(running, { late = true }))
+    assert(#runtime:poll_async_tools().completions == 0)
+
+    local expired = assert(runtime:submit_async_tool({
+        name = "c",
+        timeout_ms = 10
+    }))
+    advance_clock(20)
+    local ok, code = runtime:complete_async_tool(expired, { late = true })
+    assert(not ok and code == "not_pending", tostring(code))
+    events = runtime:poll_async_tools()
+    assert(#events.completions == 1)
+    assert(events.completions[1].state == "TIMED_OUT")
+    assert(events.completions[1].result == nil)
+    runtime:stop()
+end
+
+--------------------------------------------------------------
+-- Test 14: undrained async events count against the bound
+--------------------------------------------------------------
+do
+    local runtime = new_runtime({
+        max_in_flight = 1,
+        max_queued = 1,
+        max_pending_events = 1
+    })
+
+    local id = assert(runtime:submit_async_tool({ name = "a" }))
+    assert(runtime:complete_async_tool(id, {}))
+    local rejected, code = runtime:submit_async_tool({ name = "b" })
+    assert(not rejected and code == "EVENT_BUFFER_FULL", tostring(code))
+    runtime:poll_async_tools()
+    assert(runtime:submit_async_tool({ name = "b" }))
+    runtime:stop({ mode = "cancel" })
+end
+
 print("All async tool tests passed!")

@@ -520,7 +520,8 @@ public final class AitherRuntime implements AutoCloseable {
      * @param result successful result value, or null on failure
      * @param failure failure information, or null on success
      * @return {@code true} if the result was accepted, {@code false} if the
-     *     operation was not found or already completed
+     *     operation was not found, already finished or expired, or is still
+     *     queued
      */
     public boolean completeAsyncTool(long id, Object result, Object failure) {
         ensureStarted();

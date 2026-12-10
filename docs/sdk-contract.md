@@ -229,15 +229,19 @@ opt-in and require the Runtime to be started with concurrency configured
   `session_store`, `vector_store`, `chat`) to keep one kind from taking every
   slot. Async operations do not use native transport workers.
 - **Ownership:** results and cancellations are delivered through local event
-  queues drained by `poll_async_tools` / `pollAsyncTools()`. Native I/O workers
+  queues drained by `poll_async_tools` / `pollAsyncTools()`, and never appear in
+  `poll_executions()`. Native I/O workers
   never call into Lua state; they perform transport work and report results back
   to the owner thread.
 - **Deadlines:** each submission carries a `timeout_ms` (default 30s). The
   Runtime enforces the deadline and rejects submissions that would exceed the
   configured `max_pending_events` bound with `EVENT_BUFFER_FULL`.
 - **Terminal state:** each accepted operation reaches exactly one terminal
-  state: `SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`. A subsequent
-  `submit_async_tool` for the same execution id is rejected.
+  state: `SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`. Expiry is reported
+  by `poll_async_tools` without a completion from the host. A later completion
+  or cancellation for the same id is rejected.
+- **Queueing:** an operation waiting for a slot cannot be completed yet;
+  `complete_async_tool` returns `false` (Lua also returns `not_dispatched`).
 - **Lifecycle:** `Runtime:stop(options?)` (Lua), `AitherRuntime.stop(options?)`
   (Java), and `AitherRuntime.stop(options?)` (JavaScript) accept a bounded
   drain/cancel contract:
