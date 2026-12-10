@@ -668,17 +668,15 @@ function Runtime:cancel_all_executions()
     -- move to CANCELLING and are completed by the next poll_executions via
     -- acknowledge_cancel. Executions.cancel also closes the async tool stream
     -- and cancels the worker transport for async agent streams.
-    for id in pairs(self.scheduler.tasks) do
+    for _, id in ipairs(self.scheduler:task_ids()) do
         Executions.cancel(self, id)
     end
     self:poll_executions()
     -- Acknowledge any remaining CANCELLING direct executions so they reach a
     -- terminal state.
-    for id in pairs(self.scheduler.tasks) do
-        local task = self.scheduler.tasks[id]
-        if task and task.state == "CANCELLING" then
-            self.scheduler:acknowledge_cancel(id)
-        end
+    -- acknowledge_cancel ignores executions that are not CANCELLING.
+    for _, id in ipairs(self.scheduler:task_ids()) do
+        self.scheduler:acknowledge_cancel(id)
     end
 end
 

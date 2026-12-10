@@ -36,6 +36,8 @@ local Validation = require("aither.utils.validation")
 ---@field cancel fun(self: AitherScheduler, id: integer): boolean, string?
 ---@field acknowledge_cancel fun(self: AitherScheduler, id: integer)
 ---@field has_agent_task fun(self: AitherScheduler, agent_id: integer): boolean
+---@field has_task fun(self: AitherScheduler, id: integer): boolean
+---@field task_ids fun(self: AitherScheduler): integer[]
 ---@field is_idle fun(self: AitherScheduler): boolean
 local RuntimeScheduler = {}
 RuntimeScheduler.__index = RuntimeScheduler
@@ -403,6 +405,25 @@ end
 
 function RuntimeScheduler:has_aitheron_task(aitheron_id)
     return self.agent_tasks[aitheron_id] ~= nil
+end
+
+--- Whether the execution has not reached a terminal state yet.
+---@param id integer
+---@return boolean
+function RuntimeScheduler:has_task(id)
+    return self.tasks[id] ~= nil
+end
+
+--- Snapshot of unfinished execution identifiers, safe to iterate while
+--- cancelling.
+---@return integer[]
+function RuntimeScheduler:task_ids()
+    local ids = {}
+    for id in pairs(self.tasks) do
+        ids[#ids + 1] = id
+    end
+    table.sort(ids)
+    return ids
 end
 
 ---@return boolean

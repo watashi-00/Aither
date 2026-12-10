@@ -219,8 +219,7 @@ function AsyncTools:complete(id, result, failure)
     end
     -- Ensure the scheduler has dispatched the task before completing
     self.runtime.scheduler:poll()
-    local scheduler_task = self.runtime.scheduler.tasks[entry.scheduler_id]
-    if scheduler_task == nil then
+    if not self.runtime.scheduler:has_task(entry.scheduler_id) then
         -- Task was already completed by the scheduler directly (e.g. timed out
         -- while WAITING_IO). It is already in a terminal state.
         entry.state = "completed"
