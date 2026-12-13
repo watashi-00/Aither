@@ -1,6 +1,7 @@
 package.path = "C:/Users/nova2/Projects/Aither/src/?.lua;C:/Users/nova2/Projects/Aither/src/?/init.lua;;" .. package.path
 package.cpath = "C:/Users/nova2/Projects/Aither/build/native/lua/?.dll;;" .. package.cpath
 local Aither = require("aither")
+local NativeTransport = require("aither.transport.native")
 
 local now_ms = 1000
 
@@ -157,7 +158,7 @@ do
             provider_limits = {}
         }
     })
-    patch_runtime_clock(runtime)
+    -- Use real monotonic time so a bounded drain deadline can expire.
     runtime:start()
 
     local id = assert(runtime:submit_async_tool({
@@ -168,7 +169,9 @@ do
 
     runtime:poll_executions()
 
-    runtime:stop({ mode = "drain" })
+    -- The host never completes this tool, so drain stops once its deadline
+    -- expires and cancels the in-flight work.
+    runtime:stop({ mode = "drain", timeout = 0.05 })
     assert(runtime:status() == "STOPPED", "runtime should be STOPPED")
 end
 
@@ -186,7 +189,7 @@ do
             provider_limits = {}
         }
     })
-    patch_runtime_clock(runtime)
+    -- Use real monotonic time so the drain deadline can expire during stop().
     runtime:start()
 
     local id = assert(runtime:submit_async_tool({
@@ -198,10 +201,11 @@ do
     -- Deliver the request so the task enters WAITING_IO.
     runtime:poll_executions()
 
-    -- Drain stop with no deadline should eventually stop by exhausting its
-    -- internal poll bound, leaving no tasks behind.
-    runtime:stop({ mode = "drain" })
+    local start_ms = NativeTransport.monotonic_ms()
+    runtime:stop({ mode = "drain", timeout = 0.05 })
+    local elapsed_ms = NativeTransport.monotonic_ms() - start_ms
 
+    assert(elapsed_ms >= 40, "drain should respect the timeout, waited " .. tostring(elapsed_ms) .. " ms")
     local scheduler_tasks = runtime.scheduler.tasks
     local task_count = 0
     for _ in pairs(scheduler_tasks) do
@@ -209,6 +213,26 @@ do
     end
     assert(task_count == 0, "scheduler should have no remaining tasks after drain stop")
     assert(runtime:status() == "STOPPED", "runtime should be STOPPED")
+end
+
+----------------------------------------------------------------------
+-- Drain stop with no timeout and an idle scheduler returns immediately.
+----------------------------------------------------------------------
+do
+    local runtime = Aither.new({
+        debug = false,
+        timeout = 3,
+        concurrency = {
+            max_in_flight = 4,
+            max_queued = 4,
+            max_pending_events = 65536,
+            provider_limits = {}
+        }
+    })
+    patch_runtime_clock(runtime)
+    runtime:start()
+    runtime:stop({ mode = "drain" })
+    assert(runtime:status() == "STOPPED", "runtime should be STOPPED after drain stop")
 end
 
 ----------------------------------------------------------------------
