@@ -541,11 +541,17 @@ function Runtime:stop(options)
         self:cancel_all_executions()
     end
 
-    -- Drain: poll until no active executions remain or the deadline expires.
-    -- Bounded to a fixed number of polls so a stuck execution cannot block
-    -- shutdown forever; after the deadline expires remaining work is cancelled.
+    -- Drain: cancel queued executions so they are not dispatched during
+    -- shutdown, then poll until the scheduler is idle or the deadline expires.
+    -- The deadline (not an arbitrary poll count) bounds the wait so a
+    -- configured timeout is always respected.
     if self.scheduler then
-        local polls = 0
+        for _, id in ipairs(self.scheduler:task_ids()) do
+            if not self.scheduler:is_dispatched(id) then
+                Executions.cancel(self, id)
+            end
+        end
+        self:poll_executions()
         while true do
             if deadline_ms and self.scheduler.clock() >= deadline_ms then
                 break
@@ -553,11 +559,16 @@ function Runtime:stop(options)
             if self.scheduler:is_idle() then
                 break
             end
-            polls = polls + 1
-            if polls > 1000 then
-                break
+            local events = self:poll_executions()
+            -- Deliver terminal events produced during shutdown to the host
+            -- event drain so they are observable via poll_events() or
+            -- use_event callbacks after stop() returns.
+            for _, ev in ipairs(events.stream_events) do
+                self.events:push(ev)
             end
-            self:poll_executions()
+            for _, ev in ipairs(events.completions) do
+                self.events:push(ev)
+            end
         end
     end
 
