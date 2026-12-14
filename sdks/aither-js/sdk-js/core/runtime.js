@@ -28,6 +28,21 @@ const methods = {
   aitheronContextUsage: "aitheron_context_usage"
 };
 
+const hostConfigurationKeys = new Set([
+  "chat",
+  "embedding",
+  "vector_store",
+  "session_store",
+  "aitherons_enabled",
+  "max_resident_aitherons",
+  "max_aitheron_history_turns",
+  "debug",
+  "timeout",
+  "total_timeout",
+  "concurrency",
+  "limits"
+]);
+
 export class AitherRuntime {
   #adapter;
   #handle;
@@ -38,6 +53,8 @@ export class AitherRuntime {
   #retainedTokens = new Set();
   #closing = false;
   #closePromise;
+  #startPromise;
+  #stopPromise;
 
   constructor(adapter, handle, hostTools = new Map()) {
     this.#adapter = adapter;
@@ -48,6 +65,20 @@ export class AitherRuntime {
   static async create(hostConfiguration, { adapter, tools } = {}) {
     if (!isRecord(hostConfiguration)) {
       throw new TypeError("hostConfiguration must be an object");
+    }
+    for (const key of Object.keys(hostConfiguration)) {
+      if (key === "tools") {
+        throw new TypeError(
+          "Host tools are registered through the second createRuntime "
+            + "argument ({ tools: [...] }), not the host configuration"
+        );
+      }
+      if (!hostConfigurationKeys.has(key)) {
+        throw new TypeError(
+          `Unknown host configuration option: ${key}. Supported options: `
+            + [...hostConfigurationKeys].join(", ")
+        );
+      }
     }
     if (!adapter || typeof adapter.create !== "function"
         || typeof adapter.invoke !== "function"
@@ -64,7 +95,12 @@ export class AitherRuntime {
             host: [...hostTools.values()].map((tool) => tool.descriptor)
           }
         };
-    const handle = await adapter.create(normalizedConfiguration);
+    let handle;
+    try {
+      handle = await adapter.create(normalizedConfiguration);
+    } catch (error) {
+      throw normalizeError(error);
+    }
     return new AitherRuntime(adapter, handle, hostTools);
   }
 
@@ -77,14 +113,19 @@ export class AitherRuntime {
       throw new Error(`Runtime cannot start from ${this.#state}`);
     }
     this.#state = "starting";
-    try {
-      await this.#enqueue(() => this.#adapter.invoke(this.#handle, "start", []));
-      this.#state = "running";
-      return this;
-    } catch (error) {
-      this.#state = "created";
-      throw normalizeError(error);
-    }
+    this.#startPromise = (async () => {
+      try {
+        await this.#enqueue(() => this.#adapter.invoke(this.#handle, "start", []));
+        this.#state = "running";
+        return this;
+      } catch (error) {
+        this.#state = "created";
+        throw normalizeError(error);
+      } finally {
+        this.#startPromise = undefined;
+      }
+    })();
+    return this.#startPromise;
   }
 
   /**
@@ -102,23 +143,45 @@ export class AitherRuntime {
    *   cancelling any remaining in-flight work.
    */
   async stop(options = {}) {
-    this.#ensureRunning();
-    this.#state = "stopping";
-    const cleanupErrors = await this.#closeStreams();
-    let stopError;
-    try {
-      await this.#enqueue(() =>
-        this.#adapter.invoke(this.#handle, "stop", [options])
-      );
-    } catch (error) {
-      stopError = normalizeError(error);
-    } finally {
-      this.#state = "stopped";
+    if (this.#stopPromise) {
+      return this.#stopPromise;
     }
-    throwCollectedErrors(
-      [stopError, ...cleanupErrors],
-      "Runtime shutdown failed"
-    );
+    if (this.#state === "created" || this.#state === "stopped"
+        || this.#state === "closed") {
+      return;
+    }
+    this.#stopPromise = (async () => {
+      try {
+        if (this.#state === "starting" && this.#startPromise) {
+          // Wait for startup to settle; a failed start leaves the Runtime
+          // in "created", where stop is already a no-op.
+          await this.#startPromise.catch(() => {});
+          if (this.#state !== "running") {
+            return;
+          }
+        }
+        this.#ensureRunning();
+        this.#state = "stopping";
+        const cleanupErrors = await this.#closeStreams();
+        let stopError;
+        try {
+          await this.#enqueue(() =>
+            this.#adapter.invoke(this.#handle, "stop", [options])
+          );
+        } catch (error) {
+          stopError = normalizeError(error);
+        } finally {
+          this.#state = "stopped";
+        }
+        throwCollectedErrors(
+          [stopError, ...cleanupErrors],
+          "Runtime shutdown failed"
+        );
+      } finally {
+        this.#stopPromise = undefined;
+      }
+    })();
+    return this.#stopPromise;
   }
 
   async close(options = {}) {
@@ -200,8 +263,8 @@ export class AitherRuntime {
     return this.#call(methods.embedMany, [inputs]);
   }
 
-  async indexDocuments(documents) {
-    return this.#call(methods.indexDocuments, [documents]);
+  async indexDocuments(documents, options = {}) {
+    return this.#call(methods.indexDocuments, [documents, options]);
   }
 
   async deleteDocuments(documentIds) {
@@ -602,6 +665,8 @@ export class Aitheron {
   #closed = false;
   #closing = false;
   #closePromise;
+  #startPromise;
+  #stopPromise;
 
   constructor(id, configuration, dispatch) {
     this.#id = id;

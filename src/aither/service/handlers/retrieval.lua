@@ -22,10 +22,47 @@ function Retrieval.new(runtime, max_results)
             )
         end
 
+        if payload.filter ~= nil then
+            if not Utils.is_object(payload.filter) then
+                return Utils.error_response(
+                    400, "invalid_request", "filter must be a JSON object")
+            end
+            local filter_keys = 0
+            for key, value in pairs(payload.filter) do
+                filter_keys = filter_keys + 1
+                if not key:match("^[A-Za-z0-9_-]+$") then
+                    return Utils.error_response(400, "invalid_request",
+                        "filter keys must match [A-Za-z0-9_-]+")
+                end
+                local value_type = type(value)
+                if value_type ~= "string" and value_type ~= "boolean"
+                    and not Validation.is_finite_number(value) then
+                    return Utils.error_response(400, "invalid_request",
+                        "filter values must be strings, finite numbers, or booleans")
+                end
+            end
+            if filter_keys == 0 then
+                return Utils.error_response(
+                    400, "invalid_request", "filter must not be empty")
+            end
+        end
+
+        local ok, retrieved = pcall(runtime.retrieve_async, runtime,
+            payload.query, {
+                limit = payload.limit,
+                filter = payload.filter
+            }, transport)
+        if not ok then
+            if type(retrieved) == "string"
+                and retrieved:find("does not support metadata filters", 1, true) then
+                return Utils.error_response(400, "metadata_filter_unsupported",
+                    "Configured VectorStore does not support metadata filters")
+            end
+            error(retrieved, 0)
+        end
+
         local results = JSON.array()
-        for index, result in ipairs(runtime:retrieve_async(payload.query, {
-            limit = payload.limit
-        }, transport)) do
+        for index, result in ipairs(retrieved) do
             local document = {
                 id = result.document.id,
                 text = result.document.text

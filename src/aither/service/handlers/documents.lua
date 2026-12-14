@@ -52,11 +52,53 @@ function Documents.new(runtime, max_batch_size)
         if not documents then
             return Utils.error_response(400, "invalid_request", validation_error)
         end
+        local options
+        if payload.options ~= nil then
+            if not Utils.is_object(payload.options) then
+                return Utils.error_response(
+                    400, "invalid_request", "options must be a JSON object")
+            end
+            for key in pairs(payload.options) do
+                if key ~= "chunking" and key ~= "embedding_batch_size" then
+                    return Utils.error_response(400, "invalid_request",
+                        "unsupported index option: " .. key)
+                end
+            end
+            if payload.options.embedding_batch_size ~= nil
+                and not Validation.is_positive_integer(
+                    payload.options.embedding_batch_size) then
+                return Utils.error_response(400, "invalid_request",
+                    "options.embedding_batch_size must be a positive integer")
+            end
+            local chunking = payload.options.chunking
+            if chunking ~= nil then
+                if not Utils.is_object(chunking)
+                    or not Validation.is_positive_integer(chunking.max_chars) then
+                    return Utils.error_response(400, "invalid_request",
+                        "options.chunking.max_chars must be a positive integer")
+                end
+                local overlap = chunking.overlap_chars or 0
+                if not Validation.is_non_negative_integer(overlap)
+                    or overlap >= chunking.max_chars then
+                    return Utils.error_response(400, "invalid_request",
+                        "options.chunking.overlap_chars must be a non-negative "
+                            .. "integer smaller than max_chars")
+                end
+                for key in pairs(chunking) do
+                    if key ~= "max_chars" and key ~= "overlap_chars" then
+                        return Utils.error_response(400, "invalid_request",
+                            "unsupported chunking option: " .. key)
+                    end
+                end
+            end
+            options = payload.options
+        end
         local ok, indexed = pcall(
             runtime.index_documents_async,
             runtime,
             documents,
-            transport
+            transport,
+            options
         )
         if not ok then
             if Errors.is(indexed, "vector_store")
@@ -73,6 +115,14 @@ function Documents.new(runtime, max_batch_size)
                     409,
                     "vector_store_capacity_exceeded",
                     "The VectorStore has reached its document capacity"
+                )
+            end
+            if Errors.is(indexed, "vector_store")
+                and indexed.code == "chunking_unsupported" then
+                return Utils.error_response(
+                    400,
+                    "chunking_unsupported",
+                    "Configured VectorStore does not support chunked indexing"
                 )
             end
             error(indexed, 0)

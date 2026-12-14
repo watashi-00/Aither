@@ -138,6 +138,8 @@ final class AitherChatModelTest {
     void mapsServiceStatusRetryClassification() {
         assertTrue(AitherModelErrors.mapServiceStatus(408, new IllegalStateException())
             instanceof org.springframework.ai.retry.TransientAiException);
+        assertTrue(AitherModelErrors.mapServiceStatus(429, new IllegalStateException())
+            instanceof org.springframework.ai.retry.TransientAiException);
         assertTrue(AitherModelErrors.mapServiceStatus(502, new IllegalStateException())
             instanceof org.springframework.ai.retry.TransientAiException);
         assertTrue(AitherModelErrors.mapServiceStatus(503, new IllegalStateException())

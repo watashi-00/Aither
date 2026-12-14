@@ -41,7 +41,7 @@ Choose a backend:
 - [Java with Maven Central](java/README.md), using
   `io.github.watashi-00:aither-sdk:0.3.1` (prepared for the next release).
 - [JavaScript with npm](javascript/README.md), using
-  `@aither-runtime/sdk-js@0.3.0`.
+  `@aither-runtime/sdk-js@0.3.1`.
 
 The Java 0.3.1 artifacts are prepared in this repository but have not yet been
 published to Maven Central. Until they are published, the Java quickstart

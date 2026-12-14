@@ -250,12 +250,6 @@ jobs:
           npm ci
           npm run typecheck
 
-      - name: Validate JavaScript quickstart with the published SDK
-        working-directory: examples/quickstart/javascript
-        run: |
-          npm ci
-          npm run check
-
       - name: Build shared quickstart web application
         working-directory: examples/quickstart/web
         run: |

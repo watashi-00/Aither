@@ -17,9 +17,23 @@ const messages: ChatMessage[] = [
 
 async function verifyPublicTypes() {
   const runtime = await createRuntime(
-    { chat: { provider: "test", model: "fake" } },
+    {
+      chat: {
+        provider: "openai_compatible",
+        model: "fake",
+        base_url: "http://127.0.0.1:1234/v1",
+        api_key: "test-key"
+      },
+      embedding: { provider: "test", model: "fake" },
+      vector_store: { provider: "memory" }
+    },
     { adapter }
   );
+  await runtime.indexDocuments(
+    [{ id: "doc-1", text: "hello", metadata: { tenant: "acme" } }],
+    { chunking: { max_chars: 100, overlap_chars: 10 } }
+  );
+  await runtime.retrieve("hello", { limit: 3, filter: { tenant: "acme" } });
   const explicitCoreRuntime = await AitherRuntime.create(
     { embedding: { provider: "test", model: "fake" } },
     { adapter }

@@ -116,13 +116,16 @@ underlying `ChatEventStream`.
 
 | Failure | Spring AI exception |
 | --- | --- |
-| Service HTTP 408, 502, or 503 | `TransientAiException` |
+| Service HTTP 408, 429, 502, or 503 | `TransientAiException` |
 | Other service HTTP errors | `NonTransientAiException` |
 | Embedded provider and other model failures | `NonTransientAiException` |
 | Invalid input or unsupported message content | `IllegalArgumentException` or `UnsupportedOperationException` |
 
 The module does not retry requests. It classifies service statuses for the
-Spring AI retry infrastructure; embedded provider failures are non-transient.
+Spring AI retry infrastructure. Embedded provider failures are classified
+non-transient, including provider HTTP 429: the embedded path exposes no
+structured status code across the native boundary yet, so there is nothing
+reliable to classify on.
 
 ## Capability matrix
 

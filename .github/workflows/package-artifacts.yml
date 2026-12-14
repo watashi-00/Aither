@@ -1,0 +1,29 @@
+name: Package artifacts
+
+# Builds downloadable SDK packages without publishing to any registry:
+# the complete npm tarball and the Java JARs (with native bundles), kept
+# as run artifacts for 90 days. Use this to share pre-release builds
+# while Maven Central releases are rate-limited.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-artifacts-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  npm-package:
+    uses: ./.github/workflows/reusable-publish-npm.yml
+    with:
+      publish_release: false
+      artifact_retention_days: 90
+
+  java-jars:
+    uses: ./.github/workflows/reusable-publish-java.yml
+    with:
+      publish_release: false
+      artifact_retention_days: 90

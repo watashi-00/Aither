@@ -383,8 +383,12 @@ local function index_documents_impl(config, documents, options, generate_many)
     local vector_store = require_vector_store(config)
     if index_options.chunking
         and type(vector_store.delete_matching) ~= "function" then
-        error("Chunked indexing requires a VectorStore with delete_matching "
-            .. "so stale chunks can be removed on reindex", 3)
+        error(Errors.new("vector_store", {
+            code = "chunking_unsupported",
+            operation = "index_documents",
+            message = "Chunked indexing requires a VectorStore with "
+                .. "delete_matching so stale chunks can be removed on reindex"
+        }), 0)
     end
     local expanded = expand_documents(normalized_documents, index_options.chunking)
     local batch_size = index_options.embedding_batch_size
