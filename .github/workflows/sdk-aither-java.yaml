@@ -2,6 +2,18 @@ name: Aither Java SDK CI
 
 on:
   workflow_call:
+    inputs:
+      matrix_include:
+        description: JSON matrix include list (OS and Java versions).
+        required: false
+        type: string
+        default: >-
+          [{"os":"ubuntu-22.04","java-version":"17"},
+          {"os":"ubuntu-22.04","java-version":"21"},
+          {"os":"ubuntu-22.04","java-version":"25"},
+          {"os":"windows-2022","java-version":"17"},
+          {"os":"windows-2022","java-version":"21"},
+          {"os":"windows-2022","java-version":"25"}]
 
 permissions:
   contents: read
@@ -9,22 +21,11 @@ permissions:
 jobs:
   java-compatibility:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
-        include:
-          - os: ubuntu-22.04
-            java-version: "17"
-          - os: ubuntu-22.04
-            java-version: "21"
-          - os: ubuntu-22.04
-            java-version: "25"
-          - os: windows-2022
-            java-version: "17"
-          - os: windows-2022
-            java-version: "21"
-          - os: windows-2022
-            java-version: "25"
+        include: ${{ fromJSON(inputs.matrix_include) }}
     steps:
       - uses: actions/checkout@v7
 
