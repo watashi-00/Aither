@@ -1,6 +1,7 @@
 local JSON = require("aither.codecs.json")
 local Common = require("aither.providers.postgres.common")
 local Validation = require("aither.utils.validation")
+local MetadataFilter = require("aither.providers.commons.metadata_filter")
 
 local PostgresVectorStore = {}
 local unpack_values = table.unpack or unpack
@@ -157,7 +158,7 @@ end
 
 function PostgresVectorStore.new(options)
     local store = options_for_store(options)
-    local provider = {}
+    local provider = { supports_metadata_filter = true }
 
     function provider:upsert(entries, call_options)
         local count = Common.validate_dense_array(
@@ -244,29 +245,58 @@ function PostgresVectorStore.new(options)
         end
         validate_model(call_options.model)
         local query_vector = validate_vector(vector, store.dimensions)
+        local filter = MetadataFilter.validate(
+            call_options.filter, "PostgreSQL VectorStore")
 
         return with_store_connection(store, call_options, function(client)
-            local rows = Common.query(
-                client,
-                [[
-                    WITH filtered_documents AS MATERIALIZED (
-                        SELECT document_id, document_text, metadata, embedding
-                        FROM ]] .. store.table .. [[
-                        WHERE embedding_model = $2
-                          AND dimensions = $3::integer
-                    )
-                    SELECT document_id, document_text,
-                           metadata::text AS metadata_json,
-                           1 - (embedding <=> $1::vector) AS score
-                    FROM filtered_documents
-                    ORDER BY embedding <=> $1::vector ASC, document_id ASC
-                    LIMIT $4::integer
-                ]],
-                query_vector,
-                call_options.model,
-                store.dimensions,
-                call_options.limit
-            )
+            local rows
+            if filter then
+                rows = Common.query(
+                    client,
+                    [[
+                        WITH filtered_documents AS MATERIALIZED (
+                            SELECT document_id, document_text, metadata, embedding
+                            FROM ]] .. store.table .. [[
+                            WHERE embedding_model = $2
+                              AND dimensions = $3::integer
+                              AND metadata @> $5::jsonb
+                        )
+                        SELECT document_id, document_text,
+                               metadata::text AS metadata_json,
+                               1 - (embedding <=> $1::vector) AS score
+                        FROM filtered_documents
+                        ORDER BY embedding <=> $1::vector ASC, document_id ASC
+                        LIMIT $4::integer
+                    ]],
+                    query_vector,
+                    call_options.model,
+                    store.dimensions,
+                    call_options.limit,
+                    JSON.encode(filter)
+                )
+            else
+                rows = Common.query(
+                    client,
+                    [[
+                        WITH filtered_documents AS MATERIALIZED (
+                            SELECT document_id, document_text, metadata, embedding
+                            FROM ]] .. store.table .. [[
+                            WHERE embedding_model = $2
+                              AND dimensions = $3::integer
+                        )
+                        SELECT document_id, document_text,
+                               metadata::text AS metadata_json,
+                               1 - (embedding <=> $1::vector) AS score
+                        FROM filtered_documents
+                        ORDER BY embedding <=> $1::vector ASC, document_id ASC
+                        LIMIT $4::integer
+                    ]],
+                    query_vector,
+                    call_options.model,
+                    store.dimensions,
+                    call_options.limit
+                )
+            end
             local results = {}
             for index, row in ipairs(rows) do
                 local score = tonumber(row.score)
@@ -287,6 +317,50 @@ function PostgresVectorStore.new(options)
                 }
             end
             return results
+        end)
+    end
+
+    function provider:delete_matching(filter, call_options)
+        local normalized = MetadataFilter.validate(
+            filter, "PostgreSQL VectorStore")
+        if normalized == nil then
+            error("PostgreSQL VectorStore delete_matching requires a filter", 2)
+        end
+        local exclude_ids = {}
+        if call_options and type(call_options.exclude_ids) == "table" then
+            for id in pairs(call_options.exclude_ids) do
+                if Validation.is_non_empty_string(id) then
+                    exclude_ids[#exclude_ids + 1] = id
+                end
+            end
+        end
+        return with_store_connection(store, call_options, function(client)
+            return Common.transaction(client, function()
+                local result
+                if #exclude_ids > 0 then
+                    local placeholders = {}
+                    for index = 1, #exclude_ids do
+                        placeholders[index] = "$" .. (index + 1)
+                    end
+                    result = Common.query(
+                        client,
+                        "DELETE FROM " .. store.table
+                            .. " WHERE metadata @> $1::jsonb"
+                            .. " AND document_id NOT IN ("
+                            .. table.concat(placeholders, ", ") .. ")",
+                        JSON.encode(normalized),
+                        unpack_values(exclude_ids)
+                    )
+                else
+                    result = Common.query(
+                        client,
+                        "DELETE FROM " .. store.table
+                            .. " WHERE metadata @> $1::jsonb",
+                        JSON.encode(normalized)
+                    )
+                end
+                return tonumber(result.affected_rows or 0)
+            end)
         end)
     end
 

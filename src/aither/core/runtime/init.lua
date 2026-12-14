@@ -33,8 +33,8 @@ local Tools = require("aither.core.runtime.tools")
 ---@field embed_many fun(self: AitherRuntime, inputs: string[]): AitherEmbeddingResponse[]
 ---@field embed_async fun(self: AitherRuntime, input: string, transport: AitherTransport): AitherEmbeddingResponse
 ---@field embed_many_async fun(self: AitherRuntime, inputs: string[], transport: AitherTransport): AitherEmbeddingResponse[]
----@field index_documents fun(self: AitherRuntime, documents: AitherDocument[]): integer
----@field index_documents_async fun(self: AitherRuntime, documents: AitherDocument[], transport: AitherTransport): integer
+---@field index_documents fun(self: AitherRuntime, documents: AitherDocument[], options?: AitherIndexOptions): integer
+---@field index_documents_async fun(self: AitherRuntime, documents: AitherDocument[], transport: AitherTransport, options?: AitherIndexOptions): integer
 ---@field delete_documents fun(self: AitherRuntime, document_ids: string[]): integer
 ---@field retrieve fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
 ---@field retrieve_async fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions, transport: AitherTransport): AitherVectorSearchResult[]
@@ -696,24 +696,26 @@ function Runtime:embed_many_async(inputs, transport)
 end
 
 ---@param documents AitherDocument[]
+---@param options AitherIndexOptions?
 ---@return integer
-function Runtime:index_documents(documents)
+function Runtime:index_documents(documents, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to index documents", 2)
     end
 
-    return Retrieval.index_documents(self.config, documents)
+    return Retrieval.index_documents(self.config, documents, options)
 end
 
 ---@param documents AitherDocument[]
 ---@param transport AitherTransport
+---@param options AitherIndexOptions?
 ---@return integer
-function Runtime:index_documents_async(documents, transport)
+function Runtime:index_documents_async(documents, transport, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to index documents", 2)
     end
 
-    return Retrieval.index_documents_async(self.config, documents, transport)
+    return Retrieval.index_documents_async(self.config, documents, transport, options)
 end
 
 ---@param document_ids string[]

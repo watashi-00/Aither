@@ -387,10 +387,19 @@ end
 ---@field timeout number?
 ---@field total_timeout number?
 
+---@class AitherChunkingOptions
+---@field max_chars integer Maximum chunk size in bytes.
+---@field overlap_chars integer? Bytes repeated from the previous chunk.
+
+---@class AitherIndexOptions
+---@field chunking AitherChunkingOptions? Split documents into chunks before embedding.
+---@field embedding_batch_size integer? Maximum inputs per embedding/upsert batch.
+
 ---@class AitherVectorStoreSearchOptions : AitherVectorStoreOptions
 ---@field limit integer
 ---@field model string Embedding model for the query vector.
 ---@field dimensions integer Query vector dimensionality.
+---@field filter table<string, string|number|boolean>? Metadata equality filter (AND).
 
 ---@class AitherVectorSearchResult
 ---@field document AitherDocument
@@ -400,6 +409,8 @@ end
 ---@field upsert fun(self: AitherVectorStore, entries: AitherVectorStoreEntry[], options?: AitherVectorStoreOptions)
 ---@field search fun(self: AitherVectorStore, vector: number[], options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
 ---@field delete? fun(self: AitherVectorStore, document_ids: string[], options?: AitherVectorStoreOptions): integer, string? Number of documents actually deleted.
+---@field delete_matching? fun(self: AitherVectorStore, filter: table, options?: table): integer, string? Delete documents whose metadata matches the equality filter, honoring options.exclude_ids.
+---@field supports_metadata_filter? boolean True when search honors options.filter.
 ---@field close? fun(self: AitherVectorStore)
 
 ---@alias AitherVectorStoreProvider AitherVectorStore

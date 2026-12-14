@@ -34,6 +34,44 @@ local function make_transport(options)
         tls_opens = 0
     }
 
+
+    local function point_matches(point, filter)
+        if not filter then
+            return true
+        end
+        for _, condition in ipairs(filter.must or {}) do
+            if condition.has_id then
+                local found = false
+                for _, point_id in ipairs(condition.has_id) do
+                    if point.id == point_id then
+                        found = true
+                    end
+                end
+                if not found then
+                    return false
+                end
+            elseif condition.key then
+                local value = point.payload
+                for part in condition.key:gmatch("[^%.]+") do
+                    value = type(value) == "table" and value[part] or nil
+                end
+                if value ~= condition.match.value then
+                    return false
+                end
+            end
+        end
+        for _, condition in ipairs(filter.must_not or {}) do
+            if condition.has_id then
+                for _, point_id in ipairs(condition.has_id) do
+                    if point.id == point_id then
+                        return false
+                    end
+                end
+            end
+        end
+        return true
+    end
+
     local function open_channel(host, port, timeout_ms)
         assert(host == "qdrant.test")
         assert(port == 6333)
@@ -97,11 +135,7 @@ local function make_transport(options)
                     and path == "/collections/documents/points/query" then
                     local points = {}
                     for _, point in pairs(state.points) do
-                        local model_filter = decoded_body.filter
-                        local matches = not model_filter
-                            or point.payload.embedding_model
-                                == model_filter.must[1].match.value
-                        if matches then
+                        if point_matches(point, decoded_body.filter) then
                             points[#points + 1] = {
                                 id = point.id,
                                 payload = point.payload,
@@ -116,8 +150,8 @@ local function make_transport(options)
                 elseif method == "POST"
                     and path == "/collections/documents/points/count" then
                     local matches = 0
-                    for _, point_id in ipairs(decoded_body.filter.must[1].has_id) do
-                        if state.points[point_id] then
+                    for _, point in pairs(state.points) do
+                        if point_matches(point, decoded_body.filter) then
                             matches = matches + 1
                         end
                     end
@@ -127,8 +161,16 @@ local function make_transport(options)
                     })
                 elseif method == "POST"
                     and path == "/collections/documents/points/delete?wait=true" then
-                    for _, point_id in ipairs(decoded_body.points) do
-                        state.points[point_id] = nil
+                    if decoded_body.points then
+                        for _, point_id in ipairs(decoded_body.points) do
+                            state.points[point_id] = nil
+                        end
+                    elseif decoded_body.filter then
+                        for point_id, point in pairs(state.points) do
+                            if point_matches(point, decoded_body.filter) then
+                                state.points[point_id] = nil
+                            end
+                        end
                     end
                     response_body = JSON.encode({ result = { status = "completed" } })
                 else
@@ -294,5 +336,52 @@ local insecure_api_key_ok, insecure_api_key_error = pcall(function()
 end)
 assert(not insecure_api_key_ok)
 assert(tostring(insecure_api_key_error):find("requires HTTPS", 1, true))
+
+
+-- Metadata filter and delete_matching against the fake endpoint.
+local filter_transport, filter_state = make_transport()
+local filter_store = QdrantVectorStore.new({
+    base_url = "http://qdrant.test:6333",
+    collection = "documents",
+    dimensions = 3,
+    transport = filter_transport
+})
+assert(filter_store.supports_metadata_filter == true)
+assert(filter_store:upsert({
+    {
+        document = {
+            id = "chunk-1", text = "one",
+            metadata = { tenant = "a", aither_source_id = "doc" }
+        },
+        vector = { 1, 0, 0 }, model = "embedding-model", dimensions = 3
+    },
+    {
+        document = {
+            id = "chunk-2", text = "two",
+            metadata = { tenant = "b", aither_source_id = "doc" }
+        },
+        vector = { 1, 0, 0 }, model = "embedding-model", dimensions = 3
+    }
+}) == true)
+local filtered = filter_store:search({ 1, 0, 0 }, {
+    limit = 10,
+    model = "embedding-model",
+    dimensions = 3,
+    filter = { tenant = "a" }
+})
+assert(#filtered == 1)
+assert(filtered[1].document.id == "chunk-1")
+local last_request = filter_state.requests[#filter_state.requests]
+assert(last_request.body.filter.must[2].key == "metadata.tenant")
+assert(last_request.body.filter.must[2].match.value == "a")
+assert(filter_store:delete_matching(
+    { aither_source_id = "doc" },
+    { exclude_ids = { ["chunk-1"] = true } }
+) == 1)
+local remaining = filter_store:search({ 1, 0, 0 }, {
+    limit = 10, model = "embedding-model", dimensions = 3
+})
+assert(#remaining == 1)
+assert(remaining[1].document.id == "chunk-1")
 
 print("Qdrant VectorStore tests passed")

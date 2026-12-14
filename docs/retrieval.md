@@ -47,11 +47,25 @@ returns a table with `new(options)`. The created store implements:
   With the durable outbox policy, a queued deletion returns zero until a
   remote deletion count is confirmed; inspect
   `Runtime:persistence_status()` for pending writes.
+- `supports_metadata_filter = true` declares that `search` honors
+  `options.filter`, a metadata equality filter (every key must match; values
+  are strings, finite numbers, or booleans; keys match `[A-Za-z0-9_-]+`).
+  When a caller supplies a filter and the store does not declare support,
+  retrieval fails explicitly; a filter is never silently ignored, so tenant
+  isolation cannot be lost by accident.
+- Optional `delete_matching(filter, options)`: delete documents whose metadata
+  matches the equality filter, honoring `options.exclude_ids` (a set of IDs
+  to keep), and return the number removed. Chunked indexing requires this
+  capability so stale chunks are removed when a document is reindexed.
 
 `score` is a finite, adapter-defined number; its scale and direction are not
 portable across stores. Consumers rely on the returned ordering, not on
-cross-provider score comparisons. Adapter and validation failures are raised to
-the host rather than converted to empty results.
+cross-provider score comparisons. Built-in adapters return higher-is-better
+similarity: in-memory uses dot product by default or cosine similarity with
+`similarity = "cosine"`; PostgreSQL returns cosine similarity
+(`1 - cosine distance`); Qdrant returns the collection's cosine similarity.
+Adapter and validation failures are raised to the host rather than converted
+to empty results.
 
 Lua hosts configure the adapter through `vector_store`:
 
@@ -111,9 +125,42 @@ number of indexed documents only after the store accepts the batch.
 `retrieve(query, { limit = n })` embeds the non-empty query and calls
 `VectorStore:search` with the query vector, result limit, and configured
 timeout. It returns validated results in the order supplied by the store.
-`limit` must be a positive integer. Missing capabilities, malformed documents
-or results, inconsistent embedding dimensions, and adapter failures are
-reported as errors; the Runtime does not substitute empty results.
+`limit` must be a positive integer. An optional `filter` table restricts
+results by metadata equality, as described above. Missing capabilities,
+malformed documents or results, inconsistent embedding dimensions, and
+adapter failures are reported as errors; the Runtime does not substitute
+empty results.
+
+Indexing accepts optional chunking and bounded embedding batches:
+
+```lua
+local indexed = runtime:index_documents(documents, {
+    chunking = { max_chars = 1000, overlap_chars = 100 },
+    embedding_batch_size = 32
+})
+local matches = runtime:retrieve("query", {
+    limit = 5,
+    filter = { tenant = "acme" }
+})
+```
+
+Chunking is opt-in. Each chunk gets the stable ID `<document id>#chunk-<n>`
+(1-based) and inherits the document metadata plus `aither_source_id`,
+`aither_chunk_index`, `aither_chunk_count`, and byte offsets
+`aither_chunk_start`/`aither_chunk_end`. Boundaries prefer the last whitespace
+in the second half of the window and never split a UTF-8 continuation byte;
+`max_chars` is measured in bytes. `index_documents` returns the number of
+indexed chunks when chunking is enabled. Reindexing a document replaces its
+chunks: after the new chunks are upserted, stale chunks of the same source are
+deleted through `delete_matching`, which is why chunked indexing requires that
+capability. Embedding and upsert run in batches of at most
+`embedding_batch_size` inputs (default 32); if a later batch fails, earlier
+batches remain indexed and the error propagates, so a failed call is not
+atomic across batches and stale-chunk cleanup does not run.
+
+The Java and JavaScript SDKs and the standalone HTTP service do not expose
+chunking, index options, or metadata filters yet; those surfaces keep the
+previous unchunked, unfiltered behavior.
 
 ```lua
 local indexed = runtime:index_documents({

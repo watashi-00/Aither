@@ -2,6 +2,7 @@ local HTTP = require("aither.protocols.http")
 local HTTPRequest = require("aither.protocols.http.request")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
+local MetadataFilter = require("aither.providers.commons.metadata_filter")
 
 local QdrantVectorStore = {}
 local DEFAULT_BASE_URL = "http://127.0.0.1:6333"
@@ -329,7 +330,7 @@ function QdrantVectorStore.new(options)
         error("Qdrant VectorStore requires a transport module", 2)
     end
 
-    local provider = {}
+    local provider = { supports_metadata_filter = true }
     local points_path = "/collections/" .. store.collection .. "/points"
 
     function provider:upsert(entries, call_options)
@@ -395,18 +396,33 @@ function QdrantVectorStore.new(options)
             error("Qdrant VectorStore query dimensions do not match the collection", 2)
         end
 
+        local metadata_filter = MetadataFilter.validate(
+            call_options.filter, "Qdrant VectorStore")
         local context = new_operation_context(store, call_options)
         ensure_collection(store, context)
-        local filter
+        local must = {}
         if call_options.model then
-            filter = {
-                must = {
-                    {
-                        key = "embedding_model",
-                        match = { value = call_options.model }
-                    }
-                }
+            must[#must + 1] = {
+                key = "embedding_model",
+                match = { value = call_options.model }
             }
+        end
+        if metadata_filter then
+            local keys = {}
+            for key in pairs(metadata_filter) do
+                keys[#keys + 1] = key
+            end
+            table.sort(keys)
+            for _, key in ipairs(keys) do
+                must[#must + 1] = {
+                    key = "metadata." .. key,
+                    match = { value = metadata_filter[key] }
+                }
+            end
+        end
+        local filter
+        if #must > 0 then
+            filter = { must = must }
         end
         local result = request_json(
             store,
@@ -448,6 +464,62 @@ function QdrantVectorStore.new(options)
             }
         end
         return results
+    end
+
+    function provider:delete_matching(filter, call_options)
+        local normalized = MetadataFilter.validate(filter, "Qdrant VectorStore")
+        if normalized == nil then
+            error("Qdrant VectorStore delete_matching requires a filter", 2)
+        end
+        local must = {}
+        local keys = {}
+        for key in pairs(normalized) do
+            keys[#keys + 1] = key
+        end
+        table.sort(keys)
+        for _, key in ipairs(keys) do
+            must[#must + 1] = {
+                key = "metadata." .. key,
+                match = { value = normalized[key] }
+            }
+        end
+        local delete_filter = { must = must }
+        local exclude_ids = {}
+        if call_options and type(call_options.exclude_ids) == "table" then
+            for id in pairs(call_options.exclude_ids) do
+                if Validation.is_non_empty_string(id) then
+                    exclude_ids[#exclude_ids + 1] =
+                        uuid_v5(store.digest_module, id)
+                end
+            end
+        end
+        if #exclude_ids > 0 then
+            delete_filter.must_not = { { has_id = exclude_ids } }
+        end
+        local context = new_operation_context(store, call_options)
+        ensure_collection(store, context)
+        local count_result = request_json(
+            store,
+            "POST",
+            points_path .. "/count",
+            { exact = true, filter = delete_filter },
+            context
+        )
+        local deleted_count = count_result.result and count_result.result.count
+        if not Validation.is_non_negative_integer(deleted_count) then
+            error("Qdrant API returned an invalid point count", 2)
+        end
+        if deleted_count == 0 then
+            return 0
+        end
+        request_json(
+            store,
+            "POST",
+            points_path .. "/delete?wait=true",
+            { filter = delete_filter },
+            context
+        )
+        return deleted_count
     end
 
     function provider:delete(document_ids, call_options)
