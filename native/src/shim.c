@@ -338,6 +338,21 @@ static void reset_stack(lua_State *state)
     lua_settop(state, 0);
 }
 
+/*
+ * After a memory-limit error the heap is still at the limit: the garbage
+ * left by the failed call is unreachable but not yet collected, so the
+ * next invocation would fail the same way. Collect deterministically
+ * (twice, so finalizers and weak tables settle) before returning, which
+ * makes recovery independent of GC timing. The limit itself is unchanged.
+ */
+static void recover_after_memory_limit(aither_shim *shim)
+{
+    reset_stack(shim->state);
+    lua_gc(shim->state, LUA_GCCOLLECT, 0);
+    lua_gc(shim->state, LUA_GCCOLLECT, 0);
+    shim->memory.limit_exceeded = 0;
+}
+
 void aither_shim_error_clear(aither_shim_error *error)
 {
     if (error == NULL) {
@@ -1339,8 +1354,12 @@ aither_shim_status aither_shim_invoke(
     reset_stack(state);
     shim->memory.limit_exceeded = 0;
     reset_instruction_budget(shim, state);
+    if (!lua_checkstack(state, 2) && shim->memory.limit_exceeded) {
+        recover_after_memory_limit(shim);
+    }
     if (!lua_checkstack(state, 2)) {
         if (shim->memory.limit_exceeded) {
+            recover_after_memory_limit(shim);
             return set_error_text(
                 out_error,
                 AITHER_SHIM_OUT_OF_MEMORY,
@@ -1375,7 +1394,11 @@ aither_shim_status aither_shim_invoke(
             method,
             call_status
         );
-        reset_stack(state);
+        if (shim->memory.limit_exceeded) {
+            recover_after_memory_limit(shim);
+        } else {
+            reset_stack(state);
+        }
         return status;
     }
     if (context.status != AITHER_SHIM_OK) {
@@ -1385,7 +1408,7 @@ aither_shim_status aither_shim_invoke(
                 AITHER_SHIM_OUT_OF_MEMORY,
                 "limit_exceeded: memory"
             );
-            reset_stack(state);
+            recover_after_memory_limit(shim);
             return context.status;
         }
         if (out_error != NULL && out_error->code == AITHER_SHIM_OK) {
