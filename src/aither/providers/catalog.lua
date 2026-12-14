@@ -10,6 +10,9 @@ return {
     anthropic = {
         chat = "aither.providers.anthropic.chat"
     },
+    openai_compatible = {
+        chat = "aither.providers.openai_compatible.chat"
+    },
     memory = {
         vector_store = "aither.providers.memory.vector_store",
         session_store = "aither.providers.memory.session_store"

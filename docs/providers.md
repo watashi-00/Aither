@@ -12,6 +12,7 @@ independent capabilities.
 | Ollama | Yes | Yes | Yes | Local by default; optional Ollama Cloud |
 | OpenAI | Yes | Yes | Yes | Responses API for chat; Embeddings API for vectors |
 | Anthropic | Yes | Yes | No | Messages API; model-supported tools and structured output |
+| OpenAI-compatible | Yes | Yes | No | Chat Completions API at a configurable `base_url` |
 
 Streaming support and request features are provider-specific. Unsupported
 operations fail explicitly rather than returning an empty response. See the
@@ -20,15 +21,15 @@ operations fail explicitly rather than returning an empty response. See the
 ## Cross-provider chat options
 
 The Runtime defines a small set of provider-neutral chat options that work
-across Ollama, OpenAI, and Anthropic:
+across the bundled chat providers:
 
-| Option | Ollama | OpenAI | Anthropic | Notes |
-|--------|--------|--------|-----------|-------|
-| `temperature` | Yes | Yes | No | Sampling temperature |
-| `top_p` | Yes | Yes | No | Nucleus sampling |
-| `max_output_tokens` | No (use `num_predict`) | Yes | Yes (as `max_tokens`) | Max tokens to generate |
-| `seed` | Yes | No | No | Deterministic sampling seed |
-| `stop` | Yes | No | No | Stop sequences |
+| Option | Ollama | OpenAI | Anthropic | OpenAI-compatible | Notes |
+|--------|--------|--------|-----------|-------------------|-------|
+| `temperature` | Yes | Yes | No | Yes | Sampling temperature |
+| `top_p` | Yes | Yes | No | Yes | Nucleus sampling |
+| `max_output_tokens` | No (use `num_predict`) | Yes | Yes (as `max_tokens`) | Yes (as `max_tokens`) | Max tokens to generate |
+| `seed` | Yes | No | No | Yes | Deterministic sampling seed |
+| `stop` | Yes | No | No | Yes | Stop sequences |
 
 Each provider declares which neutral options it supports via
 `supported_chat_options`. Requesting a neutral option the provider does not
@@ -103,6 +104,33 @@ local provider = OpenAIChat.new({
     api_key = api_key
 })
 ```
+
+## OpenAI-compatible
+
+The `openai_compatible` provider speaks the Chat Completions API and is
+separate from the OpenAI Responses adapter above. Point `base_url` at any
+compatible endpoint (hosted gateways, local servers such as llama.cpp or
+vLLM); it defaults to `https://api.openai.com/v1`. `api_key` is optional
+and is sent as a bearer token when configured; keys over HTTP are allowed
+only for loopback URLs.
+
+```lua
+local CompatibleChat = require("aither.providers.openai_compatible.chat")
+
+local provider = CompatibleChat.new({
+    model = "your-chat-model",
+    base_url = "http://127.0.0.1:8080/v1"
+    -- api_key = "..." -- optional
+})
+```
+
+Supported subset: text messages, streaming SSE with fragmented tool-call
+deltas, Runtime function tools, token usage (streaming requests ask for
+the final usage chunk via `stream_options.include_usage`), and structured
+output through `response_format` JSON Schema (`strict = false`). Servers
+that do not implement part of this subset fail explicitly at request time.
+Embeddings are not exposed by this provider; use the OpenAI or Ollama
+embedding adapters, or a host provider.
 
 ## Anthropic
 

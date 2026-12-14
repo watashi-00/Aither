@@ -30,7 +30,7 @@ flowchart LR
     Host["Java / TypeScript / JavaScript / C / Lua application"]
     SDK["Host SDK or C ABI"]
     Runtime["Shared Aither Runtime<br/>Lua core + native transport"]
-    Providers["Ollama / OpenAI / Anthropic<br/>or host provider"]
+    Providers["Ollama / OpenAI / Anthropic /<br/>OpenAI-compatible or host provider"]
     Stores["Memory / PostgreSQL / Qdrant"]
     Host --> SDK --> Runtime
     Runtime --> Providers
@@ -44,7 +44,7 @@ consistent Runtime API while the host chooses models, credentials, and storage.
 
 | Capability | Included options |
 | --- | --- |
-| Chat | Ollama, OpenAI, and Anthropic; streaming where supported |
+| Chat | Ollama, OpenAI, Anthropic, and OpenAI-compatible; streaming where supported |
 | Embeddings | Ollama and OpenAI |
 | Retrieval | In-memory VectorStore, first-party PostgreSQL and Qdrant stores |
 | Conversation persistence | In-memory SessionStore and first-party PostgreSQL store |
