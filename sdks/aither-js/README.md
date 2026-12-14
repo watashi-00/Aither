@@ -35,14 +35,18 @@ npm install @aither-runtime/sdk-js
 
 The package bundles the complete native runtime for Windows x86_64 and Linux
 x86_64; the Linux prebuild is built and tested on Ubuntu 22.04. Other
-platforms (including macOS and ARM) are not supported yet and fail at install
-or load time with an explicit platform error. The package is ESM-only;
+platforms (including macOS and ARM) are not supported yet and fail at load
+time with an explicit error naming the platform. The package is ESM-only;
 CommonJS `require()` is not supported. Consumers need Node.js 22 or newer
 (or Bun / Deno 2.x), but do not need to install Lua, OpenSSL, CMake, a C
 compiler, or separate Aither native libraries. The package does not include
 model weights or a model provider; configure a provider available to the host.
 
 ## Quickstart
+
+> Version 0.3.1 is prepared in this repository and pending release to npm.
+> Until it is published, `npm install` resolves 0.3.0, which does not yet
+> include the `openai_compatible` provider or host tools shown below.
 
 Prerequisites: Node.js 22+, Windows or Linux x86_64, and a model provider.
 For a fully local first run, install [Ollama](https://ollama.com), then:

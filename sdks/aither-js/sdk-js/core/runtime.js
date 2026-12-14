@@ -53,6 +53,8 @@ export class AitherRuntime {
   #retainedTokens = new Set();
   #closing = false;
   #closePromise;
+  #startPromise;
+  #stopPromise;
 
   constructor(adapter, handle, hostTools = new Map()) {
     this.#adapter = adapter;
@@ -111,14 +113,19 @@ export class AitherRuntime {
       throw new Error(`Runtime cannot start from ${this.#state}`);
     }
     this.#state = "starting";
-    try {
-      await this.#enqueue(() => this.#adapter.invoke(this.#handle, "start", []));
-      this.#state = "running";
-      return this;
-    } catch (error) {
-      this.#state = "created";
-      throw normalizeError(error);
-    }
+    this.#startPromise = (async () => {
+      try {
+        await this.#enqueue(() => this.#adapter.invoke(this.#handle, "start", []));
+        this.#state = "running";
+        return this;
+      } catch (error) {
+        this.#state = "created";
+        throw normalizeError(error);
+      } finally {
+        this.#startPromise = undefined;
+      }
+    })();
+    return this.#startPromise;
   }
 
   /**
@@ -136,27 +143,45 @@ export class AitherRuntime {
    *   cancelling any remaining in-flight work.
    */
   async stop(options = {}) {
+    if (this.#stopPromise) {
+      return this.#stopPromise;
+    }
     if (this.#state === "created" || this.#state === "stopped"
         || this.#state === "closed") {
       return;
     }
-    this.#ensureRunning();
-    this.#state = "stopping";
-    const cleanupErrors = await this.#closeStreams();
-    let stopError;
-    try {
-      await this.#enqueue(() =>
-        this.#adapter.invoke(this.#handle, "stop", [options])
-      );
-    } catch (error) {
-      stopError = normalizeError(error);
-    } finally {
-      this.#state = "stopped";
-    }
-    throwCollectedErrors(
-      [stopError, ...cleanupErrors],
-      "Runtime shutdown failed"
-    );
+    this.#stopPromise = (async () => {
+      try {
+        if (this.#state === "starting" && this.#startPromise) {
+          // Wait for startup to settle; a failed start leaves the Runtime
+          // in "created", where stop is already a no-op.
+          await this.#startPromise.catch(() => {});
+          if (this.#state !== "running") {
+            return;
+          }
+        }
+        this.#ensureRunning();
+        this.#state = "stopping";
+        const cleanupErrors = await this.#closeStreams();
+        let stopError;
+        try {
+          await this.#enqueue(() =>
+            this.#adapter.invoke(this.#handle, "stop", [options])
+          );
+        } catch (error) {
+          stopError = normalizeError(error);
+        } finally {
+          this.#state = "stopped";
+        }
+        throwCollectedErrors(
+          [stopError, ...cleanupErrors],
+          "Runtime shutdown failed"
+        );
+      } finally {
+        this.#stopPromise = undefined;
+      }
+    })();
+    return this.#stopPromise;
   }
 
   async close(options = {}) {
@@ -640,6 +665,8 @@ export class Aitheron {
   #closed = false;
   #closing = false;
   #closePromise;
+  #startPromise;
+  #stopPromise;
 
   constructor(id, configuration, dispatch) {
     this.#id = id;

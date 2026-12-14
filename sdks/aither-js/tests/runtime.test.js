@@ -582,6 +582,58 @@ test("stop is idempotent before start and after stopping", async () => {
   await runtime.stop();
 });
 
+test("concurrent stop calls share one shutdown", async () => {
+  let releaseStop;
+  const stopGate = new Promise((resolve) => { releaseStop = resolve; });
+  const { adapter, calls } = createAdapter({
+    invoke: async (_handle, method) => {
+      calls.push({ method });
+      if (method === "stop") {
+        await stopGate;
+      }
+      return null;
+    }
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+  const first = runtime.stop();
+  const second = runtime.stop();
+  releaseStop();
+  await Promise.all([first, second]);
+  assert.equal(runtime.status, "stopped");
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    ["start", "stop"]
+  );
+  await runtime.close();
+});
+
+test("stop during startup waits for start to settle", async () => {
+  let releaseStart;
+  const startGate = new Promise((resolve) => { releaseStart = resolve; });
+  const { adapter, calls } = createAdapter({
+    invoke: async (_handle, method) => {
+      calls.push({ method });
+      if (method === "start") {
+        await startGate;
+      }
+      return null;
+    }
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  const starting = runtime.start();
+  const stopping = runtime.stop();
+  releaseStart();
+  await starting;
+  await stopping;
+  assert.equal(runtime.status, "stopped");
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    ["start", "stop"]
+  );
+  await runtime.close();
+});
+
 test("unknown host configuration options fail explicitly", async () => {
   const { adapter } = createAdapter();
   await assert.rejects(

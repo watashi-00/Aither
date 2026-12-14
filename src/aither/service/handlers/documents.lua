@@ -117,6 +117,14 @@ function Documents.new(runtime, max_batch_size)
                     "The VectorStore has reached its document capacity"
                 )
             end
+            if Errors.is(indexed, "vector_store")
+                and indexed.code == "chunking_unsupported" then
+                return Utils.error_response(
+                    400,
+                    "chunking_unsupported",
+                    "Configured VectorStore does not support chunked indexing"
+                )
+            end
             error(indexed, 0)
         end
         return 200, { indexed = indexed }

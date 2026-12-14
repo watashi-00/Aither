@@ -118,9 +118,10 @@ command and limitations are documented in
 
 Aither is in early development. The 0.3.0 release includes the Java SDK,
 service client, Spring Boot and Spring AI modules, and the JavaScript SDK.
-Version 0.3.1 is prepared in this repository: it is published to npm, while
-the Java artifacts are distributed as downloadable CI package artifacts
-until the next Maven Central release window.
+Version 0.3.1 is prepared in this repository and pending release: the
+JavaScript SDK will be published to npm, while the Java artifacts are
+distributed as downloadable CI package artifacts until the next Maven
+Central release window.
 Public 0.x APIs may change incompatibly before 1.0. The scheduler
 control-plane prototype is experimental; see the
 [concurrency guide](docs/concurrency.md) for its limits.
