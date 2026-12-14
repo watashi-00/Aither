@@ -134,14 +134,14 @@ local function exercise_postgres()
     local session_id = "live-session-" .. suffix
     assert(sessions:append_turn(session_id,
         { role = "user", content = "stored question" },
-        { role = "assistant", content = "stored answer" }) == true)
-    local messages = sessions:load(session_id)
+        { role = "assistant", content = "stored answer" }, {}) == true)
+    local messages = sessions:load(session_id, {})
     assert(#messages == 2, "PostgreSQL session round trip count")
     assert(messages[1].content == "stored question")
     assert(messages[2].content == "stored answer")
-    assert(sessions:clear(session_id) == true)
-    assert(#sessions:load(session_id) == 0, "PostgreSQL session clear")
-    assert(sessions:delete(session_id) == true)
+    assert(sessions:clear(session_id, {}) == true)
+    assert(#sessions:load(session_id, {}) == 0, "PostgreSQL session clear")
+    assert(sessions:delete(session_id, {}) == true)
     print("PostgreSQL live SessionStore integration passed")
 end
 
