@@ -731,14 +731,14 @@ status, response = post("/v1/documents/index", {
     }),
     options = { chunking = { max_chars = 10, overlap_chars = 2 } }
 })
-assert(status == 200 and response.indexed == 2)
+assert(status == 200 and response.indexed == 3)
 
 status, response = post("/v1/retrieve", {
     query = "alpha",
-    limit = 2,
+    limit = 3,
     filter = { aither_source_id = "chunked" }
 })
-assert(status == 200 and #response.results == 2)
+assert(status == 200 and #response.results == 3)
 
 status, response = post("/v1/documents/index", {
     documents = JSON.array({
@@ -749,9 +749,9 @@ status, response = post("/v1/documents/index", {
 assert(status == 400 and response.error.code == "invalid_request")
 
 status, response = post("/v1/documents/delete", {
-    ids = JSON.array({ "chunked#chunk-1", "chunked#chunk-2" })
+    ids = JSON.array({ "chunked#chunk-1", "chunked#chunk-2", "chunked#chunk-3" })
 })
-assert(status == 200 and response.deleted == 2)
+assert(status == 200 and response.deleted == 3)
 
 status, response, response_headers = post("/v1/chat", {
     messages = JSON.array({
