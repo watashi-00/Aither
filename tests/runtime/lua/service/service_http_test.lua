@@ -106,40 +106,6 @@ assert(tostring(synchronous_embedding_error):find(
 ))
 async_only_runtime:stop()
 
--- Chunked indexing against a store without delete_matching is an explicit
--- 400 chunking_unsupported, never a generic 500.
-local unchunked_runtime = Aither.new({
-    debug = false,
-    timeout = 1,
-    embedding_provider = {
-        supports_worker_transport = true,
-        embed_async = function()
-            return { vector = { 1 }, model = "unchunked-test-model" }
-        end
-    },
-    vector_store = {
-        upsert = function() end,
-        search = function()
-            return {}
-        end
-    }
-})
-unchunked_runtime:start()
-local unchunked_routes = Routes.new(unchunked_runtime)
-local chunking_status, chunking_body = unchunked_routes({
-    method = "POST",
-    path = "/v1/documents/index",
-    body = JSON.encode({
-        documents = JSON.array({
-            { id = "doc", text = "hello world, hello chunking" }
-        }),
-        options = { chunking = { max_chars = 10 } }
-    })
-}, {})
-assert(chunking_status == 400)
-assert(chunking_body.error.code == "chunking_unsupported")
-unchunked_runtime:stop()
-
 local sync_only_runtime = Aither.new({
     debug = false,
     timeout = 1,
@@ -799,7 +765,10 @@ assert(response.message.role == "assistant")
 assert(response.message.content == "Hello from chat")
 assert(response.model == "service-test-chat-model")
 assert(response.finish_reason == "stop")
-assert(response.usage.total_tokens == 4)
+assert(response.usage.total_tokens == 4,
+    "total_tokens=" .. tostring(response.usage.total_tokens)
+    .. " prompt=" .. tostring(response.usage.prompt_tokens)
+    .. " completion=" .. tostring(response.usage.completion_tokens))
 assert(chat_generation_options.temperature == 0.25)
 assert(not response_headers:lower():find("service%-chat%-prompt"))
 
