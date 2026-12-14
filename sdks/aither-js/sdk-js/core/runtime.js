@@ -28,6 +28,21 @@ const methods = {
   aitheronContextUsage: "aitheron_context_usage"
 };
 
+const hostConfigurationKeys = new Set([
+  "chat",
+  "embedding",
+  "vector_store",
+  "session_store",
+  "aitherons_enabled",
+  "max_resident_aitherons",
+  "max_aitheron_history_turns",
+  "debug",
+  "timeout",
+  "total_timeout",
+  "concurrency",
+  "limits"
+]);
+
 export class AitherRuntime {
   #adapter;
   #handle;
@@ -49,6 +64,20 @@ export class AitherRuntime {
     if (!isRecord(hostConfiguration)) {
       throw new TypeError("hostConfiguration must be an object");
     }
+    for (const key of Object.keys(hostConfiguration)) {
+      if (key === "tools") {
+        throw new TypeError(
+          "Host tools are registered through the second createRuntime "
+            + "argument ({ tools: [...] }), not the host configuration"
+        );
+      }
+      if (!hostConfigurationKeys.has(key)) {
+        throw new TypeError(
+          `Unknown host configuration option: ${key}. Supported options: `
+            + [...hostConfigurationKeys].join(", ")
+        );
+      }
+    }
     if (!adapter || typeof adapter.create !== "function"
         || typeof adapter.invoke !== "function"
         || typeof adapter.close !== "function") {
@@ -64,7 +93,12 @@ export class AitherRuntime {
             host: [...hostTools.values()].map((tool) => tool.descriptor)
           }
         };
-    const handle = await adapter.create(normalizedConfiguration);
+    let handle;
+    try {
+      handle = await adapter.create(normalizedConfiguration);
+    } catch (error) {
+      throw normalizeError(error);
+    }
     return new AitherRuntime(adapter, handle, hostTools);
   }
 
@@ -102,6 +136,10 @@ export class AitherRuntime {
    *   cancelling any remaining in-flight work.
    */
   async stop(options = {}) {
+    if (this.#state === "created" || this.#state === "stopped"
+        || this.#state === "closed") {
+      return;
+    }
     this.#ensureRunning();
     this.#state = "stopping";
     const cleanupErrors = await this.#closeStreams();
@@ -200,8 +238,8 @@ export class AitherRuntime {
     return this.#call(methods.embedMany, [inputs]);
   }
 
-  async indexDocuments(documents) {
-    return this.#call(methods.indexDocuments, [documents]);
+  async indexDocuments(documents, options = {}) {
+    return this.#call(methods.indexDocuments, [documents, options]);
   }
 
   async deleteDocuments(documentIds) {

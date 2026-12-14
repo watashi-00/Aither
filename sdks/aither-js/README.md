@@ -34,12 +34,61 @@ npm install @aither-runtime/sdk-js
 ```
 
 The package bundles the complete native runtime for Windows x86_64 and Linux
-x86_64; the Linux prebuild is built and tested on Ubuntu 22.04. Other operating
-systems and architectures are not included yet. Consumers need the supported
-JavaScript runtime and operating system, but do not need to install Lua,
-OpenSSL, CMake, a C compiler, or separate Aither native libraries. The package
-does not include model weights or a model provider; configure a provider
-available to the host.
+x86_64; the Linux prebuild is built and tested on Ubuntu 22.04. Other
+platforms (including macOS and ARM) are not supported yet and fail at install
+or load time with an explicit platform error. The package is ESM-only;
+CommonJS `require()` is not supported. Consumers need Node.js 22 or newer
+(or Bun / Deno 2.x), but do not need to install Lua, OpenSSL, CMake, a C
+compiler, or separate Aither native libraries. The package does not include
+model weights or a model provider; configure a provider available to the host.
+
+## Quickstart
+
+Prerequisites: Node.js 22+, Windows or Linux x86_64, and a model provider.
+For a fully local first run, install [Ollama](https://ollama.com), then:
+
+```bash
+ollama pull llama3.2
+npm install @aither-runtime/sdk-js
+```
+
+```js
+import { createRuntime } from "@aither-runtime/sdk-js";
+
+const runtime = await createRuntime({
+  chat: { provider: "ollama", model: "llama3.2:latest" }
+});
+try {
+  await runtime.start();
+  const response = await runtime.chat([
+    { role: "user", content: "What is Aither?" }
+  ]);
+  console.log(response.message.content);
+} finally {
+  await runtime.close();
+}
+```
+
+No local model? Point the chat provider at a hosted or local
+OpenAI-compatible endpoint (LM Studio, vLLM, llama.cpp server, OpenRouter,
+or any Chat Completions API) instead:
+
+```js
+const runtime = await createRuntime({
+  chat: {
+    provider: "openai_compatible",
+    model: "your-model-name",
+    base_url: "http://127.0.0.1:1234/v1", // LM Studio default
+    // api_key: process.env.PROVIDER_API_KEY // when the endpoint requires one
+  }
+});
+```
+
+Hosted OpenAI and Anthropic providers work the same way with
+`provider: "openai"` or `provider: "anthropic"` plus `model` and `api_key`
+(read from your secret manager or environment, never committed). Embeddings
+and retrieval additionally need an embedding model, e.g.
+`ollama pull nomic-embed-text`; see the retrieval example below.
 
 ## Public API
 
@@ -205,6 +254,8 @@ Aitherons different providers, provider options, or allowed tool subsets:
 ```js
 const runtime = await createRuntime({
   chat: { provider: "ollama", model: "llama3.2:latest" },
+  aitherons_enabled: true
+}, {
   tools: [{
     name: "get_order",
     inputSchema: { type: "object", properties: { id: { type: "string" } } },
@@ -270,11 +321,20 @@ await runtime.indexDocuments([
   {
     id: "intro",
     text: "Aither is an embeddable AI runtime.",
-    metadata: { source: "guide" }
+    metadata: { source: "guide", tenant: "acme" }
   }
-]);
+], {
+  // Optional: split long documents into chunks (max_chars is in bytes).
+  // Chunked indexing requires a VectorStore with delete_matching support.
+  chunking: { max_chars: 1000, overlap_chars: 100 }
+});
 
-const matches = await runtime.retrieve("What is Aither?", { limit: 3 });
+const matches = await runtime.retrieve("What is Aither?", {
+  limit: 3,
+  // Optional metadata equality filter; stores without filter support
+  // fail explicitly instead of ignoring it.
+  filter: { tenant: "acme" }
+});
 for (const match of matches) {
   console.log(match.score, match.document.id, match.document.text);
 }
@@ -320,13 +380,13 @@ The Runtime validates a small provider-neutral option set against each
 provider's declared support. Passing a neutral option a provider does not
 support fails explicitly rather than being silently ignored:
 
-| Option | Ollama | OpenAI | Anthropic |
-|--------|--------|--------|-----------|
-| `temperature` | Yes | Yes | No |
-| `top_p` | Yes | Yes | No |
-| `max_output_tokens` | No | Yes | Yes (as `max_tokens`) |
-| `seed` | Yes | No | No |
-| `stop` | Yes | No | No |
+| Option | Ollama | OpenAI | Anthropic | OpenAI-compatible |
+|--------|--------|--------|-----------|-------------------|
+| `temperature` | Yes | Yes | No | Yes |
+| `top_p` | Yes | Yes | No | Yes |
+| `max_output_tokens` | No | Yes | Yes (as `max_tokens`) | Yes (as `max_tokens`) |
+| `seed` | Yes | No | No | Yes |
+| `stop` | Yes | No | No | Yes |
 
 Provider-specific options continue to live under the `options` key, e.g.
 `{ options: { num_ctx: 4096 } }` for Ollama generation options.
@@ -442,30 +502,10 @@ await runtime.stop({ mode: "drain", timeout: 30 });
 await runtime.stop({ mode: "cancel" });
 ```
 
-Storage adapters use the same path:
-
-```js
-const storageId = await runtime.submitAsyncStorage({
-  capability: "session_store",
-  operation: "get",
-  arguments: { session_id: "sess-1" },
-  timeoutMs: 5000
-});
-
-// Complete with success:
-await runtime.completeAsyncTool(storageId, { data: "session-value" }, null);
-
-// Or with failure:
-await runtime.completeAsyncTool(
-  storageId,
-  null,
-  { code: "store_unavailable", message: "Session store is down" }
-);
-```
-
 `timeoutMs` defaults to 30 seconds when omitted. Per-operation deadlines are
 enforced by the scheduler; `stop()` / `close()` refuses to stop while any
-operation is still pending.
+operation is still pending. Complete storage operations with
+`completeAsyncTool(storageId, result, failure)` as shown above.
 
 See the [public API and SDK contract](../../docs/sdk-contract.md) for the
 cross-language async contract.

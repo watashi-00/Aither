@@ -18,6 +18,11 @@ on:
         required: false
         type: string
         default: all
+      artifact_retention_days:
+        description: Retention for the packaged JARs artifact.
+        required: false
+        type: number
+        default: 1
     secrets:
       CENTRAL_USERNAME:
         required: false
@@ -362,6 +367,29 @@ jobs:
                 exit 1
               }
           done
+
+      - name: Stage Java artifacts for download
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ steps.release.outputs.version }}"
+          mkdir -p "$RUNNER_TEMP/aither-java-jars"
+          cp "sdks/aither-java/runtime/target/aither-sdk-${version}.jar" "$RUNNER_TEMP/aither-java-jars/"
+          cp sdks/aither-java/runtime/pom.xml "$RUNNER_TEMP/aither-java-jars/aither-sdk-${version}.pom"
+          cp "sdks/aither-java/service-client/target/aither-service-client-${version}.jar" "$RUNNER_TEMP/aither-java-jars/"
+          cp sdks/aither-java/service-client/pom.xml "$RUNNER_TEMP/aither-java-jars/aither-service-client-${version}.pom"
+          for module in spring-boot-starter spring-ai; do
+            cp "sdks/aither-java/$module/target/aither-$module-${version}.jar" "$RUNNER_TEMP/aither-java-jars/"
+            cp "sdks/aither-java/$module/pom.xml" "$RUNNER_TEMP/aither-java-jars/aither-$module-${version}.pom"
+          done
+          ls -la "$RUNNER_TEMP/aither-java-jars"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aither-java-jars
+          path: ${{ runner.temp }}/aither-java-jars/*
+          if-no-files-found: error
+          retention-days: ${{ inputs.artifact_retention_days }}
 
   publish:
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)

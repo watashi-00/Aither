@@ -11,7 +11,8 @@ export function normalizeError(error) {
     return error;
   }
   const message = error instanceof Error ? error.message : String(error);
-  const code = error !== null && typeof error === "object" && "code" in error
+  const code = error !== null && typeof error === "object"
+      && typeof error.code === "string" && error.code
     ? error.code
     : "RUNTIME_ERROR";
   return new AitherError(message, code, { cause: error });

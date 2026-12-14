@@ -23,6 +23,35 @@ CMake, or a compiler. See the [Java and JavaScript quickstarts](examples/quickst
 the [SDK guides](#documentation), and the
 [source-build guide](docs/BUILDING.md) for contributor setup.
 
+## Quickstart (JavaScript/TypeScript)
+
+Prerequisites: Node.js 22+, Windows or Linux x86_64, and a model provider —
+for example [Ollama](https://ollama.com) with `ollama pull llama3.2`.
+
+```bash
+npm install @aither-runtime/sdk-js
+```
+
+```js
+import { createRuntime } from "@aither-runtime/sdk-js";
+
+const runtime = await createRuntime({
+  chat: { provider: "ollama", model: "llama3.2:latest" }
+});
+try {
+  await runtime.start();
+  const response = await runtime.chat([
+    { role: "user", content: "What is Aither?" }
+  ]);
+  console.log(response.message.content);
+} finally {
+  await runtime.close();
+}
+```
+
+Hosted and OpenAI-compatible endpoints work through the same configuration;
+see the [JavaScript SDK guide](sdks/aither-js/README.md#quickstart).
+
 ## How it fits
 
 ```mermaid
@@ -89,6 +118,9 @@ command and limitations are documented in
 
 Aither is in early development. The 0.3.0 release includes the Java SDK,
 service client, Spring Boot and Spring AI modules, and the JavaScript SDK.
+Version 0.3.1 is prepared in this repository: it is published to npm, while
+the Java artifacts are distributed as downloadable CI package artifacts
+until the next Maven Central release window.
 Public 0.x APIs may change incompatibly before 1.0. The scheduler
 control-plane prototype is experimental; see the
 [concurrency guide](docs/concurrency.md) for its limits.

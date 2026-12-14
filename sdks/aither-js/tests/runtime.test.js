@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { Aitheron, AitherRuntime, createRuntime } from "@aither-runtime/sdk-js";
+import { AitherError, Aitheron, AitherRuntime, createRuntime } from "@aither-runtime/sdk-js";
 import { AitherRuntime as CoreRuntime } from "../sdk-js/core/runtime.js";
 
 function createAdapter(overrides = {}) {
@@ -563,4 +563,75 @@ test("failed token unregister retains the token until native Runtime destruction
     "runtime-close",
     "destroy"
   ]);
+});
+
+test("stop is idempotent before start and after stopping", async () => {
+  const { adapter, calls } = createAdapter();
+  const runtime = await AitherRuntime.create({}, { adapter });
+
+  await runtime.stop();
+  await runtime.start();
+  await runtime.stop();
+  await runtime.stop();
+  assert.equal(runtime.status, "stopped");
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    ["start", "stop"]
+  );
+  await runtime.close();
+  await runtime.stop();
+});
+
+test("unknown host configuration options fail explicitly", async () => {
+  const { adapter } = createAdapter();
+  await assert.rejects(
+    AitherRuntime.create({ timout: 5 }, { adapter }),
+    /Unknown host configuration option: timout/
+  );
+  await assert.rejects(
+    AitherRuntime.create({ tools: [] }, { adapter }),
+    /second createRuntime argument/
+  );
+});
+
+test("adapter create failures reject as AitherError", async () => {
+  const failure = new Error("native create failed");
+  failure.code = "LUA_ERROR";
+  const { adapter } = createAdapter({
+    create: async () => { throw failure; }
+  });
+  await assert.rejects(
+    AitherRuntime.create({}, { adapter }),
+    (error) => error instanceof AitherError && error.code === "LUA_ERROR"
+  );
+});
+
+test("indexDocuments and retrieve forward chunking and filter options", async () => {
+  const { adapter, calls } = createAdapter();
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+
+  await runtime.indexDocuments(
+    [{ id: "doc-1", text: "hello", metadata: { tenant: "acme" } }],
+    { chunking: { max_chars: 100, overlap_chars: 10 }, embedding_batch_size: 4 }
+  );
+  await runtime.retrieve("hello", { limit: 3, filter: { tenant: "acme" } });
+  await runtime.close();
+
+  assert.deepEqual(
+    calls.filter(({ method }) => ["index_documents", "retrieve"].includes(method)),
+    [
+      {
+        method: "index_documents",
+        args: [
+          [{ id: "doc-1", text: "hello", metadata: { tenant: "acme" } }],
+          { chunking: { max_chars: 100, overlap_chars: 10 }, embedding_batch_size: 4 }
+        ]
+      },
+      {
+        method: "retrieve",
+        args: ["hello", { limit: 3, filter: { tenant: "acme" } }]
+      }
+    ]
+  );
 });

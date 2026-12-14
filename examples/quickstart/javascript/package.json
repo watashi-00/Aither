@@ -11,6 +11,6 @@
     "check": "node --check server.js && node --check agent.js && node --check chunking.js && node --check store.js && node --test"
   },
   "dependencies": {
-    "@aither-runtime/sdk-js": "0.3.0"
+    "@aither-runtime/sdk-js": "0.3.1"
   }
 }

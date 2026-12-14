@@ -294,6 +294,12 @@ Accepts up to 64 documents. Each document has a non-empty `id`, non-empty
 ]}
 ```
 
+An optional `options` object enables chunking and bounded embedding
+batches: `{"options":{"chunking":{"max_chars":1000,"overlap_chars":100},
+"embedding_batch_size":32}}`. Unknown or invalid options fail with `400`;
+chunked indexing requires a VectorStore with `delete_matching` support and
+returns the number of indexed chunks.
+
 ```json
 {"indexed":1}
 ```
@@ -315,12 +321,16 @@ confirmed.
 
 ### `POST /v1/retrieve`
 
-Accepts a non-empty `query` and a `limit` integer from 1 to 100. Results retain
+Accepts a non-empty `query` and a `limit` integer from 1 to 100. An optional
+`filter` object restricts results by metadata equality (string, finite
+number, or boolean values); invalid filters fail with `400`, and a store
+without metadata-filter support fails explicitly with
+`metadata_filter_unsupported` instead of ignoring the filter. Results retain
 the configured VectorStore's relevance order and include the document metadata
 and adapter-defined score.
 
 ```json
-{"query":"What does Aither provide?","limit":5}
+{"query":"What does Aither provide?","limit":5,"filter":{"source":"guide"}}
 ```
 
 ```json

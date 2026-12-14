@@ -60,7 +60,18 @@ export class NapiAdapter {
   }
 }
 
+const supportedPlatforms = new Set(["linux-x64", "win32-x64"]);
+
 function loadNativeAddon(configuredPath) {
+  const platform = `${process.platform}-${process.arch}`;
+  if (!configuredPath && !process.env.AITHER_NODE_ADDON
+      && !supportedPlatforms.has(platform)) {
+    throw new Error(
+      `Aither JavaScript SDK does not support platform ${platform}. `
+        + "Supported platforms: linux-x64, win32-x64. "
+        + "Set AITHER_NODE_ADDON to a locally built addon to override."
+    );
+  }
   const candidates = [
     configuredPath,
     process.env.AITHER_NODE_ADDON,
@@ -70,8 +81,9 @@ function loadNativeAddon(configuredPath) {
   const addonPath = candidates.find((candidate) => existsSync(candidate));
   if (!addonPath) {
     throw new Error(
-      "Aither Node native addon is missing. Build it with `npm run build:native` "
-        + "or set AITHER_NODE_ADDON."
+      `Aither Node native addon for ${platform} is missing from this package. `
+        + "Reinstall @aither-runtime/sdk-js from npm, or set AITHER_NODE_ADDON "
+        + "to a locally built addon."
     );
   }
   addWindowsDllSearchDirectory(addonPath);

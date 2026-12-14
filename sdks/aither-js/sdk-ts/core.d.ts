@@ -8,7 +8,37 @@ export type JsonValue =
 
 export interface ProviderConfiguration {
   provider: string;
-  [option: string]: JsonValue;
+  /** Model name for chat/embedding providers. */
+  model?: string;
+  /** API key for hosted providers; keep it in the host secret manager. */
+  api_key?: string;
+  /** Provider endpoint, e.g. an OpenAI-compatible base URL. */
+  base_url?: string;
+  /** Trusted Lua provider module path; cannot combine with a bundled provider. */
+  module_path?: string;
+  /** Vector dimensions for vector store providers that require them. */
+  dimensions?: number;
+  /** Collection name for vector store providers such as Qdrant. */
+  collection?: string;
+  /** Table name for PostgreSQL-backed providers. */
+  table_name?: string;
+  [option: string]: JsonValue | undefined;
+}
+
+export interface IndexDocumentsOptions {
+  chunking?: {
+    /** Chunk window size, measured in bytes. */
+    max_chars: number;
+    overlap_chars?: number;
+  };
+  embedding_batch_size?: number;
+}
+
+export interface RetrieveOptions {
+  limit?: number;
+  /** Metadata equality filter; every key must match. */
+  filter?: Record<string, string | number | boolean>;
+  [option: string]: JsonValue | undefined;
 }
 
 export interface RuntimeHostConfiguration {
@@ -33,7 +63,6 @@ export interface RuntimeHostConfiguration {
     max_pending_events?: number;
     provider_limits?: Record<string, number>;
   };
-  [option: string]: JsonValue | undefined;
 }
 
 export interface AitheronConfiguration {
@@ -130,6 +159,7 @@ export interface RuntimeAdapter<Handle = unknown, Token = unknown> {
 }
 
 export class AitherError extends Error {
+  constructor(message: string, code?: string, options?: ErrorOptions);
   readonly code: string;
 }
 
@@ -172,7 +202,7 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   chat(messages: ChatMessage[], options?: Record<string, JsonValue>): Promise<ChatResponse>;
   embed(input: string): Promise<Embedding>;
   embedMany(inputs: string[]): Promise<Embedding[]>;
-  indexDocuments(documents: Document[]): Promise<number>;
+  indexDocuments(documents: Document[], options?: IndexDocumentsOptions): Promise<number>;
   deleteDocuments(documentIds: string[]): Promise<number>;
   persistenceStatus(): Promise<Record<string, PersistenceStatus>>;
   retryPersistence(options?: { force?: boolean }): Promise<Record<string, JsonValue>>;
@@ -180,7 +210,7 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   deleteAitheronSession(sessionId: string): Promise<void>;
   retrieve(
     query: string,
-    options?: Record<string, JsonValue>
+    options?: RetrieveOptions
   ): Promise<VectorSearchResult[]>;
   chatStream(
     messages: ChatMessage[],

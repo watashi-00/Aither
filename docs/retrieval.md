@@ -2,8 +2,8 @@
 
 M1 adds a host-supplied VectorStore contract so the Runtime can connect its
 existing embedding capability to retrieval without depending on a database.
-Lua and Java expose indexing and retrieval operations through their Runtime
-APIs.
+Lua, Java, and JavaScript expose indexing and retrieval operations through
+their Runtime APIs.
 
 ## Documents and entries
 
@@ -158,9 +158,13 @@ capability. Embedding and upsert run in batches of at most
 batches remain indexed and the error propagates, so a failed call is not
 atomic across batches and stale-chunk cleanup does not run.
 
-The Java and JavaScript SDKs and the standalone HTTP service do not expose
-chunking, index options, or metadata filters yet; those surfaces keep the
-previous unchunked, unfiltered behavior.
+The JavaScript SDK exposes chunking and metadata filters through
+`indexDocuments(documents, options)` and `retrieve(query, { limit, filter })`.
+The standalone HTTP service accepts the same `options` object on
+`POST /v1/documents/index` and a `filter` object on `POST /v1/retrieve`;
+invalid options and unsupported filters fail explicitly. The typed Java API
+does not expose chunking or metadata filters yet and keeps the previous
+unchunked, unfiltered behavior.
 
 ```lua
 local indexed = runtime:index_documents({

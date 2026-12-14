@@ -89,6 +89,31 @@ standalone HTTP client, also add:
 </dependency>
 ```
 
+## Installing CI-built artifacts (pre-release)
+
+Between Maven Central releases, the `Package artifacts` GitHub Actions
+workflow builds the complete npm tarball and all Java JARs (with the Windows
+and Linux native bundles) and uploads them as downloadable run artifacts
+(`aither-npm-package` and `aither-java-jars`, retained for 90 days). This is
+the supported way to try a version that is not on Maven Central yet; no
+registry publish happens.
+
+Download and unzip `aither-java-jars`, then install each artifact into the
+local Maven repository with its POM:
+
+```bash
+for artifact in aither-sdk aither-service-client \
+    aither-spring-boot-starter aither-spring-ai; do
+  mvn install:install-file \
+    -Dfile="${artifact}-0.3.1.jar" \
+    -DpomFile="${artifact}-0.3.1.pom"
+done
+```
+
+Then depend on version `0.3.1` as usual; Maven resolves it from the local
+repository. Only `aither-sdk` carries native assets. The npm tarball from
+the same run installs with `npm install ./aither-runtime-sdk-js-0.3.1.tgz`.
+
 ## Spring Boot integration
 
 The optional `aither-spring-boot-starter` artifact targets Spring Boot 4.2.0

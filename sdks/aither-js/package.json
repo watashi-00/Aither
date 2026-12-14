@@ -1,6 +1,6 @@
 {
   "name": "@aither-runtime/sdk-js",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Self-contained JavaScript SDK for the embeddable Aither Runtime.",
   "type": "module",
   "license": "Apache-2.0",
@@ -44,10 +44,27 @@
     "build:native": "node ./scripts/build-native.js",
     "test": "node --test",
     "typecheck": "tsc --noEmit",
-    "test:all": "npm run typecheck && npm test"
+    "test:all": "npm run typecheck && npm test",
+    "prepack": "node ./scripts/verify-package.js"
   },
   "devDependencies": {
     "node-gyp": "^11.4.2",
     "typescript": "^5.8.3"
-  }
+  },
+  "os": [
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "keywords": [
+    "aither",
+    "ai",
+    "runtime",
+    "llm",
+    "agents",
+    "embeddings",
+    "retrieval"
+  ]
 }

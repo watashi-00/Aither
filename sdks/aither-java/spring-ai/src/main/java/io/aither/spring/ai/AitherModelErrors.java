@@ -20,7 +20,7 @@ final class AitherModelErrors {
 
     static RuntimeException mapServiceStatus(int status, RuntimeException failure) {
         String message = "Aither service request failed with HTTP " + status;
-        if (status == 408 || status == 502 || status == 503) {
+        if (status == 408 || status == 429 || status == 502 || status == 503) {
             return new TransientAiException(message, failure);
         }
         return new NonTransientAiException(message, failure);

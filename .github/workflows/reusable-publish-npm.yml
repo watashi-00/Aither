@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: ""
+      artifact_retention_days:
+        description: Retention for the packed tarball artifact.
+        required: false
+        type: number
+        default: 1
     secrets:
       NPM_TOKEN:
         required: false
@@ -98,7 +103,7 @@ jobs:
         run: |
           output_directory="$RUNNER_TEMP/aither-npm-package"
           mkdir -p "$output_directory"
-          npm pack --json --ignore-scripts --pack-destination "$output_directory" > "$RUNNER_TEMP/npm-pack.json"
+          npm pack --json --pack-destination "$output_directory" > "$RUNNER_TEMP/npm-pack.json"
           filename="$(node -e 'const fs = require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/npm-pack.json")"
           echo "filename=$filename" >> "$GITHUB_OUTPUT"
 
@@ -127,7 +132,7 @@ jobs:
           name: aither-npm-package
           path: ${{ runner.temp }}/aither-npm-package/*.tgz
           if-no-files-found: error
-          retention-days: 1
+          retention-days: ${{ inputs.artifact_retention_days }}
 
   publish:
     if: github.event_name == 'release' || (github.event_name == 'push' && startsWith(github.ref_name, 'npm-v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
