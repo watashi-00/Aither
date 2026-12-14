@@ -1,0 +1,96 @@
+package io.aither.sdk.internal.runtime;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.chat.ChatStreamEvent;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/** Unit coverage for native chat response mapping, including structured output. */
+final class RuntimeValueMapperTest {
+
+    private static Map<String, Object> nativeChatResponse(Object parsed) {
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("message", Map.of(
+            "role", "assistant",
+            "content", "{\"answer\":\"hi\",\"confidence\":0.9}"
+        ));
+        response.put("model", "test-model");
+        response.put("finish_reason", "stop");
+        response.put("usage", Map.of(
+            "prompt_tokens", 5,
+            "completion_tokens", 10,
+            "total_tokens", 15
+        ));
+        if (parsed != null) {
+            response.put("parsed", parsed);
+        }
+        return response;
+    }
+
+    @Test
+    void mapsParsedStructuredOutputFromNativeResponse() {
+        Map<String, Object> parsed = Map.of("answer", "hi", "confidence", 0.9);
+
+        ChatResponse response = RuntimeValueMapper.readChatResponse(
+            nativeChatResponse(parsed)
+        );
+
+        assertEquals("assistant", response.message().role());
+        assertEquals("test-model", response.model());
+        assertEquals("stop", response.finishReason());
+        assertEquals(parsed, response.parsed());
+    }
+
+    @Test
+    void parsedIsNullWhenRuntimeOmitsIt() {
+        ChatResponse response = RuntimeValueMapper.readChatResponse(
+            nativeChatResponse(null)
+        );
+
+        assertNull(response.parsed());
+    }
+
+    @Test
+    void mapsParsedArrayAndScalarValues() {
+        List<Object> array = List.of("a", "b");
+        ChatResponse arrayResponse = RuntimeValueMapper.readChatResponse(
+            nativeChatResponse(array)
+        );
+        assertEquals(array, arrayResponse.parsed());
+
+        ChatResponse scalarResponse = RuntimeValueMapper.readChatResponse(
+            nativeChatResponse("plain text")
+        );
+        assertEquals("plain text", scalarResponse.parsed());
+    }
+
+    @Test
+    void completedStreamEventCarriesParsedResponse() {
+        Map<String, Object> parsed = Map.of("answer", "hi");
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("type", "completed");
+        event.put("response", nativeChatResponse(parsed));
+
+        ChatStreamEvent streamEvent = RuntimeValueMapper.readChatStreamEvent(event);
+
+        assertEquals("completed", streamEvent.type());
+        assertEquals(parsed, streamEvent.response().parsed());
+    }
+
+    @Test
+    void rejectsMissingModel() {
+        Map<String, Object> response = nativeChatResponse(null);
+        response.remove("model");
+
+        assertThrows(
+            IllegalStateException.class,
+            () -> RuntimeValueMapper.readChatResponse(response)
+        );
+    }
+}

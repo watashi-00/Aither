@@ -153,7 +153,8 @@ final class AitherChatModelTest {
             ChatMessage.assistant("answer"),
             "model-from-runtime",
             "stop",
-            new ChatUsage(3L, 4L, 7L)
+            new ChatUsage(3L, 4L, 7L),
+            null
         );
     }
 
