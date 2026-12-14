@@ -251,3 +251,44 @@ When `ssl = true`, certificate-chain and server-hostname verification are
 enabled by default; `ssl_verify = false` is an explicit opt-out for controlled
 environments. Keep passwords in host-managed secrets such as environment
 variables, not source-controlled configuration.
+
+## Test coverage: unit versus live integration
+
+Adapter behavior is covered at two levels:
+
+- **Unit (deterministic fakes):** SQL construction, payload shapes,
+  metadata-filter translation, error handling, timeouts, and contract
+  validation run in the fast Lua suite
+  (`tests/runtime/lua/persistence/`) without any service.
+- **Live integration (real services):** CI provisions pinned,
+  disposable PostgreSQL/pgvector (`pgvector/pgvector:0.8.7-pg17`) and
+  Qdrant (`qdrant/qdrant:v1.20.3`) services and runs
+  `tests/integration/lua/live_persistence_integration_test.lua`
+  whenever retrieval, persistence providers, or workflows change.
+  It exercises vector upsert, ranked search, metadata filtering,
+  `delete_matching` reindex cleanup, delete, and the PostgreSQL
+  session-store round trip against the real APIs and schemas.
+
+To run the live tests locally, start the documented examples and
+point the test at them:
+
+```sh
+export AITHER_PG_PASSWORD=choose-a-local-password
+docker compose -f examples/runtime/persistence/postgres/compose.yaml up -d --wait
+docker compose -f examples/runtime/persistence/qdrant/compose.yaml up -d
+
+AITHER_PG_HOST=127.0.0.1 AITHER_PG_PORT=55439 \
+AITHER_PG_DATABASE=aither_poc AITHER_PG_USER=aither \
+AITHER_QDRANT_URL=http://127.0.0.1:6334 \
+lua tests/integration/lua/live_persistence_integration_test.lua
+
+docker compose -f examples/runtime/persistence/postgres/compose.yaml down
+docker compose -f examples/runtime/persistence/qdrant/compose.yaml down
+```
+
+Each store is skipped with a clear message when its connection
+environment is absent. CI sets `AITHER_REQUIRE_LIVE_INTEGRATION=1`,
+which turns a missing service into a failure instead of a skip. The
+Lua dependencies (`pgmoon`, `luasocket`, `luasec`, `luaossl`) must be
+installed in the Lua environment running the test, as described
+above.
