@@ -22,6 +22,7 @@ jobs:
       workflow: ${{ steps.filter.outputs.workflow }}
       native: ${{ steps.filter.outputs.native }}
       service: ${{ steps.filter.outputs.service }}
+      integration: ${{ steps.filter.outputs.integration }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -71,6 +72,16 @@ jobs:
             service:
               - 'src/aither/service/**'
               - 'deploy/docker/**'
+            integration:
+              - 'src/aither/core/retrieval/**'
+              - 'src/aither/providers/postgres/**'
+              - 'src/aither/providers/qdrant/**'
+              - 'src/aither/providers/commons/**'
+              - 'src/aither/providers/contracts.lua'
+              - 'tests/integration/**'
+              - 'tests/runtime/lua/persistence/**'
+              - 'examples/runtime/persistence/**'
+              - '.github/workflows/**'
 
   runtime:
     needs: changes
@@ -82,6 +93,7 @@ jobs:
       # The Java SDK workflow below covers the same matrix with broader
       # smoke coverage whenever the runtime workflow runs.
       run_java_compatibility: false
+      live_integration_changed: ${{ needs.changes.outputs.integration == 'true' }}
     permissions:
       contents: read
 
