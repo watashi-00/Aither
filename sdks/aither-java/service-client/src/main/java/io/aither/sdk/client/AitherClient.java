@@ -694,11 +694,14 @@ public final class AitherClient implements AutoCloseable {
                 optionalNonNegativeLong(usageNode, "total_tokens")
             );
         }
+        // The standalone service rejects response_format and max_repairs, so
+        // its responses never carry a schema-validated parsed value.
         return new ChatResponse(
             new ChatMessage(role.textValue(), content.textValue()),
             model.textValue(),
             finishReason,
-            usage
+            usage,
+            null
         );
     }
 

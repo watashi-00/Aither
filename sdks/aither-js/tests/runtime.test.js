@@ -92,6 +92,61 @@ test("runtime serializes native operations and closes in lifecycle order", async
   assert.equal(runtime.status, "closed");
 });
 
+test("chat responses pass structured output parsed values through", async () => {
+  const parsed = { answer: "hi", confidence: 0.9 };
+  const structuredResponse = {
+    model: "fake",
+    message: { role: "assistant", content: JSON.stringify(parsed) },
+    finish_reason: "stop",
+    usage: { prompt_tokens: 5, completion_tokens: 10, total_tokens: 15 },
+    parsed
+  };
+  const { adapter } = createAdapter({
+    invoke: async (_handle, method) => {
+      if (method === "chat") return structuredResponse;
+      if (method === "aitheron_chat") return structuredResponse;
+      if (method === "create_aitheron") return 9;
+      if (method === "open_chat_stream") return 7;
+      if (method === "next_chat_stream") {
+        return { type: "completed", response: structuredResponse };
+      }
+      return null;
+    },
+    createCancellationToken: () => ({ id: 22 }),
+    registerCancellationToken: async () => {},
+    unregisterCancellationToken: async () => {},
+    cancelCancellationToken: () => {},
+    destroyCancellationToken: () => {}
+  });
+  const runtime = await AitherRuntime.create({
+    aitherons_enabled: true
+  }, { adapter });
+  await runtime.start();
+
+  const direct = await runtime.chat([{ role: "user", content: "hi" }]);
+  assert.deepEqual(direct.parsed, parsed);
+
+  const aitheron = await runtime.createAitheron({
+    name: "structured",
+    instructions: "Be helpful."
+  });
+  const resident = await aitheron.chat({ role: "user", content: "hi" });
+  assert.deepEqual(resident.parsed, parsed);
+  await aitheron.close();
+
+  const stream = await runtime.chatStream([{ role: "user", content: "hi" }]);
+  let completed = null;
+  for await (const event of stream) {
+    if (event.type === "completed") {
+      completed = event;
+    }
+  }
+  assert.ok(completed, "stream should complete");
+  assert.deepEqual(completed.response.parsed, parsed);
+
+  await runtime.close();
+});
+
 test("runtime exposes typed Aitheron and persistence operations", async () => {
   const { adapter, calls } = createAdapter();
   const runtime = await AitherRuntime.create({

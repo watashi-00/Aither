@@ -86,6 +86,17 @@ reports the drop count on the next drain.
   fields can pass through. The normalized response contains an assistant
   message and model, with finish reason and usage when available. Stateless
   chat uses only the history supplied for that request.
+- **Structured output:** a chat request may set `response_format` with
+  `type = "json_schema"` and a `schema`. The provider must declare
+  `supports_structured_output`; otherwise the call fails before contacting
+  it. The validated value is exposed as `parsed` on the normalized result
+  in the Lua Runtime and both SDKs; the textual assistant content remains
+  available for compatibility. Non-streaming calls retry invalid JSON or
+  schema results once by default (`max_repairs`); exhausted repairs fail
+  with `invalid_structured_output`. Streaming does not repair: its
+  completed event carries `parsed` and `max_repairs` must be zero. The
+  standalone HTTP service does not accept `response_format` or
+  `max_repairs`.
 - **Cross-provider chat options:** a small provider-neutral option set
   (`temperature`, `top_p`, `max_output_tokens`, `seed`, `stop`) is validated
   against each provider's declared support (`supported_chat_options`).

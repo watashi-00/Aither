@@ -64,7 +64,8 @@ public final class RuntimeValueMapper {
             new ChatMessage(role, content),
             requireString(response.get("model"), "chat model"),
             optionalString(response.get("finish_reason"), "finish reason"),
-            usage
+            usage,
+            response.get("parsed")
         );
     }
 

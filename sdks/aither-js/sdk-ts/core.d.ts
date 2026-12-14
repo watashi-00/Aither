@@ -86,6 +86,14 @@ export interface ChatResponse {
     total_tokens?: number;
     [field: string]: JsonValue | undefined;
   } | null;
+  /**
+   * Schema-validated structured output, present when the request used a
+   * `response_format` option. Objects arrive as plain objects, arrays as
+   * arrays, and scalars as-is. The textual `message.content` remains
+   * available for compatibility. Absent when no structured output was
+   * requested.
+   */
+  parsed?: JsonValue | null;
 }
 
 export interface Embedding {
