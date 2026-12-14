@@ -1,4 +1,5 @@
 local Validation = require("aither.utils.validation")
+local MetadataFilter = require("aither.providers.commons.metadata_filter")
 
 local MemoryVectorStore = {}
 local DEFAULT_MAX_DOCUMENTS = 10000
@@ -132,6 +133,7 @@ function MemoryVectorStore.new(options)
     local entry_count = 0
 
     return {
+        supports_metadata_filter = true,
         upsert = function(_, entries)
             local batch_dimensions
             for _, entry in ipairs(entries) do
@@ -209,15 +211,18 @@ function MemoryVectorStore.new(options)
             if dimensions and query_dimensions ~= dimensions then
                 error("In-memory VectorStore cannot compare vectors with different dimensions", 2)
             end
+            local filter = MetadataFilter.validate(
+                options.filter, "In-memory VectorStore")
             local query_vector = similarity == "cosine"
                 and normalize_vector(vector)
                 or vector
             local results = {}
             local result_count = 0
             for _, entry in pairs(entries_by_id) do
-                if options.model == nil
+                if (options.model == nil
                     or (entry.model == options.model
-                        and entry.dimensions == options.dimensions) then
+                        and entry.dimensions == options.dimensions))
+                    and MetadataFilter.matches(entry.document.metadata, filter) then
                     local result = {
                         document = entry.document,
                         score = dot_product(query_vector, entry.vector)
@@ -233,6 +238,27 @@ function MemoryVectorStore.new(options)
 
             table.sort(results, is_better_result)
             return results
+        end,
+        delete_matching = function(_, filter, options)
+            local normalized = MetadataFilter.validate(
+                filter, "In-memory VectorStore")
+            if normalized == nil then
+                error("In-memory VectorStore delete_matching requires a filter", 2)
+            end
+            local exclude_ids = options and options.exclude_ids or {}
+            local deleted = 0
+            for id, entry in pairs(entries_by_id) do
+                if not exclude_ids[id]
+                    and MetadataFilter.matches(entry.document.metadata, normalized) then
+                    entries_by_id[id] = nil
+                    entry_count = entry_count - 1
+                    deleted = deleted + 1
+                end
+            end
+            if entry_count == 0 then
+                dimensions = nil
+            end
+            return deleted
         end,
         delete = function(_, document_ids)
             for _, id in ipairs(document_ids) do

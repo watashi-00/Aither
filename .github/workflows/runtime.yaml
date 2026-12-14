@@ -2,15 +2,37 @@ name: Aither Runtime and Native CI
 
 on:
   workflow_call:
+    inputs:
+      native_changed:
+        description: Run native-only jobs (sanitizers, Docker, Windows suite).
+        required: false
+        default: true
+        type: boolean
+      service_changed:
+        description: Run the Docker service job.
+        required: false
+        default: true
+        type: boolean
+      run_java_compatibility:
+        description: Run the in-runtime Java compatibility matrix.
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
   shim-safety:
+    if: inputs.native_changed
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
 
       - name: Install CMake and Ninja
         run: python -m pip install --disable-pip-version-check "cmake>=4.3,<5" ninja
@@ -43,6 +65,7 @@ jobs:
 
   linux-native:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -126,6 +149,7 @@ jobs:
   lua-runtime-tests:
     needs: linux-native
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -165,7 +189,9 @@ jobs:
         run: python3 -m unittest tests.integration.python.native_tls_integration_test
 
   native-sanitizers:
+    if: inputs.native_changed
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
     continue-on-error: ${{ matrix.allow_failure }}
     strategy:
       fail-fast: false
@@ -216,7 +242,9 @@ jobs:
         run: ctest --test-dir build/native-sanitized --output-on-failure
 
   docker-service:
+    if: inputs.native_changed || inputs.service_changed
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -345,10 +373,12 @@ jobs:
           grep -q 'aither_http_in_flight' "$test_config/metrics.txt"
 
   java-compatibility:
+    if: inputs.run_java_compatibility
     needs: linux-native
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         java-version: ["17", "21", "25"]
     steps:
@@ -383,7 +413,9 @@ jobs:
             io.aither.sdk.client.AitherClientSmokeTest
 
   windows-runtime:
+    if: inputs.native_changed
     runs-on: windows-2022
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 

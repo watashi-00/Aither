@@ -58,6 +58,159 @@ local function validate_documents(documents)
     return normalized
 end
 
+
+local DEFAULT_EMBEDDING_BATCH_SIZE = 32
+
+local function validate_metadata_filter(filter)
+    if filter == nil then
+        return nil
+    end
+    if type(filter) ~= "table" then
+        error("Retrieval metadata filter must be a table", 3)
+    end
+    local normalized = {}
+    local count = 0
+    for key, value in pairs(filter) do
+        if type(key) ~= "string" or not key:match("^[A-Za-z0-9_-]+$") then
+            error("Retrieval metadata filter keys must match [A-Za-z0-9_-]+", 3)
+        end
+        local value_type = type(value)
+        if value_type ~= "string" and value_type ~= "boolean"
+            and not Validation.is_finite_number(value) then
+            error("Retrieval metadata filter values must be strings, "
+                .. "finite numbers, or booleans", 3)
+        end
+        normalized[key] = value
+        count = count + 1
+    end
+    if count == 0 then
+        error("Retrieval metadata filter must not be empty", 3)
+    end
+    return normalized
+end
+
+local function validate_index_options(options)
+    if options == nil then
+        return { embedding_batch_size = DEFAULT_EMBEDDING_BATCH_SIZE }
+    end
+    if type(options) ~= "table" then
+        error("Index options must be a table", 3)
+    end
+    for key in pairs(options) do
+        if key ~= "chunking" and key ~= "embedding_batch_size" then
+            error("Unsupported index option: " .. tostring(key), 3)
+        end
+    end
+    local batch_size = options.embedding_batch_size
+    if batch_size == nil then
+        batch_size = DEFAULT_EMBEDDING_BATCH_SIZE
+    end
+    if not Validation.is_positive_integer(batch_size) then
+        error("Index embedding_batch_size must be a positive integer", 3)
+    end
+    local chunking
+    if options.chunking ~= nil then
+        if type(options.chunking) ~= "table" then
+            error("Index chunking options must be a table", 3)
+        end
+        for key in pairs(options.chunking) do
+            if key ~= "max_chars" and key ~= "overlap_chars" then
+                error("Unsupported chunking option: " .. tostring(key), 3)
+            end
+        end
+        local max_chars = options.chunking.max_chars
+        local overlap = options.chunking.overlap_chars or 0
+        if not Validation.is_positive_integer(max_chars) then
+            error("Chunking max_chars must be a positive integer", 3)
+        end
+        if not Validation.is_non_negative_integer(overlap)
+            or overlap >= max_chars then
+            error("Chunking overlap_chars must be a non-negative integer "
+                .. "smaller than max_chars", 3)
+        end
+        chunking = { max_chars = max_chars, overlap_chars = overlap }
+    end
+    return { chunking = chunking, embedding_batch_size = batch_size }
+end
+
+-- Split on byte offsets without cutting a UTF-8 continuation byte, and
+-- prefer the last whitespace boundary in the second half of the window.
+local function chunk_text(text, max_chars, overlap)
+    local chunks = {}
+    local length = #text
+    local start = 1
+    while start <= length do
+        while start <= length and text:sub(start, start):match("%s") do
+            start = start + 1
+        end
+        if start > length then
+            break
+        end
+        local finish = math.min(start + max_chars - 1, length)
+        if finish < length then
+            while finish > start do
+                local byte = text:byte(finish + 1)
+                if byte and byte >= 128 and byte < 192 then
+                    finish = finish - 1
+                else
+                    break
+                end
+            end
+            local boundary
+            for index = finish, start + math.floor(max_chars / 2), -1 do
+                if text:sub(index, index):match("%s") then
+                    boundary = index - 1
+                    break
+                end
+            end
+            if boundary and boundary >= start then
+                finish = boundary
+            end
+        end
+        while finish > start and text:sub(finish, finish):match("%s") do
+            finish = finish - 1
+        end
+        chunks[#chunks + 1] = {
+            text = text:sub(start, finish),
+            start_offset = start,
+            end_offset = finish
+        }
+        if finish >= length then
+            break
+        end
+        start = math.max(start + 1, finish - overlap + 1)
+    end
+    return chunks
+end
+
+local function expand_documents(documents, chunking)
+    if not chunking then
+        return documents
+    end
+    local expanded = {}
+    for _, document in ipairs(documents) do
+        local chunks = chunk_text(
+            document.text, chunking.max_chars, chunking.overlap_chars)
+        for index, chunk in ipairs(chunks) do
+            local metadata = {}
+            for key, value in pairs(document.metadata or {}) do
+                metadata[key] = value
+            end
+            metadata.aither_source_id = document.id
+            metadata.aither_chunk_index = index
+            metadata.aither_chunk_count = #chunks
+            metadata.aither_chunk_start = chunk.start_offset
+            metadata.aither_chunk_end = chunk.end_offset
+            expanded[#expanded + 1] = {
+                id = document.id .. "#chunk-" .. index,
+                text = chunk.text,
+                metadata = metadata
+            }
+        end
+    end
+    return expanded
+end
+
 local function require_vector_store(config)
     if not config.vector_store then
         error("No VectorStore is configured", 3)
@@ -166,8 +319,13 @@ end
 
 local function retrieve_with_embedding(config, embedding, options)
     local vector_store = require_vector_store(config)
+    local filter = validate_metadata_filter(options.filter)
+    if filter and vector_store.supports_metadata_filter ~= true then
+        error("Configured VectorStore does not support metadata filters", 3)
+    end
     local ok, results = pcall(vector_store.search, vector_store, embedding.vector, {
         limit = options.limit,
+        filter = filter,
         timeout = config.timeout,
         total_timeout = config.total_timeout,
         model = embedding.model,
@@ -182,45 +340,88 @@ local function retrieve_with_embedding(config, embedding, options)
     return validate_search_results(results, options.limit)
 end
 
----@param config AitherConfig
----@param documents AitherDocument[]
----@return integer
-function Retrieval.index_documents(config, documents)
+local function cleanup_stale_chunks(config, source_documents, indexed_documents)
+    local vector_store = require_vector_store(config)
+    if type(vector_store.delete_matching) ~= "function" then
+        return
+    end
+    local keep_ids = {}
+    for _, document in ipairs(indexed_documents) do
+        keep_ids[document.id] = true
+    end
+    for _, source in ipairs(source_documents) do
+        local ok, deleted, failure = pcall(
+            vector_store.delete_matching, vector_store,
+            { aither_source_id = source.id },
+            {
+                exclude_ids = keep_ids,
+                timeout = config.timeout,
+                total_timeout = config.total_timeout
+            })
+        if not ok then
+            error(Errors.new("vector_store", {
+                operation = "delete_matching",
+                message = tostring(deleted)
+            }), 0)
+        end
+        if deleted == false then
+            error(Errors.new("vector_store", {
+                operation = "delete_matching",
+                message = "VectorStore delete_matching failed"
+                    .. (failure ~= nil and ": " .. tostring(failure) or "")
+            }), 2)
+        end
+    end
+end
+
+local function index_documents_impl(config, documents, options, generate_many)
     local normalized_documents = validate_documents(documents)
-    local count = #normalized_documents
-    if count == 0 then
+    if #normalized_documents == 0 then
         return 0
     end
-
-    require_vector_store(config)
-    local inputs = {}
-    for index, document in ipairs(normalized_documents) do
-        inputs[index] = document.text
+    local index_options = validate_index_options(options)
+    local vector_store = require_vector_store(config)
+    if index_options.chunking
+        and type(vector_store.delete_matching) ~= "function" then
+        error("Chunked indexing requires a VectorStore with delete_matching "
+            .. "so stale chunks can be removed on reindex", 3)
     end
+    local expanded = expand_documents(normalized_documents, index_options.chunking)
+    local batch_size = index_options.embedding_batch_size
+    for first = 1, #expanded, batch_size do
+        local last = math.min(first + batch_size - 1, #expanded)
+        local batch_documents = {}
+        local inputs = {}
+        for index = first, last do
+            batch_documents[#batch_documents + 1] = expanded[index]
+            inputs[#inputs + 1] = expanded[index].text
+        end
+        local embeddings = generate_many(inputs)
+        upsert_embeddings(config, batch_documents, embeddings)
+    end
+    cleanup_stale_chunks(config, normalized_documents, expanded)
+    return #expanded
+end
 
-    local embeddings = Embeddings.generate_many(config, inputs)
-    return upsert_embeddings(config, normalized_documents, embeddings)
+---@param config AitherConfig
+---@param documents AitherDocument[]
+---@param options AitherIndexOptions?
+---@return integer
+function Retrieval.index_documents(config, documents, options)
+    return index_documents_impl(config, documents, options, function(inputs)
+        return Embeddings.generate_many(config, inputs)
+    end)
 end
 
 ---@param config AitherConfig
 ---@param documents AitherDocument[]
 ---@param transport AitherTransport
+---@param options AitherIndexOptions?
 ---@return integer
-function Retrieval.index_documents_async(config, documents, transport)
-    local normalized_documents = validate_documents(documents)
-    local count = #normalized_documents
-    if count == 0 then
-        return 0
-    end
-    require_vector_store(config)
-
-    local inputs = {}
-    for index, document in ipairs(normalized_documents) do
-        inputs[index] = document.text
-    end
-
-    local embeddings = Embeddings.generate_many_async(config, inputs, transport)
-    return upsert_embeddings(config, normalized_documents, embeddings)
+function Retrieval.index_documents_async(config, documents, transport, options)
+    return index_documents_impl(config, documents, options, function(inputs)
+        return Embeddings.generate_many_async(config, inputs, transport)
+    end)
 end
 
 ---@param config AitherConfig

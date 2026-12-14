@@ -14,11 +14,14 @@ concurrency:
 jobs:
   changes:
     runs-on: ubuntu-22.04
+    timeout-minutes: 5
     outputs:
       core: ${{ steps.filter.outputs.core }}
       java: ${{ steps.filter.outputs.java }}
       js: ${{ steps.filter.outputs.js }}
       workflow: ${{ steps.filter.outputs.workflow }}
+      native: ${{ steps.filter.outputs.native }}
+      service: ${{ steps.filter.outputs.service }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,11 +58,30 @@ jobs:
             workflow:
               - '.github/workflows/**'
               - '.github/actions/**'
+            native:
+              - 'native/**'
+              - 'CMakeLists.txt'
+              - 'scripts/**'
+              - 'deploy/**'
+              - 'extensions/**'
+              - 'sdks/aither-java/runtime/src/main/c/**'
+              - 'sdks/aither-js/native/**'
+              - '.github/workflows/**'
+              - '.github/actions/**'
+            service:
+              - 'src/aither/service/**'
+              - 'deploy/docker/**'
 
   runtime:
     needs: changes
     if: needs.changes.outputs.core == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
     uses: ./.github/workflows/runtime.yaml
+    with:
+      native_changed: ${{ needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true' }}
+      service_changed: ${{ needs.changes.outputs.service == 'true' }}
+      # The Java SDK workflow below covers the same matrix with broader
+      # smoke coverage whenever the runtime workflow runs.
+      run_java_compatibility: false
     permissions:
       contents: read
 
@@ -67,6 +89,14 @@ jobs:
     needs: [changes, runtime]
     if: needs.changes.outputs.java == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
     uses: ./.github/workflows/sdk-aither-java.yaml
+    with:
+      # Windows native artifacts come from the runtime Windows suite, which
+      # only runs when native or Java paths changed; Lua-only pull requests
+      # run the Java matrix on Linux.
+      matrix_include: >-
+        ${{ (needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true')
+        && '[{"os":"ubuntu-22.04","java-version":"17"},{"os":"ubuntu-22.04","java-version":"21"},{"os":"ubuntu-22.04","java-version":"25"},{"os":"windows-2022","java-version":"17"},{"os":"windows-2022","java-version":"21"},{"os":"windows-2022","java-version":"25"}]'
+        || '[{"os":"ubuntu-22.04","java-version":"17"},{"os":"ubuntu-22.04","java-version":"21"},{"os":"ubuntu-22.04","java-version":"25"}]' }}
     permissions:
       contents: read
 
@@ -76,3 +106,20 @@ jobs:
     uses: ./.github/workflows/sdk-aither-js.yaml
     permissions:
       contents: read
+
+  ci-gate:
+    # Single always-reported status: skipped path-filtered jobs count as
+    # success, so this can be the required check without trapping merges
+    # on docs-only or single-SDK pull requests.
+    needs: [changes, runtime, aither-java, aither-js]
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail when a needed job failed or was cancelled
+        if: >-
+          needs.changes.result == 'failure' || needs.changes.result == 'cancelled'
+          || needs.runtime.result == 'failure' || needs.runtime.result == 'cancelled'
+          || needs.aither-java.result == 'failure' || needs.aither-java.result == 'cancelled'
+          || needs.aither-js.result == 'failure' || needs.aither-js.result == 'cancelled'
+        run: exit 1

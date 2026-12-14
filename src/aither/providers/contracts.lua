@@ -30,7 +30,8 @@ local CONTRACTS = {
         name = "vector_store",
         required = { "upsert", "search" },
         required_message = "must expose upsert and search functions",
-        optional_functions = { "delete", "close" }
+        optional_functions = { "delete", "delete_matching", "close" },
+        optional_booleans = { "supports_metadata_filter" }
     },
     session_store = {
         name = "session_store",

@@ -544,4 +544,168 @@ assert(#built_in_store:search({ 1, 2, 3 }, {
     limit = 1, model = "new-model", dimensions = 3
 }) == 1)
 
+
+-- Chunking, metadata filters, bounded batches, and reindex cleanup.
+local chunk_store = BuiltInMemoryVectorStore.new({ similarity = "cosine" })
+local batch_sizes = {}
+local chunk_runtime = Aither.new({
+    debug = false,
+    timeout = 1,
+    embedding_provider = {
+        embed = function(_, input)
+            return { vector = { #input, 1 }, model = "chunk-model" }
+        end,
+        embed_many = function(_, inputs)
+            batch_sizes[#batch_sizes + 1] = #inputs
+            local responses = {}
+            for index, input in ipairs(inputs) do
+                responses[index] = {
+                    vector = { #input, index },
+                    model = "chunk-model"
+                }
+            end
+            return responses
+        end
+    },
+    vector_store = chunk_store
+})
+chunk_runtime:start()
+local long_text = "alpha beta gamma delta epsilon zeta eta theta iota kappa"
+local indexed_chunks = chunk_runtime:index_documents({
+    { id = "long", text = long_text, metadata = { tenant = "a", kind = "doc" } },
+    { id = "other", text = "unrelated short text", metadata = { tenant = "b" } }
+}, {
+    chunking = { max_chars = 20, overlap_chars = 5 },
+    embedding_batch_size = 2
+})
+assert(indexed_chunks > 3)
+for _, size in ipairs(batch_sizes) do
+    assert(size <= 2)
+end
+local chunk_results = chunk_runtime:retrieve("alpha", {
+    limit = 10,
+    filter = { tenant = "a" }
+})
+assert(#chunk_results >= 2)
+for _, result in ipairs(chunk_results) do
+    assert(result.document.metadata.tenant == "a")
+    assert(result.document.metadata.aither_source_id == "long")
+    assert(result.document.id:match("^long#chunk%-%d+$"))
+    assert(result.document.metadata.aither_chunk_count == #chunk_results)
+    assert(#result.document.text <= 20)
+end
+-- Overlap: consecutive chunks share text.
+table.sort(chunk_results, function(left, right)
+    return left.document.metadata.aither_chunk_index
+        < right.document.metadata.aither_chunk_index
+end)
+local first_chunk = chunk_results[1].document
+local second_chunk = chunk_results[2].document
+assert(second_chunk.metadata.aither_chunk_start
+    <= first_chunk.metadata.aither_chunk_end)
+-- Filter with no matches returns empty, never unfiltered results.
+assert(#chunk_runtime:retrieve("alpha", {
+    limit = 5,
+    filter = { tenant = "missing" }
+}) == 0)
+assert_error(function()
+    chunk_runtime:retrieve("alpha", { limit = 1, filter = {} })
+end, "must not be empty")
+assert_error(function()
+    chunk_runtime:retrieve("alpha", {
+        limit = 1, filter = { tenant = { nested = true } }
+    })
+end, "strings, finite numbers, or booleans")
+-- Reindex with shorter text removes stale chunks, keeps other tenants.
+local reindexed = chunk_runtime:index_documents({
+    { id = "long", text = "alpha beta", metadata = { tenant = "a" } }
+}, { chunking = { max_chars = 20, overlap_chars = 5 } })
+assert(reindexed == 1)
+local after_reindex = chunk_runtime:retrieve("alpha", {
+    limit = 10,
+    filter = { aither_source_id = "long" }
+})
+assert(#after_reindex == 1)
+assert(after_reindex[1].document.id == "long#chunk-1")
+assert(#chunk_runtime:retrieve("unrelated", {
+    limit = 5,
+    filter = { tenant = "b" }
+}) == 1)
+assert_error(function()
+    chunk_runtime:index_documents({
+        { id = "x", text = "hello world" }
+    }, { chunking = { max_chars = 5, overlap_chars = 5 } })
+end, "smaller than max_chars")
+chunk_runtime:stop()
+
+-- A store without filter support must fail explicitly, never ignore it.
+local unfiltered_runtime = Aither.new({
+    debug = false,
+    timeout = 1,
+    embedding_provider = {
+        embed = function()
+            return { vector = { 1, 0 }, model = "chunk-model" }
+        end
+    },
+    vector_store = {
+        upsert = function() end,
+        search = function()
+            return {}
+        end
+    }
+})
+unfiltered_runtime:start()
+assert_error(function()
+    unfiltered_runtime:retrieve("query", {
+        limit = 1,
+        filter = { tenant = "a" }
+    })
+end, "does not support metadata filters")
+assert_error(function()
+    unfiltered_runtime:index_documents({
+        { id = "x", text = "hello world, hello retrieval" }
+    }, { chunking = { max_chars = 10 } })
+end, "delete_matching")
+unfiltered_runtime:stop()
+
+-- Embedding batch failure: earlier batches stay indexed, error propagates.
+local failing_batch_store = BuiltInMemoryVectorStore.new()
+local embed_call = 0
+local failing_runtime = Aither.new({
+    debug = false,
+    timeout = 1,
+    embedding_provider = {
+        embed = function(_, input)
+            return { vector = { #input, 1 }, model = "chunk-model" }
+        end,
+        embed_many = function(_, inputs)
+            embed_call = embed_call + 1
+            if embed_call == 2 then
+                error("embedding batch unavailable")
+            end
+            local responses = {}
+            for index, input in ipairs(inputs) do
+                responses[index] = {
+                    vector = { #input, index },
+                    model = "chunk-model"
+                }
+            end
+            return responses
+        end
+    },
+    vector_store = failing_batch_store
+})
+failing_runtime:start()
+assert_error(function()
+    failing_runtime:index_documents({
+        { id = "d1", text = "first" },
+        { id = "d2", text = "second" },
+        { id = "d3", text = "third" }
+    }, { embedding_batch_size = 2 })
+end, "embedding batch unavailable")
+assert(#failing_batch_store:search({ 5, 1 }, {
+    limit = 10, model = "chunk-model", dimensions = 2
+}) == 2)
+failing_runtime:stop()
+
 print("retrieval tests passed")
