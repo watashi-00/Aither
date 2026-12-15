@@ -139,6 +139,17 @@ try {
     $nativeBuild = Join-Path $repoRoot "build\native"
     $benchmarkBuild = Join-Path $repoRoot "build\embedding-benchmark"
     $javaTarget = Join-Path $repoRoot "sdks\aither-java\runtime\target"
+    # The Node-API addon (npm run build:native) shares build/native but is
+    # not rebuilt by this script; preserve it across the clean so switching
+    # between Java/core and JavaScript SDK work does not break the addon.
+    $nodeAddon = Join-Path $nativeBuild "aither_napi.node"
+    $preservedAddon = $null
+    if (Test-Path -LiteralPath $nodeAddon) {
+        $preservedAddon = Join-Path $env:TEMP (
+            "aither-napi-" + [guid]::NewGuid().ToString("N") + ".node"
+        )
+        Copy-Item -LiteralPath $nodeAddon -Destination $preservedAddon
+    }
     foreach ($generatedBuild in @($nativeBuild, $benchmarkBuild, $javaTarget)) {
         if (Test-Path -LiteralPath $generatedBuild) {
             Remove-Item -LiteralPath $generatedBuild -Recurse -Force
@@ -160,6 +171,13 @@ try {
         "-DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH=$luaRuntime"
     )
     Invoke-External $cmake.Source @("--build", "build/native", "--parallel")
+
+    if ($preservedAddon) {
+        Copy-Item -LiteralPath $preservedAddon -Destination $nodeAddon
+        Remove-Item -LiteralPath $preservedAddon -Force
+        $preservedAddon = $null
+        Write-Host "Preserved the existing Node-API addon: $nodeAddon"
+    }
 
     $requiredNativeFiles = @(
         "aither_java.dll",
@@ -278,6 +296,17 @@ try {
 
     Write-Host "All configured test and build steps passed."
 } finally {
+    # If the native build failed before the restore above, still put the
+    # preserved Node-API addon back so a failed run does not delete it.
+    if ($preservedAddon -and (Test-Path -LiteralPath $preservedAddon)) {
+        $addonDirectory = Split-Path -Parent $nodeAddon
+        if (-not (Test-Path -LiteralPath $addonDirectory)) {
+            New-Item -ItemType Directory -Path $addonDirectory -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $preservedAddon -Destination $nodeAddon
+        Remove-Item -LiteralPath $preservedAddon -Force
+        Write-Host "Restored the preserved Node-API addon: $nodeAddon"
+    }
     if ($pythonEnvironment -and (Test-Path -LiteralPath $pythonEnvironment)) {
         Remove-Item -LiteralPath $pythonEnvironment -Recurse -Force
     }

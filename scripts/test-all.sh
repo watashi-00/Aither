@@ -64,6 +64,25 @@ export PATH="${openssl_tools}:${PATH}"
 native_build="${repo_root}/build/native"
 benchmark_build="${repo_root}/build/embedding-benchmark"
 java_target="${repo_root}/sdks/aither-java/runtime/target"
+# The Node-API addon (npm run build:native) shares build/native but is not
+# rebuilt by this script; preserve it across the clean so switching between
+# Java/core and JavaScript SDK work does not break the addon.
+node_addon="${native_build}/aither_napi.node"
+preserved_addon=""
+restore_preserved_addon() {
+    # Runs on EXIT too, so a failed native build does not delete the addon.
+    if [[ -n "${preserved_addon}" && -f "${preserved_addon}" ]]; then
+        mkdir -p -- "$(dirname -- "${node_addon}")"
+        cp -- "${preserved_addon}" "${node_addon}"
+        rm -f -- "${preserved_addon}"
+        echo "Preserved the existing Node-API addon: ${node_addon}"
+    fi
+}
+if [[ -f "${node_addon}" ]]; then
+    preserved_addon="$(mktemp "${TMPDIR:-/tmp}/aither-napi-XXXXXX")"
+    cp -- "${node_addon}" "${preserved_addon}"
+    trap restore_preserved_addon EXIT
+fi
 rm -rf -- "${native_build}" "${benchmark_build}" "${java_target}"
 
 echo "Configuring and building native runtime and Java/JNI libraries..."
@@ -76,6 +95,8 @@ cmake -S native -B build/native -G Ninja \
     -DLUA_LIBRARY:FILEPATH="${lua_runtime}" \
     -DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH="${lua_runtime}"
 cmake --build build/native --parallel
+
+restore_preserved_addon
 
 required_native_files=(
     "libaither_java.so"
