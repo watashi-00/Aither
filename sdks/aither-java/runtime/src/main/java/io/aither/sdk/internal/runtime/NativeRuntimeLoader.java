@@ -145,9 +145,15 @@ public final class NativeRuntimeLoader {
             && (architecture.equals("amd64") || architecture.equals("x86_64"))) {
             return "linux-x86_64";
         }
+        if (operatingSystem.contains("linux")
+            && (architecture.equals("aarch64") || architecture.equals("arm64"))) {
+            // Native bundle is built in package artifacts; the published
+            // JAR does not embed linux-aarch64 resources yet.
+            return "linux-aarch64";
+        }
         throw new UnsatisfiedLinkError(
-            "This Aither Java artifact supports Windows x86_64 and Linux x86_64 "
-                + "with glibc 2.17 or newer"
+            "This Aither Java artifact supports Windows x86_64 and Linux "
+                + "x86_64/aarch64 with glibc 2.17 or newer"
         );
     }
 

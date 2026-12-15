@@ -144,8 +144,12 @@ transport only when native linkage fails and `aither.service.uri` is set;
 provider or request failures never trigger a transport switch. The auto-mode
 client owns and closes its embedded Runtime with the context.
 
-The embedded binaries currently support Windows x86_64 and Linux x86_64 with
-glibc 2.17 or newer. Use `service` on other platforms. JDK 24 and newer may
+The embedded binaries in the published JAR support Windows x86_64 and Linux
+x86_64 with glibc 2.17 or newer. Linux aarch64 native libraries are built by
+the Package artifacts workflow as a downloadable bundle; embedding them in
+the JAR is a follow-up, so use `service` on Linux ARM64 for now. Use
+`service` on other platforms too. See `native/platforms.json` for the
+platform registry. JDK 24 and newer may
 require this JVM option for the embedded JNI Runtime:
 
 ```text
