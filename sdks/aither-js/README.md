@@ -421,6 +421,24 @@ within `total_timeout`. Streaming retries only before the first delta; an
 already-executed tool is never retried. Attempt count is included in final
 diagnostics.
 
+## Testing with the fake provider
+
+`fakeProvider(script)` builds a deterministic, zero-network chat provider
+configuration — scripted responses, tool calls, streaming deltas, errors,
+and latency — and `replayProvider(fixturePath)` replays a recorded
+conversation byte-identically. Record one by adding
+`record: { path: "conversation.json" }` to a real provider configuration;
+secrets are redacted on record. See the
+[testing guide](../../docs/testing.md).
+
+```js
+import { createRuntime, fakeProvider } from "@aither-runtime/sdk-js";
+
+const runtime = await createRuntime({
+  chat: fakeProvider([{ content: "hello from the fake provider" }])
+});
+```
+
 ## Async host tools and storage operations
 
 When concurrency is configured, the Runtime accepts asynchronous host-tool and
