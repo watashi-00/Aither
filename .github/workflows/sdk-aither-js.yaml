@@ -350,4 +350,4 @@ jobs:
         working-directory: sdks/aither-js
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
-        run: deno test --no-check --allow-ffi --allow-read --allow-env tests
+        run: deno test --no-check --allow-ffi --allow-read --allow-write --allow-env tests
