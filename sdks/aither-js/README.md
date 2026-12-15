@@ -33,10 +33,14 @@ Install the package from npm:
 npm install @aither-runtime/sdk-js
 ```
 
-The package bundles the complete native runtime for Windows x86_64 and Linux
-x86_64; the Linux prebuild is built and tested on Ubuntu 22.04. Other
-platforms (including macOS and ARM) are not supported yet and fail at load
-time with an explicit error naming the platform. The package is ESM-only;
+The published package bundles the complete native runtime for Windows x86_64
+and Linux x86_64; the Linux prebuild is built and tested on Ubuntu 22.04.
+Linux ARM64 native bundles are built by the Package artifacts workflow as
+downloadable artifacts (not yet in the published npm tarball); the loader
+resolves `prebuilds/linux-arm64` when that bundle is present. Other
+platforms (including macOS) are not supported yet and fail at load time with
+an explicit error naming the platform. See `native/platforms.json` for the
+platform registry. The package is ESM-only;
 CommonJS `require()` is not supported. Consumers need Node.js 22 or newer
 (or Bun / Deno 2.x), but do not need to install Lua, OpenSSL, CMake, a C
 compiler, or separate Aither native libraries. The package does not include

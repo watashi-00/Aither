@@ -5,6 +5,15 @@ or language bindings. Applications using the published Java or JavaScript SDKs
 do not need these tools; their packages include the supported native runtime
 artifacts.
 
+## Platform builds
+
+`native/platforms.json` is the registry of native platform builds:
+`published` platforms ship in the npm/Maven packages (Linux x64, Windows
+x64), `packages` platforms are built only as downloadable artifacts by the
+Package artifacts workflow (Linux ARM64), and `planned` platforms have no
+build yet (macOS). New platform builds land in packages first; registry
+publication follows separately.
+
 ## Native Runtime prerequisites
 
 The native project requires Lua 5.5 or newer and OpenSSL 1.1.1 or newer.
