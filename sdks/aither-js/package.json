@@ -15,7 +15,6 @@
   },
   "files": [
     "bridge/",
-    "prebuilds/",
     "runtime/",
     "sdk-js/",
     "sdk-ts/",
@@ -50,6 +49,10 @@
   "devDependencies": {
     "node-gyp": "^11.4.2",
     "typescript": "^5.8.3"
+  },
+  "optionalDependencies": {
+    "@aither-runtime/sdk-js-linux-x64": "0.3.1",
+    "@aither-runtime/sdk-js-win32-x64": "0.3.1"
   },
   "keywords": [
     "aither",

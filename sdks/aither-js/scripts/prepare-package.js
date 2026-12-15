@@ -4,14 +4,16 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
-  rmSync
+  rmSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const packageRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
 const repositoryRoot = path.resolve(packageRoot, "../..");
-const prebuildRoot = path.join(packageRoot, "prebuilds");
 
 const platformFiles = {
   "win32-x64": [
@@ -20,7 +22,7 @@ const platformFiles = {
     "lua55.dll",
     path.join("lua", "aither", "transport", "_native.dll"),
     path.join("lua", "aither", "fs", "_native.dll"),
-    "OPENSSL-LICENSE.txt"
+    "OPENSSL-LICENSE.txt",
   ],
   "linux-x64": [
     "aither_napi.node",
@@ -30,37 +32,72 @@ const platformFiles = {
     "libcrypto.so.3",
     path.join("lua", "aither", "transport", "_native.so"),
     path.join("lua", "aither", "fs", "_native.so"),
-    "OPENSSL-LICENSE.txt"
-  ]
+    "OPENSSL-LICENSE.txt",
+  ],
 };
 
+// Validate platform runtime assets.
 for (const [platform, files] of Object.entries(platformFiles)) {
-  const platformRoot = path.join(prebuildRoot, platform);
+  const platformRoot = path.join(packageRoot, "platforms", platform);
+  const prebuildRoot = path.join(platformRoot, "prebuilds");
+
   for (const file of files) {
-    const filePath = path.join(platformRoot, file);
+    const filePath = path.join(prebuildRoot, file);
+
     if (!existsSync(filePath)) {
       throw new Error(`Missing ${platform} runtime asset: ${filePath}`);
     }
   }
+
   if (platform === "win32-x64") {
-    const filesInPlatformRoot = readdirSync(platformRoot);
-    if (!filesInPlatformRoot.some((file) => /^libssl.*\.dll$/i.test(file))) {
-      throw new Error(`Missing Windows OpenSSL SSL DLL in ${platformRoot}`);
+    const filesInPrebuildRoot = readdirSync(prebuildRoot);
+
+    if (!filesInPrebuildRoot.some((file) => /^libssl.*\.dll$/i.test(file))) {
+      throw new Error(`Missing Windows OpenSSL SSL DLL in ${prebuildRoot}`);
     }
-    if (!filesInPlatformRoot.some((file) => /^libcrypto.*\.dll$/i.test(file))) {
-      throw new Error(`Missing Windows OpenSSL Crypto DLL in ${platformRoot}`);
+
+    if (!filesInPrebuildRoot.some((file) => /^libcrypto.*\.dll$/i.test(file))) {
+      throw new Error(`Missing Windows OpenSSL Crypto DLL in ${prebuildRoot}`);
     }
   }
 }
 
+// Stage documentation and license files in each platform package.
+for (const platform of Object.keys(platformFiles)) {
+  const platformRoot = path.join(packageRoot, "platforms", platform);
+
+  copyFileSync(
+    path.join(packageRoot, "README.md"),
+    path.join(platformRoot, "README.md"),
+  );
+
+  copyFileSync(
+    path.join(repositoryRoot, "LICENSE"),
+    path.join(platformRoot, "LICENSE"),
+  );
+}
+
+// Stage Lua runtime sources in the main SDK package.
 const stagedRuntime = path.join(packageRoot, "runtime");
+
 rmSync(stagedRuntime, { recursive: true, force: true });
 mkdirSync(stagedRuntime, { recursive: true });
+
 cpSync(path.join(repositoryRoot, "src"), path.join(stagedRuntime, "src"), {
-  recursive: true
+  recursive: true,
 });
-copyFileSync(path.join(repositoryRoot, "LICENSE"), path.join(packageRoot, "LICENSE"));
+
+// Stage main SDK license files.
+copyFileSync(
+  path.join(repositoryRoot, "LICENSE"),
+  path.join(packageRoot, "LICENSE"),
+);
+
 copyFileSync(
   path.join(repositoryRoot, "LUA-LICENSE.txt"),
-  path.join(packageRoot, "LUA-LICENSE.txt")
+  path.join(packageRoot, "LUA-LICENSE.txt"),
+);
+
+console.log(
+  "Prepared the main JavaScript SDK package and validated platform assets.",
 );

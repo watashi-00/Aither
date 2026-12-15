@@ -4,13 +4,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const repositoryRoot = path.resolve(packageRoot, "../..");
-const platformPrebuild = path.join(
-  packageRoot,
-  "prebuilds",
-  `${process.platform}-${process.arch}`
+const packageRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../..",
 );
+const repositoryRoot = path.resolve(packageRoot, "../..");
 
 export class NapiAdapter {
   #native;
@@ -27,7 +25,7 @@ export class NapiAdapter {
       bootstrapPath,
       luaPath,
       luaCPath,
-      hostConfiguration
+      hostConfiguration,
     });
   }
 
@@ -65,36 +63,70 @@ export class NapiAdapter {
 // published npm tarball; the loader resolves it when the bundle is present.
 const supportedPlatforms = new Set(["linux-x64", "win32-x64", "linux-arm64"]);
 
+function resolvePlatformPrebuild() {
+  const platform = `${process.platform}-${process.arch}`;
+  if (!supportedPlatforms.has(platform)) {
+    return null;
+  }
+
+  const packageName = `@aither-runtime/sdk-js-${platform}`;
+
+  try {
+    const manifestPath = require.resolve(`${packageName}/package.json`);
+    const platformPackageRoot = path.dirname(manifestPath);
+    return path.join(platformPackageRoot, "prebuilds");
+  } catch {
+    const localPrebuild = path.join(
+      packageRoot,
+      "platforms",
+      platform,
+      "prebuilds",
+    );
+
+    return existsSync(localPrebuild) ? localPrebuild : null;
+  }
+}
+
 function loadNativeAddon(configuredPath) {
   const platform = `${process.platform}-${process.arch}`;
-  if (!configuredPath && !process.env.AITHER_NODE_ADDON
-      && !supportedPlatforms.has(platform)) {
+  const platformPrebuild = resolvePlatformPrebuild();
+
+  if (
+    !configuredPath &&
+    !process.env.AITHER_NODE_ADDON &&
+    !supportedPlatforms.has(platform)
+  ) {
     throw new Error(
-      `Aither JavaScript SDK does not support platform ${platform}. `
-        + "Supported platforms: linux-x64, win32-x64, linux-arm64. "
-        + "Set AITHER_NODE_ADDON to a locally built addon to override."
+         `Aither JavaScript SDK does not support platform ${platform}. ` +
+        "Supported platforms: linux-x64, win32-x64, linux-arm64. " +
+        "Set AITHER_NODE_ADDON to a locally built addon to override.",
     );
   }
+
   const candidates = [
     configuredPath,
     process.env.AITHER_NODE_ADDON,
-    path.join(platformPrebuild, "aither_napi.node"),
-    path.join(repositoryRoot, "build", "native", "aither_napi.node")
+    platformPrebuild && path.join(platformPrebuild, "aither_napi.node"),
+    path.join(repositoryRoot, "build", "native", "aither_napi.node"),
   ].filter(Boolean);
+
   const addonPath = candidates.find((candidate) => existsSync(candidate));
+
   if (!addonPath) {
     throw new Error(
-      `Aither Node native addon for ${platform} is missing from this package. `
-        + "Reinstall @aither-runtime/sdk-js from npm, or set AITHER_NODE_ADDON "
-        + "to a locally built addon."
+      `Aither Node native addon for ${platform} is missing. ` +
+        `Install the optional package @aither-runtime/sdk-js-${platform}, ` +
+        "or set nativeAddonPath/AITHER_NODE_ADDON to a locally built addon.",
     );
   }
+
   addWindowsDllSearchDirectory(addonPath);
+
   try {
     return require(addonPath);
   } catch (error) {
     throw new Error(`Could not load Aither Node native addon at ${addonPath}`, {
-      cause: error
+      cause: error,
     });
   }
 }
@@ -106,32 +138,49 @@ function addWindowsDllSearchDirectory(addonPath) {
 
   const nativeDirectory = path.dirname(path.resolve(addonPath));
   const pathEntries = (process.env.PATH ?? "").split(path.delimiter);
-  if (pathEntries.some((entry) =>
-    path.resolve(entry).toLowerCase() === nativeDirectory.toLowerCase()
-  )) {
+
+  if (
+    pathEntries.some(
+      (entry) =>
+        path.resolve(entry).toLowerCase() === nativeDirectory.toLowerCase(),
+    )
+  ) {
     return;
   }
-  process.env.PATH = [nativeDirectory, process.env.PATH].filter(Boolean).join(path.delimiter);
+
+  process.env.PATH = [nativeDirectory, process.env.PATH]
+    .filter(Boolean)
+    .join(path.delimiter);
 }
 
 function runtimePaths(options) {
   const extension = process.platform === "win32" ? ".dll" : ".so";
   const bundledSource = path.join(packageRoot, "runtime", "src");
-  const source = options.runtimeSourcePath
-    ?? (existsSync(path.join(bundledSource, "aither", "host", "bootstrap.lua"))
+
+  const source =
+    options.runtimeSourcePath ??
+    (existsSync(path.join(bundledSource, "aither", "host", "bootstrap.lua"))
       ? bundledSource
       : path.join(repositoryRoot, "src"));
-  const bundledNative = path.join(platformPrebuild, "lua");
-  const native = options.luaNativePath
-    ?? (existsSync(bundledNative)
+
+  const platformPrebuild = resolvePlatformPrebuild();
+  const bundledNative = platformPrebuild
+    ? path.join(platformPrebuild, "lua")
+    : null;
+
+  const native =
+    options.luaNativePath ??
+    (bundledNative && existsSync(bundledNative)
       ? bundledNative
       : path.join(repositoryRoot, "build", "native", "lua"));
+
   return {
-    bootstrapPath: options.bootstrapPath
-      ?? path.join(source, "aither", "host", "bootstrap.lua"),
-    luaPath: options.luaPath
-      ?? `${path.join(source, "?.lua")};${path.join(source, "?", "init.lua")}`,
-    luaCPath: options.luaCPath
-      ?? path.join(native, `?${extension}`)
+    bootstrapPath:
+      options.bootstrapPath ??
+      path.join(source, "aither", "host", "bootstrap.lua"),
+    luaPath:
+      options.luaPath ??
+      `${path.join(source, "?.lua")};${path.join(source, "?", "init.lua")}`,
+    luaCPath: options.luaCPath ?? path.join(native, `?${extension}`),
   };
 }
