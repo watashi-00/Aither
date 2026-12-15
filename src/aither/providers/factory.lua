@@ -42,7 +42,8 @@ local function provider_options(config)
         if key ~= "provider"
             and key ~= "module_path"
             and key ~= "write_policy"
-            and key ~= "outbox" then
+            and key ~= "outbox"
+            and key ~= "record" then
             options[key] = value
         end
     end
@@ -87,12 +88,25 @@ function ProviderFactory.prepare(config, capability)
         error(capability .. " outbox configuration requires write_policy = 'outbox'", 2)
     end
 
+    if config.record ~= nil then
+        if capability ~= "chat" then
+            error("record is only supported by chat providers", 2)
+        end
+        if type(config.record) ~= "table" then
+            error("chat provider record configuration must be a table", 2)
+        end
+        if not Validation.is_non_empty_string(config.record.path) then
+            error("chat provider record.path must be a non-empty string", 2)
+        end
+    end
+
     return {
         name = config.provider,
         options = provider_options(config),
         module = resolve_custom_module(config, capability),
         write_policy = write_policy,
-        outbox = config.outbox
+        outbox = config.outbox,
+        record = config.record
     }
 end
 
@@ -120,6 +134,25 @@ function ProviderFactory.instantiate(spec, entry, capability)
             message,
             2
         )
+    end
+    if spec.record ~= nil then
+        local Recorder = require("aither.testing.recorder")
+        local recorded = Recorder.new(provider, {
+            path = spec.record.path,
+            redact_strings = spec.record.redact_strings,
+            provider_name = spec.name
+        })
+        local recorded_valid, recorded_error =
+            ProviderContracts.validate(capability, recorded)
+        if not recorded_valid then
+            error(
+                "Provider factory '" .. spec.name
+                    .. "' recording wrapper returned an invalid "
+                    .. capability .. " instance: " .. recorded_error,
+                2
+            )
+        end
+        return recorded
     end
     if spec.write_policy ~= "outbox" then
         return provider
