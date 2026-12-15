@@ -899,7 +899,12 @@ The SDK bundles **Windows x86_64** and **Linux x86_64 (glibc 2.17+)** native
 libraries. Linux builds use a Lua 5.5 shared library built against the same
 glibc baseline. Consumers need a supported JDK and operating system, but do
 not need to install Lua, OpenSSL, a C compiler, or separate Aither native
-libraries. Examples are not packaged. The optional service client and Spring
+libraries. One exception: the first-party PostgreSQL store depends on Lua
+packages (pgmoon, LuaSocket, and LuaSec/luaossl for TLS and SCRAM
+authentication) that are not bundled with the SDK artifacts, so using it
+today requires providing those packages in a Lua environment; see the
+[persistence guide](../../docs/persistence.md). Examples are not packaged.
+The optional service client and Spring
 integration modules use the embedded bundle transitively through `aither-sdk`;
 service-only client mode does not initialize the native Runtime.
 

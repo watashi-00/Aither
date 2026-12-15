@@ -19,7 +19,12 @@ weights, require a Python sidecar, or replace your model server.
 
 The Java and JavaScript SDKs bundle their native Runtime dependencies for
 Windows and Linux x86_64. App developers do not need to install Lua, OpenSSL,
-CMake, or a compiler. See the [Java and JavaScript quickstarts](examples/quickstart/README.md),
+CMake, or a compiler. One exception: the first-party PostgreSQL store
+depends on Lua packages (pgmoon, LuaSocket, and LuaSec/luaossl for TLS and
+SCRAM authentication) that are not bundled with the SDKs, so using it today
+requires providing those packages in a Lua environment; see the
+[persistence guide](docs/persistence.md). See the
+[Java and JavaScript quickstarts](examples/quickstart/README.md),
 the [SDK guides](#documentation), and the
 [source-build guide](docs/BUILDING.md) for contributor setup.
 
@@ -80,7 +85,11 @@ consistent Runtime API while the host chooses models, credentials, and storage.
 | Extensions | Trusted Lua extensions, loaded by the Runtime |
 | Host integration | Java and JavaScript/TypeScript SDKs; generic native C ABI |
 
-Memory stores are volatile. PostgreSQL and Qdrant setup, provider contracts,
+Memory stores are volatile. The PostgreSQL store is the one capability that
+is not usable from a clean SDK-only install today: its Lua dependencies
+(pgmoon, LuaSocket, LuaSec, luaossl) are not bundled with the Java or
+JavaScript SDKs and must be provided in a Lua environment. PostgreSQL and
+Qdrant setup, provider contracts,
 and security requirements are in the [persistence guide](docs/persistence.md)
 and [retrieval guide](docs/retrieval.md).
 
