@@ -16,9 +16,44 @@ focused are especially helpful.
 
 ## Development setup
 
-Use the prerequisites and setup instructions in the README's
-[Build from source](README.md#build-from-source) section. The repository
-provides full-suite scripts:
+Pick the path for the area you are changing. SDK contributors do not need
+the native toolchain: the devkit bootstrap stages the pinned native bundle
+(see `devkit.json`; platforms in `native/platforms.json`) so only the host
+language runtime is required.
+
+- **JavaScript SDK** (`sdks/aither-js/`): Node.js 22+ only.
+
+  ```bash
+  bash ./scripts/devkit-js.sh
+  cd sdks/aither-js && npm ci && npm test
+  ```
+
+  ```powershell
+  .\scripts\devkit-js.ps1
+  cd sdks\aither-js; npm ci; npm test
+  ```
+
+- **Java SDK** (`sdks/aither-java/`): JDK 17+ and Maven only.
+
+  ```bash
+  bash ./scripts/devkit-java.sh
+  mvn -f sdks/aither-java/runtime/pom.xml test
+  ```
+
+  ```powershell
+  .\scripts\devkit-java.ps1
+  mvn -f sdks\aither-java\runtime\pom.xml test
+  ```
+
+  On linux-arm64 the bundle is a workflow artifact: the bootstrap uses the
+  GitHub CLI (`gh auth login`) or accepts a local bundle path, because
+  workflow artifacts are not public downloads.
+
+- **Lua/C core** (`src/`, `native/`): the full toolchain in
+  [docs/BUILDING.md](docs/BUILDING.md) (CMake, Ninja, C compiler, Lua 5.5,
+  OpenSSL). The C shim changes rarely; SDK work should not need it.
+
+The repository also provides full-suite scripts:
 
 ```powershell
 .\scripts\test-all.ps1
