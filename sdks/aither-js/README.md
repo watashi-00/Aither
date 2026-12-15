@@ -41,6 +41,11 @@ CommonJS `require()` is not supported. Consumers need Node.js 22 or newer
 (or Bun / Deno 2.x), but do not need to install Lua, OpenSSL, CMake, a C
 compiler, or separate Aither native libraries. The package does not include
 model weights or a model provider; configure a provider available to the host.
+One exception: the first-party PostgreSQL store depends on Lua packages
+(pgmoon, LuaSocket, and LuaSec/luaossl for TLS and SCRAM authentication)
+that are not bundled with this package, so using it today requires providing
+those packages in a Lua environment; see the
+[persistence guide](../../docs/persistence.md).
 
 ## Quickstart
 

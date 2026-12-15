@@ -81,7 +81,9 @@ lua -e "local Aither = require('aither'); print('Aither loaded successfully')"
 The test scripts remove and recreate only `build/native`,
 `build/embedding-benchmark`, and the Java SDK's Maven `target` directories.
 They preserve benchmark results and cached Lua/vcpkg development files in
-`native/.deps/`. On first run, they bootstrap the repository-pinned vcpkg
+`native/.deps/`, and they preserve an existing Node-API addon
+(`build/native/aither_napi.node` from `npm run build:native`) across the
+clean, since the suite does not rebuild it. On first run, they bootstrap the repository-pinned vcpkg
 checkout and install OpenSSL; later runs reuse that cache.
 
 Windows (PowerShell):

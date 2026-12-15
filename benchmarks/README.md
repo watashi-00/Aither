@@ -10,7 +10,6 @@ dependencies.
 |-----------|---------|
 | `aither/` | Resident Aitheron capacity benchmark. Direct Lua Runtime and C Shim paths. Deterministic synthetic provider. No real model inference. |
 | `langchain/` | Comparative benchmark using LangChain's `ChatOllama` against a local Ollama endpoint. Python workload that simulates resident sessions client-side. |
-| `legacy/` | Pre-existing benchmarks moved out of the root during reorganization (agent scale, scheduler scale, embedding/chat hosts, etc.). |
 
 ## Resident Aitheron capacity benchmark (`aither/`)
 
@@ -52,10 +51,3 @@ python -m venv "$env:TEMP\aither-langchain-bench"
 ```
 
 See `benchmarks/langchain/README.md` for details.
-
-## Legacy benchmarks (`legacy/`)
-
-Pre-existing benchmarks (`agent_scale.lua`, `scheduler_scale.lua`,
-`run_benchmarks.py`, `test_capacity.py`, `test_chat_streaming.py`, C hosts,
-etc.) were moved here during reorganization. They are preserved for reference
-but are not part of the current resident-capacity benchmark focus.

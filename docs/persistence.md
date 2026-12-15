@@ -5,6 +5,15 @@ documents. Configure each capability independently: `session_store` stores
 conversation history, while `vector_store` stores documents and embeddings.
 Choosing one does not select or enable the other.
 
+> **PostgreSQL dependency exception.** The first-party PostgreSQL store is
+> not usable from a clean Java or JavaScript SDK install alone. It depends
+> on Lua packages (pgmoon, LuaSocket, and LuaSec/luaossl for TLS and SCRAM
+> authentication) that are not bundled with the SDK artifacts; they must be
+> installed into a Lua environment the Runtime can load from. The in-memory
+> and Qdrant stores do not have this requirement. See
+> [First-party SQL decision](#first-party-sql-decision) for the exact
+> packages.
+
 ## Aitheron sessions
 
 The host supplies a stable `session_id` when creating an Aitheron backed by a
