@@ -53,15 +53,26 @@ if [ -n "$bundle" ]; then
   echo "Using local bundle: $bundle"
   if [ -d "$bundle" ]; then cp -R "$bundle"/. "$work"/; else extract_archive "$bundle"; fi
 elif [ "$platform" = "linux-arm64" ]; then
-  if ! command -v gh >/dev/null; then
+  r2_url="$(node -p "require('./devkit.json').sources['linux-arm64'].r2 || ''" 2>/dev/null || echo '')"
+  if [ -n "$r2_url" ]; then
+    echo "Downloading linux-arm64 bundle from R2: $r2_url"
+    curl -fsSL "$r2_url" -o "$work/bundle.tgz"
+    r2_sha="$(node -p "require('./devkit.json').sources['linux-arm64'].sha256 || ''" 2>/dev/null || echo '')"
+    if [ -n "$r2_sha" ]; then
+      echo "$r2_sha  $work/bundle.tgz" | sha256sum -c - >/dev/null \
+        || { echo "error: R2 bundle SHA-256 mismatch; refusing to stage." >&2; exit 1; }
+    fi
+    extract_archive "$work/bundle.tgz"
+  elif ! command -v gh >/dev/null; then
     echo "error: linux-arm64 bundles are workflow artifacts, not public downloads." >&2
     echo "Install the GitHub CLI and run 'gh auth login', or pass a local bundle:" >&2
     echo "  scripts/devkit-java.sh /path/to/aither-native-linux-arm64" >&2
     exit 1
-  fi
+  else
   echo "Downloading aither-native-linux-arm64 artifact (authenticated gh)..."
   gh run download --repo watashi-00/Aither --name aither-native-linux-arm64 --dir "$work" \
     || { echo "error: artifact download failed. Is there a completed 'Package artifacts' run, and are you logged in (gh auth login)?" >&2; exit 1; }
+  fi
 else
   coord="$(node -p "require('./devkit.json').sources['$platform'].maven" 2>/dev/null || echo 'io.github.watashi-00:aither-sdk:0.3.0')"
   group="${coord%%:*}"; rest="${coord#*:}"; artifact="${rest%%:*}"; version="${rest##*:}"

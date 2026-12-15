@@ -1,5 +1,5 @@
 {
-  "$comment": "Pinned native bundle sources for per-SDK devkits (issue #169). Platform registry: native/platforms.json. Published platforms download the public registry package and extract its bundled native runtime; packages-only platforms download the Package artifacts workflow artifact with the GitHub CLI (authenticated) or a local bundle. Hashes are recorded when a bundle source publishes them; null means verify by registry integrity instead.",
+  "$comment": "Pinned native bundle sources for per-SDK devkits (issue #169). Platform registry: native/platforms.json. R2 (packages.studiosync.com.br) is the public pre-release package mirror; npm/Maven Central remain official channels when available. Published platforms may download the registry package; packages-only platforms download from R2 when an object is pinned, else the Package artifacts workflow artifact with the GitHub CLI (authenticated) or a local bundle. SHA-256 is verified whenever pinned.",
   "bundleVersion": "0.3.1",
   "sources": {
     "linux-x64": {
@@ -20,5 +20,25 @@
       "artifact": "aither-native-linux-arm64",
       "sha256": null
     }
+  },
+  "r2": {
+    "bucket": "aither-packages",
+    "baseUrl": "https://packages.studiosync.com.br",
+    "layout": "aither/<version>/<kind>/<file>",
+    "objects": [
+      {
+        "key": "aither/0.3.0/java/aither-sdk-0.3.0.pom",
+        "sha256": "3692ae789fd58734ad11c37074a974c3f3e8b85da9ad34b49a3cc0d17d325981"
+      },
+      {
+        "key": "aither/0.3.0/java/aither-service-client-0.3.0.jar",
+        "sha256": "4059ba4542a1490856f061b0de98e0f2ac4ca6adebdaf74cf876d1993767975c"
+      },
+      {
+        "key": "aither/0.3.0/java/aither-service-client-0.3.0.pom",
+        "sha256": "ec37052593fafaa06865f5f571d7a901092ce6d6b07e22ab11c128d6bd46fe2d"
+      }
+    ],
+    "pendingUpload": "Large objects (npm tarball, aither-sdk JAR with native bundles, linux-arm64 bundle) are uploaded by the Package artifacts workflow once R2 secrets are configured; see docs/packages-r2.md."
   }
 }
