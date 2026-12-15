@@ -309,18 +309,18 @@ buffers. Provider-specific concurrency and rate limits must be honored.
 
 ## Measurement plan
 
-The current suite measures resident state and the scheduler prototype in
-separate deterministic workloads. Repeat the resident-Aitheron matrix with:
+Resident state is measured with the current resident-capacity runner. Repeat
+the resident-Aitheron matrix with:
 
 ```powershell
-$env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
-lua .\benchmarks\agent_scale.lua
+python .\benchmarks\aither\resident_capacity_orchestrator.py `
+  --scales 1000 10000 20000 `
+  --profiles empty instructions history_one_turn --paths lua
 ```
 
-Pass explicit positive counts to run a smaller or targeted matrix, for example
-`lua .\benchmarks\agent_scale.lua 1000 5000`. The script reports Lua GC heap
-only; use process-level measurement separately to capture native allocations
-and RSS. Record:
+Each scale runs in its own process. Output is written to
+`benchmarks/results/resident/<run-id>/` (`results.json`, `results.csv`,
+`report.md`, `environment.json`). Record:
 
 - Resident memory and Lua heap after creating 1,000, 10,000, and 20,000 idle
   Aitherons.
@@ -332,29 +332,17 @@ and RSS. Record:
 - Cancellation and deadline latency under load.
 - Memory and latency after repeated create/destroy and completion cycles.
 
-The scheduler prototype also has a deterministic active-plus-queued benchmark:
+The scheduler prototype's burst-and-queue benchmark (`scheduler_scale.lua`,
+active limits of 1 to 20,000 with twice as many queued requests and a
+deterministic 8-18 ms virtual service delay) was removed with the old
+unified runner and has no current replacement; the scheduler figures below
+are historical. They measured scheduler bookkeeping and the fake driver's
+state, not real socket, TLS, kernel, provider, or process-RSS costs, and
+must not be described as 20,000 concurrent provider calls.
 
-```powershell
-$env:LUA_PATH = ".\src\?.lua;.\src\?\init.lua;;"
-lua .\benchmarks\scheduler_scale.lua
-```
-
-By default, the benchmark steps through active limits of 1, 16, 64, 256, 1,024,
-10,000, and 20,000. It submits a burst containing the active limit plus twice
-that many queued requests, then drives them with a deterministic 8–18 ms virtual
-service delay. The report includes queue wait and end-to-end latency p50/p95/p99,
-CPU and simulated throughput, and pending Lua heap. For example, at an active
-limit of 20,000 the synthetic burst has 40,000 queue slots and 60,000 accepted
-tasks, within the 65,536 event bound. This measures scheduler bookkeeping and
-the fake driver's state, not real socket, TLS, kernel, provider, or process-RSS
-costs. Do not describe it as 20,000 concurrent provider calls.
-
-The unified benchmark report records the selected scales, queue multiplier,
-fake-service delay range, machine/software metadata, and phase-level process
-resource samples. Resident-Aitheron and scheduler scenarios run separately; the
-largest successful scales in a report are a machine-specific measurement, not
-portable defaults or a universal support guarantee. No CI timing threshold is
-set until a stable cross-run baseline exists.
+The largest successful scales in a report are a machine-specific measurement,
+not portable defaults or a universal support guarantee. No CI timing
+threshold is set until a stable cross-run baseline exists.
 
 ### Initial resident-Aitheron baseline
 
@@ -374,8 +362,8 @@ This is a baseline for Lua-managed state only, not a Runtime capacity guarantee:
 it excludes native allocations and process RSS, and does not include active
 network requests. The instruction scenario includes a unique Aitheron identifier
 in addition to the repeated characters. The history scenario is one short turn,
-not a representative long conversation. The unified report captures process
-RSS/private bytes by benchmark phase, but does not attribute native memory per
+not a representative long conversation. The current runner records process
+memory by benchmark phase, but does not attribute native memory per
 Aitheron. Re-run on both CI platforms and include representative long histories
 and end-to-end provider load before setting capacity defaults.
 
