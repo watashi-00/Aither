@@ -22,8 +22,112 @@ export interface ProviderConfiguration {
   collection?: string;
   /** Table name for PostgreSQL-backed providers. */
   table_name?: string;
+  /**
+   * Record chat exchanges to a replayable fixture file (chat providers
+   * only). Secrets are redacted on record; replay with `replayProvider`.
+   */
+  record?: {
+    path: string;
+    redact_strings?: string[];
+  };
   [option: string]: JsonValue | undefined;
 }
+
+/** One scripted step for the deterministic fake provider. */
+export interface FakeScriptStep {
+  /** Assistant content (default ""). */
+  content?: string;
+  /** Tool calls for the Runtime tool loop to execute. */
+  tool_calls?: Array<{
+    id?: string;
+    name: string;
+    arguments?: Record<string, JsonValue>;
+  }>;
+  finish_reason?: string;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  };
+  /** Streaming deltas; derived from `content` when omitted. */
+  deltas?: string[];
+  /** Split `content` into fixed-size streaming deltas. */
+  delta_size?: number;
+  /** Simulated latency for this step, in milliseconds. */
+  latency_ms?: number;
+  /** Fail unless the last message contains this substring. */
+  match_contains?: string;
+  /** Fail this attempt instead of answering. Retryable errors consume one
+   * step per attempt under the shared retry policy. With `deltas`, the
+   * failure surfaces mid-stream and is never retried. */
+  error?: string | {
+    message: string;
+    kind?: string;
+    status?: number;
+    retryable?: boolean;
+    retry_after?: number;
+    provider?: string;
+  };
+  [option: string]: JsonValue | undefined;
+}
+
+export interface FakeProviderOptions {
+  model?: string;
+  /** Script exhaustion behavior (default "error"). */
+  on_exhausted?: "error" | "repeat_last";
+  /** Default simulated latency per call, in milliseconds. */
+  latency_ms?: number;
+}
+
+/** A recorded conversation fixture, as written by the `record` option. */
+export interface RecordedConversation {
+  version: 1;
+  kind: "aither.recorded_conversation";
+  provider?: string;
+  model?: string;
+  exchanges: Array<{
+    request: { messages: ChatMessage[]; options?: Record<string, JsonValue> };
+    response?: ChatResponse;
+    error?: {
+      kind: string;
+      message: string;
+      status?: number;
+      retryable?: boolean;
+      retry_after?: number;
+      provider?: string;
+    };
+    stream?: {
+      deltas: string[];
+      response?: ChatResponse;
+      error?: { kind: string; message: string; [field: string]: JsonValue | undefined };
+    };
+  }>;
+}
+
+export interface ReplayProviderOptions {
+  model?: string;
+  /** Verify each request against the recorded messages (default true). */
+  verify_requests?: boolean;
+}
+
+/**
+ * Build a `chat` provider configuration for the deterministic fake provider:
+ * scripted responses, tool calls, streaming deltas, errors, and latency,
+ * with zero network access. See docs/testing.md in the repository.
+ */
+export function fakeProvider(
+  script: FakeScriptStep[],
+  options?: FakeProviderOptions
+): ProviderConfiguration;
+
+/**
+ * Build a `chat` provider configuration that replays a recorded
+ * conversation fixture (path or parsed object) byte-identically.
+ */
+export function replayProvider(
+  fixture: string | RecordedConversation,
+  options?: ReplayProviderOptions
+): ProviderConfiguration;
 
 export interface IndexDocumentsOptions {
   chunking?: {

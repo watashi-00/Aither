@@ -13,6 +13,10 @@ return {
     openai_compatible = {
         chat = "aither.providers.openai_compatible.chat"
     },
+    fake = {
+        chat = "aither.providers.fake.chat",
+        embedding = "aither.providers.fake.embeddings"
+    },
     memory = {
         vector_store = "aither.providers.memory.vector_store",
         session_store = "aither.providers.memory.session_store"

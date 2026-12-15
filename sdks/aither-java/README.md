@@ -37,6 +37,7 @@ handles, capability values, configuration, and the optional service client:
 | `io.aither.sdk.embedding` | `Embedding`, `EmbeddingProviderConfig` | Embedding values and provider configuration |
 | `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values, document deletion, and VectorStore configuration |
 | `io.aither.sdk.service` | `AitherServiceDeployment` | Declarative deployment settings; does not launch a service |
+| `io.aither.sdk.testing` | `FakeProvider` | Deterministic fake provider and record/replay configuration for tests |
 | `io.aither.sdk.client` | `AitherClient` | Optional synchronous HTTP/embedded client from `aither-service-client` |
 | `io.aither.spring.boot.autoconfigure` | `AitherProperties` and auto-configuration | Optional Spring Boot integration |
 
@@ -438,6 +439,23 @@ Aitheron budgetAgent = runtime.createAitheron(
 
 Read the current usage through `Aitheron.contextBudget()` (the configured limit).
 Omit `contextBudget()` to retain unlimited history.
+
+## Testing with the fake provider
+
+`io.aither.sdk.testing.FakeProvider` builds a deterministic, zero-network
+chat provider configuration — scripted responses, tool calls, streaming
+deltas, errors, and latency — and `FakeProvider.replay(path)` replays a
+recorded conversation byte-identically. Record one with
+`FakeProvider.record(configuration, path)`; secrets are redacted on
+record. See the [testing guide](../../docs/testing.md).
+
+```java
+AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider(FakeProvider.chat(List.of(
+        FakeProvider.respond("hello from the fake provider"))))
+    .build()
+    .start();
+```
 
 ## Spring AI integration
 

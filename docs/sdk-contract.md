@@ -30,6 +30,7 @@ extension contract is in [extensions.md](extensions.md).
 | Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Typed Aitheron lifecycle and session operations | Calls documented Runtime methods | Not exposed |
 | Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Typed status and retry operations | Calls documented Runtime methods | Status route; no retry route |
 | Extensions | Load, inspect capabilities, and invoke operations | Generic Runtime dispatch | Load and invoke operations | Load and invoke operations | Declared operations and capabilities are invocable through the Runtime | No extension invocation route |
+| Testing tooling | Fake provider, record/replay, and eval harness | Generic Runtime dispatch | `io.aither.sdk.testing.FakeProvider` configuration helper | `fakeProvider` / `replayProvider` configuration helpers | Uses documented Lua Runtime methods | Not exposed; the fake provider has no worker transport |
 
 The standalone HTTP routes for these operations are `POST /v1/chat`,
 `POST /v1/chat/stream`, `POST /v1/embeddings`,

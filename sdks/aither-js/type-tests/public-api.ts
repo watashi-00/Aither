@@ -1,6 +1,8 @@
 import {
   AitherRuntime,
   createRuntime,
+  fakeProvider,
+  replayProvider,
   type ChatMessage,
   type RuntimeAdapter
 } from "@aither-runtime/sdk-js";
@@ -38,6 +40,22 @@ async function verifyPublicTypes() {
     { embedding: { provider: "test", model: "fake" } },
     { adapter }
   );
+  const fakeRuntime = await createRuntime(
+    {
+      chat: fakeProvider([
+        { content: "", tool_calls: [{ name: "get_time", arguments: { zone: "UTC" } }] },
+        { deltas: ["12:", "00"], content: "12:00" },
+        { error: { message: "rate limited", status: 429, retryable: true } }
+      ])
+    },
+    { adapter }
+  );
+  const replayRuntime = await createRuntime(
+    { chat: replayProvider("tests/fixtures/recorded/support-chat.json") },
+    { adapter }
+  );
+  await fakeRuntime.close();
+  await replayRuntime.close();
   const response = await runtime.chat(messages);
   const stream = await runtime.chatStream(messages, {}, {
     signal: AbortSignal.timeout(1000)
