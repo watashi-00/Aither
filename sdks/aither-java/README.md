@@ -91,6 +91,13 @@ standalone HTTP client, also add:
 
 ## Installing CI-built artifacts (pre-release)
 
+Between Maven Central releases, Java JARs and POMs are also mirrored to the
+public R2 package channel at https://packages.studiosync.com.br (layout
+`aither/<version>/java/<file>`); download the JAR and POM and install them
+with `mvn install:install-file -Dfile=<jar> -DpomFile=<pom>`, verifying the
+SHA-256 pinned in `devkit.json`. See `docs/packages-r2.md`. Maven Central
+remains the official channel when a version is published there.
+
 Between Maven Central releases, the `Package artifacts` GitHub Actions
 workflow builds the complete npm tarball and all Java JARs (with the Windows
 and Linux native bundles) and uploads them as downloadable run artifacts
