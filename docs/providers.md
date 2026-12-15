@@ -13,6 +13,7 @@ independent capabilities.
 | OpenAI | Yes | Yes | Yes | Responses API for chat; Embeddings API for vectors |
 | Anthropic | Yes | Yes | No | Messages API; model-supported tools and structured output |
 | OpenAI-compatible | Yes | Yes | No | Chat Completions API at a configurable `base_url` |
+| Fake | Yes | Yes | Yes | Deterministic scripted provider for tests; no network. See [testing](testing.md) |
 
 Streaming support and request features are provider-specific. Unsupported
 operations fail explicitly rather than returning an empty response. See the

@@ -154,6 +154,7 @@ or join [Discussions](https://github.com/watashi-00/Aither/discussions).
 - [Provider guide](docs/providers.md) · [Public API and compatibility](docs/sdk-contract.md)
 - [Persistence](docs/persistence.md) · [Retrieval](docs/retrieval.md) · [Standalone service](docs/service.md)
 - [Native transport and C ABI](docs/native-transport.md) · [Lua extensions](docs/extensions.md)
+- [Testing: fake provider, record/replay, evals](docs/testing.md)
 - [Build and test from source](docs/BUILDING.md) · [Concurrency and scale](docs/concurrency.md)
 - [Contributing](CONTRIBUTING.md) · [Support](SUPPORT.md) · [Security](SECURITY.md)
 
