@@ -12,6 +12,7 @@ import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.AitherTool;
 import io.aither.sdk.runtime.ChatStream;
+import io.aither.sdk.runtime.ProviderResilience;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -109,6 +110,32 @@ final class FakeProviderTest {
         assertEquals("ollama", recorded.provider());
         assertEquals("llama3.2", recorded.options().get("model"));
         assertTrue(recorded.options().containsKey("record"));
+    }
+
+    @Test
+    void providerResilienceRetriesThenFallsBackInConfiguredOrder() {
+        ChatProviderConfig primary = ChatProviderConfig.builder("fake")
+            .model("primary-fake")
+            .option("script", List.of(
+                FakeProvider.error("primary unavailable", 503, true),
+                FakeProvider.error("primary unavailable", 503, true)))
+            .resilience(ProviderResilience.builder()
+                .retry(new ProviderResilience.Retry(2, 0.01, 0.01, 0))
+                .build())
+            .fallback(FakeProvider.chat(
+                List.of(FakeProvider.respond("fallback answer")),
+                "fallback-fake"))
+            .build();
+
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .chatProvider(primary)
+            .build()
+            .start()) {
+            ChatResponse response = runtime.chat(
+                List.of(ChatMessage.user("hello")));
+            assertEquals("fallback answer", response.message().content());
+            assertEquals("fallback-fake", response.model());
+        }
     }
 
     private static Path fixturePath() {

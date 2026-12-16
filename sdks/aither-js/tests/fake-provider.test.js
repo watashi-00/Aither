@@ -161,3 +161,44 @@ test("record option writes a redacted fixture that replays", {
     await replay.close();
   }
 });
+
+test("provider resilience retries then falls back in configured order", {
+  skip: !hasNativeRuntime
+}, async () => {
+  const retryable = {
+    error: {
+      message: "primary unavailable",
+      kind: "upstream_http",
+      status: 503,
+      retryable: true
+    }
+  };
+  const runtime = await createRuntime({
+    chat: {
+      ...fakeProvider([retryable, retryable], { model: "primary-fake" }),
+      resilience: {
+        retry: {
+          max_attempts: 2,
+          base_delay: 0.01,
+          max_delay: 0.01,
+          jitter: 0
+        }
+      },
+      fallbacks: [
+        fakeProvider([{ content: "fallback answer" }], {
+          model: "fallback-fake"
+        })
+      ]
+    }
+  });
+  try {
+    await runtime.start();
+    const response = await runtime.chat([
+      { role: "user", content: "hello" }
+    ]);
+    assert.equal(response.message.content, "fallback answer");
+    assert.equal(response.model, "fallback-fake");
+  } finally {
+    await runtime.close();
+  }
+});
