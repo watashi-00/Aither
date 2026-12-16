@@ -189,6 +189,50 @@ do
     end, "negative retry_base_delay is invalid")
 end
 
+-- Test 9: Jitter scales exponential backoff deterministically when a random
+-- source is injected; Retry-After remains exact and is covered above.
+do
+    local transport, get_sleeps = build_transport()
+    local err_503 = Errors.new("upstream_http", {
+        provider = "Test", status = 503, message = "service unavailable",
+        retryable = true
+    })
+    local samples = { 0, 1 }
+    local result, attempt = ProviderHTTP._execute_with_retry(
+        failing_callback(2, err_503, { status = 200 }),
+        { transport = transport },
+        {
+            retry_max_attempts = 3,
+            retry_base_delay = 1,
+            retry_max_delay = 30,
+            retry_jitter = 0.5,
+            _aither_retry_random = function()
+                return table.remove(samples, 1)
+            end,
+            total_timeout = 30,
+            timeout = 10
+        },
+        "TestProvider"
+    )
+    assert(attempt == 3, "jittered retry succeeds on third attempt")
+    assert(result.status == 200, "jittered retry returns success")
+    assert(get_sleeps()[1] == 500, "jitter lower bound is 500ms")
+    assert(get_sleeps()[2] == 3000, "jitter upper bound is 3000ms")
+end
+
+-- Test 10: Invalid retry_jitter
+do
+    local transport = build_transport()
+    assert_error(function()
+        ProviderHTTP._execute_with_retry(
+            function() return {} end,
+            { transport = transport },
+            { retry_jitter = 1.1, total_timeout = 30, timeout = 10 },
+            "TestProvider"
+        )
+    end, "retry_jitter above 1 is invalid")
+end
+
 print(string.format("Results: %d passed, %d failed", passed, failed))
 if failed > 0 then
     os.exit(1)

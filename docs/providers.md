@@ -42,23 +42,105 @@ provider's `GENERATION_OPTIONS`). For example, Ollama generation options such as
 `num_ctx`, `top_k`, and `repeat_penalty` are passed as
 `{ options = { num_ctx = 4096 } }`.
 
-## Retry policy
+## Provider resilience
 
-The Runtime supports a bounded retry policy for transient provider failures
-(HTTP 429, 503, transport timeouts, and busy errors). Retry is configured per
-chat call via options:
+Chat and embedding provider configurations can declare an ordered fallback
+chain and a per-provider resilience policy. Nothing is enabled by default:
+without `resilience`, `fallbacks`, or a per-provider `timeout`, the Runtime
+uses the configured provider exactly as before.
+
+```lua
+local runtime = HostBootstrap({
+    timeout = 30,
+    total_timeout = 60,
+    chat = {
+        provider = "openai",
+        model = "primary-model",
+        api_key = "...",
+        timeout = 20,
+        resilience = {
+            retry = {
+                max_attempts = 3,
+                base_delay = 1,
+                max_delay = 30,
+                jitter = 0.2
+            },
+            circuit_breaker = {
+                failure_threshold = 5,
+                reset_timeout = 30,
+                half_open_max_calls = 1
+            },
+            rate_limit = {
+                requests_per_second = 10,
+                burst = 20
+            }
+        },
+        fallbacks = {
+            {
+                provider = "ollama",
+                model = "fallback-model",
+                timeout = 10
+            }
+        }
+    }
+})
+```
+
+Each fallback is a complete provider configuration for the same capability
+and may declare its own `timeout` and `resilience`; nested `fallbacks` are
+not allowed. At most 8 fallbacks may be configured. The same shape is
+available in the Java SDK through `ProviderResilience` plus
+`ChatProviderConfig`/`EmbeddingProviderConfig` `resilience(...)`,
+`fallback(...)`, and `timeoutSeconds(...)`, and in TypeScript through
+`ProviderResilienceOptions` on `ProviderConfiguration`.
+
+Semantics:
+
+- **Retry** applies only to retryable failures (for example HTTP 429/5xx,
+  transport timeouts, and busy errors). Backoff is exponential
+  (`base_delay * 2^(attempt-1)`), capped at `max_delay`, with symmetric
+  jitter when configured. A provider `Retry-After` value is honored exactly
+  up to the cap and is not jittered. Defaults inside a `retry` table are
+  3 attempts, 1 second base delay, 30 second cap, and 0.2 jitter.
+- **Fallback** is tried in order after a provider exhausts its retries, its
+  circuit is open, or its local rate limit rejects the attempt.
+  Non-retryable failures such as authentication or invalid-request errors
+  surface immediately and never fall back.
+- **Circuit breaker** state is per configured provider. Consecutive
+  retryable failures open it at `failure_threshold`; after `reset_timeout`
+  seconds it becomes half-open and admits `half_open_max_calls` probes. A
+  successful probe closes it; a retryable probe failure opens it again.
+- **Rate limit** is a per-provider token bucket charged once per attempt.
+  It fails fast with a retryable `rate_limited` error carrying
+  `retry_after` instead of blocking the Runtime owner thread waiting for a
+  token. With a fallback configured, the next provider is tried.
+- **Timeouts:** a provider configuration `timeout` is that provider's total
+  attempt budget, including its retries. The call `total_timeout` still
+  bounds the whole chain. Without a per-provider timeout, an early provider
+  may consume the whole call budget, so set one when fallback latency
+  matters.
+- **Streaming** retries and falls back only before the first event. Once a
+  delta has been delivered, a later failure is reported from that provider;
+  providers are never switched mid-stream. An already-executed tool is
+  never retried.
+- **Errors:** a structured final error preserves its `kind`, `status`, and
+  message, and gains `provider`, `attempt_count`, and an `attempts` history
+  with one record per provider considered. Local circuit/rate-limit
+  rejections appear with `attempts = 0` and `outcome = "rejected"`.
+- **Capabilities** advertised by a chain are the intersection of its
+  providers: tools, structured output, worker transport, neutral chat
+  options, and service options are only exposed when every provider in the
+  chain supports them.
+
+Per-call retry options still work without a configured policy and override
+the configured retry fields for that call:
 
 | Option | Type | Default | Notes |
 |--------|------|---------|-------|
 | `retry_max_attempts` | integer | 1 | Maximum attempts including the first |
 | `retry_base_delay` | number | 1 | Base delay in seconds |
 | `retry_max_delay` | number | 30 | Maximum delay in seconds |
-
-Retry uses exponential backoff (`base_delay * 2^(attempt-1)`, capped at
-`max_delay`) and honors the `Retry-After` header when present. Streaming retries
-only before the first delta; once a stream has started, transient failures are
-reported as errors. A tool that has already been executed is never retried.
-Attempt count is included in final diagnostics.
+| `retry_jitter` | number | 0 | Symmetric jitter ratio from 0 to 1 |
 
 ## Ollama
 

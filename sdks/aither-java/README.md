@@ -32,7 +32,7 @@ handles, capability values, configuration, and the optional service client:
 
 | Package | Types | Role |
 | --- | --- | --- |
-| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream`, `SessionStoreConfig`, `PersistenceStatus` | Embedded runtime lifecycle, persistence, and live handles |
+| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream`, `ProviderResilience`, `SessionStoreConfig`, `PersistenceStatus` | Embedded runtime lifecycle, persistence, and live handles |
 | `io.aither.sdk.chat` | `ChatEventStream`, `ChatMessage`, `ChatOptions`, `ChatProviderConfig`, `ChatResponse`, `ChatStreamEvent`, `ChatUsage` | Chat inputs, options, streams, and immutable response values |
 | `io.aither.sdk.embedding` | `Embedding`, `EmbeddingProviderConfig` | Embedding values and provider configuration |
 | `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values, document deletion, and VectorStore configuration |
@@ -834,22 +834,38 @@ support fails explicitly rather than being silently ignored:
 Provider-specific options continue to live under the `options` key, e.g.
 `{ options = { num_ctx = 4096 } }` for Ollama generation options.
 
-### Retry policy
+### Provider resilience
 
-Transient provider failures (HTTP 429, 503, transport timeouts, and busy
-errors) are retried with bounded exponential backoff when
-`retry_max_attempts` is greater than 1:
+Chat and embedding provider configurations can declare retry, circuit
+breaker, rate limit, per-provider timeout, and ordered fallbacks. The
+policy runs in the shared Lua Runtime; nothing is enabled by default.
 
-| Option | Type | Default | Notes |
-|--------|------|---------|-------|
-| `retry_max_attempts` | int | 1 | Maximum attempts including the first |
-| `retry_base_delay` | double | 1.0 | Base delay in seconds |
-| `retry_max_delay` | double | 30.0 | Maximum delay in seconds |
+```java
+import io.aither.sdk.chat.ChatProviderConfig;
+import io.aither.sdk.runtime.ProviderResilience;
 
-`Retry-After` is honored when the provider returns it, and all retries remain
-within `total_timeout`. Streaming retries only before the first delta; an
-already-executed tool is never retried. Attempt count is included in final
-diagnostics.
+ChatProviderConfig chat = ChatProviderConfig.builder("openai")
+    .model("primary-model")
+    .option("api_key", System.getenv("OPENAI_API_KEY"))
+    .timeoutSeconds(20)
+    .resilience(ProviderResilience.builder()
+        .retry(new ProviderResilience.Retry(3, 1, 30, 0.2))
+        .circuitBreaker(ProviderResilience.CircuitBreaker.defaults())
+        .rateLimit(new ProviderResilience.RateLimit(10, 20))
+        .build())
+    .fallback(ChatProviderConfig.builder("ollama")
+        .model("fallback-model")
+        .timeoutSeconds(10)
+        .build())
+    .build();
+```
+
+Fallback happens only after retryable failure, an open circuit, or local
+rate-limit rejection. Non-retryable failures surface immediately, and
+streaming never switches providers after the first delta. Per-call
+`retry_max_attempts`, `retry_base_delay`, `retry_max_delay`, and
+`retry_jitter` options still work and override configured retry fields.
+See the [provider guide](../../docs/providers.md) for the full contract.
 
 For a runnable consumer project using the published artifact, see the
 [Java quickstart](../../examples/quickstart/java/README.md).

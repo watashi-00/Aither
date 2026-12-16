@@ -6,6 +6,34 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
+/** Retry, circuit-breaker, and rate-limit policy for one model provider. */
+export interface ProviderResilienceOptions {
+  retry?: {
+    /** Maximum attempts including the first (default 3, maximum 10). */
+    max_attempts?: number;
+    /** Initial exponential-backoff delay in seconds (default 1). */
+    base_delay?: number;
+    /** Backoff cap in seconds (default 30). */
+    max_delay?: number;
+    /** Symmetric jitter ratio from 0 to 1 (default 0.2). */
+    jitter?: number;
+  };
+  circuit_breaker?: {
+    /** Consecutive retryable failures that open the circuit (default 5). */
+    failure_threshold?: number;
+    /** Seconds before a half-open probe is allowed (default 30). */
+    reset_timeout?: number;
+    /** Concurrent half-open probes (default 1). */
+    half_open_max_calls?: number;
+  };
+  rate_limit?: {
+    /** Token refill rate; one token is charged per attempt. */
+    requests_per_second: number;
+    /** Token-bucket capacity (default ceil(requests_per_second)). */
+    burst?: number;
+  };
+}
+
 export interface ProviderConfiguration {
   provider: string;
   /** Model name for chat/embedding providers. */
@@ -30,7 +58,18 @@ export interface ProviderConfiguration {
     path: string;
     redact_strings?: string[];
   };
-  [option: string]: JsonValue | undefined;
+  /** Per-provider attempt timeout budget in seconds (chat/embedding). */
+  timeout?: number;
+  /** Retry, circuit-breaker, and rate-limit policy (chat/embedding). */
+  resilience?: ProviderResilienceOptions;
+  /**
+   * Ordered fallback providers tried after retryable failure, an open
+   * circuit, or a local rate-limit rejection (chat/embedding, max 8).
+   * Fallback configurations cannot declare nested fallbacks.
+   */
+  fallbacks?: ProviderConfiguration[];
+  [option: string]: JsonValue | ProviderResilienceOptions
+    | ProviderConfiguration[] | undefined;
 }
 
 /** One scripted step for the deterministic fake provider. */

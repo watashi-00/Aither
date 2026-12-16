@@ -1,8 +1,11 @@
 package io.aither.sdk.chat;
 
 import io.aither.sdk.internal.configuration.ProviderConfiguration;
+import io.aither.sdk.runtime.ProviderResilience;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -59,6 +62,50 @@ public final class ChatProviderConfig {
         /** Sets the provider Lua module path. */
         public Builder modulePath(Path modulePath) {
             return modulePath(Objects.requireNonNull(modulePath, "modulePath").toString());
+        }
+
+        /** Sets this provider's attempt timeout budget in seconds. */
+        public Builder timeoutSeconds(double timeout) {
+            if (!Double.isFinite(timeout) || timeout <= 0) {
+                throw new IllegalArgumentException(
+                    "timeoutSeconds must be finite and positive");
+            }
+            return option("timeout", timeout);
+        }
+
+        /** Sets the retry, circuit-breaker, and rate-limit policy. */
+        public Builder resilience(ProviderResilience resilience) {
+            Objects.requireNonNull(resilience, "resilience");
+            return option("resilience", resilience.asMap());
+        }
+
+        /** Appends one ordered fallback provider. */
+        public Builder fallback(ChatProviderConfig fallback) {
+            Objects.requireNonNull(fallback, "fallback");
+            if (fallback.options().containsKey("fallbacks")) {
+                throw new IllegalArgumentException(
+                    "fallback provider configurations cannot declare nested fallbacks");
+            }
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> existing = (List<Map<String, Object>>)
+                options.getOrDefault("fallbacks", List.of());
+            List<Map<String, Object>> fallbacks = new ArrayList<>(existing);
+            if (fallbacks.size() >= 8) {
+                throw new IllegalArgumentException(
+                    "at most 8 fallback providers may be configured");
+            }
+            Map<String, Object> configuration = new LinkedHashMap<>(fallback.options());
+            configuration.put("provider", fallback.provider());
+            fallbacks.add(Map.copyOf(configuration));
+            options.put("fallbacks", List.copyOf(fallbacks));
+            return this;
+        }
+
+        /** Appends ordered fallback providers. */
+        public Builder fallbacks(List<ChatProviderConfig> fallbacks) {
+            Objects.requireNonNull(fallbacks, "fallbacks");
+            fallbacks.forEach(this::fallback);
+            return this;
         }
 
         /** Adds an adapter-specific option. */
