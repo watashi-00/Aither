@@ -1568,27 +1568,6 @@ void aither_transport_channel_close(aither_transport_channel *channel)
     free(channel);
 }
 
-void aither_transport_cancel_token_request(
-    aither_transport_cancel_token *cancel_token
-)
-{
-    if (cancel_token == NULL) {
-        return;
-    }
-
-    aither_transport_cancel_token_lock(cancel_token);
-    cancel_token->cancelled = 1;
-    intptr_t socket_handle = cancel_token->socket_handle;
-    if (socket_handle != -1) {
-#ifdef _WIN32
-        shutdown((SOCKET)socket_handle, SD_BOTH);
-#else
-        shutdown((int)socket_handle, SHUT_RDWR);
-#endif
-    }
-    aither_transport_cancel_token_unlock(cancel_token);
-}
-
 const char *aither_transport_status_name(aither_transport_status status)
 {
     switch (status) {
