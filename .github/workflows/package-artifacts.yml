@@ -7,6 +7,12 @@ name: Package artifacts
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_r2:
+        description: Mirror the artifacts to the public R2 bucket.
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -140,7 +146,7 @@ jobs:
     # Skips explicitly when R2 secrets are not configured; see
     # docs/packages-r2.md. Nothing is published to npm or Maven Central here.
     needs: [npm-package, java-jars, linux-arm64-native]
-    if: ${{ !cancelled() }}
+    if: ${{ inputs.publish_r2 && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
