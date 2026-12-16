@@ -1,0 +1,31 @@
+name: Rebuild project site
+
+# The presentation site (watashi-00/aither-site) is static and fetches
+# releases, contributors, and docs at build time. Ping its Cloudflare
+# Pages deploy hook when a release is published so the changelog and
+# contributor list refresh immediately instead of on a daily schedule.
+# Requires the PAGES_DEPLOY_HOOK secret in this repository, holding the
+# same deploy hook URL already configured in the aither-site repository.
+# Without the secret the job skips with a warning and releases proceed.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  rebuild-site:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Trigger Pages rebuild
+        env:
+          HOOK: ${{ secrets.PAGES_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::warning::PAGES_DEPLOY_HOOK secret is not configured; site rebuild skipped."
+            exit 0
+          fi
+          curl -fsS -X POST "$HOOK" -o /dev/null
+          echo "Site rebuild triggered."
