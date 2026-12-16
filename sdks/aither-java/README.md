@@ -73,7 +73,7 @@ dependency to a Maven project:
 </dependency>
 ```
 
-The source tree is being prepared for version `0.3.1`, which adds a public
+The source tree is being prepared for version `0.5.0`, which adds a public
 builder option for increasing the Lua instruction budget when large provider
 responses (such as embeddings) need more decoding work. This release has not
 yet been published to Maven Central.
@@ -113,14 +113,14 @@ local Maven repository with its POM:
 for artifact in aither-sdk aither-service-client \
     aither-spring-boot-starter aither-spring-ai; do
   mvn install:install-file \
-    -Dfile="${artifact}-0.3.1.jar" \
-    -DpomFile="${artifact}-0.3.1.pom"
+    -Dfile="${artifact}-0.5.0.jar" \
+    -DpomFile="${artifact}-0.5.0.pom"
 done
 ```
 
-Then depend on version `0.3.1` as usual; Maven resolves it from the local
+Then depend on version `0.5.0` as usual; Maven resolves it from the local
 repository. Only `aither-sdk` carries native assets. The npm tarball from
-the same run installs with `npm install ./aither-runtime-sdk-js-0.3.1.tgz`.
+the same run installs with `npm install ./aither-runtime-sdk-js-0.5.0.tgz`.
 
 ## Spring Boot integration
 
@@ -970,7 +970,7 @@ and recreates selected generated build directories.
 
 The local Windows build produces the `aither-sdk`,
 `aither-service-client`, `aither-spring-boot-starter`, and `aither-spring-ai`
-JARs at version `0.3.1`. Only the core SDK JAR contains native Runtime assets;
+JARs at version `0.5.0`. Only the core SDK JAR contains native Runtime assets;
 the other artifacts depend on it without duplicating those assets. The release
 workflow combines the Windows and Linux native bundles in the core JAR.
 Examples and test fixtures stay outside the published JARs.
