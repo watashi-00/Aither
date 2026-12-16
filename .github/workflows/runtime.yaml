@@ -420,6 +420,19 @@ jobs:
           AITHER_SERVICE_SECRET_FILE="$token_file" \
             docker compose --file deploy/docker/compose.yaml config --quiet
 
+      - name: Pull base image with mirror fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$(sed -n 's/^ARG DEBIAN_BASE=//p' deploy/docker/Dockerfile)"
+          digest="${base##*@}"
+          if docker pull "$base"; then
+            exit 0
+          fi
+          echo "Docker Hub pull failed, falling back to the ECR Public mirror"
+          docker pull "public.ecr.aws/docker/library/debian@$digest"
+          docker tag "public.ecr.aws/docker/library/debian@$digest" "$base"
+
       - name: Build hardened service image
         run: docker build --tag aither-service:ci --file deploy/docker/Dockerfile .
 
