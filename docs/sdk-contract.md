@@ -103,11 +103,16 @@ reports the drop count on the next drain.
   against each provider's declared support (`supported_chat_options`).
   Unsupported neutral options fail explicitly rather than being silently
   ignored. Provider-specific options live under the `options` sub-table.
-- **Retry:** transient provider failures (HTTP 429, 503, transport timeouts,
-  busy errors) are retried with bounded exponential backoff when
-  `retry_max_attempts` is greater than 1. `Retry-After` is honored when
-  present, and all retries remain within `total_timeout`. Streaming retries
-  only before the first delta; an already-executed tool is never retried.
+- **Provider resilience:** chat and embedding configurations may declare
+  ordered `fallbacks`, a per-provider `timeout` budget, and a `resilience`
+  policy with bounded retry/jitter, a per-provider circuit breaker, and a
+  token-bucket rate limit. Nothing is enabled by default. Fallback happens
+  only after retryable failure, an open circuit, or local rate-limit
+  rejection; non-retryable failures surface immediately. Streaming retries
+  and falls back only before the first delta, and an already-executed tool
+  is never retried. Java exposes the same policy through
+  `ProviderResilience`; TypeScript through `ProviderResilienceOptions`.
+  See the [provider guide](providers.md) for defaults and error fields.
 - **HTTP chat:** the service accepts stateless plain-text messages with
   `system`, `user`, or `assistant` roles. It does not accept tool calls,
   multimodal content, provider/model selection, or internal `_aither_*`
