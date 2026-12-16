@@ -11,7 +11,7 @@ published there.
 - Index: https://packages.studiosync.com.br/index.json
 - Object layout: `aither/<version>/<kind>/<file>`
   (for example `aither/0.3.0/java/aither-service-client-0.3.0.jar`,
-  `aither/0.3.1/js/<tarball>`, `aither/0.3.1/native/linux-arm64/<bundle>`)
+  `aither/0.5.0/js/<tarball>`, `aither/0.5.0/native/linux-arm64/<bundle>`)
 
 ## Trust model
 

@@ -67,7 +67,7 @@ provider available to the host.
 
 ## Quickstart
 
-> Version 0.3.1 is prepared in this repository and pending release to npm.
+> Version 0.5.0 is prepared in this repository and pending release to npm.
 > Until it is published, `npm install` resolves 0.3.0, which does not yet
 > include the `openai_compatible` provider or host tools shown below.
 

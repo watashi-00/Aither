@@ -76,14 +76,13 @@ function resolvePlatformPrebuild() {
     const platformPackageRoot = path.dirname(manifestPath);
     return path.join(platformPackageRoot, "prebuilds");
   } catch {
-    const localPrebuild = path.join(
-      packageRoot,
-      "platforms",
-      platform,
-      "prebuilds",
-    );
-
-    return existsSync(localPrebuild) ? localPrebuild : null;
+    // Development layout, then the downloadable bundle layout
+    // (linux-arm64 ships as a package artifact with prebuilds/<platform>).
+    const candidates = [
+      path.join(packageRoot, "platforms", platform, "prebuilds"),
+      path.join(packageRoot, "prebuilds", platform),
+    ];
+    return candidates.find((candidate) => existsSync(candidate)) ?? null;
   }
 }
 
