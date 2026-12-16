@@ -237,6 +237,8 @@ jobs:
       - name: Strip and check Linux native libraries
         shell: bash
         run: |
+          # The manylinux container build leaves root-owned outputs.
+          sudo chown -R "$(id -u)" build/native
           bash scripts/strip-and-check-linux-native.sh \
             build/native/libaither_java.so \
             build/native/libaither_shim.so \
