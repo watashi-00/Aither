@@ -1,7 +1,7 @@
 # JavaScript quickstart
 
 Run the complete Aither workspace application with the published npm package
-`@aither-runtime/sdk-js@0.5.0` and the shared React interface.
+`@aither-runtime/sdk-js@0.5.1` and the shared React interface.
 
 ## Requirements
 

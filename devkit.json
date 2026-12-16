@@ -1,6 +1,6 @@
 {
   "$comment": "Pinned native bundle sources for per-SDK devkits (issue #169). Platform registry: native/platforms.json. R2 (packages.studiosync.com.br) is the public pre-release package mirror; npm/Maven Central remain official channels when available. Published platforms may download the registry package; packages-only platforms download from R2 when an object is pinned, else the Package artifacts workflow artifact with the GitHub CLI (authenticated) or a local bundle. SHA-256 is verified whenever pinned.",
-  "bundleVersion": "0.5.0",
+  "bundleVersion": "0.5.1",
   "sources": {
     "linux-x64": {
       "kind": "npm",
