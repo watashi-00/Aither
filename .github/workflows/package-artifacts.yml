@@ -55,6 +55,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y libssl-dev cmake ninja-build
           bash native/scripts/setup_lua_linux.sh
           cmake -S native -B build/native -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=OFF \
             -DAITHER_BUILD_JAVA_SDK=ON \
             -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
@@ -104,6 +105,12 @@ jobs:
           cp /usr/share/doc/libssl3/copyright \
             "$bundle/java/linux-aarch64/OPENSSL-LICENSE.txt"
           cp native/platforms.json "$bundle/"
+          bash scripts/strip-and-check-linux-native.sh \
+            "$bundle/java/linux-aarch64/libaither_java.so" \
+            "$bundle/java/linux-aarch64/libaither_shim.so" \
+            "$bundle/java/linux-aarch64/liblua5.5.so.0" \
+            "$bundle/java/linux-aarch64/lua/aither/transport/_native.so" \
+            "$bundle/java/linux-aarch64/lua/aither/fs/_native.so"
           find "$bundle" -type f | sort
 
       - name: Smoke-test the linux-arm64 addon

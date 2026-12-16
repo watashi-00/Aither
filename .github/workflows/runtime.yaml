@@ -186,6 +186,7 @@ jobs:
               "$VCPKG_ROOT/vcpkg" install openssl:x64-linux
               bash native/scripts/setup_lua_linux.sh
               cmake -S native -B build/native -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_C_COMPILER=gcc \
                 -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
                 -DVCPKG_TARGET_TRIPLET=x64-linux \
@@ -200,20 +201,15 @@ jobs:
                 build/native/OPENSSL-LICENSE.txt
             '
 
-      - name: Verify native library outputs
+      - name: Strip and check native library outputs
         shell: bash
         run: |
-          for file in \
+          bash scripts/strip-and-check-linux-native.sh \
             build/native/libaither_java.so \
             build/native/libaither_shim.so \
             build/native/liblua5.5.so.0 \
             build/native/lua/aither/transport/_native.so \
-            build/native/lua/aither/fs/_native.so; do
-            test -f "$file" || {
-              echo "Missing required native library: $file"
-              exit 1
-            }
-          done
+            build/native/lua/aither/fs/_native.so
 
       - uses: actions/upload-artifact@v7
         with:
