@@ -85,3 +85,12 @@ jobs:
           cache-to: type=gha,mode=max
           provenance: true
           sbom: true
+
+      - name: Update Docker Hub overview
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: watashi00/aither
+          short-description: "Embeddable AI agent runtime for Java and TypeScript: chat, streaming, embeddings, retrieval, and host tools behind one shared Runtime."
+          readme-filepath: ./deploy/docker/README.md
