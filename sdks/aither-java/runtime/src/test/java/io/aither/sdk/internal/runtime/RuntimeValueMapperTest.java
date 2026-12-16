@@ -34,6 +34,17 @@ final class RuntimeValueMapperTest {
     }
 
     @Test
+    void mapsWhitespaceOnlyStreamDelta() {
+        ChatStreamEvent event = RuntimeValueMapper.readChatStreamEvent(
+            Map.of("type", "delta", "content", "\n\n")
+        );
+
+        assertEquals("delta", event.type());
+        assertEquals("\n\n", event.content());
+        assertNull(event.response());
+    }
+
+    @Test
     void mapsParsedStructuredOutputFromNativeResponse() {
         Map<String, Object> parsed = Map.of("answer", "hi", "confidence", 0.9);
 

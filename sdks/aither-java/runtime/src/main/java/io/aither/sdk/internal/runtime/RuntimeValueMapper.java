@@ -27,11 +27,13 @@ public final class RuntimeValueMapper {
         Map<?, ?> event = requireMap(value, "chat stream event");
         String type = requireString(event.get("type"), "chat stream event type");
         if (type.equals("delta")) {
-            return new ChatStreamEvent(
-                type,
-                requireString(event.get("content"), "chat stream delta"),
-                null
-            );
+            // Deltas may be whitespace-only (for example paragraph breaks),
+            // so they must not go through the non-blank requireString check.
+            String content = optionalString(event.get("content"), "chat stream delta");
+            if (content == null) {
+                throw new IllegalStateException("Expected a string for chat stream delta");
+            }
+            return new ChatStreamEvent(type, content, null);
         }
         if (type.equals("completed")) {
             return new ChatStreamEvent(
