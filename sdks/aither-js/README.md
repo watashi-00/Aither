@@ -9,17 +9,28 @@ runtime implementation. The public npm package is
 
 ## Package layout
 
-- The npm package includes the JavaScript API, TypeScript declarations, and
-  shared Lua Runtime sources.
+The npm distribution consists of three packages:
+
+- `@aither-runtime/sdk-js`: shared JavaScript API, TypeScript declarations,
+  Node-API bridge, and Lua Runtime sources.
+- `@aither-runtime/sdk-js-linux-x64`: Linux x64 native binaries, Lua native
+  modules, and required OpenSSL runtime libraries.
+- `@aither-runtime/sdk-js-win32-x64`: Windows x64 native binaries, Lua native
+  modules, and required OpenSSL runtime libraries.
+
+The main package declares the platform packages as optional dependencies.
+npm automatically selects the package matching the current operating system
+and architecture.
+
 - [`bridge/napi/`](./bridge/napi/) loads the addon and adapts it to the shared
   JavaScript runtime.
 - [`sdk-js/`](./sdk-js/) contains the JavaScript API and runtime lifecycle.
 - [`sdk-ts/`](./sdk-ts/) contains TypeScript declarations for that API.
-- Published tarballs include the Node-API addon, C Shim, Lua 5.5 runtime,
-  native Lua modules, and OpenSSL runtime libraries for Windows and Linux
-  x86_64. The native source in the repository's `native/` directory is not
-  needed by consumers. The published package includes Aither's Apache-2.0
-  `LICENSE` and Lua's MIT `LUA-LICENSE.txt`.
+
+The native source in the repository's `native/` directory is not needed by
+consumers. The published packages include Aither's Apache-2.0 `LICENSE`,
+Lua's MIT `LUA-LICENSE.txt`, and the OpenSSL license with the corresponding
+platform binaries.
 
 The package exports the full API from `@aither-runtime/sdk-js`, the runtime-only
 surface from `@aither-runtime/sdk-js/core`, and the native bridge from
@@ -27,29 +38,32 @@ surface from `@aither-runtime/sdk-js/core`, and the native bridge from
 
 ## Install
 
-Install the package from npm:
+Install the main package from npm:
 
 ```bash
 npm install @aither-runtime/sdk-js
 ```
 
-The published package bundles the complete native runtime for Windows x86_64
-and Linux x86_64; the Linux prebuild is built and tested on Ubuntu 22.04.
-Linux ARM64 native bundles are built by the Package artifacts workflow as
-downloadable artifacts (not yet in the published npm tarball); the loader
-resolves `prebuilds/linux-arm64` when that bundle is present. Other
-platforms (including macOS) are not supported yet and fail at load time with
-an explicit error naming the platform. See `native/platforms.json` for the
-platform registry. The package is ESM-only;
-CommonJS `require()` is not supported. Consumers need Node.js 22 or newer
-(or Bun / Deno 2.x), but do not need to install Lua, OpenSSL, CMake, a C
-compiler, or separate Aither native libraries. The package does not include
-model weights or a model provider; configure a provider available to the host.
-One exception: the first-party PostgreSQL store depends on Lua packages
-(pgmoon, LuaSocket, and LuaSec/luaossl for TLS and SCRAM authentication)
-that are not bundled with this package, so using it today requires providing
-those packages in a Lua environment; see the
-[persistence guide](../../docs/persistence.md).
+The main package declares the Linux x64 and Windows x64 native packages as
+optional dependencies. npm automatically installs the matching package for
+the current operating system and architecture. Applications do not need to
+install the platform package manually.
+
+The Linux x64 prebuild is built and tested on Ubuntu 22.04. Linux ARM64 native
+bundles are built by the Package artifacts workflow as downloadable artifacts,
+but are not yet included in the published npm packages. The loader can resolve
+`prebuilds/linux-arm64` when that bundle is present. Other platforms,
+including macOS, are not supported yet and fail at load time with an explicit
+error naming the platform. See `native/platforms.json` for the platform
+registry.
+
+The package is ESM-only; CommonJS `require()` is not supported. Consumers need
+Node.js 22 or newer (or Bun / Deno 2.x), but do not need to install Lua,
+OpenSSL, CMake, a C compiler, or separate Aither native libraries.
+
+The package does not include model weights or a model provider; configure a
+provider available to the host.
+
 
 ## Quickstart
 
@@ -69,12 +83,12 @@ npm install @aither-runtime/sdk-js
 import { createRuntime } from "@aither-runtime/sdk-js";
 
 const runtime = await createRuntime({
-  chat: { provider: "ollama", model: "llama3.2:latest" }
+  chat: { provider: "ollama", model: "llama3.2:latest" },
 });
 try {
   await runtime.start();
   const response = await runtime.chat([
-    { role: "user", content: "What is Aither?" }
+    { role: "user", content: "What is Aither?" },
   ]);
   console.log(response.message.content);
 } finally {
@@ -93,7 +107,7 @@ const runtime = await createRuntime({
     model: "your-model-name",
     base_url: "http://127.0.0.1:1234/v1", // LM Studio default
     // api_key: process.env.PROVIDER_API_KEY // when the endpoint requires one
-  }
+  },
 });
 ```
 
@@ -105,27 +119,27 @@ and retrieval additionally need an embedding model, e.g.
 
 ## Public API
 
-| Export | Purpose |
-| --- | --- |
-| `createRuntime(...)` | Creates an `AitherRuntime` using the default Node-API adapter, or an injected adapter. |
-| `AitherRuntime` | Manages lifecycle, capabilities, Aitherons, and persistence operations. |
-| `Aitheron` | Resident conversation handle with chat, streaming, history clear, and close methods. |
-| `ChatStream` | Async iterator for incremental chat events. |
-| `AitherError` | Normalized provider/native-operation error with a `code` property. |
-| `NapiAdapter` | Default adapter that connects JavaScript to the native Shim. |
-| `AitheronConfiguration`, `PersistenceStatus`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results. |
+| Export                                                                                                                     | Purpose                                                                                |
+| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `createRuntime(...)`                                                                                                       | Creates an `AitherRuntime` using the default Node-API adapter, or an injected adapter. |
+| `AitherRuntime`                                                                                                            | Manages lifecycle, capabilities, Aitherons, and persistence operations.                |
+| `Aitheron`                                                                                                                 | Resident conversation handle with chat, streaming, history clear, and close methods.   |
+| `ChatStream`                                                                                                               | Async iterator for incremental chat events.                                            |
+| `AitherError`                                                                                                              | Normalized provider/native-operation error with a `code` property.                     |
+| `NapiAdapter`                                                                                                              | Default adapter that connects JavaScript to the native Shim.                           |
+| `AitheronConfiguration`, `PersistenceStatus`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results.                                           |
 
 The `AitherRuntime` methods are grouped by capability:
 
-| Capability | Methods |
-| --- | --- |
-| Lifecycle | `start()`, `stop()`, `close()`, and read-only `status` |
-| Chat | `chat(messages, options)` and `chatStream(messages, options, streamOptions)` |
-| Embeddings | `embed(input)` and `embedMany(inputs)` |
-| Retrieval | `indexDocuments(documents)`, `deleteDocuments(ids)`, and `retrieve(query, options)` |
-| Persistence | `persistenceStatus()` and `retryPersistence(options)` |
-| Aitherons | `createAitheron(configuration)` and `deleteAitheronSession(sessionId)` |
-| Extensions | `loadExtension(...)`, `loadExtensions(...)`, `extensionCapabilities()`, and invocation methods |
+| Capability  | Methods                                                                                        |
+| ----------- | ---------------------------------------------------------------------------------------------- |
+| Lifecycle   | `start()`, `stop()`, `close()`, and read-only `status`                                         |
+| Chat        | `chat(messages, options)` and `chatStream(messages, options, streamOptions)`                   |
+| Embeddings  | `embed(input)` and `embedMany(inputs)`                                                         |
+| Retrieval   | `indexDocuments(documents)`, `deleteDocuments(ids)`, and `retrieve(query, options)`            |
+| Persistence | `persistenceStatus()` and `retryPersistence(options)`                                          |
+| Aitherons   | `createAitheron(configuration)` and `deleteAitheronSession(sessionId)`                         |
+| Extensions  | `loadExtension(...)`, `loadExtensions(...)`, `extensionCapabilities()`, and invocation methods |
 
 `RuntimeHostConfiguration` accepts independent `chat`, `embedding`,
 `vector_store`, and `session_store` provider configurations, plus Runtime
@@ -149,14 +163,14 @@ const runtime = await createRuntime({
   chat: { provider: "ollama", model: "llama3.2:latest" },
   embedding: { provider: "ollama", model: "nomic-embed-text:latest" },
   vector_store: { provider: "memory", max_documents: 1000 },
-  timeout: 90
+  timeout: 90,
 });
 
 try {
   await runtime.start();
 
   const response = await runtime.chat([
-    { role: "user", content: "What is Aither?" }
+    { role: "user", content: "What is Aither?" },
   ]);
   console.log(response.message.content);
 
@@ -174,10 +188,10 @@ import { createRuntime, type ChatMessage } from "@aither-runtime/sdk-js";
 
 async function ask() {
   const messages: ChatMessage[] = [
-    { role: "user", content: "What is Aither?" }
+    { role: "user", content: "What is Aither?" },
   ];
   const runtime = await createRuntime({
-    chat: { provider: "ollama", model: "llama3.2:latest" }
+    chat: { provider: "ollama", model: "llama3.2:latest" },
   });
 
   try {
@@ -199,27 +213,32 @@ Application-owned tools can be registered separately from the host
 configuration:
 
 ```js
-const runtime = await createRuntime({
-  chat: { provider: "ollama", model: "llama3.2:latest" }
-}, {
-  tools: [{
-    name: "get_order",
-    description: "Look up an application order",
-    inputSchema: {
-      type: "object",
-      properties: { id: { type: "string" } },
-      required: ["id"]
-    },
-    timeoutMs: 5000,
-    async handler({ id }) {
-      return { status: "paid", id };
-    }
-  }]
-});
+const runtime = await createRuntime(
+  {
+    chat: { provider: "ollama", model: "llama3.2:latest" },
+  },
+  {
+    tools: [
+      {
+        name: "get_order",
+        description: "Look up an application order",
+        inputSchema: {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id"],
+        },
+        timeoutMs: 5000,
+        async handler({ id }) {
+          return { status: "paid", id };
+        },
+      },
+    ],
+  },
+);
 
 await runtime.start();
 const response = await runtime.chat([
-  { role: "user", content: "Look up order order-42" }
+  { role: "user", content: "Look up order order-42" },
 ]);
 ```
 
@@ -237,13 +256,13 @@ session. Delete a session only after its Aitheron has been closed:
 const aitheron = await runtime.createAitheron({
   name: "support",
   instructions: "Answer from the conversation context.",
-  sessionId: "support-session-1"
+  sessionId: "support-session-1",
 });
 
 try {
   const response = await aitheron.chat({
     role: "user",
-    content: "Remember that I prefer concise answers."
+    content: "Remember that I prefer concise answers.",
   });
   console.log(response.message.content);
 } finally {
@@ -265,23 +284,28 @@ tool allowlist. You can configure per-Aitheron policy to give different
 Aitherons different providers, provider options, or allowed tool subsets:
 
 ```js
-const runtime = await createRuntime({
-  chat: { provider: "ollama", model: "llama3.2:latest" },
-  aitherons_enabled: true
-}, {
-  tools: [{
-    name: "get_order",
-    inputSchema: { type: "object", properties: { id: { type: "string" } } },
-    handler: async ({ id }) => ({ status: "paid", id })
-  }]
-});
+const runtime = await createRuntime(
+  {
+    chat: { provider: "ollama", model: "llama3.2:latest" },
+    aitherons_enabled: true,
+  },
+  {
+    tools: [
+      {
+        name: "get_order",
+        inputSchema: { type: "object", properties: { id: { type: "string" } } },
+        handler: async ({ id }) => ({ status: "paid", id }),
+      },
+    ],
+  },
+);
 
 await runtime.start();
 
 // This Aitheron uses the default provider and can call get_order
 const defaultAgent = await runtime.createAitheron({
   name: "default-agent",
-  instructions: "You are a helpful assistant."
+  instructions: "You are a helpful assistant.",
 });
 
 // This Aitheron uses a different named provider and is restricted to a
@@ -291,7 +315,7 @@ const restrictedAgent = await runtime.createAitheron({
   instructions: "You are a restricted assistant.",
   provider: "custom-provider",
   providerOptions: { temperature: 0.3 },
-  tools: ["get_order"]
+  tools: ["get_order"],
 });
 ```
 
@@ -316,7 +340,7 @@ present, otherwise estimated from message size (roughly 1 token per 4 bytes).
 const budgetAgent = await runtime.createAitheron({
   name: "budget-agent",
   instructions: "You are a concise assistant.",
-  contextBudget: 100
+  contextBudget: 100,
 });
 ```
 
@@ -330,23 +354,26 @@ Indexing and retrieval require both an embedding provider and a VectorStore.
 Add these calls inside the `try` block of the running Runtime example above:
 
 ```js
-await runtime.indexDocuments([
+await runtime.indexDocuments(
+  [
+    {
+      id: "intro",
+      text: "Aither is an embeddable AI runtime.",
+      metadata: { source: "guide", tenant: "acme" },
+    },
+  ],
   {
-    id: "intro",
-    text: "Aither is an embeddable AI runtime.",
-    metadata: { source: "guide", tenant: "acme" }
-  }
-], {
-  // Optional: split long documents into chunks (max_chars is in bytes).
-  // Chunked indexing requires a VectorStore with delete_matching support.
-  chunking: { max_chars: 1000, overlap_chars: 100 }
-});
+    // Optional: split long documents into chunks (max_chars is in bytes).
+    // Chunked indexing requires a VectorStore with delete_matching support.
+    chunking: { max_chars: 1000, overlap_chars: 100 },
+  },
+);
 
 const matches = await runtime.retrieve("What is Aither?", {
   limit: 3,
   // Optional metadata equality filter; stores without filter support
   // fail explicitly instead of ignoring it.
-  filter: { tenant: "acme" }
+  filter: { tenant: "acme" },
 });
 for (const match of matches) {
   console.log(match.score, match.document.id, match.document.text);
@@ -371,7 +398,7 @@ const controller = new AbortController();
 const stream = await runtime.chatStream(
   [{ role: "user", content: "Explain embeddings." }],
   {},
-  { signal: controller.signal }
+  { signal: controller.signal },
 );
 
 for await (const event of stream) {
@@ -393,13 +420,13 @@ The Runtime validates a small provider-neutral option set against each
 provider's declared support. Passing a neutral option a provider does not
 support fails explicitly rather than being silently ignored:
 
-| Option | Ollama | OpenAI | Anthropic | OpenAI-compatible |
-|--------|--------|--------|-----------|-------------------|
-| `temperature` | Yes | Yes | No | Yes |
-| `top_p` | Yes | Yes | No | Yes |
-| `max_output_tokens` | No | Yes | Yes (as `max_tokens`) | Yes (as `max_tokens`) |
-| `seed` | Yes | No | No | Yes |
-| `stop` | Yes | No | No | Yes |
+| Option              | Ollama | OpenAI | Anthropic             | OpenAI-compatible     |
+| ------------------- | ------ | ------ | --------------------- | --------------------- |
+| `temperature`       | Yes    | Yes    | No                    | Yes                   |
+| `top_p`             | Yes    | Yes    | No                    | Yes                   |
+| `max_output_tokens` | No     | Yes    | Yes (as `max_tokens`) | Yes (as `max_tokens`) |
+| `seed`              | Yes    | No     | No                    | Yes                   |
+| `stop`              | Yes    | No     | No                    | Yes                   |
 
 Provider-specific options continue to live under the `options` key, e.g.
 `{ options: { num_ctx: 4096 } }` for Ollama generation options.
@@ -410,11 +437,11 @@ Transient provider failures (HTTP 429, 503, transport timeouts, and busy
 errors) are retried with bounded exponential backoff when
 `retry_max_attempts` is greater than 1:
 
-| Option | Type | Default | Notes |
-|--------|------|---------|-------|
-| `retry_max_attempts` | number | 1 | Maximum attempts including the first |
-| `retry_base_delay` | number | 1.0 | Base delay in seconds |
-| `retry_max_delay` | number | 30.0 | Maximum delay in seconds |
+| Option               | Type   | Default | Notes                                |
+| -------------------- | ------ | ------- | ------------------------------------ |
+| `retry_max_attempts` | number | 1       | Maximum attempts including the first |
+| `retry_base_delay`   | number | 1.0     | Base delay in seconds                |
+| `retry_max_delay`    | number | 30.0    | Maximum delay in seconds             |
 
 `Retry-After` is honored when the provider returns it, and all retries remain
 within `total_timeout`. Streaming retries only before the first delta; an
@@ -457,9 +484,9 @@ const runtime = await createRuntime({
     max_in_flight: 4,
     max_queued: 8,
     worker_count: 4,
-    max_pending_events: 65536
+    max_pending_events: 65536,
   },
-  timeout: 90
+  timeout: 90,
 });
 
 try {
@@ -468,14 +495,14 @@ try {
   const id = await runtime.submitAsyncTool({
     name: "slow_host_tool",
     arguments: { order: "order-42" },
-    timeoutMs: 5000
+    timeoutMs: 5000,
   });
 
   // The host performs slow I/O elsewhere and delivers a terminal result:
   const accepted = await runtime.completeAsyncTool(
     id,
     { status: "paid" },
-    null
+    null,
   );
 
   const results = await runtime.pollAsyncTools();
@@ -505,10 +532,10 @@ Storage adapters use the same path:
 
 ```js
 const storageId = await runtime.submitAsyncStorage({
-    capability: "session_store",
-    operation: "get",
-    arguments: { session_id: "sess-1" },
-    timeoutMs: 5000
+  capability: "session_store",
+  operation: "get",
+  arguments: { session_id: "sess-1" },
+  timeoutMs: 5000,
 });
 ```
 
@@ -516,10 +543,10 @@ const storageId = await runtime.submitAsyncStorage({
 
 `runtime.stop()` supports a bounded drain/cancel contract:
 
-| Option | Type | Default | Notes |
-|--------|------|---------|-------|
-| `mode` | `"drain" \| "cancel"` | `"drain"` | `"drain"` lets in-flight executions complete and cancels queued work; `"cancel"` cancels everything immediately |
-| `timeout` | number | none | Seconds; when the deadline expires the Runtime stops anyway, cancelling remaining in-flight work |
+| Option    | Type                  | Default   | Notes                                                                                                           |
+| --------- | --------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| `mode`    | `"drain" \| "cancel"` | `"drain"` | `"drain"` lets in-flight executions complete and cancels queued work; `"cancel"` cancels everything immediately |
+| `timeout` | number                | none      | Seconds; when the deadline expires the Runtime stops anyway, cancelling remaining in-flight work                |
 
 In both modes every accepted execution receives exactly one terminal result
 (`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`). Cleanup is idempotent:
@@ -579,6 +606,20 @@ x86_64, using the same Node-API addon. On Windows, the addon delay-loads
 newer is required to build the addon; CI validates Node.js 22/24, Bun, and
 Deno 2.x.
 
+The npm distribution consists of three packages:
+
+- `@aither-runtime/sdk-js`: shared JavaScript and TypeScript API, bridge,
+  and Lua runtime sources.
+- `@aither-runtime/sdk-js-linux-x64`: Linux x64 native binaries and Lua
+  native modules.
+- `@aither-runtime/sdk-js-win32-x64`: Windows x64 native binaries and Lua
+  native modules.
+
+The main package declares the platform packages as optional dependencies.
+npm automatically selects the package matching the current operating system
+and architecture. Applications do not need to install the platform package
+manually.
+
 Run the Deno tests from this directory with the native permissions required by
 the addon:
 
@@ -590,13 +631,16 @@ deno test --no-check --allow-ffi --allow-read --allow-env tests
 
 1. `nativeAddonPath` passed to `createRuntime`.
 2. The `AITHER_NODE_ADDON` environment variable.
-3. The package's prebuilt addon for the current OS and architecture.
+3. The prebuilt addon in the installed platform package, or the corresponding
+   local `platforms/<platform>/prebuilds/` directory during development.
 4. `build/native/aither_napi.node` in the repository, for development.
 
 Its other path options are `bootstrapPath`, `runtimeSourcePath`, `luaPath`,
 `luaCPath`, and `luaNativePath`. In an installed package, the adapter uses the
-bundled `runtime/src/` Lua sources and platform-specific native Lua modules.
-When used from the repository, it falls back to `src/` and `build/native/lua/`.
+bundled `runtime/src/` Lua sources and the platform package's native Lua
+modules. When used from the repository, it falls back to `src/` and
+`build/native/lua/`.
+
 On Windows, the adapter adds the selected native bundle directory to the
 process DLL search path so its bundled Lua and OpenSSL dependencies resolve
 without a separately configured `PATH`.

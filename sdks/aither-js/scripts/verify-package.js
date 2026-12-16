@@ -2,11 +2,11 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const packageRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
 
-// Mirror of the required assets in scripts/prepare-package.js. Keep both
-// lists in sync: anything prepare-package.js requires before staging must
-// also be required here before packing.
 const platformFiles = {
   "win32-x64": [
     "aither_napi.node",
@@ -14,7 +14,7 @@ const platformFiles = {
     "lua55.dll",
     path.join("lua", "aither", "transport", "_native.dll"),
     path.join("lua", "aither", "fs", "_native.dll"),
-    "OPENSSL-LICENSE.txt"
+    "OPENSSL-LICENSE.txt",
   ],
   "linux-x64": [
     "aither_napi.node",
@@ -24,42 +24,96 @@ const platformFiles = {
     "libcrypto.so.3",
     path.join("lua", "aither", "transport", "_native.so"),
     path.join("lua", "aither", "fs", "_native.so"),
-    "OPENSSL-LICENSE.txt"
-  ]
+    "OPENSSL-LICENSE.txt",
+  ],
 };
 
-const requiredFiles = [
-  ...Object.entries(platformFiles).flatMap(([platform, files]) =>
-    files.map((file) => path.join("prebuilds", platform, file))
-  ),
-  path.join("runtime", "src", "aither", "host", "bootstrap.lua"),
-  "LICENSE",
-  "LUA-LICENSE.txt"
-];
+function verifyMainPackage() {
+  const requiredFiles = [
+    "package.json",
+    path.join("bridge", "napi", "index.js"),
+    path.join("sdk-js", "index.js"),
+    path.join("sdk-ts", "index.d.ts"),
+    path.join("runtime", "src", "aither", "host", "bootstrap.lua"),
+    "LICENSE",
+    "LUA-LICENSE.txt",
+  ];
 
-const missing = requiredFiles.filter(
-  (file) => !existsSync(path.join(packageRoot, file))
-);
-
-// Windows OpenSSL DLL names carry version suffixes (libssl-3-x64.dll), so
-// they are matched by pattern exactly like prepare-package.js does.
-const win32Root = path.join(packageRoot, "prebuilds", "win32-x64");
-const win32Files = existsSync(win32Root) ? readdirSync(win32Root) : [];
-if (!win32Files.some((file) => /^libssl.*\.dll$/i.test(file))) {
-  missing.push(path.join("prebuilds", "win32-x64", "libssl*.dll"));
-}
-if (!win32Files.some((file) => /^libcrypto.*\.dll$/i.test(file))) {
-  missing.push(path.join("prebuilds", "win32-x64", "libcrypto*.dll"));
-}
-
-if (missing.length > 0) {
-  console.error(
-    "Refusing to pack an incomplete @aither-runtime/sdk-js package. "
-      + "Missing staged assets:\n"
-      + missing.map((file) => `  - ${file}`).join("\n")
-      + "\nPrebuilds and bundled Runtime sources are staged by the release "
-      + "workflow (scripts/prepare-package.js). Publish through CI or stage "
-      + "the assets before packing."
+  const missing = requiredFiles.filter(
+    (file) => !existsSync(path.join(packageRoot, file)),
   );
+
+  if (missing.length > 0) {
+    fail(
+      "@aither-runtime/sdk-js",
+      missing,
+      "Run scripts/prepare-package.js before packing.",
+    );
+  }
+
+  console.log("Verified @aither-runtime/sdk-js.");
+}
+
+function verifyPlatformPackage(platform) {
+  const platformRoot = path.join(packageRoot, "platforms", platform);
+  const prebuildRoot = path.join(platformRoot, "prebuilds");
+
+  const requiredFiles = [
+    "package.json",
+    "README.md",
+    "LICENSE",
+    ...platformFiles[platform].map((file) => path.join("prebuilds", file)),
+  ];
+
+  const missing = requiredFiles.filter(
+    (file) => !existsSync(path.join(platformRoot, file)),
+  );
+
+  if (platform === "win32-x64") {
+    const files = existsSync(prebuildRoot) ? readdirSync(prebuildRoot) : [];
+
+    if (!files.some((file) => /^libssl.*\.dll$/i.test(file))) {
+      missing.push(path.join("prebuilds", "libssl*.dll"));
+    }
+
+    if (!files.some((file) => /^libcrypto.*\.dll$/i.test(file))) {
+      missing.push(path.join("prebuilds", "libcrypto*.dll"));
+    }
+  }
+
+  if (missing.length > 0) {
+    fail(`@aither-runtime/sdk-js-${platform}`, missing);
+  }
+
+  console.log(`Verified @aither-runtime/sdk-js-${platform}.`);
+}
+
+function fail(
+  packageName,
+  missing,
+  instruction = "Stage the required assets before packing.",
+) {
+  console.error(
+    `Refusing to pack an incomplete ${packageName} package. ` +
+      "Missing assets:\n" +
+      missing.map((file) => `  - ${file}`).join("\n") +
+      `\n${instruction}`,
+  );
+
+  process.exit(1);
+}
+
+const requestedPlatform = process.argv[2];
+
+if (!requestedPlatform) {
+  verifyMainPackage();
+} else if (Object.hasOwn(platformFiles, requestedPlatform)) {
+  verifyPlatformPackage(requestedPlatform);
+} else {
+  console.error(
+    `Unknown platform "${requestedPlatform}". ` +
+      `Supported platforms: ${Object.keys(platformFiles).join(", ")}.`,
+  );
+
   process.exit(1);
 }

@@ -111,7 +111,7 @@ jobs:
 
       - name: Install JavaScript SDK dependencies
         working-directory: sdks/aither-js
-        run: npm ci
+        run: npm ci --ignore-scripts --omit=optional
 
       - name: Build shared Node-API addon
         working-directory: sdks/aither-js
@@ -154,7 +154,7 @@ jobs:
         if: inputs.package_prebuilds && runner.os == 'Windows'
         shell: pwsh
         run: |
-          $platformRoot = Join-Path $env:GITHUB_WORKSPACE "sdks\aither-js\prebuilds\win32-x64"
+          $platformRoot = Join-Path $env:GITHUB_WORKSPACE "sdks\aither-js\platforms\win32-x64\prebuilds"
           $luaTransport = Join-Path $platformRoot "lua\aither\transport"
           $luaFilesystem = Join-Path $platformRoot "lua\aither\fs"
           New-Item -ItemType Directory -Force -Path $luaTransport, $luaFilesystem | Out-Null
@@ -197,12 +197,22 @@ jobs:
           Copy-Item -LiteralPath $opensslLicense `
             -Destination (Join-Path $platformRoot "OPENSSL-LICENSE.txt")
 
+      - name: Smoke-test Windows npm prebuild
+        if: inputs.package_prebuilds && runner.os == 'Windows'
+        working-directory: sdks/aither-js
+        run: |
+          node --input-type=module -e "
+            import { NapiAdapter } from './bridge/napi/index.js';
+            new NapiAdapter();
+            console.log('Windows platform package addon loaded successfully.');
+          "
+
       - name: Stage Linux npm prebuild
         if: inputs.package_prebuilds && runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
-          platform_root="sdks/aither-js/prebuilds/linux-x64"
+          platform_root="sdks/aither-js/platforms/linux-x64/prebuilds"
           mkdir -p "$platform_root/lua/aither/transport" "$platform_root/lua/aither/fs"
           cp build/native/aither_napi.node "$platform_root/"
           cp build/native/libaither_shim.so "$platform_root/"
@@ -217,7 +227,7 @@ jobs:
         if: inputs.package_prebuilds && runner.os == 'Windows'
         with:
           name: npm-prebuild-win32-x64
-          path: sdks/aither-js/prebuilds
+          path: sdks/aither-js/platforms/win32-x64
           if-no-files-found: error
           retention-days: 1
 
@@ -225,7 +235,7 @@ jobs:
         if: inputs.package_prebuilds && runner.os == 'Linux'
         with:
           name: npm-prebuild-linux-x64
-          path: sdks/aither-js/prebuilds
+          path: sdks/aither-js/platforms/linux-x64
           if-no-files-found: error
           retention-days: 1
 
@@ -247,7 +257,7 @@ jobs:
       - name: Type-check public SDK
         working-directory: sdks/aither-js
         run: |
-          npm ci
+          npm ci --ignore-scripts --omit=optional
           npm run typecheck
 
       - name: Build shared quickstart web application

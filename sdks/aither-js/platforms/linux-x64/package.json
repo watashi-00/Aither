@@ -1,0 +1,22 @@
+{
+  "name": "@aither-runtime/sdk-js-linux-x64",
+  "version": "0.3.1",
+  "description": "Linux x64 native binaries for @aither-runtime/sdk-js.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/watashi-00/Aither.git",
+    "directory": "sdks/aither-js"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "prebuilds/",
+    "README.md",
+    "LICENSE"
+  ]
+}
