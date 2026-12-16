@@ -148,10 +148,10 @@ local function cancel_task(self, task, reason)
     -- Agent streams cannot be acknowledged via acknowledge_cancel (it errors
     -- for Runtime-managed streams), so complete directly instead of
     -- stranding the task in CANCELLING forever. Direct executions (no
-    -- aitheron_id) keep the normal CANCELLING path.
+    -- agent_id) keep the normal CANCELLING path.
     if (reason == "TIMED_OUT" or reason == "CANCELLED")
         and task.state == "WAITING_IO"
-        and task.aitheron_id ~= nil then
+        and task.agent_id ~= nil then
         finish_task(self, task, reason)
         return
     end

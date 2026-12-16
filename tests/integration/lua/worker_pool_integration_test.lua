@@ -204,10 +204,13 @@ queued_runtime:start()
 local blocker_agent = queued_runtime:create_aitheron({ name = "queued-blocker" })
 local timeout_agent = queued_runtime:create_aitheron({ name = "queued-timeout" })
 local cancel_agent = queued_runtime:create_aitheron({ name = "queued-cancel" })
+-- The blocker deadline must comfortably exceed its 2.5s server delay
+-- plus the queued timeout/cancel sequence on a loaded CI runner; agent
+-- tasks in WAITING_IO now complete directly at their deadline.
 local blocker_id = assert(queued_runtime:submit_aitheron_chat_stream(
     blocker_agent,
     { role = "user", content = "queued-blocker" },
-    { timeout = 5, total_timeout = 5 }
+    { timeout = 30, total_timeout = 30 }
 ))
 local queue_deadline = NativeTransport.monotonic_ms() + 1000
 while NativeTransport.monotonic_ms() < queue_deadline do

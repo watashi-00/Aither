@@ -163,6 +163,8 @@ local function transport_failure(provider_name, cause)
     local is_timeout = normalized:find("timeout", 1, true) ~= nil
         or normalized:find("timed out", 1, true) ~= nil
         or normalized:find("deadline", 1, true) ~= nil
+    local is_cancelled = normalized:find("cancelled", 1, true) ~= nil
+        or normalized:find("canceled", 1, true) ~= nil
     local kind = "transport"
     if is_timeout then
         kind = "timeout"
@@ -170,10 +172,15 @@ local function transport_failure(provider_name, cause)
     if is_busy then
         kind = "busy"
     end
+    if is_cancelled then
+        kind = "cancelled"
+    end
     return Errors.new(kind, {
         provider = provider_name,
         message = message,
-        retryable = true
+        -- Cancellation is a caller decision; retrying or falling back
+        -- after it spends money the caller just refused to spend.
+        retryable = not is_cancelled
     })
 end
 
@@ -192,13 +199,18 @@ local function sleep_ms(transport, milliseconds)
     if milliseconds <= 0 then
         return
     end
+    -- Real sleep through the native transport; spinning here burned a
+    -- full core for the whole backoff and stalled async schedulers.
+    local ok, native = pcall(require, "aither.transport.native")
+    if ok and type(native.sleep_ms) == "function" then
+        native.sleep_ms(milliseconds)
+        return
+    end
     if type(transport.monotonic_ms) ~= "function" then
         return
     end
     local deadline = transport.monotonic_ms() + milliseconds
     while transport.monotonic_ms() < deadline do
-        -- busy-wait: transports in this codebase are synchronous; yield is not
-        -- available at this layer. Keep the loop tight.
     end
 end
 

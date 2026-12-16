@@ -331,4 +331,61 @@ assert_error(function()
     )
 end, "does not support generation option")
 
+-- Explicit JSON nulls on intermediate chunks mean "absent": standard
+-- OpenAI/vLLM/llama.cpp streams carry finish_reason and usage as null
+-- until the final chunk.
+do
+    local null_stream = ChatStream.new(line_response({
+        'data: {"model":"compat-model","choices":[{"delta":{"content":"Hel"},"finish_reason":null}],"usage":null,"error":null}',
+        "",
+        'data: {"model":"compat-model","choices":[{"delta":{"content":null,"tool_calls":null},"finish_reason":null}],"usage":null}',
+        "",
+        'data: {"model":"compat-model","choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}',
+        "",
+        "data: [DONE]",
+        ""
+    }), "compat-model")
+    assert(null_stream:next().content == "Hel")
+    assert(null_stream:next().content == "lo")
+    local done = null_stream:next()
+    assert(done.type == "completed")
+    assert(done.response.message.content == "Hello")
+    assert(done.response.usage.total_tokens == 3)
+end
+
+-- Cancellation is not retryable: a cancelled transport must not be
+-- retried or fall back after the caller cancelled.
+do
+    local attempts = 0
+    local cancelling_transport = {
+        open_tcp = function()
+            attempts = attempts + 1
+            error("Asynchronous transport was cancelled", 0)
+        end,
+        open_tls = function()
+            attempts = attempts + 1
+            error("Asynchronous transport was cancelled", 0)
+        end,
+        monotonic_ms = function() return 0 end,
+        sleep_ms = function() end
+    }
+    local cancelling = CompatibleChat.new({
+        model = "compat-model",
+        base_url = "http://127.0.0.1:8080/v1",
+        transport = cancelling_transport
+    })
+    local ok, err = pcall(function()
+        return cancelling:chat({ { role = "user", content = "hi" } }, {
+            retry_max_attempts = 3,
+            retry_base_delay = 0.001,
+            retry_max_delay = 0.001,
+            retry_jitter = 0
+        })
+    end)
+    assert(not ok)
+    assert(attempts == 1, "cancelled transport was retried")
+    assert(type(err) == "table" and err.retryable == false)
+    assert(err.kind == "cancelled")
+end
+
 print("openai_compatible_test ok")

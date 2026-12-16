@@ -16,6 +16,9 @@
 #endif
 
 #define AITHER_SHIM_MAX_VALUE_DEPTH 64
+/* A shared DAG (t = {t, t} repeated) has shallow depth but exponential
+   node count; depth alone does not bound conversion work or memory. */
+#define AITHER_SHIM_MAX_VALUE_NODES 262144
 #define AITHER_SHIM_DEFAULT_MAX_MEMORY_BYTES ((size_t)64 * 1024 * 1024)
 #define AITHER_SHIM_DEFAULT_MAX_INSTRUCTIONS UINT64_C(10000000)
 #define AITHER_SHIM_INSTRUCTION_INTERVAL 1000
@@ -103,15 +106,20 @@ static aither_shim *shim_from_state(lua_State *state)
     return *(aither_shim **)lua_getextraspace(state);
 }
 
-static void reset_instruction_budget(aither_shim *shim, lua_State *state)
+static void install_instruction_hook(lua_State *state)
 {
-    shim->instructions = 0;
     lua_sethook(
         state,
         instruction_limit_hook,
         LUA_MASKCOUNT,
         AITHER_SHIM_INSTRUCTION_INTERVAL
     );
+}
+
+static void reset_instruction_budget(aither_shim *shim, lua_State *state)
+{
+    shim->instructions = 0;
+    install_instruction_hook(state);
 }
 
 static void instruction_limit_hook(lua_State *state, lua_Debug *debug)
@@ -233,7 +241,7 @@ static int coroutine_create_limited(lua_State *state)
     *(aither_shim **)lua_getextraspace(thread) = shim;
     lua_pushvalue(state, 1);
     lua_xmove(state, thread, 1);
-    reset_instruction_budget(shim, thread);
+    install_instruction_hook(thread);
     return 1;
 }
 
@@ -249,7 +257,7 @@ static int coroutine_resume_limited(lua_State *state)
     }
     int argument_count = lua_gettop(state) - 1;
     lua_xmove(state, thread, argument_count);
-    reset_instruction_budget(shim, thread);
+    install_instruction_hook(thread);
 
     int result_count = 0;
     int resume_status = lua_resume(thread, state, argument_count, &result_count);
@@ -274,7 +282,7 @@ static int wrapped_coroutine_resume_limited(lua_State *state)
     lua_State *thread = lua_tothread(state, lua_upvalueindex(1));
     int argument_count = lua_gettop(state);
     lua_xmove(state, thread, argument_count);
-    reset_instruction_budget(shim, thread);
+    install_instruction_hook(thread);
 
     int result_count = 0;
     int resume_status = lua_resume(thread, state, argument_count, &result_count);
@@ -299,7 +307,7 @@ static int coroutine_wrap_limited(lua_State *state)
     *(aither_shim **)lua_getextraspace(thread) = shim;
     lua_pushvalue(state, 1);
     lua_xmove(state, thread, 1);
-    reset_instruction_budget(shim, thread);
+    install_instruction_hook(thread);
     lua_pushcclosure(state, wrapped_coroutine_resume_limited, 1);
     return 1;
 }
@@ -809,9 +817,18 @@ static aither_shim_status read_lua_value(
     int index,
     aither_shim_value *out_value,
     size_t depth,
+    size_t *node_count,
     aither_shim_error *error
 )
 {
+    *node_count += 1;
+    if (*node_count > AITHER_SHIM_MAX_VALUE_NODES) {
+        return set_error_text(
+            error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua result contains too many values"
+        );
+    }
     if (depth > AITHER_SHIM_MAX_VALUE_DEPTH) {
         return set_error_text(
             error,
@@ -891,7 +908,7 @@ static aither_shim_status read_lua_value(
             out_value->as.array.count = count;
             for (size_t item = 0; item < count; item++) {
                 lua_rawgeti(state, index, (lua_Integer)(item + 1));
-                status = read_lua_value(state, -1, &values[item], depth + 1, error);
+                status = read_lua_value(state, -1, &values[item], depth + 1, node_count, error);
                 lua_pop(state, 1);
                 if (status != AITHER_SHIM_OK) {
                     return status;
@@ -936,7 +953,7 @@ static aither_shim_status read_lua_value(
             }
             entries[entry_index].key = key_copy;
             entries[entry_index].value = value;
-            status = read_lua_value(state, -1, value, depth + 1, error);
+            status = read_lua_value(state, -1, value, depth + 1, node_count, error);
             lua_pop(state, 1);
             if (status != AITHER_SHIM_OK) {
                 lua_pop(state, 1);
@@ -1309,11 +1326,13 @@ static int invoke_protected(lua_State *state)
         context->result == NULL ? 0 : 1
     );
     if (context->result != NULL) {
+        size_t node_count = 0;
         context->status = read_lua_value(
             state,
             -1,
             context->result,
             0,
+            &node_count,
             context->error
         );
         if (context->status != AITHER_SHIM_OK) {
