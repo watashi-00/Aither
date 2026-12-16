@@ -125,7 +125,7 @@ command and limitations are documented in
 
 ## Project status and roadmap
 
-Aither is in early development. The 0.5.0 release includes the Java SDK,
+Aither is in early development. The 0.5.1 release includes the Java SDK,
 service client, Spring Boot and Spring AI modules, and the JavaScript SDK
 with per-platform npm packages. The Java artifacts are published to Maven
 Central and the JavaScript SDK to npm.

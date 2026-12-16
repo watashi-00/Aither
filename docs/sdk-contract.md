@@ -78,7 +78,7 @@ reports the drop count on the next drain.
   providers independently. Provider-specific options are passed through to
   their providers; a `SessionStore` and `VectorStore` are independent
   capabilities. Java requires a stable `sessionId` when its `SessionStore` is
-  configured. Java's upcoming 0.5.0 builder adds `maxInstructionsPerCall` for
+  configured. Java's upcoming 0.5.1 builder adds `maxInstructionsPerCall` for
   configuring the per-call Lua instruction budget. Option keys beginning with
   `_aither_` are reserved for Runtime internals and rejected by the typed Java
   option APIs.

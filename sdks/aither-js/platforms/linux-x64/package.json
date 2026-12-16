@@ -1,6 +1,6 @@
 {
   "name": "@aither-runtime/sdk-js-linux-x64",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Linux x64 native binaries for @aither-runtime/sdk-js.",
   "license": "Apache-2.0",
   "repository": {
