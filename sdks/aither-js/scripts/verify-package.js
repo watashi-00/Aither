@@ -51,7 +51,7 @@ function verifyMainPackage() {
     );
   }
 
-  console.log("Verified @aither-runtime/sdk-js.");
+  console.error("Verified @aither-runtime/sdk-js.");
 }
 
 function verifyPlatformPackage(platform) {
@@ -85,7 +85,7 @@ function verifyPlatformPackage(platform) {
     fail(`@aither-runtime/sdk-js-${platform}`, missing);
   }
 
-  console.log(`Verified @aither-runtime/sdk-js-${platform}.`);
+  console.error(`Verified @aither-runtime/sdk-js-${platform}.`);
 }
 
 function fail(
