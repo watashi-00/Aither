@@ -390,6 +390,14 @@ jobs:
             --components aither-sdk,aither-service-client,aither-spring-boot-starter,aither-spring-ai \
             --max-files 48 \
             --max-bytes 7340032
+          cp "$bundle" "$RUNNER_TEMP/central-bundle.zip"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aither-central-bundle
+          path: ${{ runner.temp }}/central-bundle.zip
+          if-no-files-found: error
+          retention-days: ${{ inputs.artifact_retention_days }}
 
       - name: Stage Java artifacts for download
         shell: bash
