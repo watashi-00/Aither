@@ -1067,12 +1067,26 @@ local host_timeout_runtime = Aither.new({
         chat_stream = function()
             host_timeout_provider_calls = host_timeout_provider_calls + 1
             local returned = false
+            local call_number = host_timeout_provider_calls
             return {
                 next = function()
                     if returned then
                         return nil
                     end
                     returned = true
+                    if call_number > 1 then
+                        return {
+                            type = "completed",
+                            response = {
+                                model = "host-tool-model",
+                                finish_reason = "stop",
+                                message = {
+                                    role = "assistant",
+                                    content = "recovered from timeout"
+                                }
+                            }
+                        }
+                    end
                     return {
                         type = "completed",
                         response = {
@@ -1118,13 +1132,15 @@ local host_timeout_request = host_timeout_stream:next()
 assert(host_timeout_request.type == "tool_call_requested")
 assert(host_timeout_request.timeout_ms == 5)
 host_timeout_clock = 5
-assert_error(function()
-    host_timeout_stream:submit_tool_result("host-timeout-call", {
-        ok = true,
-        result = "too late"
-    })
-end, "tool_timeout exceeded")
-assert(host_timeout_provider_calls == 1, "expired host call must not resume the provider")
+-- A late host result becomes a structured tool_timeout failure for the
+-- model instead of aborting the chat, matching internal tool handlers.
+assert(host_timeout_stream:submit_tool_result("host-timeout-call", {
+    ok = true,
+    result = "too late"
+}))
+local host_timeout_completion = host_timeout_stream:next()
+assert(host_timeout_completion.type == "completed")
+assert(host_timeout_provider_calls == 2, "expired host call must resume the provider")
 host_timeout_stream:close()
 host_timeout_runtime:stop()
 
