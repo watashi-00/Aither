@@ -111,7 +111,7 @@ jobs:
 
       - name: Install JavaScript SDK dependencies
         working-directory: sdks/aither-js
-        run: npm install --ignore-scripts --omit=optional --package-lock=false
+        run: npm ci --ignore-scripts --omit=optional
 
       - name: Build shared Node-API addon
         working-directory: sdks/aither-js
@@ -257,7 +257,7 @@ jobs:
       - name: Type-check public SDK
         working-directory: sdks/aither-js
         run: |
-          npm install --ignore-scripts --omit=optional --package-lock=false
+          npm ci --ignore-scripts --omit=optional
           npm run typecheck
 
       - name: Build shared quickstart web application

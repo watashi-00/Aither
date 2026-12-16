@@ -97,7 +97,7 @@ function loadNativeAddon(configuredPath) {
     !supportedPlatforms.has(platform)
   ) {
     throw new Error(
-         `Aither JavaScript SDK does not support platform ${platform}. ` +
+      `Aither JavaScript SDK does not support platform ${platform}. ` +
         "Supported platforms: linux-x64, win32-x64, linux-arm64. " +
         "Set AITHER_NODE_ADDON to a locally built addon to override.",
     );
