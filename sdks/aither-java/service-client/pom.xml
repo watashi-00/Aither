@@ -63,6 +63,12 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-source-plugin</artifactId>
                 <version>3.3.1</version>
+                <configuration>
+                    <!-- Sources JAR carries Java sources only; resources
+                         (native libraries, the Lua runtime) already ship
+                         in the main JAR and must not be duplicated. -->
+                    <excludeResources>true</excludeResources>
+                </configuration>
                 <executions>
                     <execution>
                         <id>attach-sources</id>
@@ -94,7 +100,11 @@
                     <publishingServerId>central</publishingServerId>
                     <autoPublish>true</autoPublish>
                     <waitUntil>published</waitUntil>
-                    <deploymentName>${project.artifactId}-${project.version}</deploymentName>
+                    <!-- One deployment for the whole Java reactor. -->
+                    <deploymentName>aither-java-${project.version}</deploymentName>
+                    <!-- MD5 and SHA1 only, per Sonatype guidance for
+                         reducing published file count. -->
+                    <checksums>required</checksums>
                 </configuration>
             </plugin>
         </plugins>

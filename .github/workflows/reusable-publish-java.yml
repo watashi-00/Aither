@@ -307,22 +307,12 @@ jobs:
       - name: Set Maven version
         if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
         run: |
-          mvn -B -f sdks/aither-java/runtime/pom.xml \
-            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
-            -DnewVersion=${{ steps.release.outputs.version }} \
-            -DgenerateBackupPoms=false
-          mvn -B -f sdks/aither-java/service-client/pom.xml \
-            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
-            -DnewVersion=${{ steps.release.outputs.version }} \
-            -DgenerateBackupPoms=false
-          mvn -B -f sdks/aither-java/spring-boot-starter/pom.xml \
-            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
-            -DnewVersion=${{ steps.release.outputs.version }} \
-            -DgenerateBackupPoms=false
-          mvn -B -f sdks/aither-java/spring-ai/pom.xml \
-            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
-            -DnewVersion=${{ steps.release.outputs.version }} \
-            -DgenerateBackupPoms=false
+          for pom in build runtime service-client spring-boot-starter spring-ai; do
+            mvn -B -f "sdks/aither-java/$pom/pom.xml" \
+              org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+              -DnewVersion=${{ steps.release.outputs.version }} \
+              -DgenerateBackupPoms=false
+          done
 
       - name: Package and run Java smoke tests
         run: |
@@ -381,6 +371,25 @@ jobs:
                 exit 1
               }
           done
+
+      - name: Validate Central bundle without uploading
+        shell: bash
+        run: |
+          set -euo pipefail
+          # skipUpload stages and zips the exact deployment bundle, then
+          # stops before any upload. No release profile here, so the
+          # bundle carries no GPG signatures: 12 files per component
+          # instead of the 16 a signed release publishes.
+          mvn -B -f sdks/aither-java/build/pom.xml deploy -DskipUpload=true
+          bundle="$(find sdks/aither-java -path '*/target/central-publishing/central-bundle.zip' | head -n 1)"
+          test -n "$bundle" || {
+            echo "Central bundle zip was not produced."
+            exit 1
+          }
+          python3 scripts/check-maven-bundle.py "$bundle" \
+            --components aither-sdk,aither-service-client,aither-spring-boot-starter,aither-spring-ai \
+            --max-files 48 \
+            --max-bytes 7340032
 
       - name: Stage Java artifacts for download
         shell: bash
@@ -458,40 +467,32 @@ jobs:
             echo "Release version must use MAJOR.MINOR.PATCH."
             exit 1
           fi
-          mvn -B -f sdks/aither-java/runtime/pom.xml \
-            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
-            "-DnewVersion=$version" \
-            -DgenerateBackupPoms=false
-          mvn -B -f sdks/aither-java/service-client/pom.xml \
-            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
-            "-DnewVersion=$version" \
-            -DgenerateBackupPoms=false
-          mvn -B -f sdks/aither-java/spring-boot-starter/pom.xml \
-            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
-            "-DnewVersion=$version" \
-            -DgenerateBackupPoms=false
-          mvn -B -f sdks/aither-java/spring-ai/pom.xml \
-            org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
-            "-DnewVersion=$version" \
-            -DgenerateBackupPoms=false
+          for pom in build runtime service-client spring-boot-starter spring-ai; do
+            mvn -B -f "sdks/aither-java/$pom/pom.xml" \
+              org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
+              "-DnewVersion=$version" \
+              -DgenerateBackupPoms=false
+          done
 
       - name: Publish to Maven Central
         env:
           PUBLISH_SCOPE: ${{ inputs.publish_scope }}
         run: |
+          # One reactor deploy produces one deployment bundle with every
+          # selected component, instead of one operation per module.
           case "$PUBLISH_SCOPE" in
             all)
-              modules=("runtime" "service-client" "spring-boot-starter" "spring-ai")
+              mvn -B -f sdks/aither-java/build/pom.xml -Prelease deploy
               ;;
             spring-only)
-              modules=("spring-boot-starter" "spring-ai")
+              # Recovery path: the core and client of this version must
+              # already be on Maven Central; only the Spring modules are
+              # built and bundled here.
+              mvn -B -f sdks/aither-java/build/pom.xml -Prelease deploy \
+                -pl :aither-spring-boot-starter,:aither-spring-ai
               ;;
             *)
               echo "Unsupported publish scope: $PUBLISH_SCOPE"
               exit 1
               ;;
           esac
-
-          for module in "${modules[@]}"; do
-            mvn -B -f "sdks/aither-java/$module/pom.xml" -Prelease deploy
-          done

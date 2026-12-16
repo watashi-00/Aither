@@ -1,9 +1,10 @@
 # Package distribution via Cloudflare R2
 
-Aither packages are mirrored to a public Cloudflare R2 bucket while registry
-publishing is constrained (Maven Central publishing limits are under review;
-see the Java SDK guide). npm and Maven Central remain the official channels
-when a version is available there; R2 is the pre-release/package channel.
+Aither packages are mirrored to a public Cloudflare R2 bucket. npm and
+Maven Central remain the official channels for final releases; R2 is the
+pre-release/package channel and carries intermediate Java builds, because
+Maven Central receives final releases only and no `-SNAPSHOT` versions are
+published there.
 
 - Bucket: `aither-packages`
 - Public base URL: https://packages.studiosync.com.br
