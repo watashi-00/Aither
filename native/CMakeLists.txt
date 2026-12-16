@@ -409,13 +409,25 @@ if(AITHER_BUILD_JAVA_SDK)
 
     if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(FATAL_ERROR
-            "The Java SDK native bundle currently supports Windows and Linux x86_64 only."
+            "The Java SDK native bundle currently supports Windows x86_64, "
+            "Linux x86_64, and Linux aarch64 only."
         )
     endif()
+    # Linux aarch64 is built by the Package artifacts workflow as a
+    # downloadable bundle (native/platforms.json: linux-arm64); the
+    # published JAR does not embed it yet.
+    set(AITHER_JAVA_SDK_PROCESSOR_SUPPORTED FALSE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        set(AITHER_JAVA_SDK_PROCESSOR_SUPPORTED TRUE)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+        AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+        set(AITHER_JAVA_SDK_PROCESSOR_SUPPORTED TRUE)
+    endif()
     if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8
-        OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        OR NOT AITHER_JAVA_SDK_PROCESSOR_SUPPORTED)
         message(FATAL_ERROR
-            "The Java SDK native bundle currently supports Windows and Linux x86_64 only."
+            "The Java SDK native bundle currently supports Windows x86_64, "
+            "Linux x86_64, and Linux aarch64 only."
         )
     endif()
 
