@@ -89,7 +89,21 @@ local function tool_call_response(streaming)
         done_reason = "tool_calls"
     }
     if streaming then
-        return { response }
+        -- Real Ollama streaming sends tool_calls in a non-final chunk and
+        -- closes with an empty done chunk.
+        return {
+            {
+                model = "qwen3:latest",
+                message = message,
+                done = false
+            },
+            {
+                model = "qwen3:latest",
+                message = { role = "assistant", content = "" },
+                done = true,
+                done_reason = "stop"
+            }
+        }
     end
     return response
 end

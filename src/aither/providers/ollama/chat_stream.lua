@@ -45,6 +45,14 @@ local function read_event(self)
             if content ~= "" then
                 self.content[#self.content + 1] = content
             end
+            if decoded.message.tool_calls ~= nil then
+                if type(decoded.message.tool_calls) ~= "table" then
+                    error("Ollama API returned invalid tool calls", 2)
+                end
+                for _, call in ipairs(decoded.message.tool_calls) do
+                    self.tool_calls[#self.tool_calls + 1] = call
+                end
+            end
 
             if decoded.done then
                 self.completed = true
@@ -53,7 +61,7 @@ local function read_event(self)
                     message = {
                         role = "assistant",
                         content = table.concat(self.content),
-                        tool_calls = decoded.message.tool_calls
+                        tool_calls = #self.tool_calls > 0 and self.tool_calls or nil
                     },
                     done_reason = decoded.done_reason,
                     prompt_eval_count = decoded.prompt_eval_count,
@@ -93,6 +101,7 @@ function ChatStream.new(response, model)
         next_event,
         {
             content = {},
+            tool_calls = {},
             pending = nil,
             completed = false
         },
