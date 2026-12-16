@@ -10,7 +10,7 @@ published there.
 - Public base URL: https://packages.studiosync.com.br
 - Index: https://packages.studiosync.com.br/index.json
 - Object layout: `aither/<version>/<kind>/<file>`
-  (for example `aither/0.3.0/java/aither-service-client-0.3.0.jar`,
+  (for example `aither/0.5.0/java/aither-service-client-0.5.0.jar`,
   `aither/0.5.0/js/<tarball>`, `aither/0.5.0/native/linux-arm64/<bundle>`)
 
 ## Trust model
@@ -26,12 +26,12 @@ While a Java version is not on Maven Central, download the JAR and POM from
 R2 and install them into the local Maven repository:
 
 ```bash
-base=https://packages.studiosync.com.br/aither/0.3.0/java
-curl -fsSLO "$base/aither-service-client-0.3.0.jar"
-curl -fsSLO "$base/aither-service-client-0.3.0.pom"
+base=https://packages.studiosync.com.br/aither/0.5.0/java
+curl -fsSLO "$base/aither-service-client-0.5.0.jar"
+curl -fsSLO "$base/aither-service-client-0.5.0.pom"
 mvn install:install-file \
-  -Dfile=aither-service-client-0.3.0.jar \
-  -DpomFile=aither-service-client-0.3.0.pom
+  -Dfile=aither-service-client-0.5.0.jar \
+  -DpomFile=aither-service-client-0.5.0.pom
 ```
 
 Then depend on that version as usual; Maven resolves it locally.
