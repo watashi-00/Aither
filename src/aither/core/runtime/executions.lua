@@ -187,6 +187,16 @@ function Executions.poll(self)
     end
 
     local function complete_failed_task(task)
+        -- A task the scheduler already completed directly (cancel or
+        -- timeout while WAITING_IO) later surfaces its transport
+        -- cancellation as a coroutine error; that is the terminal
+        -- state already reported, not a new failure.
+        if task.cancel_reason == "CANCELLED" then
+            return "cancelled"
+        end
+        if task.cancel_reason == "TIMED_OUT" then
+            return "timed_out"
+        end
         local state = finish_task(task, nil, task.failure)
         if state == nil then
             -- Task was already completed by the scheduler directly (e.g.
