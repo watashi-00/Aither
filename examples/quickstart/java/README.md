@@ -3,11 +3,8 @@
 Run the complete Aither workspace application with the Java SDK
 `io.github.watashi-00:aither-sdk:0.5.0` and the shared React interface.
 
-Version 0.5.0 is prepared in this repository but is not yet published to
-Maven Central. The documented Maven command will work after that release is
-published.
-
-To run this quickstart against a repository checkout before publication, build
+To run this quickstart against a repository checkout instead of Maven
+Central, build
 the native Runtime as described in [`docs/BUILDING.md`](../../../docs/BUILDING.md),
 then install the local Java SDK artifacts from the repository root:
 

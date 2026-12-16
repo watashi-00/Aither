@@ -62,21 +62,17 @@ as `hasNext()` may block while waiting for provider output. `isStarted()` and
 
 ## Maven dependency
 
-Version `0.3.0` of the core SDK is published on Maven Central. Add this
+Version `0.5.0` of the core SDK is published on Maven Central. Add this
 dependency to a Maven project:
 
 ```xml
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.3.0</version>
+    <version>0.5.0</version>
 </dependency>
 ```
 
-The source tree is being prepared for version `0.5.0`, which adds a public
-builder option for increasing the Lua instruction budget when large provider
-responses (such as embeddings) need more decoding work. This release has not
-yet been published to Maven Central.
 
 Maven Central is enabled by default; no additional repository declaration is
 needed. This core artifact does not depend on Jackson. To use the optional
@@ -86,7 +82,7 @@ standalone HTTP client, also add:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.3.0</version>
+    <version>0.5.0</version>
 </dependency>
 ```
 
@@ -135,12 +131,12 @@ use Spring Boot:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-spring-boot-starter</artifactId>
-    <version>0.3.0</version>
+    <version>0.5.0</version>
 </dependency>
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.3.0</version>
+    <version>0.5.0</version>
 </dependency>
 ```
 

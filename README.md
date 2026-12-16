@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/watashi-00/Aither/actions/workflows/sdk-orchestrator.yaml/badge.svg?branch=main)](https://github.com/watashi-00/Aither/actions/workflows/sdk-orchestrator.yaml)
 [![Latest release](https://img.shields.io/github/v/release/watashi-00/Aither)](https://github.com/watashi-00/Aither/releases)
-[![Maven Central 0.3.0](https://img.shields.io/badge/Maven_Central-0.3.0-blue?logo=apachemaven)](https://repo.maven.apache.org/maven2/io/github/watashi-00/aither-sdk/0.3.0/aither-sdk-0.3.0.pom)
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.watashi-00/aither-sdk?logo=apachemaven)](https://central.sonatype.com/artifact/io.github.watashi-00/aither-sdk)
 
 Aither embeds chat, streaming, embeddings, and retrieval in host applications
 through one shared Runtime. Use the typed **Java** or **TypeScript/JavaScript**
@@ -125,12 +125,10 @@ command and limitations are documented in
 
 ## Project status and roadmap
 
-Aither is in early development. The 0.3.0 release includes the Java SDK,
-service client, Spring Boot and Spring AI modules, and the JavaScript SDK.
-Version 0.5.0 is prepared in this repository and pending release: the
-JavaScript SDK will be published to npm, while the Java artifacts are
-distributed as downloadable CI package artifacts until the next Maven
-Central release window.
+Aither is in early development. The 0.5.0 release includes the Java SDK,
+service client, Spring Boot and Spring AI modules, and the JavaScript SDK
+with per-platform npm packages. The Java artifacts are published to Maven
+Central and the JavaScript SDK to npm.
 Public 0.x APIs may change incompatibly before 1.0. The scheduler
 control-plane prototype is experimental; see the
 [concurrency guide](docs/concurrency.md) for its limits.

@@ -39,15 +39,9 @@ npm run build
 Choose a backend:
 
 - [Java with Maven Central](java/README.md), using
-  `io.github.watashi-00:aither-sdk:0.5.0` (prepared for the next release).
+  `io.github.watashi-00:aither-sdk:0.5.0`.
 - [JavaScript with npm](javascript/README.md), using
   `@aither-runtime/sdk-js@0.5.0`.
-
-The Java 0.5.0 artifacts are prepared in this repository but have not yet been
-published to Maven Central. Until they are published, the Java quickstart
-cannot resolve its new builder API from Maven Central. To test against the
-checkout instead, follow the local SDK install instructions in the
-[Java quickstart guide](java/README.md).
 
 The Java and JavaScript SDK releases include native runtime binaries for
 Windows and Linux x86_64. Other operating systems and architectures are not
