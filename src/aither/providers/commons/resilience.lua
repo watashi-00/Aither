@@ -308,6 +308,30 @@ local function table_intersection(entries, field, empty_when_missing)
     return intersection
 end
 
+local function supported_options_intersection(entries)
+    local intersection = nil
+    for _, entry in ipairs(entries) do
+        local value = entry.provider.supported_chat_options
+        if type(value) == "table" then
+            if intersection == nil then
+                intersection = {}
+                for key, enabled in pairs(value) do
+                    if enabled == true then
+                        intersection[key] = true
+                    end
+                end
+            else
+                for key in pairs(intersection) do
+                    if value[key] ~= true then
+                        intersection[key] = nil
+                    end
+                end
+            end
+        end
+    end
+    return intersection
+end
+
 local function default_clock(entries)
     local transport = entries[1].provider.transport
     if type(transport) == "table"
@@ -376,11 +400,7 @@ function Resilience.wrap(entries, capability, dependencies)
             entries,
             "supports_structured_output"
         ),
-        supported_chat_options = table_intersection(
-            entries,
-            "supported_chat_options",
-            false
-        ),
+        supported_chat_options = supported_options_intersection(entries),
         service_option_allowlist = table_intersection(
             entries,
             "service_option_allowlist",
@@ -669,13 +689,15 @@ function Resilience:_execute(options, invoke)
         while entry_attempts < retry.max_attempts do
             local now_ms = self:_now_ms()
             if deadline_ms and now_ms >= deadline_ms then
-                entry_failure = last_failure or Errors.new("timeout", {
-                    provider = entry.name,
-                    message = "total_timeout exceeded before provider '"
-                        .. entry.name .. "' could be attempted",
-                    retryable = true
-                })
-                rejected = entry_attempts == 0
+                if entry_attempts == 0 and last_failure == nil then
+                    entry_failure = Errors.new("timeout", {
+                        provider = entry.name,
+                        message = "total_timeout exceeded before provider '"
+                            .. entry.name .. "' could be attempted",
+                        retryable = true
+                    })
+                    rejected = true
+                end
                 break
             end
             if entry_deadline_ms and now_ms >= entry_deadline_ms then
@@ -726,11 +748,14 @@ function Resilience:_execute(options, invoke)
             local context = {
                 history = history,
                 attempt_count = attempt_count,
-                entry_attempts = entry_attempts
+                entry_attempts = entry_attempts,
+                probe = probe
             }
             local ok, result = pcall(invoke, entry, attempt_options, context)
             if ok then
-                self:_record_success(entry, probe)
+                if not context.defer_success then
+                    self:_record_success(entry, probe)
+                end
                 return result
             end
 
@@ -818,10 +843,32 @@ function Resilience:chat(messages, options)
     end)
 end
 
-local function wrap_stream(wrapper, entry, source, first_event, context)
+local function wrap_stream(wrapper, entry, source, first_event, context, probe)
     local buffered = first_event
     local closed = false
+    local settled = false
     local terminal = first_event.type == "completed"
+
+    local function settle_success()
+        if not settled then
+            settled = true
+            wrapper:_record_success(entry, probe)
+        end
+    end
+
+    local function settle_failure(failure)
+        if not settled then
+            settled = true
+            wrapper:_record_failure(entry, probe, failure)
+        end
+    end
+
+    local function settle_abandoned()
+        if not settled then
+            settled = true
+            wrapper:_release_probe(entry, probe)
+        end
+    end
     local history = {}
     for index, record in ipairs(context.history) do
         history[index] = record
@@ -853,6 +900,7 @@ local function wrap_stream(wrapper, entry, source, first_event, context)
                 buffered = nil
                 if terminal then
                     closed = true
+                    settle_success()
                     local ok, close_error = pcall(function()
                         source:close()
                     end)
@@ -874,7 +922,7 @@ local function wrap_stream(wrapper, entry, source, first_event, context)
                 pcall(function()
                     source:close()
                 end)
-                wrapper:_record_failure(entry, false, event)
+                settle_failure(event)
                 error(enrich_stream_error(event), 0)
             end
             if event == nil then
@@ -884,6 +932,7 @@ local function wrap_stream(wrapper, entry, source, first_event, context)
                     message = "Chat provider stream ended before completion",
                     retryable = false
                 })
+                settle_failure(failure)
                 error(enrich_stream_error(failure), 0)
             end
             if type(event) ~= "table" or type(event.type) ~= "string" then
@@ -896,11 +945,13 @@ local function wrap_stream(wrapper, entry, source, first_event, context)
                     message = "Chat provider returned an invalid stream event",
                     retryable = false
                 })
+                settle_failure(failure)
                 error(enrich_stream_error(failure), 0)
             end
             if event.type == "completed" then
                 terminal = true
                 closed = true
+                settle_success()
                 local close_ok, close_error = pcall(function()
                     source:close()
                 end)
@@ -915,6 +966,7 @@ local function wrap_stream(wrapper, entry, source, first_event, context)
                 return
             end
             closed = true
+            settle_abandoned()
             source:close()
         end
     }
@@ -969,7 +1021,15 @@ function Resilience:_chat_stream(messages, options)
                 retryable = false
             }), 0)
         end
-        return wrap_stream(self, entry, source, first_event, context)
+        context.defer_success = true
+        return wrap_stream(
+            self,
+            entry,
+            source,
+            first_event,
+            context,
+            context.probe
+        )
     end)
 end
 
@@ -1098,6 +1158,10 @@ end
 ---@return boolean? ok
 ---@return string? error
 function Resilience:close()
+    if self.closed then
+        return true
+    end
+    self.closed = true
     local errors = {}
     local closed = {}
     for _, entry in ipairs(self.entries) do

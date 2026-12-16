@@ -530,4 +530,97 @@ do
     end, "only supported by chat and embedding")
 end
 
+-- Supported-option intersection preserves explicit-empty vs undeclared.
+do
+    local declared = chat_provider("declared", function() end)
+    local undeclared = chat_provider("undeclared", function() end)
+    undeclared.supported_chat_options = nil
+    local empty = chat_provider("empty", function() end)
+    empty.supported_chat_options = {}
+
+    local mixed = Resilience.wrap({
+        { name = "declared", provider = declared },
+        { name = "undeclared", provider = undeclared }
+    }, "chat")
+    assert_equal(mixed.supported_chat_options.temperature, true)
+
+    local restricted = Resilience.wrap({
+        { name = "declared", provider = declared },
+        { name = "empty", provider = empty }
+    }, "chat")
+    assert(type(restricted.supported_chat_options) == "table")
+    assert(next(restricted.supported_chat_options) == nil)
+
+    local permissive = Resilience.wrap({
+        { name = "undeclared", provider = undeclared }
+    }, "chat")
+    assert(permissive.supported_chat_options == nil)
+end
+
+-- A deadline reached before the fallback attempt does not attribute the
+-- primary failure to the fallback in the attempts history.
+do
+    local clock = 0
+    local primary = chat_provider("primary-model", function()
+        clock = clock + 6000
+        error(retryable("primary timed out"), 0)
+    end)
+    local fallback = chat_provider("fallback-model", function(self)
+        return success(self.model, "must not run")
+    end)
+    local provider = Resilience.wrap({
+        { name = "primary", provider = primary },
+        { name = "fallback", provider = fallback }
+    }, "chat", {
+        clock = function() return clock end,
+        sleep = function() end
+    })
+    local err = assert_error(function()
+        provider:chat(user(), { total_timeout = 5 })
+    end, "primary timed out")
+    assert_equal(fallback.calls, 0)
+    assert_equal(#err.attempts, 1)
+    assert_equal(err.attempts[1].provider, "primary")
+end
+
+-- Streaming breaker success is recorded at completion, not first delta,
+-- and wrapper close is idempotent.
+do
+    local closes = 0
+    local primary = chat_provider("primary-model", function() end)
+    primary.close = function()
+        closes = closes + 1
+        return true
+    end
+    local events = {
+        { type = "delta", content = "partial" },
+        { type = "completed", finish_reason = "stop" }
+    }
+    primary.chat_stream = function()
+        return {
+            next = function()
+                return table.remove(events, 1)
+            end,
+            close = function() end
+        }
+    end
+    local provider = Resilience.wrap({
+        {
+            name = "primary",
+            provider = primary,
+            resilience = Resilience.validate({
+                circuit_breaker = { failure_threshold = 1 }
+            }, "chat")
+        }
+    }, "chat")
+    local stream = provider:chat_stream(user(), { total_timeout = 5 })
+    assert_equal(stream:next().type, "delta")
+    assert_equal(provider:resilience_status()[1].consecutive_failures, 0)
+    assert_equal(stream:next().type, "completed")
+    assert_equal(provider:resilience_status()[1].circuit_state, "closed")
+    provider:close()
+    provider:close()
+    assert_equal(closes, 1)
+end
+
 print("provider resilience tests passed")
