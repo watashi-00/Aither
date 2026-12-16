@@ -75,6 +75,10 @@ DOC_PATTERNS = [
     rf"(JARs at version `)({SEMVER})(`)",
     rf"(upcoming )({SEMVER})( builder)",
     rf"(Java )({SEMVER})( artifacts)",
+    rf"(<version>)({SEMVER})(</version>)",
+    rf"(Version `)({SEMVER})(` of the core SDK is published)",
+    rf"(The )({SEMVER})( release includes)",
+    rf"(\| `aither-[a-z-]+` \| )({SEMVER})( \|)",
 ]
 DOC_FILES = [
     "README.md",
@@ -85,6 +89,8 @@ DOC_FILES = [
     "examples/quickstart/README.md",
     "examples/quickstart/java/README.md",
     "examples/quickstart/javascript/README.md",
+    "sdks/aither-java/spring-ai/README.md",
+    "sdks/aither-java/spring-boot-starter/README.md",
 ]
 for doc in DOC_FILES:
     TARGETS[doc] = DOC_PATTERNS
