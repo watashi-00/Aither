@@ -23,6 +23,11 @@ on:
         required: false
         default: true
         type: boolean
+      fuzz_changed:
+        description: Run bounded libFuzzer targets for parser, codec, and shim paths.
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -67,6 +72,77 @@ jobs:
           export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
           ctest --test-dir build/shim-safety --output-on-failure \
             -R "shim_(stack_safety|resource_limits)"
+
+  fuzzers:
+    if: inputs.fuzz_changed
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Clang, CMake, and Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y clang libssl-dev
+          python -m pip install --disable-pip-version-check "cmake>=4.3,<5" ninja
+
+      - name: Restore working fuzz corpus
+        uses: actions/cache@v4
+        with:
+          path: build/fuzz-corpus
+          key: fuzz-corpus-${{ hashFiles('tests/fuzz/corpus/**') }}
+          restore-keys: |
+            fuzz-corpus-
+
+      - name: Build Lua and fuzz targets with sanitizers
+        shell: bash
+        run: |
+          export LUA_MY_CFLAGS="-fPIC -DLUA_USE_APICHECK -fsanitize=address,undefined -fno-omit-frame-pointer"
+          export LUA_MY_LDFLAGS="-fsanitize=address,undefined"
+          bash native/scripts/setup_lua_linux.sh
+
+          cmake -S native -B build/fuzzers -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DBUILD_TESTING=ON \
+            -DAITHER_BUILD_FUZZERS=ON \
+            -DCMAKE_C_FLAGS="-DLUA_USE_APICHECK" \
+            -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
+            -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+          cmake --build build/fuzzers --target \
+            aither_fuzz_http \
+            aither_fuzz_json \
+            aither_fuzz_shim
+
+      - name: Run bounded fuzz targets
+        shell: bash
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/native/.deps/lua-5.5.1
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          for target in http json shim; do
+            mkdir -p "build/fuzz-corpus/$target" "build/fuzz-artifacts/$target"
+            cp tests/fuzz/corpus/"$target"/* "build/fuzz-corpus/$target/"
+            "./build/fuzzers/aither_fuzz_$target" \
+              "build/fuzz-corpus/$target" "tests/fuzz/corpus/$target" \
+              -max_total_time=20 -max_len=65536 -timeout=5 \
+              -rss_limit_mb=512 \
+              -artifact_prefix="build/fuzz-artifacts/$target/"
+          done
+
+      - name: Upload fuzz crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash-artifacts
+          path: |
+            build/fuzz-artifacts
+            build/fuzz-corpus
+          if-no-files-found: ignore
 
   linux-native:
     runs-on: ubuntu-22.04
