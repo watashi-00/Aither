@@ -65,6 +65,29 @@ find_package(Threads REQUIRED)
 find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS SSL)
 include(CTest)
 
+# Cancellation request only, without the transport or OpenSSL. Hosts that
+# merely cancel in-flight work (the Java JNI bridge) link this instead of
+# aither_transport so OpenSSL is not duplicated into their binary.
+add_library(aither_transport_cancel STATIC
+    src/transport_cancel.c
+)
+
+target_include_directories(aither_transport_cancel
+    PUBLIC include
+)
+
+target_compile_features(aither_transport_cancel PUBLIC c_std_99)
+target_link_libraries(aither_transport_cancel
+    PUBLIC Threads::Threads
+)
+set_target_properties(aither_transport_cancel PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+)
+
+if(WIN32)
+    target_link_libraries(aither_transport_cancel PUBLIC ws2_32)
+endif()
+
 add_library(aither_transport STATIC
     src/tcp.c
     src/transport_pool.c
@@ -76,7 +99,8 @@ target_include_directories(aither_transport
 
 target_compile_features(aither_transport PUBLIC c_std_99)
 target_link_libraries(aither_transport
-    PUBLIC Threads::Threads OpenSSL::SSL OpenSSL::Crypto
+    PUBLIC aither_transport_cancel Threads::Threads
+        OpenSSL::SSL OpenSSL::Crypto
 )
 set_target_properties(aither_transport PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -405,7 +429,7 @@ if(AITHER_BUILD_JAVA_SDK)
     )
 
     target_link_libraries(aither_java
-        PRIVATE aither_shim aither_transport Threads::Threads
+        PRIVATE aither_shim aither_transport_cancel Threads::Threads
     )
     if(WIN32)
         target_link_libraries(aither_java PRIVATE ws2_32)
