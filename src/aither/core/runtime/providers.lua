@@ -29,7 +29,7 @@ function Providers.close_storage(provider, closed_providers)
     if not ok then
         return tostring(result)
     end
-    if result == false then
+    if result == false or (result == nil and close_error ~= nil) then
         return tostring(close_error or "provider close returned false")
     end
     return nil
@@ -72,19 +72,29 @@ function Providers.resolve(self, capability, defer_unknown)
     end
 
     local registry = self.provider_registries[capability]
-    if not spec.module and not registry:has(spec.name) then
-        if defer_unknown then
-            if capability == "chat" then
-                self.config.chat_provider = spec.name
+    for _, candidate in ipairs(ProviderFactory.specs(spec)) do
+        if not candidate.module and not registry:has(candidate.name) then
+            if defer_unknown then
+                if capability == "chat" then
+                    self.config.chat_provider = spec.name
+                end
+                return false
             end
-            return false
+            error(
+                "Unsupported " .. capability .. " provider: " .. candidate.name,
+                2
+            )
         end
-        error("Unsupported " .. capability .. " provider: " .. spec.name, 2)
     end
 
-    local entry = spec.module or registry:get(spec.name)
     local field = PROVIDER_CAPABILITIES[capability]
-    local provider = ProviderFactory.instantiate(spec, entry, capability)
+    local provider = ProviderFactory.instantiate(
+        spec,
+        function(candidate)
+            return candidate.module or registry:get(candidate.name)
+        end,
+        capability
+    )
     self.config[field] = provider
     local config_valid, config_error = Config.validate(self.config)
     if not config_valid then

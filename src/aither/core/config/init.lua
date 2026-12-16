@@ -444,6 +444,33 @@ end
 ---@field write_policy "fail_fast"|"outbox"? Defaults to fail_fast.
 ---@field outbox AitherPersistenceOutboxOptions? Required for write_policy = outbox.
 
+---@class AitherProviderRetryOptions
+---@field max_attempts integer? Maximum attempts including the first; defaults to 3.
+---@field base_delay number? Initial backoff delay in seconds; defaults to 1.
+---@field max_delay number? Backoff cap in seconds; defaults to 30.
+---@field jitter number? Symmetric jitter ratio from 0 to 1; defaults to 0.2.
+
+---@class AitherProviderCircuitBreakerOptions
+---@field failure_threshold integer? Consecutive retryable failures that open the circuit; defaults to 5.
+---@field reset_timeout number? Seconds before a half-open probe; defaults to 30.
+---@field half_open_max_calls integer? Concurrent half-open probes; defaults to 1.
+
+---@class AitherProviderRateLimitOptions
+---@field requests_per_second number Token refill rate; one token per attempt.
+---@field burst integer? Token-bucket capacity; defaults to ceil(requests_per_second).
+
+---@class AitherProviderResilienceOptions
+---@field retry AitherProviderRetryOptions?
+---@field circuit_breaker AitherProviderCircuitBreakerOptions?
+---@field rate_limit AitherProviderRateLimitOptions?
+
+---@class AitherModelProviderConfig
+---@field provider string
+---@field module_path string?
+---@field timeout number? Per-provider total attempt budget in seconds.
+---@field resilience AitherProviderResilienceOptions?
+---@field fallbacks AitherModelProviderConfig[]? Ordered fallbacks; nested fallbacks are not allowed.
+
 ---@class AitherPersistenceRetryResult
 ---@field attempted integer
 ---@field delivered integer

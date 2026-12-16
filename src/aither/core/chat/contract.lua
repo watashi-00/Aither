@@ -92,13 +92,11 @@ end
 ---@param neutral table Provider-neutral options to validate.
 function Contract.validate_chat_option_support(provider, neutral)
     local supported = provider.supported_chat_options
-    if type(supported) ~= "table" then
-        supported = {}
-    end
     -- If the provider declares no supported_chat_options at all, skip
     -- validation to preserve compatibility with providers that have not yet
-    -- opted into the explicit declaration.
-    if next(supported) == nil then
+    -- opted into the explicit declaration. An explicitly empty table means
+    -- the provider supports no neutral options.
+    if type(supported) ~= "table" then
         return
     end
     for name in pairs(neutral) do

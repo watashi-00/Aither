@@ -223,17 +223,29 @@ local function execute_with_retry(fn, config, options, provider_name, on_retry)
     end
     local base_delay_ms = 1000
     if options.retry_base_delay ~= nil then
-        if not Validation.is_positive_integer(options.retry_base_delay) then
-            error(provider_name .. " retry_base_delay must be a positive integer", 3)
+        if not Validation.is_finite_positive_number(options.retry_base_delay) then
+            error(provider_name .. " retry_base_delay must be a finite positive number", 3)
         end
         base_delay_ms = options.retry_base_delay * 1000
     end
     local max_delay_ms = 30000
     if options.retry_max_delay ~= nil then
-        if not Validation.is_positive_integer(options.retry_max_delay) then
-            error(provider_name .. " retry_max_delay must be a positive integer", 3)
+        if not Validation.is_finite_positive_number(options.retry_max_delay) then
+            error(provider_name .. " retry_max_delay must be a finite positive number", 3)
         end
         max_delay_ms = options.retry_max_delay * 1000
+    end
+    if max_delay_ms < base_delay_ms then
+        error(provider_name .. " retry_max_delay must be no less than retry_base_delay", 3)
+    end
+    local jitter = 0
+    if options.retry_jitter ~= nil then
+        if not Validation.is_finite_number(options.retry_jitter)
+            or options.retry_jitter < 0
+            or options.retry_jitter > 1 then
+            error(provider_name .. " retry_jitter must be a number from 0 to 1", 3)
+        end
+        jitter = options.retry_jitter
     end
 
     local total_timeout_ms = timeout_to_milliseconds(
@@ -266,10 +278,26 @@ local function execute_with_retry(fn, config, options, provider_name, on_retry)
         local delay_ms = base_delay_ms
         local ra = retry_after_seconds(last_error)
         if ra then
-            delay_ms = math.floor(ra * 1000)
+            delay_ms = ra * 1000
         else
-            delay_ms = math.floor(base_delay_ms * (2 ^ (attempt - 1)))
+            delay_ms = base_delay_ms * (2 ^ (attempt - 1))
+            if jitter > 0 then
+                local random = options._aither_retry_random or math.random
+                local sample = random()
+                if not Validation.is_finite_number(sample)
+                    or sample < 0
+                    or sample > 1 then
+                    error(
+                        provider_name
+                            .. " retry random source must return a number from 0 to 1",
+                        3
+                    )
+                end
+                delay_ms = delay_ms
+                    * (1 - jitter + 2 * jitter * sample)
+            end
         end
+        delay_ms = math.floor(delay_ms)
         if delay_ms > max_delay_ms then
             delay_ms = max_delay_ms
         end
