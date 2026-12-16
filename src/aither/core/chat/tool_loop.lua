@@ -598,7 +598,17 @@ function ToolStream:submit_tool_result(call_id, envelope)
     end
     remaining_seconds(self.state)
     if monotonic_ms(self.state.runtime) >= pending.deadline_ms then
-        error("tool_timeout exceeded", 2)
+        -- A host handler that overruns its deadline becomes a structured
+        -- tool failure the model can recover from, matching in-runtime
+        -- handler timeouts, instead of aborting the whole chat.
+        envelope = {
+            ok = false,
+            error = {
+                code = "tool_timeout",
+                message = "Host tool " .. pending.tool.name
+                    .. " exceeded its timeout"
+            }
+        }
     end
 
     local ok, value = validate_host_tool_result(envelope)
