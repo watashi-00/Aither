@@ -10,6 +10,7 @@ local NULL = setmetatable({}, {
 })
 
 JSON.null = NULL
+JSON.MAX_DEPTH = 128
 
 ---@param values table?
 ---@return table
@@ -48,10 +49,29 @@ local function utf8_from_codepoint(codepoint)
 end
 
 ---@param source string
+---@param options { max_depth: integer? }?
 ---@return any
-function JSON.decode(source)
+function JSON.decode(source, options)
     if type(source) ~= "string" then
         error("JSON input must be a string", 2)
+    end
+    local max_depth = JSON.MAX_DEPTH
+    if options ~= nil then
+        if type(options) ~= "table" then
+            error("JSON decode options must be a table", 2)
+        end
+        for key in pairs(options) do
+            if key ~= "max_depth" then
+                error("JSON decode does not support option '" .. tostring(key) .. "'", 2)
+            end
+        end
+        if options.max_depth ~= nil then
+            if not Validation.is_positive_integer(options.max_depth)
+                or options.max_depth > 1024 then
+                error("JSON decode max_depth must be an integer from 1 to 1024", 2)
+            end
+            max_depth = options.max_depth
+        end
     end
 
     local position = 1
@@ -209,7 +229,7 @@ function JSON.decode(source)
 
     local parse_value
 
-    local function parse_array()
+    local function parse_array(depth)
         position = position + 1
         skip_whitespace()
         local values = JSON.array()
@@ -219,7 +239,7 @@ function JSON.decode(source)
         end
 
         while true do
-            values[#values + 1] = parse_value()
+            values[#values + 1] = parse_value(depth + 1)
             skip_whitespace()
             local delimiter = source:sub(position, position)
             if delimiter == "]" then
@@ -233,7 +253,7 @@ function JSON.decode(source)
         end
     end
 
-    local function parse_object()
+    local function parse_object(depth)
         position = position + 1
         skip_whitespace()
         local values = {}
@@ -250,7 +270,7 @@ function JSON.decode(source)
             end
             position = position + 1
             skip_whitespace()
-            values[key] = parse_value()
+            values[key] = parse_value(depth + 1)
             skip_whitespace()
 
             local delimiter = source:sub(position, position)
@@ -265,15 +285,18 @@ function JSON.decode(source)
         end
     end
 
-    function parse_value()
+    function parse_value(depth)
+        if depth > max_depth then
+            fail("maximum nesting depth exceeded")
+        end
         skip_whitespace()
         local character = source:sub(position, position)
         if character == '"' then
             return parse_string()
         elseif character == "{" then
-            return parse_object()
+            return parse_object(depth)
         elseif character == "[" then
-            return parse_array()
+            return parse_array(depth)
         elseif character == "-" or character:match("%d") then
             return parse_number()
         elseif source:sub(position, position + 3) == "true" then
@@ -289,7 +312,7 @@ function JSON.decode(source)
         fail("unexpected token")
     end
 
-    local value = parse_value()
+    local value = parse_value(1)
     skip_whitespace()
     if position <= length then
         fail("trailing data")
@@ -322,7 +345,7 @@ end
 function JSON.encode(value)
     local active_tables = {}
 
-    local function encode(current)
+    local function encode(current, depth)
         local value_type = type(current)
         if current == NULL then
             return "null"
@@ -343,6 +366,10 @@ function JSON.encode(value)
             error("JSON cannot encode a " .. value_type, 0)
         end
 
+        if depth > JSON.MAX_DEPTH then
+            error("JSON cannot encode values nested deeper than "
+                .. JSON.MAX_DEPTH, 0)
+        end
         if active_tables[current] then
             error("JSON cannot encode cyclic tables", 0)
         end
@@ -373,7 +400,7 @@ function JSON.encode(value)
         if is_array then
             local values = {}
             for index = 1, maximum do
-                values[index] = encode(current[index])
+                values[index] = encode(current[index], depth + 1)
             end
             result = "[" .. table.concat(values, ",") .. "]"
         else
@@ -388,7 +415,7 @@ function JSON.encode(value)
 
             local entries = {}
             for _, key in ipairs(keys) do
-                entries[#entries + 1] = encode_string(key) .. ":" .. encode(current[key])
+                entries[#entries + 1] = encode_string(key) .. ":" .. encode(current[key], depth + 1)
             end
             result = "{" .. table.concat(entries, ",") .. "}"
         end
@@ -397,7 +424,7 @@ function JSON.encode(value)
         return result
     end
 
-    return encode(value)
+    return encode(value, 1)
 end
 
 return JSON
