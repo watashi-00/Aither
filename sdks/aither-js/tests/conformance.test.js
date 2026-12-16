@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { createRuntime, fakeProvider } from "@aither-runtime/sdk-js";
+
+// Shared cross-SDK conformance matrix: the scenario definitions live in
+// tests/conformance/scenarios.json and the Java runner executes the same
+// file. A divergence between SDKs fails here or there, not in production.
+const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repositoryRoot = path.resolve(packageRoot, "../..");
+const addonPath = path.join(repositoryRoot, "build", "native", "aither_napi.node");
+const bundledAddonPath = path.join(
+  packageRoot, "prebuilds", `${process.platform}-${process.arch}`, "aither_napi.node");
+const hasNativeRuntime = existsSync(addonPath) || existsSync(bundledAddonPath);
+
+const matrix = JSON.parse(readFileSync(
+  path.join(repositoryRoot, "tests", "conformance", "scenarios.json"), "utf8"));
+
+function hostTools(scenario, calls) {
+  return (scenario.tools ?? []).map((tool) => ({
+    name: tool.name,
+    description: `Conformance tool ${tool.name}`,
+    inputSchema: { type: "object" },
+    ...(tool.timeout_ms ? { timeoutMs: tool.timeout_ms } : {}),
+    handler: async () => {
+      calls.push(tool.name);
+      if (tool.behavior === "failure") {
+        const error = new Error(tool.message);
+        error.code = tool.code;
+        throw error;
+      }
+      if (tool.behavior === "sleep") {
+        await new Promise((resolve) => setTimeout(resolve, tool.sleep_ms));
+      }
+      return tool.result;
+    }
+  }));
+}
+
+async function openRuntime(scenario, calls) {
+  const config = scenario.aitherons_enabled ? { aitherons_enabled: true } : {};
+  if (scenario.script) {
+    config.chat = fakeProvider(scenario.script);
+  }
+  if (scenario.kind === "embed") {
+    config.embedding = { provider: "fake", dimensions: scenario.dimensions };
+  }
+  const runtime = await createRuntime(config, { tools: hostTools(scenario, calls) });
+  await runtime.start();
+  return runtime;
+}
+
+function checkExpectations(scenario, outcome) {
+  const expect = scenario.expect;
+  if (expect.content !== undefined) assert.equal(outcome.content, expect.content);
+  if (expect.finish_reason !== undefined) {
+    assert.equal(outcome.finishReason, expect.finish_reason);
+  }
+  if (expect.model !== undefined) assert.equal(outcome.model, expect.model);
+  if (expect.deltas !== undefined) assert.deepEqual(outcome.deltas, expect.deltas);
+  if (expect.tool_calls !== undefined) assert.deepEqual(outcome.calls, expect.tool_calls);
+  if (expect.parsed !== undefined) assert.deepEqual(outcome.parsed, expect.parsed);
+  if (expect.dimensions !== undefined) {
+    assert.equal(outcome.dimensions, expect.dimensions);
+  }
+}
+
+for (const scenario of matrix.scenarios) {
+  const exception = scenario.exceptions?.javascript;
+  test(`conformance: ${scenario.id}`, {
+    skip: !hasNativeRuntime || (exception ? `documented exception: ${exception}` : false)
+  }, async () => {
+    const calls = [];
+    const runtime = await openRuntime(scenario, calls);
+    try {
+      if (scenario.expect.error_contains) {
+        await assert.rejects(
+          runtime.chat(scenario.messages, scenario.options ?? {}),
+          (error) => String(error.message).includes(scenario.expect.error_contains));
+        return;
+      }
+      if (scenario.kind === "chat") {
+        const response = await runtime.chat(scenario.messages, scenario.options ?? {});
+        checkExpectations(scenario, {
+          content: response.message.content,
+          finishReason: response.finish_reason,
+          model: response.model,
+          parsed: response.parsed,
+          calls
+        });
+      } else if (scenario.kind === "stream") {
+        const deltas = [];
+        let completed;
+        for await (const event of await runtime.chatStream(scenario.messages)) {
+          if (event.type === "delta") deltas.push(event.content);
+          else completed = event.response;
+        }
+        checkExpectations(scenario, {
+          deltas,
+          content: completed.message.content,
+          finishReason: completed.finish_reason,
+          calls
+        });
+      } else if (scenario.kind === "embed") {
+        const embedding = await runtime.embed(scenario.input);
+        checkExpectations(scenario, {
+          dimensions: embedding.vector.length,
+          model: embedding.model
+        });
+        const again = await runtime.embed(scenario.input);
+        assert.deepEqual(again.vector, embedding.vector);
+      } else if (scenario.kind === "cancel") {
+        const controller = new AbortController();
+        let seen = 0;
+        let cancelled = false;
+        try {
+          for await (const event of await runtime.chatStream(
+              scenario.messages, {}, { signal: controller.signal })) {
+            if (event.type === "delta") {
+              seen += 1;
+              if (seen >= scenario.cancel_after_deltas) controller.abort();
+            }
+          }
+        } catch {
+          cancelled = true;
+        }
+        assert.equal(cancelled, scenario.expect.cancelled);
+      } else if (scenario.kind === "lifecycle") {
+        const response = await runtime.chat(scenario.messages);
+        checkExpectations(scenario, { content: response.message.content, calls });
+        await runtime.close();
+        await assert.rejects(runtime.chat(scenario.messages));
+        return;
+      } else if (scenario.kind === "aitheron") {
+        const aitheron = await runtime.createAitheron({
+          name: "conformance",
+          instructions: "Answer briefly."
+        });
+        let response;
+        for (const turn of scenario.turns) {
+          response = await aitheron.chat({ role: "user", content: turn });
+        }
+        checkExpectations(scenario, { content: response.message.content, calls });
+        await aitheron.close();
+      } else {
+        assert.fail(`unknown scenario kind ${scenario.kind}`);
+      }
+    } finally {
+      await runtime.close().catch(() => {});
+    }
+  });
+}

@@ -1,0 +1,407 @@
+{
+  "version": 1,
+  "description": "Shared cross-SDK conformance scenarios. Java and JavaScript runners execute the same definitions against the deterministic fake provider and compare the normalized outcome. See README.md in this directory.",
+  "scenarios": [
+    {
+      "id": "chat-simple",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "hello from the fake provider"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "expect": {
+        "content": "hello from the fake provider",
+        "finish_reason": "stop",
+        "model": "fake-model"
+      }
+    },
+    {
+      "id": "stream-whitespace-deltas",
+      "kind": "stream",
+      "script": [
+        {
+          "deltas": [
+            "1",
+            "\n\n",
+            "2",
+            "\n\n",
+            "3"
+          ],
+          "content": "1\n\n2\n\n3"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "count"
+        }
+      ],
+      "expect": {
+        "deltas": [
+          "1",
+          "\n\n",
+          "2",
+          "\n\n",
+          "3"
+        ],
+        "content": "1\n\n2\n\n3",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "id": "host-tool-success",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "get_weather",
+              "arguments": {
+                "city": "Springfield"
+              }
+            }
+          ]
+        },
+        {
+          "content": "It is 18C in Springfield.",
+          "match_contains": "18C"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "behavior": "result",
+          "result": "18C"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "weather?"
+        }
+      ],
+      "expect": {
+        "content": "It is 18C in Springfield.",
+        "tool_calls": [
+          "get_weather"
+        ]
+      }
+    },
+    {
+      "id": "host-tool-structured-failure",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "get_order",
+              "arguments": {
+                "id": "missing"
+              }
+            }
+          ]
+        },
+        {
+          "content": "That order does not exist.",
+          "match_contains": "order_not_found"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_order",
+          "behavior": "failure",
+          "code": "order_not_found",
+          "message": "no such order"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "order missing?"
+        }
+      ],
+      "expect": {
+        "content": "That order does not exist.",
+        "tool_calls": [
+          "get_order"
+        ]
+      }
+    },
+    {
+      "id": "host-tool-timeout",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "slow_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "The tool timed out, answering without it.",
+          "match_contains": "tool_timeout"
+        }
+      ],
+      "tools": [
+        {
+          "name": "slow_tool",
+          "behavior": "sleep",
+          "sleep_ms": 400,
+          "timeout_ms": 50,
+          "result": "too late"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "run slow tool"
+        }
+      ],
+      "expect": {
+        "content": "The tool timed out, answering without it.",
+        "tool_calls": [
+          "slow_tool"
+        ]
+      }
+    },
+    {
+      "id": "host-tool-multiple-calls",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "get_weather",
+              "arguments": {
+                "city": "Springfield"
+              }
+            },
+            {
+              "name": "get_time",
+              "arguments": {
+                "zone": "UTC"
+              }
+            }
+          ]
+        },
+        {
+          "content": "18C at 12:00 UTC.",
+          "match_contains": "12:00 UTC"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "behavior": "result",
+          "result": "18C"
+        },
+        {
+          "name": "get_time",
+          "behavior": "result",
+          "result": "12:00 UTC"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "weather and time?"
+        }
+      ],
+      "expect": {
+        "content": "18C at 12:00 UTC.",
+        "tool_calls": [
+          "get_weather",
+          "get_time"
+        ]
+      }
+    },
+    {
+      "id": "host-tool-unknown",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "not_registered",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "That tool is unavailable."
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "behavior": "result",
+          "result": "18C"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "use the missing tool"
+        }
+      ],
+      "expect": {
+        "content": "That tool is unavailable.",
+        "tool_calls": []
+      }
+    },
+    {
+      "id": "structured-output",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "{\"city\":\"Springfield\",\"temperature_celsius\":18}"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "weather as json"
+        }
+      ],
+      "options": {
+        "response_format": {
+          "type": "json_schema",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              },
+              "temperature_celsius": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "city",
+              "temperature_celsius"
+            ]
+          }
+        }
+      },
+      "expect": {
+        "parsed": {
+          "city": "Springfield",
+          "temperature_celsius": 18
+        }
+      }
+    },
+    {
+      "id": "embedding-deterministic",
+      "kind": "embed",
+      "input": "Aither is an embeddable AI runtime.",
+      "dimensions": 8,
+      "expect": {
+        "dimensions": 8,
+        "model": "fake-embedding-model"
+      }
+    },
+    {
+      "id": "provider-error",
+      "kind": "chat",
+      "script": [
+        {
+          "error": {
+            "message": "provider exploded",
+            "kind": "upstream_http",
+            "status": 503,
+            "retryable": false
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "expect": {
+        "error_contains": "provider exploded"
+      }
+    },
+    {
+      "id": "stream-cancel",
+      "kind": "cancel",
+      "script": [
+        {
+          "deltas": [
+            "a",
+            "b",
+            "c",
+            "d"
+          ],
+          "content": "abcd",
+          "latency_ms": 50
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "stream slowly"
+        }
+      ],
+      "cancel_after_deltas": 1,
+      "expect": {
+        "cancelled": true
+      }
+    },
+    {
+      "id": "lifecycle-use-after-close",
+      "kind": "lifecycle",
+      "script": [
+        {
+          "content": "before close"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "expect": {
+        "content": "before close",
+        "error_after_close": true
+      }
+    },
+    {
+      "id": "aitheron-history",
+      "kind": "aitheron",
+      "script": [
+        {
+          "content": "Noted, your dog is Rex."
+        },
+        {
+          "content": "Your dog is Rex.",
+          "match_contains": "dog called"
+        }
+      ],
+      "turns": [
+        "My dog is Rex.",
+        "What is my dog called?"
+      ],
+      "expect": {
+        "content": "Your dog is Rex."
+      },
+      "aitherons_enabled": true
+    }
+  ]
+}
