@@ -21,6 +21,11 @@ assert(request.body == "{}")
 local incomplete, incomplete_status = parse("GET /healthz HTTP/1.1\r\n")
 assert(incomplete == nil and incomplete_status == 400)
 
+local no_headers, no_headers_status, no_headers_code =
+    parse("GET /healthz HTTP/1.1\r\n\r\n")
+assert(no_headers == nil and no_headers_status == 400)
+assert(no_headers_code == "invalid_host", tostring(no_headers_code))
+
 local duplicate, duplicate_status = parse(
     "GET / HTTP/1.1\r\nHost: localhost:8080\r\nHost: localhost:8080\r\n\r\n"
 )

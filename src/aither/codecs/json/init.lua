@@ -286,11 +286,11 @@ function JSON.decode(source, options)
     end
 
     function parse_value(depth)
-        if depth > max_depth then
-            fail("maximum nesting depth exceeded")
-        end
         skip_whitespace()
         local character = source:sub(position, position)
+        if (character == "{" or character == "[") and depth > max_depth then
+            fail("maximum nesting depth exceeded")
+        end
         if character == '"' then
             return parse_string()
         elseif character == "{" then

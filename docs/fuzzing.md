@@ -18,9 +18,12 @@ default 100) in addition to header bytes.
 ## Run locally
 
 Prerequisites: Clang with compiler-rt (libFuzzer), CMake, Ninja, and a
-Lua 5.5 build. Build Lua with API checks and sanitizers first, matching CI:
+Lua 5.5 build. Build Lua with the same compiler, API checks, and sanitizers first,
+matching CI (mixing GCC-built Lua with Clang fuzz targets fails with
+incompatible ASan runtimes):
 
 ```bash
+export CC=clang
 export LUA_MY_CFLAGS="-fPIC -DLUA_USE_APICHECK -fsanitize=address,undefined -fno-omit-frame-pointer"
 export LUA_MY_LDFLAGS="-fsanitize=address,undefined"
 bash native/scripts/setup_lua_linux.sh

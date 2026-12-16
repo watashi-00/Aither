@@ -101,6 +101,7 @@ jobs:
       - name: Build Lua and fuzz targets with sanitizers
         shell: bash
         run: |
+          export CC=clang
           export LUA_MY_CFLAGS="-fPIC -DLUA_USE_APICHECK -fsanitize=address,undefined -fno-omit-frame-pointer"
           export LUA_MY_LDFLAGS="-fsanitize=address,undefined"
           bash native/scripts/setup_lua_linux.sh
@@ -394,6 +395,9 @@ jobs:
             aither_transport_pool_test \
             aither_shim_stack_safety_test \
             aither_shim_resource_limits_test \
+            aither_fuzz_http_replay \
+            aither_fuzz_json_replay \
+            aither_fuzz_shim_replay \
             aither_fs_native
 
       - name: Run sanitized native tests

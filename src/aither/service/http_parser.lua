@@ -52,12 +52,8 @@ end
 function HTTPParser.parse_headers(header_block, max_headers)
     max_headers = max_headers or HTTPParser.DEFAULT_MAX_HEADERS
     local line_end = header_block:find("\r\n", 1, true)
-    if not line_end then
-        return nil, "Request line is incomplete", 400
-    end
-
     local request = HTTPParser.parse_request_line(
-        header_block:sub(1, line_end - 1)
+        line_end and header_block:sub(1, line_end - 1) or header_block
     )
     if not request then
         return nil, "Request line is invalid", 400
@@ -65,7 +61,7 @@ function HTTPParser.parse_headers(header_block, max_headers)
     request.headers = {}
 
     local header_count = 0
-    local position = line_end + 2
+    local position = line_end and line_end + 2 or #header_block + 1
     while position <= #header_block do
         local next_line_end = header_block:find("\r\n", position, true)
         if not next_line_end then

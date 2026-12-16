@@ -33,8 +33,8 @@ end
 assert(JSON.decode(JSON.encode(text)) == text)
 
 -- Nesting depth is bounded so untrusted input cannot exhaust the Lua stack.
-local deep_ok = string.rep("[", JSON.MAX_DEPTH - 1) .. "1"
-    .. string.rep("]", JSON.MAX_DEPTH - 1)
+local deep_ok = string.rep("[", JSON.MAX_DEPTH) .. "1"
+    .. string.rep("]", JSON.MAX_DEPTH)
 assert(type(JSON.decode(deep_ok)) == "table")
 local deep_bad = string.rep("[", JSON.MAX_DEPTH + 1) .. "1"
     .. string.rep("]", JSON.MAX_DEPTH + 1)
@@ -44,8 +44,8 @@ assert(
     tostring(deep_failure):find("maximum nesting depth exceeded", 1, true),
     tostring(deep_failure)
 )
-assert(type(JSON.decode("[[1]]", { max_depth = 3 })) == "table")
-local shallow_ok = pcall(JSON.decode, "[[1]]", { max_depth = 2 })
+assert(type(JSON.decode("[[1]]", { max_depth = 2 })) == "table")
+local shallow_ok = pcall(JSON.decode, "[[1]]", { max_depth = 1 })
 assert(not shallow_ok, "custom max_depth was not enforced")
 
 local deep_table = 1
