@@ -23,6 +23,7 @@ jobs:
       native: ${{ steps.filter.outputs.native }}
       service: ${{ steps.filter.outputs.service }}
       integration: ${{ steps.filter.outputs.integration }}
+      fuzz: ${{ steps.filter.outputs.fuzz }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -72,6 +73,15 @@ jobs:
             service:
               - 'src/aither/service/**'
               - 'deploy/docker/**'
+            fuzz:
+              - 'src/aither/service/http_parser.lua'
+              - 'src/aither/service/http_server.lua'
+              - 'src/aither/codecs/json/**'
+              - 'native/src/shim.c'
+              - 'native/fuzz/**'
+              - 'tests/fuzz/**'
+              - '.github/workflows/runtime.yaml'
+              - '.github/workflows/sdk-orchestrator.yaml'
             integration:
               - 'src/aither/core/retrieval/**'
               - 'src/aither/providers/postgres/**'
@@ -94,6 +104,7 @@ jobs:
       # smoke coverage whenever the runtime workflow runs.
       run_java_compatibility: false
       live_integration_changed: ${{ needs.changes.outputs.integration == 'true' }}
+      fuzz_changed: ${{ needs.changes.outputs.fuzz == 'true' }}
     permissions:
       contents: read
 

@@ -32,4 +32,31 @@ for _, value in ipairs({
 end
 assert(JSON.decode(JSON.encode(text)) == text)
 
+-- Nesting depth is bounded so untrusted input cannot exhaust the Lua stack.
+local deep_ok = string.rep("[", JSON.MAX_DEPTH) .. "1"
+    .. string.rep("]", JSON.MAX_DEPTH)
+assert(type(JSON.decode(deep_ok)) == "table")
+local deep_bad = string.rep("[", JSON.MAX_DEPTH + 1) .. "1"
+    .. string.rep("]", JSON.MAX_DEPTH + 1)
+local deep_decoded, deep_failure = pcall(JSON.decode, deep_bad)
+assert(not deep_decoded, "over-deep JSON was accepted")
+assert(
+    tostring(deep_failure):find("maximum nesting depth exceeded", 1, true),
+    tostring(deep_failure)
+)
+assert(type(JSON.decode("[[1]]", { max_depth = 2 })) == "table")
+local shallow_ok = pcall(JSON.decode, "[[1]]", { max_depth = 1 })
+assert(not shallow_ok, "custom max_depth was not enforced")
+
+local deep_table = 1
+for _ = 1, JSON.MAX_DEPTH + 1 do
+    deep_table = { deep_table }
+end
+local encode_ok, encode_failure = pcall(JSON.encode, deep_table)
+assert(not encode_ok, "over-deep table was encoded")
+assert(
+    tostring(encode_failure):find("nested deeper", 1, true),
+    tostring(encode_failure)
+)
+
 print("JSON codec tests passed")

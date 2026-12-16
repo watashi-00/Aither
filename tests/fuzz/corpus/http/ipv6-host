@@ -1,0 +1,3 @@
+GET /readyz HTTP/1.0
+Host: [::1]:8080
+

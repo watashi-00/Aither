@@ -229,6 +229,82 @@ if(BUILD_TESTING)
         TIMEOUT 15
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
     )
+
+    # Seed-corpus replay for the fuzz harnesses. The same sources build as
+    # libFuzzer targets below when AITHER_BUILD_FUZZERS is enabled; replay
+    # keeps the committed corpus exercised by every sanitizer CTest run.
+    function(aither_add_fuzz_replay target source corpus_dir)
+        add_executable(${target} ${source} ${ARGN})
+        target_include_directories(${target}
+            PRIVATE include ${LUA_INCLUDE_DIR}
+        )
+        target_compile_definitions(${target} PRIVATE
+            AITHER_FUZZ_STANDALONE
+            "AITHER_FUZZ_SRC_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../src\""
+            "AITHER_FUZZ_BOOTSTRAP_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/shim_test_bootstrap.lua\""
+        )
+        target_compile_features(${target} PRIVATE c_std_99)
+        target_link_libraries(${target} PRIVATE ${LUA_LIBRARIES})
+        file(GLOB corpus_files CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests/fuzz/corpus/${corpus_dir}/*"
+        )
+        add_test(
+            NAME fuzz_corpus_${corpus_dir}
+            COMMAND ${target} ${corpus_files}
+        )
+        set_tests_properties(fuzz_corpus_${corpus_dir} PROPERTIES TIMEOUT 60)
+    endfunction()
+
+    aither_add_fuzz_replay(aither_fuzz_http_replay fuzz/lua_fuzz.c http)
+    target_compile_definitions(aither_fuzz_http_replay
+        PRIVATE AITHER_FUZZ_TARGET_HTTP
+    )
+    aither_add_fuzz_replay(aither_fuzz_json_replay fuzz/lua_fuzz.c json)
+    target_compile_definitions(aither_fuzz_json_replay
+        PRIVATE AITHER_FUZZ_TARGET_JSON
+    )
+    aither_add_fuzz_replay(aither_fuzz_shim_replay fuzz/shim_fuzz.c shim
+        src/shim.c
+    )
+endif()
+
+option(AITHER_BUILD_FUZZERS "Build libFuzzer targets (Clang only)" OFF)
+if(AITHER_BUILD_FUZZERS)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR
+            "AITHER_BUILD_FUZZERS requires Clang for -fsanitize=fuzzer."
+        )
+    endif()
+
+    function(aither_add_fuzzer target source)
+        add_executable(${target} ${source} ${ARGN})
+        target_include_directories(${target}
+            PRIVATE include ${LUA_INCLUDE_DIR}
+        )
+        target_compile_definitions(${target} PRIVATE
+            "AITHER_FUZZ_SRC_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../src\""
+            "AITHER_FUZZ_BOOTSTRAP_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/shim_test_bootstrap.lua\""
+        )
+        target_compile_features(${target} PRIVATE c_std_99)
+        target_compile_options(${target} PRIVATE
+            -fsanitize=fuzzer,address,undefined
+            -fno-omit-frame-pointer
+        )
+        target_link_options(${target} PRIVATE
+            -fsanitize=fuzzer,address,undefined
+        )
+        target_link_libraries(${target} PRIVATE ${LUA_LIBRARIES})
+    endfunction()
+
+    aither_add_fuzzer(aither_fuzz_http fuzz/lua_fuzz.c)
+    target_compile_definitions(aither_fuzz_http
+        PRIVATE AITHER_FUZZ_TARGET_HTTP
+    )
+    aither_add_fuzzer(aither_fuzz_json fuzz/lua_fuzz.c)
+    target_compile_definitions(aither_fuzz_json
+        PRIVATE AITHER_FUZZ_TARGET_JSON
+    )
+    aither_add_fuzzer(aither_fuzz_shim fuzz/shim_fuzz.c src/shim.c)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

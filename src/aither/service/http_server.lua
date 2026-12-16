@@ -1,5 +1,6 @@
 local JSON = require("aither.codecs.json")
 local Errors = require("aither.errors")
+local HTTPParser = require("aither.service.http_parser")
 local Metrics = require("aither.service.metrics")
 local NativeTransport = require("aither.transport.native")
 local ServiceUtils = require("aither.service.utils")
@@ -18,6 +19,7 @@ local DEFAULT_OPTIONS = {
     header_timeout_ms = 5000,
     max_request_bytes = 1024 * 1024,
     max_header_bytes = 16 * 1024,
+    max_headers = 100,
     max_concurrent_requests = 128,
     worker_count = 4,
     log_format = "json"
@@ -182,93 +184,6 @@ local function remaining_request_timeout(deadline_ms)
     return math.max(1, math.ceil(remaining_ms))
 end
 
-local function parse_request_line(line)
-    local method, path, version = line:match("^(%u+) ([^ ]+) HTTP/(1%.[01])$")
-    if not method or path:sub(1, 1) ~= "/" then
-        return nil
-    end
-    return {
-        method = method,
-        path = path,
-        version = version
-    }
-end
-
-local function parse_headers(header_block)
-    local line_end = header_block:find("\r\n", 1, true)
-    if not line_end then
-        return nil, "Request line is incomplete"
-    end
-
-    local request = parse_request_line(header_block:sub(1, line_end - 1))
-    if not request then
-        return nil, "Request line is invalid"
-    end
-    request.headers = {}
-
-    local position = line_end + 2
-    while position <= #header_block do
-        local next_line_end = header_block:find("\r\n", position, true)
-        if not next_line_end then
-            next_line_end = #header_block + 1
-        end
-        local line = header_block:sub(position, next_line_end - 1)
-        if line == "" then
-            break
-        end
-
-        local name, value = line:match("^([^:]+):[ \t]*(.-)[ \t]*$")
-        if not name or not name:match("^[%w%-]+$") then
-            return nil, "Request header is invalid"
-        end
-        name = name:lower()
-        if request.headers[name] ~= nil then
-            return nil, "Duplicate request headers are not supported"
-        end
-        request.headers[name] = value
-        position = next_line_end + 2
-    end
-
-    return request
-end
-
-local function parse_content_length(value)
-    if value == nil then
-        return 0
-    end
-    if not value:match("^%d+$") then
-        return nil
-    end
-    local length = tonumber(value)
-    if not Validation.is_integer(length) then
-        return nil
-    end
-    return length
-end
-
-local function valid_host_header(value, expected_port)
-    if type(value) ~= "string" then
-        return false
-    end
-
-    local host
-    local port_text
-    if value:sub(1, 1) == "[" then
-        host, port_text = value:match("^%[([^%]]+)%]:(%d+)$")
-    else
-        host, port_text = value:match("^([^:]+):(%d+)$")
-    end
-    if not host or not port_text then
-        return false
-    end
-    host = host:lower()
-    if host ~= "localhost" and host ~= "127.0.0.1" and host ~= "::1" then
-        return false
-    end
-    local port = tonumber(port_text)
-    return port ~= nil and port == expected_port
-end
-
 local function constant_time_token_match(expected, authorization)
     if type(expected) ~= "string" or type(authorization) ~= "string" then
         return false
@@ -377,7 +292,7 @@ local function read_request_headers(
         if health_probe then
             local request_line_end = buffer:find("\r\n", 1, true)
             if request_line_end then
-                local request_line = parse_request_line(
+                local request_line = HTTPParser.parse_request_line(
                     buffer:sub(1, request_line_end - 1)
                 )
                 if not request_line
@@ -398,28 +313,12 @@ local function read_request_headers(
         end
     end
 
-    if header_end - 1 > options.max_header_bytes then
-        return bad_request(431, "headers_too_large", "Request headers exceed the configured limit")
-    end
-
-    local request, header_error = parse_headers(buffer:sub(1, header_end - 1))
+    local request, body_buffer_or_status, error_code, error_message =
+        HTTPParser.parse_head(buffer, expected_port, options)
     if not request then
-        return bad_request(400, "invalid_request", header_error)
+        return bad_request(body_buffer_or_status, error_code, error_message)
     end
-    if request.headers["transfer-encoding"] ~= nil then
-        return bad_request(400, "invalid_request", "Transfer-Encoding is not supported")
-    end
-    if not valid_host_header(request.headers.host, expected_port) then
-        return bad_request(400, "invalid_host", "Host must be a loopback address and match the service port")
-    end
-
-    local content_length = parse_content_length(request.headers["content-length"])
-    if content_length == nil then
-        return bad_request(400, "invalid_request", "Content-Length must be a non-negative integer")
-    end
-    if content_length > options.max_request_bytes then
-        return bad_request(413, "request_too_large", "Request body exceeds the configured limit")
-    end
+    local content_length = request.content_length
     if health_probe
         and (request.method ~= "GET"
             or (request.path ~= "/healthz" and request.path ~= "/readyz")
@@ -427,9 +326,7 @@ local function read_request_headers(
         return bad_request(503, "service_busy", "The service is at its request capacity")
     end
 
-    local body_start = header_end + 4
-    request.content_length = content_length
-    request.body_buffer = buffer:sub(body_start)
+    request.body_buffer = body_buffer_or_status
     return request
 end
 
@@ -562,6 +459,13 @@ function HTTPServer.new(handler, options)
         1024 * 1024
     ) then
         error("HTTP server max_header_bytes must be between 1 byte and 1 MiB", 2)
+    end
+    if not Validation.is_integer_in_range(
+        normalized.max_headers,
+        1,
+        10000
+    ) then
+        error("HTTP server max_headers must be between 1 and 10000", 2)
     end
     if not Validation.is_integer_in_range(
         normalized.max_concurrent_requests,
