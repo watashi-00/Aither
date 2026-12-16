@@ -10,6 +10,9 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
+#ifndef _WIN32
+#include <time.h>
+#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -529,6 +532,27 @@ static int transport_monotonic_ms(lua_State *state)
     return 1;
 }
 
+static int transport_sleep_ms(lua_State *state)
+{
+    lua_Integer milliseconds = luaL_checkinteger(state, 1);
+    if (milliseconds < 0) {
+        return luaL_error(state, "sleep_ms requires a non-negative duration");
+    }
+    if (milliseconds == 0) {
+        return 0;
+    }
+#ifdef _WIN32
+    Sleep((DWORD)milliseconds);
+#else
+    struct timespec remaining;
+    remaining.tv_sec = (time_t)(milliseconds / 1000);
+    remaining.tv_nsec = (long)(milliseconds % 1000) * 1000000L;
+    while (nanosleep(&remaining, &remaining) != 0 && errno == EINTR) {
+    }
+#endif
+    return 0;
+}
+
 static int transport_install_shutdown_handlers(lua_State *state)
 {
     shutdown_requested = 0;
@@ -836,6 +860,7 @@ static const luaL_Reg native_functions[] = {
     { "listen_tcp", transport_listen_tcp },
     { "new_worker_pool", transport_pool_new },
     { "monotonic_ms", transport_monotonic_ms },
+    { "sleep_ms", transport_sleep_ms },
     { "install_shutdown_handlers", transport_install_shutdown_handlers },
     { "shutdown_requested", transport_shutdown_requested },
     { NULL, NULL }

@@ -7,6 +7,13 @@ local ChatStream = {}
 
 local PROVIDER = "OpenAI-compatible"
 
+-- JSON null decodes to a sentinel table; compatible servers send explicit
+-- nulls for finish_reason, usage, content, and error on intermediate
+-- chunks, and those mean "absent", not "invalid".
+local function present(value)
+    return value ~= nil and value ~= JSON.null
+end
+
 -- Tool call deltas arrive fragmented: the first delta for an index
 -- carries id and function.name, later deltas append argument text.
 -- Assemble per index and only decode arguments once the stream ends.
@@ -118,7 +125,7 @@ local function read_event(self)
         if not ok or type(decoded) ~= "table" then
             error(PROVIDER .. " API returned an invalid streaming event", 2)
         end
-        if decoded.error ~= nil or event.type == "error" then
+        if present(decoded.error) or event.type == "error" then
             local detail = ProviderChatStream.error_message(decoded)
             error(ProviderError.new(
                 PROVIDER,
@@ -129,27 +136,27 @@ local function read_event(self)
         if type(decoded.model) == "string" then
             self.stream_model = decoded.model
         end
-        if decoded.usage ~= nil then
+        if present(decoded.usage) then
             self.usage = decoded.usage
         end
         local choice = type(decoded.choices) == "table"
-            and decoded.choices[1] or nil
+            and present(decoded.choices[1]) and decoded.choices[1] or nil
         if choice ~= nil then
             if type(choice) ~= "table" then
                 error(PROVIDER .. " API returned an invalid streaming choice", 2)
             end
-            if choice.finish_reason ~= nil then
+            if present(choice.finish_reason) then
                 if type(choice.finish_reason) ~= "string" then
                     error(PROVIDER .. " API returned an invalid finish reason", 2)
                 end
                 self.finish_reason = choice.finish_reason
             end
             local delta = choice.delta
-            if delta ~= nil then
+            if present(delta) then
                 if type(delta) ~= "table" then
                     error(PROVIDER .. " API returned an invalid streaming delta", 2)
                 end
-                if delta.tool_calls ~= nil then
+                if present(delta.tool_calls) then
                     if type(delta.tool_calls) ~= "table" then
                         error(PROVIDER .. " API returned invalid tool call deltas", 2)
                     end
@@ -157,7 +164,7 @@ local function read_event(self)
                         apply_tool_call_delta(self, delta_call)
                     end
                 end
-                if delta.content ~= nil then
+                if present(delta.content) then
                     if type(delta.content) ~= "string" then
                         error(PROVIDER .. " API returned non-text streaming content", 2)
                     end

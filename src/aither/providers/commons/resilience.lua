@@ -357,11 +357,13 @@ local function default_sleep(entries, clock)
         if milliseconds <= 0 then
             return
         end
+        local ok, native = pcall(require, "aither.transport.native")
+        if ok and type(native.sleep_ms) == "function" then
+            native.sleep_ms(milliseconds)
+            return
+        end
         local deadline = clock() + milliseconds
         while clock() < deadline do
-            -- Synchronous transports have no yield at this layer; this is
-            -- the same bounded busy-wait the shared retry policy already
-            -- uses for provider backoff.
         end
     end
 end

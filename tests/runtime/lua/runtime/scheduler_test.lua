@@ -150,17 +150,19 @@ assert(#events.completions == 1)
 assert(events.completions[1].id == queued)
 assert(events.completions[1].state == "CANCELLED")
 
+-- Agent tasks waiting on IO complete directly on cancel: Runtime-managed
+-- streams cannot acknowledge a cancellation, so routing them through
+-- CANCELLING would strand the task and its agent slot forever.
 assert(bounded:cancel(active))
-events = bounded:poll()
-assert(#events.cancellations == 1)
-assert(events.cancellations[1].id == active)
-assert(events.cancellations[1].reason == "CANCELLED")
-bounded:complete(active, "late-result")
 events = bounded:poll()
 assert(#events.cancellations == 0)
 assert(#events.completions == 1)
 assert(events.completions[1].id == active)
 assert(events.completions[1].state == "CANCELLED")
+local late_ok = pcall(function()
+    bounded:complete(active, "late-result")
+end)
+assert(not late_ok)
 
 local deadlines = new_scheduler({
     max_in_flight = 1,
