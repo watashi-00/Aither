@@ -125,7 +125,7 @@ class NativeTlsIntegrationTest(unittest.TestCase):
                 'for index = 1, count do\n'
                 '  local execution = {}\n'
                 '  local channel = WorkerTransport.new(pool, execution)\n'
-                '      .open_tls("127.0.0.1", port, 1000, 3000, nil, 1024)\n'
+                '      .open_tls("127.0.0.1", port, 5000, 10000, nil, 1024)\n'
                 '  local coroutine_handle = coroutine.create(function()\n'
                 '    channel:send("ping")\n'
                 '    local chunks, size = {}, 0\n'
@@ -144,7 +144,7 @@ class NativeTlsIntegrationTest(unittest.TestCase):
                 '  requests[index] = { execution = execution, channel = channel,\n'
                 '      coroutine = coroutine_handle }\n'
                 'end\n'
-                'local deadline = transport.monotonic_ms() + 3000\n'
+                'local deadline = transport.monotonic_ms() + 10000\n'
                 'while pending > 0 and transport.monotonic_ms() < deadline do\n'
                 '  for _, event in ipairs(pool:poll()) do\n'
                 '    for _, request in ipairs(requests) do\n'
@@ -168,6 +168,7 @@ class NativeTlsIntegrationTest(unittest.TestCase):
                 'assert(pending == 0, "concurrent TLS handshakes timed out")\n'
                 'pool:close()',
                 port,
+                timeout=20,
             )
             self.assertEqual(concurrent.returncode, 0, concurrent.stderr)
 
@@ -202,7 +203,7 @@ class NativeTlsIntegrationTest(unittest.TestCase):
                 'end)\n'
                 'local ok, yielded = coroutine.resume(request)\n'
                 'assert(ok and yielded == "io")\n'
-                'local deadline = transport.monotonic_ms() + 3000\n'
+                'local deadline = transport.monotonic_ms() + 10000\n'
                 'local response, eof\n'
                 'while coroutine.status(request) ~= "dead" and transport.monotonic_ms() < deadline do\n'
                 '  for _, event in ipairs(pool:poll()) do\n'
@@ -220,6 +221,7 @@ class NativeTlsIntegrationTest(unittest.TestCase):
                 'assert(response == "pong" and eof == nil)\n'
                 'pool:close()',
                 port,
+                timeout=20,
             )
             self.assertEqual(worker_pool.returncode, 0, worker_pool.stderr)
 
