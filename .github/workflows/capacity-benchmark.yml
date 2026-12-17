@@ -1,0 +1,71 @@
+name: Capacity benchmark (manual)
+
+# Informational only: shared-runner timing is not a merge gate, so this
+# workflow runs on demand, asserts no performance thresholds, and uploads
+# the report as an artifact. See benchmarks/aither/capacity/README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Benchmark profile
+        required: true
+        default: quick
+        type: choice
+        options:
+          - quick
+          - full
+      repeat:
+        description: Repeats for load scenarios (median is reported)
+        required: true
+        default: "1"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  capacity-benchmark:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev
+          python -m pip install --disable-pip-version-check "cmake>=4.3,<5" ninja
+
+      - name: Build Lua and the native runtime (Release)
+        shell: bash
+        run: |
+          bash native/scripts/setup_lua_linux.sh
+          cmake -S native -B build/native -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
+            -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
+            -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+          cmake --build build/native --parallel
+
+      - name: Run orchestrator unit tests
+        run: python -m unittest benchmarks.aither.capacity.test_capacity_benchmark
+
+      - name: Run capacity benchmark
+        shell: bash
+        run: |
+          python3 benchmarks/aither/capacity/capacity_benchmark.py \
+            --profile "${{ inputs.profile }}" \
+            --repeat "${{ inputs.repeat }}" \
+            --output-dir benchmarks/results/capacity/ci
+          cat benchmarks/results/capacity/ci/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: capacity-benchmark-results
+          path: benchmarks/results/capacity/ci
+          if-no-files-found: error
+          retention-days: 30
