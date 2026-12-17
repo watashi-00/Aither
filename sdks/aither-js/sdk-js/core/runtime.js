@@ -30,6 +30,7 @@ const methods = {
 
 const hostConfigurationKeys = new Set([
   "chat",
+  "chat_providers",
   "embedding",
   "vector_store",
   "session_store",

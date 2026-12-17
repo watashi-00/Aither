@@ -286,6 +286,9 @@ Aitherons different providers, provider options, or allowed tool subsets:
 const runtime = await createRuntime(
   {
     chat: { provider: "ollama", model: "llama3.2:latest" },
+    chat_providers: {
+      "custom-provider": { provider: "ollama", model: "llama3.2:1b" },
+    },
     aitherons_enabled: true,
   },
   {
@@ -318,7 +321,8 @@ const restrictedAgent = await runtime.createAitheron({
 });
 ```
 
-The `provider` must name a provider registered in the Runtime. Tools listed in
+The `provider` must name a chat provider declared in `chat_providers`; an
+unknown name fails Aitheron creation. Tools listed in
 `tools` must be registered and allowed at the Runtime level; the Aitheron can
 only use the intersection of its allowed tools and the globally allowed tools.
 

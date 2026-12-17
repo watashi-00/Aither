@@ -53,6 +53,66 @@ public final class AitherRuntimeBuilder {
         return this;
     }
 
+    /**
+     * Declares a named chat provider an Aitheron can select through
+     * {@link AitheronConfig.Builder#provider(String)}. The configuration
+     * has the same shape as the default chat provider, including
+     * resilience and fallbacks. Aitherons without a provider name keep
+     * using the Runtime-level chat provider.
+     *
+     * @param name declared provider name, unique within this Runtime
+     * @param configuration provider configuration for that name
+     * @return this builder
+     */
+    public AitherRuntimeBuilder namedChatProvider(
+        String name,
+        ChatProviderConfig configuration
+    ) {
+        Objects.requireNonNull(configuration, "configuration");
+        return namedChatProvider(
+            name,
+            providerConfiguration(configuration.provider(), configuration.options())
+        );
+    }
+
+    /** Declares a named chat provider with a provider type and model. */
+    public AitherRuntimeBuilder namedChatProvider(
+        String name,
+        String provider,
+        String model
+    ) {
+        return namedChatProvider(
+            name, ChatProviderConfig.builder(provider).model(model).build());
+    }
+
+    /** Declares a named chat provider with provider-specific options. */
+    public AitherRuntimeBuilder namedChatProvider(
+        String name,
+        String provider,
+        Map<String, ?> options
+    ) {
+        return namedChatProvider(name, providerConfiguration(provider, options));
+    }
+
+    @SuppressWarnings("unchecked")
+    private AitherRuntimeBuilder namedChatProvider(
+        String name,
+        Map<String, Object> configuration
+    ) {
+        if (name == null || name.isBlank() || name.length() > 64) {
+            throw new IllegalArgumentException(
+                "named chat provider name must be a non-blank string"
+                    + " of at most 64 characters");
+        }
+        Map<String, Object> named = (Map<String, Object>) hostConfiguration
+            .computeIfAbsent("chat_providers", key -> new LinkedHashMap<>());
+        if (named.putIfAbsent(name, configuration) != null) {
+            throw new IllegalArgumentException(
+                "named chat provider is already declared: " + name);
+        }
+        return this;
+    }
+
     /** Configures the embedding provider and model. */
     public AitherRuntimeBuilder embeddingProvider(String provider, String model) {
         return embeddingProvider(

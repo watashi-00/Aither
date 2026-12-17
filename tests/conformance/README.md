@@ -45,24 +45,27 @@ in sync.
    is the most recent tool result, not the whole history;
    `match_history_contains` checks every message, which is how
    persisted history is proven.
-3. Declare host tools with `tools`: `behavior` is `result`, `failure`
+3. An `aitheron` scenario may declare named chat providers with
+   `chat_providers` (name to `{ model, script }`) and select one with
+   `aitheron_provider`.
+4. Declare host tools with `tools`: `behavior` is `result`, `failure`
    (structured `code` and `message`), `sleep` (with `sleep_ms` and
    `timeout_ms` for the deadline path), `invalid_result` (a value that
    is not JSON-serializable in the host language), or `result_repeat`
    (with `repeat_count` and `repeat_suffix`, for the result size
    limit). A tool may set `input_schema`; the default accepts any
    object.
-4. For `aitheron` scenarios, `aitheron_tools` sets the Aitheron tool
+5. For `aitheron` scenarios, `aitheron_tools` sets the Aitheron tool
    policy, and `session_store`, `session_id`, and `recreate_aitheron`
    exercise persisted history: the resident Aitheron is destroyed and
    recreated between turns with the same session id.
-5. State the normalized expectation in `expect`: `content`,
+6. State the normalized expectation in `expect`: `content`,
    `finish_reason`, `model`, `deltas`, `tool_calls`, `parsed`,
    `error_contains` (the chat rejects), or `create_error_contains`
    (Runtime creation rejects, for example on an invalid tool schema).
    Keep it to what both SDKs contractually expose; do not assert
    SDK-specific error classes.
-6. If the runners disagree, that is the matrix working. Fix the SDK that
+7. If the runners disagree, that is the matrix working. Fix the SDK that
    diverges in the same change when the fix is small and safe. When it is
    not, open an issue and record the exception in the scenario with an
    `exceptions` entry naming the SDK, the observed behavior, and the

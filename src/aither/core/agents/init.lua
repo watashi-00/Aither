@@ -48,7 +48,7 @@ end
 ---@field name string
 ---@field instructions string?
 ---@field session_id string? Stable host-provided ID required when session_store is configured.
----@field provider string? Named Runtime provider; defaults to the Runtime-level chat provider.
+---@field provider string? Name of a chat provider declared in the Runtime chat_providers configuration; defaults to the Runtime-level chat provider.
 ---@field provider_options table? Provider-specific options merged over the Runtime-level options.
 ---@field tools string[]? Allowed subset of Runtime-registered tool names for this Aitheron.
 ---@field context_budget integer? Maximum estimated token budget for this Aitheron's context.
@@ -86,7 +86,8 @@ end
 ---@field instructions string
 ---@field history AitherChatMessage[]
 ---@field session_id string?
----@field provider string?
+---@field provider string? Declared named chat provider selected at creation.
+---@field chat_provider AitherChatModel? Instance resolved from provider at creation.
 ---@field provider_options table?
 ---@field allowed_tools string[]?
 
@@ -96,7 +97,7 @@ end
 ---@param total_timeout number
 ---@param max_history_turns integer
 ---@param tool_registry AitherToolRegistry?
----@param has_chat_provider (fun(name: string): boolean)?
+---@param named_chat_providers table<string, AitherChatModel>? Resolved named chat providers, filled in place by the Runtime.
 ---@return AitheronManager
 function Agents.new(
     max_resident_aitherons,
@@ -107,7 +108,7 @@ function Agents.new(
     session_store,
     tool_runtime,
     tool_registry,
-    has_chat_provider
+    named_chat_providers
 )
     return setmetatable({
         max_resident_aitherons = max_resident_aitherons,
@@ -116,7 +117,7 @@ function Agents.new(
         session_store = session_store,
         tool_runtime = tool_runtime,
         tool_registry = tool_registry,
-        has_chat_provider = has_chat_provider,
+        named_chat_providers = named_chat_providers or {},
         timeout = timeout,
         total_timeout = total_timeout,
         next_id = 0,
@@ -125,6 +126,45 @@ function Agents.new(
         active_streams = {},
         active_session_ids = {}
     }, AgentManager)
+end
+
+--- Resolve an Aitheron provider name to its declared instance.
+--- Returns the instance, or nil plus an error message. A name is only
+--- valid when the Runtime config declares it under chat_providers; a
+--- bundled provider type name such as "ollama" is not an instance and
+--- does not resolve on its own.
+local function resolve_named_provider(self, config)
+    if config.provider == nil then
+        return nil, nil
+    end
+    if type(config.provider) ~= "string" or config.provider == "" then
+        return nil, "Aitheron provider must be a non-empty string"
+    end
+    local provider = self.named_chat_providers[config.provider]
+    if not provider then
+        return nil, "Unknown provider '" .. tostring(config.provider)
+            .. "' for Aitheron '" .. config.name
+            .. "': declare it in the Runtime chat_providers configuration"
+    end
+    return provider, nil
+end
+
+--- Whether the Aitheron would be offered any tool: its explicit subset
+--- when declared, otherwise every tool allowed at the Runtime level.
+local function effective_tools_offered(self, config)
+    if config.tools ~= nil then
+        return #config.tools > 0
+    end
+    if not self.tool_registry then
+        return false
+    end
+    for _, name in ipairs(self.tool_registry:list()) do
+        local tool = self.tool_registry:find(name)
+        if tool and tool.allowed then
+            return true
+        end
+    end
+    return false
 end
 
 local function session_store_options(self)
@@ -330,18 +370,9 @@ function AgentManager:create(config)
         error("Aitheron session_id is already active", 2)
     end
 
-    if config.provider ~= nil then
-        if type(config.provider) ~= "string" or config.provider == "" then
-            error("Aitheron provider must be a non-empty string", 2)
-        end
-        if not self.has_chat_provider
-            or not self.has_chat_provider(config.provider) then
-            error(
-                "Unknown provider '" .. tostring(config.provider)
-                    .. "' for Aitheron '" .. config.name .. "'",
-                2
-            )
-        end
+    local named_provider, provider_error = resolve_named_provider(self, config)
+    if provider_error then
+        error(provider_error, 2)
     end
 
     if config.context_budget ~= nil then
@@ -392,8 +423,16 @@ function AgentManager:create(config)
         end
     end
 
-    if not self.chat_provider then
+    if not named_provider and not self.chat_provider then
         error("Cannot create an Aitheron without a chat provider", 2)
+    end
+    if named_provider and named_provider.supports_tools == false
+        and effective_tools_offered(self, config) then
+        error(
+            "Provider '" .. config.provider
+                .. "' does not support tools for Aitheron '" .. config.name .. "'",
+            2
+        )
     end
     if self.active_count >= self.max_resident_aitherons then
         error("Maximum number of resident Aitherons reached", 2)
@@ -415,6 +454,7 @@ function AgentManager:create(config)
         history = history,
         session_id = config.session_id,
         provider = config.provider,
+        chat_provider = named_provider,
         provider_options = config.provider_options,
         allowed_tools = config.tools,
         context_budget = config.context_budget,
@@ -476,19 +516,12 @@ function AgentManager:create_batch(configs)
             goto continue
         end
 
-        if config.provider ~= nil then
-            if type(config.provider) ~= "string" or config.provider == "" then
-                result.error = "Aitheron provider must be a non-empty string"
-                results[index] = result
-                goto continue
-            end
-            if not self.has_chat_provider
-                or not self.has_chat_provider(config.provider) then
-                result.error = "Unknown provider '" .. tostring(config.provider)
-                    .. "' for Aitheron '" .. config.name .. "'"
-                results[index] = result
-                goto continue
-            end
+        local named_provider, provider_error =
+            resolve_named_provider(self, config)
+        if provider_error then
+            result.error = provider_error
+            results[index] = result
+            goto continue
         end
 
         if config.context_budget ~= nil then
@@ -541,8 +574,15 @@ function AgentManager:create_batch(configs)
             end
         end
 
-        if not self.chat_provider then
+        if not named_provider and not self.chat_provider then
             result.error = "Cannot create an Aitheron without a chat provider"
+            results[index] = result
+            goto continue
+        end
+        if named_provider and named_provider.supports_tools == false
+            and effective_tools_offered(self, config) then
+            result.error = "Provider '" .. config.provider
+                .. "' does not support tools for Aitheron '" .. config.name .. "'"
             results[index] = result
             goto continue
         end
@@ -568,6 +608,7 @@ function AgentManager:create_batch(configs)
             history = history,
             session_id = config.session_id,
             provider = config.provider,
+            chat_provider = named_provider,
             provider_options = config.provider_options,
             allowed_tools = config.tools,
             context_budget = config.context_budget,
@@ -693,7 +734,7 @@ function AgentManager:chat(id, message, options)
         error("Aitheron already has an active chat stream", 2)
     end
 
-    local provider = aitheron.provider or self.chat_provider
+    local provider = aitheron.chat_provider or self.chat_provider
     if not provider then
         error("No chat provider is configured", 2)
     end
@@ -731,7 +772,8 @@ function AgentManager:chat(id, message, options)
             self.tool_runtime,
             messages,
             merged_options,
-            allowed_tool_names
+            allowed_tool_names,
+            provider
         )
     else
         response = Chat.complete({
@@ -772,7 +814,7 @@ local function create_chat_stream(self, id, message, options, defer_history_comm
         error("Aitheron already has an active chat stream", 2)
     end
 
-    local provider = aitheron.provider or self.chat_provider
+    local provider = aitheron.chat_provider or self.chat_provider
     if not provider then
         error("No chat provider is configured", 2)
     end
@@ -809,7 +851,8 @@ local function create_chat_stream(self, id, message, options, defer_history_comm
             self.tool_runtime,
             messages,
             merged_options,
-            allowed_tool_names
+            allowed_tool_names,
+            provider
         )
     else
         source = Chat.open_stream({
@@ -859,6 +902,21 @@ function AgentManager:context_usage(id)
         context_usage = aitheron.context_usage,
         context_usage_history = copy_value(aitheron.context_usage_history or {})
     }
+end
+
+--- The chat provider instance this Aitheron resolved at creation, or
+--- the Runtime-level default, plus the declared name when it selected
+--- a named provider. Used by the scheduler path, which must check
+--- worker-transport support on the provider that will actually run.
+---@param id integer
+---@return AitherChatModel? provider
+---@return string? name
+function AgentManager:provider_for(id)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        error("Aitheron is not active", 2)
+    end
+    return aitheron.chat_provider or self.chat_provider, aitheron.provider
 end
 
 ---@param id integer

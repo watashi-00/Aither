@@ -137,7 +137,13 @@ reports the drop count on the next drain.
 - **Aitherons:** the JavaScript SDK exposes the same explicit resident
   lifecycle operations as the Java Runtime API. A stable `sessionId` is
   required when a SessionStore is configured; destroying an Aitheron does not
-  delete its persisted session.
+  delete its persisted session. An Aitheron may select a named chat provider
+  declared in the Runtime `chat_providers` configuration (Java:
+  `namedChatProvider(name, configuration)`; JavaScript: the `chat_providers`
+  host configuration map); the name resolves to that instance at creation,
+  an unknown name fails creation, and an Aitheron without a name uses the
+  Runtime-level chat provider. See the
+  [provider guide](providers.md#named-chat-providers).
 - **Extensions:** manifests declare an `aither_api` range. The Runtime can
   load one or more trusted Lua extensions, report declared capabilities, and
   invoke named operations or capability operations. The extension contract

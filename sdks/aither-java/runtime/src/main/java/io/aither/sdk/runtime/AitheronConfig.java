@@ -10,7 +10,9 @@ import java.util.Objects;
  * @param name unique host-selected name for this Aitheron
  * @param instructions system instructions applied to its chat turns
  * @param sessionId stable host-selected session ID when a SessionStore is configured
- * @param provider optional named Runtime provider; defaults to the Runtime-level chat provider
+ * @param provider optional name of a chat provider declared through
+ *     {@link AitherRuntimeBuilder#namedChatProvider(String, io.aither.sdk.chat.ChatProviderConfig)};
+ *     defaults to the Runtime-level chat provider
  * @param providerOptions optional provider-specific options merged over Runtime-level options
  * @param tools optional allowed subset of Runtime-registered tool names for this Aitheron
  * @param contextBudget optional maximum estimated token budget for this Aitheron's context
@@ -93,8 +95,10 @@ public record AitheronConfig(
         }
 
         /**
-         * Sets the named Runtime provider for this Aitheron. Defaults to the
-         * Runtime-level chat provider when not set.
+         * Sets the declared named chat provider for this Aitheron. The name
+         * must be declared on the Runtime builder; an unknown name fails
+         * Aitheron creation. Defaults to the Runtime-level chat provider
+         * when not set.
          */
         public Builder provider(String provider) {
             this.provider = provider;

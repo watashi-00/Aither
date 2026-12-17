@@ -75,9 +75,18 @@ local function monotonic_ms(runtime)
     return require("aither.transport.native").monotonic_ms()
 end
 
-local function start_state(runtime, messages, options, streaming, allowed_tool_names)
+-- provider_override carries the instance an Aitheron resolved from its
+-- declared named provider; nil means the Runtime-level chat provider.
+local function start_state(
+    runtime,
+    messages,
+    options,
+    streaming,
+    allowed_tool_names,
+    provider_override
+)
     Contract.validate_messages(messages)
-    local provider = runtime.config.chat_provider
+    local provider = provider_override or runtime.config.chat_provider
     if not provider then
         error("No chat provider is configured", 3)
     end
@@ -265,7 +274,7 @@ end
 
 local function request_chat(state)
     local runtime = state.runtime
-    local id = state.runtime.config.chat_provider and tostring(state.runtime.config.chat_provider.model) or "unknown"
+    local id = state.provider and tostring(state.provider.model) or "unknown"
     local started = monotonic_ms(runtime)
     local ok, response_or_err = pcall(function()
         return Contract.validate_response(
@@ -724,10 +733,28 @@ local function complete_with_state(state)
     end
 end
 
-function ToolLoop.complete_turn(runtime, messages, options, allowed_tool_names)
-    local state = start_state(runtime, messages, options, false, allowed_tool_names)
+local function chat_config(runtime, provider)
+    if not provider or provider == runtime.config.chat_provider then
+        return runtime.config
+    end
+    return {
+        chat_provider = provider,
+        timeout = runtime.config.timeout,
+        total_timeout = runtime.config.total_timeout
+    }
+end
+
+function ToolLoop.complete_turn(
+    runtime,
+    messages,
+    options,
+    allowed_tool_names,
+    provider
+)
+    local state = start_state(
+        runtime, messages, options, false, allowed_tool_names, provider)
     if not state then
-        return Chat.complete(runtime.config, messages, options), {}
+        return Chat.complete(chat_config(runtime, provider), messages, options), {}
     end
     return complete_with_state(state)
 end
@@ -740,7 +767,7 @@ end
 local function open_provider_stream(state)
     local messages = provider_messages(state)
     return Chat.open_stream(
-        state.runtime.config,
+        chat_config(state.runtime, state.provider),
         messages,
         provider_options(state)
     )
@@ -866,10 +893,17 @@ function ToolStream:next()
     end
 end
 
-function ToolLoop.open_stream(runtime, messages, options, allowed_tool_names)
-    local state = start_state(runtime, messages, options, true, allowed_tool_names)
+function ToolLoop.open_stream(
+    runtime,
+    messages,
+    options,
+    allowed_tool_names,
+    provider
+)
+    local state = start_state(
+        runtime, messages, options, true, allowed_tool_names, provider)
     if not state then
-        return Chat.open_stream(runtime.config, messages, options)
+        return Chat.open_stream(chat_config(runtime, provider), messages, options)
     end
     if state.response_format and state.max_repairs ~= 0 then
         error("Streaming structured output does not support repairs; set max_repairs = 0", 2)

@@ -142,6 +142,84 @@ the configured retry fields for that call:
 | `retry_max_delay` | number | 30 | Maximum delay in seconds |
 | `retry_jitter` | number | 0 | Symmetric jitter ratio from 0 to 1 |
 
+## Named chat providers
+
+The `chat` configuration is the Runtime-level default chat provider. A
+Runtime may also declare additional named chat providers under
+`chat_providers`, keyed by a host-selected name. Each entry is a complete
+chat provider configuration with the same shape as `chat`, including
+`resilience`, ordered `fallbacks`, a per-provider `timeout`, `module_path`
+custom providers, and `record`. Named providers are instantiated through
+the same provider factory as the default, so their retry, circuit-breaker,
+rate-limit, and fallback behavior is the mechanism described above, with
+state kept per declared provider.
+
+```lua
+local runtime = HostBootstrap({
+    timeout = 30,
+    total_timeout = 60,
+    aitherons_enabled = true,
+    chat = {
+        provider = "ollama",
+        model = "llama3.2:latest"
+    },
+    chat_providers = {
+        fast = {
+            provider = "ollama",
+            model = "llama3.2:1b"
+        },
+        smart = {
+            provider = "openai",
+            model = "primary-model",
+            api_key = os.getenv("OPENAI_API_KEY"),
+            fallbacks = {
+                { provider = "ollama", model = "fallback-model" }
+            }
+        }
+    }
+})
+runtime:start()
+
+local agent = runtime:create_aitheron({
+    name = "reviewer",
+    instructions = "Review carefully.",
+    provider = "smart"
+})
+```
+
+Semantics:
+
+- An Aitheron selects a named provider through its `provider` field. The
+  name is resolved to the declared instance when the Aitheron is created;
+  its chat, streaming, tool loop, and scheduled executions run on that
+  instance. An Aitheron without a name uses the Runtime-level `chat`
+  provider, exactly as before.
+- A name that is not declared fails Aitheron creation with an
+  `Unknown provider` error. A bundled provider type name such as `ollama`
+  is not an instance and does not resolve on its own; declare it under
+  `chat_providers` first if that is the instance the Aitheron should use.
+- A named provider works without a Runtime-level default. Runtime-level
+  `chat` calls and Aitherons without a name still require the default.
+- `provider_options` on the Aitheron keep merging over the call options
+  for whichever provider the Aitheron resolved.
+- A named provider that does not support tools is rejected at Aitheron
+  creation when the Aitheron would be offered tools (its explicit subset,
+  or every Runtime-allowed tool when it declares none).
+- Scheduled Aitheron executions check worker-transport support on the
+  resolved provider and queue under the declared name, so
+  `concurrency.provider_limits` can bound a named provider separately
+  from the default (`chat`).
+- Direct Lua embedding may declare an already constructed instance instead
+  of a configuration table: `chat_providers = { fast = OllamaChat.new({...}) }`.
+- At most 64 named chat providers may be declared; names are non-empty
+  strings of at most 64 bytes. `runtime:list_named_chat_providers()`
+  returns the declared names, sorted.
+- The Java SDK declares named providers with
+  `AitherRuntimeBuilder.namedChatProvider(name, configuration)`; the
+  JavaScript SDK takes the same `chat_providers` map in the host
+  configuration. The standalone HTTP service does not expose Aitherons
+  and does not accept named provider selection.
+
 ## Ollama
 
 Ollama uses its `/api/chat` and `/api/embed` endpoints. The default local URL

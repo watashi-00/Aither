@@ -646,6 +646,27 @@ test("unknown host configuration options fail explicitly", async () => {
   );
 });
 
+test("named chat providers are accepted and forwarded to the Runtime", async () => {
+  const createConfigurations = [];
+  const { adapter } = createAdapter({
+    create: async (configuration) => {
+      createConfigurations.push(configuration);
+      return { id: "handle" };
+    }
+  });
+  const runtime = await AitherRuntime.create({
+    chat: { provider: "ollama", model: "default-model" },
+    chat_providers: {
+      fast: { provider: "ollama", model: "fast-model" }
+    },
+    aitherons_enabled: true
+  }, { adapter });
+  assert.deepEqual(createConfigurations[0].chat_providers, {
+    fast: { provider: "ollama", model: "fast-model" }
+  });
+  await runtime.close();
+});
+
 test("adapter create failures reject as AitherError", async () => {
   const failure = new Error("native create failed");
   failure.code = "LUA_ERROR";
