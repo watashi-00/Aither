@@ -391,7 +391,7 @@
         },
         {
           "content": "Your dog is Rex.",
-          "match_contains": "dog called"
+          "match_history_contains": "My dog is Rex."
         }
       ],
       "turns": [
@@ -402,6 +402,448 @@
         "content": "Your dog is Rex."
       },
       "aitherons_enabled": true
+    },
+    {
+      "id": "aitheron-host-tool-allowed",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "aitheron_tools": [
+        "get_weather"
+      ],
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "get_weather",
+              "arguments": {
+                "city": "Springfield"
+              }
+            }
+          ]
+        },
+        {
+          "content": "It is 18C in Springfield.",
+          "match_contains": "18C"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "behavior": "result",
+          "result": "18C"
+        }
+      ],
+      "turns": [
+        "weather?"
+      ],
+      "expect": {
+        "content": "It is 18C in Springfield.",
+        "tool_calls": [
+          "get_weather"
+        ]
+      }
+    },
+    {
+      "id": "aitheron-host-tool-denied",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "aitheron_tools": [
+        "get_weather"
+      ],
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "secret_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "That tool is not available to me.",
+          "match_contains": "tool_not_available"
+        }
+      ],
+      "tools": [
+        {
+          "name": "secret_tool",
+          "behavior": "result",
+          "result": "forbidden"
+        },
+        {
+          "name": "get_weather",
+          "behavior": "result",
+          "result": "18C"
+        }
+      ],
+      "turns": [
+        "use the secret tool"
+      ],
+      "expect": {
+        "content": "That tool is not available to me.",
+        "tool_calls": []
+      }
+    },
+    {
+      "id": "aitheron-persisted-session-history",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "session_store": "memory",
+      "session_id": "conformance-session",
+      "recreate_aitheron": true,
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "get_weather",
+              "arguments": {
+                "city": "Springfield"
+              }
+            }
+          ]
+        },
+        {
+          "content": "It is mild in Springfield.",
+          "match_contains": "18C"
+        },
+        {
+          "content": "Earlier it was 18C.",
+          "match_history_contains": "18C"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "behavior": "result",
+          "result": "18C"
+        }
+      ],
+      "turns": [
+        "weather in Springfield?",
+        "what was it earlier?"
+      ],
+      "expect": {
+        "content": "Earlier it was 18C.",
+        "tool_calls": [
+          "get_weather"
+        ]
+      }
+    },
+    {
+      "id": "host-tool-invalid-arguments",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "typed_tool",
+              "arguments": {
+                "count": "wrong"
+              }
+            }
+          ]
+        },
+        {
+          "content": "Those arguments were invalid.",
+          "match_contains": "invalid_arguments"
+        }
+      ],
+      "tools": [
+        {
+          "name": "typed_tool",
+          "behavior": "result",
+          "result": "ok",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "count"
+            ]
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "run the typed tool"
+        }
+      ],
+      "expect": {
+        "content": "Those arguments were invalid.",
+        "tool_calls": []
+      }
+    },
+    {
+      "id": "host-tool-invalid-schema",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "never reached"
+        }
+      ],
+      "tools": [
+        {
+          "name": "typed_tool",
+          "behavior": "result",
+          "result": "ok",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "nonsense"
+              }
+            }
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "expect": {
+        "create_error_contains": "input_schema"
+      }
+    },
+    {
+      "id": "host-tool-invalid-result",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "bad_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "That tool returned an invalid result.",
+          "match_contains": "invalid_tool_result"
+        }
+      ],
+      "tools": [
+        {
+          "name": "bad_tool",
+          "behavior": "invalid_result"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "run the bad tool"
+        }
+      ],
+      "expect": {
+        "content": "That tool returned an invalid result.",
+        "tool_calls": [
+          "bad_tool"
+        ]
+      }
+    },
+    {
+      "id": "host-tool-result-size-limit",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "big_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "The result was truncated.",
+          "match_contains": "aaaa",
+          "match_not_contains": "TAILMARKER"
+        }
+      ],
+      "tools": [
+        {
+          "name": "big_tool",
+          "behavior": "result_repeat",
+          "repeat_count": 70000,
+          "repeat_suffix": "TAILMARKER"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "run the big tool"
+        }
+      ],
+      "expect": {
+        "content": "The result was truncated.",
+        "tool_calls": [
+          "big_tool"
+        ]
+      }
+    },
+    {
+      "id": "host-tool-step-limit",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "loop_tool",
+          "behavior": "result",
+          "result": "again"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "loop forever"
+        }
+      ],
+      "expect": {
+        "error_contains": "max_steps_exceeded",
+        "tool_calls": [
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool"
+        ]
+      }
+    },
+    {
+      "id": "host-tool-duplicate-call-ids",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "dup",
+              "name": "get_weather",
+              "arguments": {}
+            },
+            {
+              "id": "dup",
+              "name": "get_weather",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "never reached"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "behavior": "result",
+          "result": "18C"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "weather twice"
+        }
+      ],
+      "expect": {
+        "error_contains": "duplicate tool call id",
+        "tool_calls": []
+      }
     }
   ]
 }

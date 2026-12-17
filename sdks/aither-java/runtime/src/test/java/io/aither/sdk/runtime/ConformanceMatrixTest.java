@@ -67,8 +67,19 @@ final class ConformanceMatrixTest {
         if (Boolean.TRUE.equals(scenario.get("aitherons_enabled"))) {
             builder.enableAitherons();
         }
+        if (scenario.get("session_store") != null) {
+            builder.sessionStore((String) scenario.get("session_store"), Map.of());
+        }
         for (Object entry : list(scenario.get("tools"))) {
             builder.tool(hostTool(map(entry), calls));
+        }
+        if (expect.get("create_error_contains") != null) {
+            RuntimeException error = assertThrows(RuntimeException.class,
+                () -> builder.build().start().close());
+            assertTrue(String.valueOf(error.getMessage())
+                .contains((String) expect.get("create_error_contains")),
+                () -> "unexpected error: " + error.getMessage());
+            return;
         }
         try (AitherRuntime runtime = builder.build().start()) {
             if (expect.get("error_contains") != null) {
@@ -77,6 +88,9 @@ final class ConformanceMatrixTest {
                 assertTrue(String.valueOf(error.getMessage())
                     .contains((String) expect.get("error_contains")),
                     () -> "unexpected error: " + error.getMessage());
+                if (expect.get("tool_calls") != null) {
+                    assertEquals(expect.get("tool_calls"), calls);
+                }
                 return;
             }
             switch ((String) scenario.get("kind")) {
@@ -138,12 +152,38 @@ final class ConformanceMatrixTest {
                         () -> runtime.chat(messages(scenario)));
                 }
                 case "aitheron" -> {
-                    ChatResponse response = null;
-                    try (Aitheron aitheron = runtime.createAitheron(
-                            new AitheronConfig("conformance", "Answer briefly."))) {
-                        for (Object turn : list(scenario.get("turns"))) {
-                            response = aitheron.chat(ChatMessage.user((String) turn));
+                    AitheronConfig.Builder config = AitheronConfig.builder()
+                        .name("conformance")
+                        .instructions("Answer briefly.");
+                    if (scenario.get("session_id") != null) {
+                        config.sessionId((String) scenario.get("session_id"));
+                    }
+                    if (scenario.get("aitheron_tools") != null) {
+                        List<String> tools = new ArrayList<>();
+                        for (Object name : list(scenario.get("aitheron_tools"))) {
+                            tools.add((String) name);
                         }
+                        config.tools(tools);
+                    }
+                    ChatResponse response = null;
+                    Aitheron aitheron = runtime.createAitheron(config.build());
+                    try {
+                        List<Object> turns = list(scenario.get("turns"));
+                        for (int index = 0; index < turns.size(); index++) {
+                            if (index > 0 && Boolean.TRUE.equals(
+                                    scenario.get("recreate_aitheron"))) {
+                                // Destroying and recreating the resident
+                                // Aitheron with the same session id proves
+                                // the history comes from the SessionStore,
+                                // not from resident memory.
+                                aitheron.close();
+                                aitheron = runtime.createAitheron(config.build());
+                            }
+                            response = aitheron.chat(
+                                ChatMessage.user((String) turns.get(index)));
+                        }
+                    } finally {
+                        aitheron.close();
                     }
                     check(expect, response, null, calls);
                 }
@@ -152,10 +192,13 @@ final class ConformanceMatrixTest {
         }
     }
 
+    @SuppressWarnings("unchecked")
     private AitherTool hostTool(Map<String, Object> tool, List<String> calls) {
         AitherTool.Builder builder = AitherTool.builder((String) tool.get("name"))
             .description("Conformance tool " + tool.get("name"))
-            .inputSchema(Map.of("type", "object"));
+            .inputSchema(tool.get("input_schema") == null
+                ? Map.of("type", "object")
+                : (Map<String, Object>) tool.get("input_schema"));
         if (tool.get("timeout_ms") != null) {
             builder.timeoutMillis(((Number) tool.get("timeout_ms")).longValue());
         }
@@ -171,6 +214,14 @@ final class ConformanceMatrixTest {
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 }
+            }
+            if ("invalid_result".equals(tool.get("behavior"))) {
+                return new Object();
+            }
+            if ("result_repeat".equals(tool.get("behavior"))) {
+                return "a".repeat(((Number) tool.get("repeat_count")).intValue())
+                    + (tool.get("repeat_suffix") == null
+                        ? "" : (String) tool.get("repeat_suffix"));
             }
             return tool.get("result");
         }).build();
