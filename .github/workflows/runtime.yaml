@@ -47,13 +47,24 @@ jobs:
       - name: Install CMake and Ninja
         run: python -m pip install --disable-pip-version-check "cmake>=4.3,<5" ninja
 
+      - name: Cache Lua built with API checks and sanitizers
+        id: lua-cache
+        uses: actions/cache@v4
+        with:
+          path: native/.deps/lua-5.5.1
+          key: lua-5.5.1-asan-gcc-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+
       - name: Build Lua with API checks and sanitizers
+        if: steps.lua-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           export LUA_MY_CFLAGS="-fPIC -DLUA_USE_APICHECK -fsanitize=address,undefined -fno-omit-frame-pointer"
           export LUA_MY_LDFLAGS="-fsanitize=address,undefined"
           bash native/scripts/setup_lua_linux.sh
 
+      - name: Build and test shim safety targets
+        shell: bash
+        run: |
           cmake -S native -B build/shim-safety -G Ninja \
             -DCMAKE_C_COMPILER=gcc \
             -DBUILD_TESTING=ON \
@@ -98,14 +109,26 @@ jobs:
           restore-keys: |
             fuzz-corpus-
 
-      - name: Build Lua and fuzz targets with sanitizers
+      - name: Cache Lua built with API checks and sanitizers
+        id: lua-cache
+        uses: actions/cache@v4
+        with:
+          path: native/.deps/lua-5.5.1
+          key: lua-5.5.1-asan-clang-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+
+      - name: Build Lua with API checks and sanitizers
+        if: steps.lua-cache.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          CC: clang
         run: |
-          export CC=clang
           export LUA_MY_CFLAGS="-fPIC -DLUA_USE_APICHECK -fsanitize=address,undefined -fno-omit-frame-pointer"
           export LUA_MY_LDFLAGS="-fsanitize=address,undefined"
           bash native/scripts/setup_lua_linux.sh
 
+      - name: Build fuzz targets with sanitizers
+        shell: bash
+        run: |
           cmake -S native -B build/fuzzers -G Ninja \
             -DCMAKE_C_COMPILER=clang \
             -DBUILD_TESTING=ON \
@@ -157,6 +180,12 @@ jobs:
           path: ${{ runner.temp }}/aither-vcpkg-binary-cache
           key: vcpkg-linux-manylinux2014-x64-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-linux-core
 
+      - name: Cache Lua built against manylinux2014
+        uses: actions/cache@v4
+        with:
+          path: native/.deps/lua-5.5.1
+          key: lua-5.5.1-manylinux2014-x64-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -180,11 +209,14 @@ jobs:
               export PATH="/opt/python/cp311-cp311/bin:$PATH"
               python -m pip install --disable-pip-version-check cmake ninja
               export VCPKG_ROOT=/tmp/aither-vcpkg
-              git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+              git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+              git -C "$VCPKG_ROOT" fetch --depth 1 origin 0e54c56a29db185d784a3afeb864b8ca822c1866
               git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
               "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
               "$VCPKG_ROOT/vcpkg" install openssl:x64-linux
-              bash native/scripts/setup_lua_linux.sh
+              if [ ! -f native/.deps/lua-5.5.1/include/lua.h ]; then
+                bash native/scripts/setup_lua_linux.sh
+              fi
               cmake -S native -B build/native -G Ninja \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_C_COMPILER=gcc \
@@ -368,7 +400,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y clang libssl-dev
 
+      - name: Cache Lua 5.5 runtime
+        id: lua-cache
+        uses: actions/cache@v4
+        with:
+          path: native/.deps/lua-5.5.1
+          key: lua-5.5.1-ubuntu2204-x64-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+
       - name: Build Lua 5.5 runtime
+        if: steps.lua-cache.outputs.cache-hit != 'true'
         run: bash native/scripts/setup_lua_linux.sh
 
       - name: Configure sanitized native tests
@@ -434,7 +474,11 @@ jobs:
           docker tag "public.ecr.aws/docker/library/debian@$digest" "$base"
 
       - name: Build hardened service image
-        run: docker build --tag aither-service:ci --file deploy/docker/Dockerfile .
+        run: |
+          docker buildx build --load --tag aither-service:ci \
+            --cache-from type=gha,scope=aither-service-image \
+            --cache-to type=gha,scope=aither-service-image,mode=max,ignore-error=true \
+            --file deploy/docker/Dockerfile .
 
       - name: Smoke-test read-only non-root container
         shell: bash
@@ -599,6 +643,25 @@ jobs:
         with:
           path: ${{ runner.temp }}/aither-vcpkg-binary-cache
           key: vcpkg-Windows-X64-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-windows-tools
+
+      # Prepared Lua development files and the vcpkg tree with OpenSSL
+      # already installed. test-all.ps1 skips clone, bootstrap, and
+      # install when these are present; the key pins both revisions.
+      - name: Cache Windows native dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/.deps/lua-5.5.1
+            native/.deps/vcpkg
+            !native/.deps/vcpkg/.git
+            !native/.deps/vcpkg/.git/**
+            !native/.deps/vcpkg/buildtrees
+            !native/.deps/vcpkg/buildtrees/**
+            !native/.deps/vcpkg/packages
+            !native/.deps/vcpkg/packages/**
+            !native/.deps/vcpkg/downloads
+            !native/.deps/vcpkg/downloads/**
+          key: windows-native-deps-vcpkg-0e54c56a29db185d784a3afeb864b8ca822c1866-lua-5.5.1-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
 
       - uses: actions/setup-java@v6
         with:

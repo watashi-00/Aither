@@ -38,13 +38,25 @@ jobs:
           cache: npm
           cache-dependency-path: sdks/aither-js/package-lock.json
 
+      - name: Cache Lua 5.5 runtime
+        if: runner.os == 'Linux'
+        id: lua-cache
+        uses: actions/cache@v4
+        with:
+          path: native/.deps/lua-5.5.1
+          key: lua-5.5.1-ubuntu2204-x64-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          LUA_CACHE_HIT: ${{ steps.lua-cache.outputs.cache-hit }}
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libssl-dev cmake ninja-build
-          bash native/scripts/setup_lua_linux.sh
+          if [ "$LUA_CACHE_HIT" != "true" ]; then
+            bash native/scripts/setup_lua_linux.sh
+          fi
           cmake -S native -B build/native -G Ninja \
             -DBUILD_TESTING=OFF \
             -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
@@ -58,36 +70,53 @@ jobs:
         with:
           luaVersion: "5.5.1"
 
-      - name: Cache Windows vcpkg binaries
+      # Prepared vcpkg tree with OpenSSL already installed. The binary
+      # cache alone still recompiled OpenSSL on cache hits, so cache
+      # the installed tree and skip clone, bootstrap, and install.
+      - name: Cache Windows vcpkg tree
         if: runner.os == 'Windows'
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/aither-vcpkg-binary-cache
-          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-windows-core
+          path: |
+            ${{ runner.temp }}/aither-vcpkg
+            !${{ runner.temp }}/aither-vcpkg/.git
+            !${{ runner.temp }}/aither-vcpkg/.git/**
+            !${{ runner.temp }}/aither-vcpkg/buildtrees
+            !${{ runner.temp }}/aither-vcpkg/buildtrees/**
+            !${{ runner.temp }}/aither-vcpkg/packages
+            !${{ runner.temp }}/aither-vcpkg/packages/**
+            !${{ runner.temp }}/aither-vcpkg/downloads
+            !${{ runner.temp }}/aither-vcpkg/downloads/**
+          key: windows-vcpkg-tree-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-windows-core
 
       - name: Install Windows native dependencies
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/aither-vcpkg-binary-cache
         run: |
-          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           $env:VCPKG_ROOT = Join-Path $env:RUNNER_TEMP "aither-vcpkg"
-          git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not clone vcpkg."
-          }
-          git -C $env:VCPKG_ROOT checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not check out the pinned vcpkg revision."
-          }
-          & (Join-Path $env:VCPKG_ROOT "bootstrap-vcpkg.bat") -disableMetrics
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not bootstrap vcpkg."
-          }
-          & (Join-Path $env:VCPKG_ROOT "vcpkg.exe") install openssl:x64-windows
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not install OpenSSL for Windows."
+          $vcpkgExecutable = Join-Path $env:VCPKG_ROOT "vcpkg.exe"
+          $opensslLibrary = Join-Path $env:VCPKG_ROOT "installed\x64-windows\lib\libssl.lib"
+          if (-not ((Test-Path -LiteralPath $vcpkgExecutable) -and (Test-Path -LiteralPath $opensslLibrary))) {
+            git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not clone vcpkg."
+            }
+            git -C $env:VCPKG_ROOT fetch --depth 1 origin 0e54c56a29db185d784a3afeb864b8ca822c1866
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not fetch the pinned vcpkg revision."
+            }
+            git -C $env:VCPKG_ROOT checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not check out the pinned vcpkg revision."
+            }
+            & (Join-Path $env:VCPKG_ROOT "bootstrap-vcpkg.bat") -disableMetrics
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not bootstrap vcpkg."
+            }
+            & $vcpkgExecutable install openssl:x64-windows
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not install OpenSSL for Windows."
+            }
           }
 
           $luaRoot = Join-Path $env:GITHUB_WORKSPACE ".lua"

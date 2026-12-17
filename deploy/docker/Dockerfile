@@ -19,7 +19,11 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
         ninja-build \
     && rm -rf /var/lib/apt/lists/*
 
-COPY . .
+# Only the native tree feeds the compile below, so changes to the Lua
+# Runtime sources do not invalidate the native build layer.
+COPY native ./native
+# The native CMakeLists also builds the shim host example from here.
+COPY examples/runtime/native/shim_host.c ./examples/runtime/native/shim_host.c
 RUN bash native/scripts/setup_lua_linux.sh \
     && test -f native/.deps/lua-5.5.1/include/lua.h \
     && cmake -S native -B build/native -G Ninja \
@@ -51,8 +55,8 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
 COPY --from=build /app/native/.deps/lua-5.5.1/lua /usr/local/bin/lua
 COPY --from=build --chown=10001:10001 /app/build/native/liblua5.5.so.0 /app/build/native/liblua5.5.so.0
 COPY --from=build --chown=10001:10001 /app/build/native/lua /app/build/native/lua
-COPY --from=build --chown=10001:10001 /app/src /app/src
-COPY --from=build --chown=10001:10001 /app/scripts/aither-service.lua /app/scripts/aither-service.lua
+COPY --chown=10001:10001 src /app/src
+COPY --chown=10001:10001 scripts/aither-service.lua /app/scripts/aither-service.lua
 
 ENV AITHER_SERVICE_DEPLOYMENT=DOCKER
 ENV AITHER_SERVICE_PORT=8080

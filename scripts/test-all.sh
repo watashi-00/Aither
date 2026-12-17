@@ -42,7 +42,9 @@ if [[ ! -d "${vcpkg_root}/.git" ]]; then
         exit 1
     fi
     echo "Cloning the pinned vcpkg checkout..."
-    git clone https://github.com/microsoft/vcpkg.git "${vcpkg_root}"
+    git clone --filter=blob:none --no-checkout \
+        https://github.com/microsoft/vcpkg.git "${vcpkg_root}"
+    git -C "${vcpkg_root}" fetch --depth 1 origin "${vcpkg_revision}"
 fi
 git -C "${vcpkg_root}" checkout "${vcpkg_revision}"
 if [[ ! -x "${vcpkg_root}/vcpkg" ]]; then

@@ -101,28 +101,41 @@ try {
 
     $vcpkgRoot = Join-Path $repoRoot "native\.deps\vcpkg"
     $vcpkgExecutable = Join-Path $vcpkgRoot "vcpkg.exe"
-    if (-not (Test-Path -LiteralPath (Join-Path $vcpkgRoot ".git"))) {
-        if (Test-Path -LiteralPath $vcpkgRoot) {
-            throw "The vcpkg cache exists but is not a Git checkout: $vcpkgRoot"
+    $opensslExecutable = Join-Path `
+        $vcpkgRoot `
+        "installed\x64-windows\tools\openssl\openssl.exe"
+    # CI restores a prepared dependency tree from cache (pinned vcpkg
+    # revision plus installed OpenSSL) without the .git directory.
+    $hasPreparedVcpkg = (Test-Path -LiteralPath $vcpkgExecutable) -and
+        (Test-Path -LiteralPath $opensslExecutable)
+    if (-not $hasPreparedVcpkg) {
+        if (-not (Test-Path -LiteralPath (Join-Path $vcpkgRoot ".git"))) {
+            if (Test-Path -LiteralPath $vcpkgRoot) {
+                throw "The vcpkg cache exists but is not a Git checkout: $vcpkgRoot"
+            }
+            Write-Host "Cloning the pinned vcpkg checkout..."
+            Invoke-External $git.Source @(
+                "clone", "--filter=blob:none", "--no-checkout",
+                "https://github.com/microsoft/vcpkg.git",
+                $vcpkgRoot
+            )
+            Invoke-External $git.Source @(
+                "-C", $vcpkgRoot, "fetch", "--depth", "1",
+                "origin", $vcpkgRevision
+            )
         }
-        Write-Host "Cloning the pinned vcpkg checkout..."
         Invoke-External $git.Source @(
-            "clone",
-            "https://github.com/microsoft/vcpkg.git",
-            $vcpkgRoot
+            "-C", $vcpkgRoot, "checkout", $vcpkgRevision
+        )
+        if (-not (Test-Path -LiteralPath $vcpkgExecutable)) {
+            Write-Host "Bootstrapping vcpkg..."
+            Invoke-External (Join-Path $vcpkgRoot "bootstrap-vcpkg.bat") @("-disableMetrics")
+        }
+        Write-Host "Preparing pinned OpenSSL development files..."
+        Invoke-External $vcpkgExecutable @(
+            "install", "openssl[tools]:x64-windows"
         )
     }
-    Invoke-External $git.Source @(
-        "-C", $vcpkgRoot, "checkout", $vcpkgRevision
-    )
-    if (-not (Test-Path -LiteralPath $vcpkgExecutable)) {
-        Write-Host "Bootstrapping vcpkg..."
-        Invoke-External (Join-Path $vcpkgRoot "bootstrap-vcpkg.bat") @("-disableMetrics")
-    }
-    Write-Host "Preparing pinned OpenSSL development files..."
-    Invoke-External $vcpkgExecutable @(
-        "install", "openssl[tools]:x64-windows"
-    )
     $env:VCPKG_ROOT = $vcpkgRoot
     $opensslBin = Join-Path $vcpkgRoot "installed\x64-windows\bin"
     $opensslTools = Join-Path $vcpkgRoot "installed\x64-windows\tools\openssl"
