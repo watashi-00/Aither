@@ -219,9 +219,13 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 ```
 
 Host handlers receive JSON-compatible argument maps and return JSON-compatible
-values. Throw `AitherTool.Failure(code, message)` to return a structured tool
-failure to the model. Other runtime failures return a typed `tool_failed`
-result; cancellation and timeout remain Runtime stream outcomes.
+values; returning `null` is a void tool result. Throw
+`AitherTool.Failure(code, message)` to return a structured tool failure to the
+model. Other runtime failures return a typed `tool_failed` result, and a
+result that is not JSON-serializable (for example an arbitrary object, a
+non-finite number, or a cyclic map) returns a structured
+`invalid_tool_result` failure instead of aborting the chat. Cancellation and
+timeout remain Runtime stream outcomes.
 
 `runtime.chat(...)` is stateless: the host supplies any conversation history
 and no Aitheron is created. `runtime.chatStream(...)` offers the same stateless

@@ -24,9 +24,11 @@ local Validation = require("aither.utils.validation")
 ---     { content = "slow", latency_ms = 250 }
 ---
 --- A step may also set `finish_reason`, `usage`, `delta_size` (split
---- `content` into fixed-size streaming deltas), and `match_contains`
---- (assert the last message contains a substring, so script drift fails
---- loudly instead of silently answering the wrong turn).
+--- `content` into fixed-size streaming deltas), and the match assertions
+--- `match_contains` / `match_not_contains` (the last message contains /
+--- does not contain a substring) and `match_history_contains` (some
+--- message in the conversation contains a substring), so script drift
+--- fails loudly instead of silently answering the wrong turn.
 ---
 --- Retry options (`retry_max_attempts`, `retry_base_delay`,
 --- `retry_max_delay`) behave exactly as in the bundled HTTP providers: a
@@ -65,6 +67,8 @@ local STEP_NAMES = {
     delta_size = true,
     latency_ms = true,
     match_contains = true,
+    match_not_contains = true,
+    match_history_contains = true,
     error = true
 }
 
@@ -150,6 +154,14 @@ local function validate_step(step, index)
     end
     if step.match_contains ~= nil and type(step.match_contains) ~= "string" then
         step_error(index, "match_contains must be a string")
+    end
+    if step.match_not_contains ~= nil
+        and type(step.match_not_contains) ~= "string" then
+        step_error(index, "match_not_contains must be a string")
+    end
+    if step.match_history_contains ~= nil
+        and type(step.match_history_contains) ~= "string" then
+        step_error(index, "match_history_contains must be a string")
     end
     if step.error ~= nil then
         if type(step.error) == "string" then
@@ -384,6 +396,48 @@ function FakeChat:_take_step(messages)
                     message = PROVIDER_NAME .. " script step " .. index
                         .. " expected the last message to contain '"
                         .. step.match_contains .. "'",
+                    retryable = false
+                }),
+                0
+            )
+        end
+    end
+
+    if step.match_not_contains ~= nil then
+        local last = messages[#messages]
+        local content = last and last.content
+        if type(content) == "string"
+            and content:find(step.match_not_contains, 1, true) then
+            error(
+                Errors.new("provider", {
+                    provider = "fake",
+                    message = PROVIDER_NAME .. " script step " .. index
+                        .. " expected the last message not to contain '"
+                        .. step.match_not_contains .. "'",
+                    retryable = false
+                }),
+                0
+            )
+        end
+    end
+
+    if step.match_history_contains ~= nil then
+        local found = false
+        for _, message in ipairs(messages) do
+            if type(message.content) == "string"
+                and message.content:find(
+                    step.match_history_contains, 1, true) then
+                found = true
+                break
+            end
+        end
+        if not found then
+            error(
+                Errors.new("provider", {
+                    provider = "fake",
+                    message = PROVIDER_NAME .. " script step " .. index
+                        .. " expected some message to contain '"
+                        .. step.match_history_contains .. "'",
                     retryable = false
                 }),
                 0

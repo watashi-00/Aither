@@ -1496,4 +1496,114 @@ for _, invalid in ipairs({ "\xFF\xFE", { data = "\xFF" } }) do
     runtime:stop()
 end
 
+-- An Aitheron allowlist is authorization, not just tool offering: a
+-- provider that requests a tool outside the Aitheron policy must not
+-- execute it even when the Runtime allowlist permits the tool.
+do
+    local secret_calls = 0
+    local provider_calls = 0
+    local received
+    local runtime = Aither.new({
+        aitherons_enabled = true,
+        debug = false,
+        timeout = 3,
+        chat_provider = {
+            supports_tools = true,
+            chat = function(_, messages)
+                provider_calls = provider_calls + 1
+                if provider_calls == 1 then
+                    return {
+                        model = "fake-model",
+                        finish_reason = "tool_calls",
+                        message = {
+                            role = "assistant",
+                            content = "",
+                            tool_calls = {
+                                { id = "denied-1", name = "secret", arguments = {} }
+                            }
+                        }
+                    }
+                end
+                received = messages
+                return {
+                    model = "fake-model",
+                    finish_reason = "stop",
+                    message = { role = "assistant", content = "handled denial" }
+                }
+            end
+        },
+        tools = { allow = { "secret", "weather" } }
+    })
+    runtime:register_tool({
+        name = "secret",
+        input_schema = { type = "object" },
+        handler = function()
+            secret_calls = secret_calls + 1
+            return "forbidden"
+        end
+    })
+    runtime:register_tool({
+        name = "weather",
+        input_schema = { type = "object" },
+        handler = function()
+            return "18C"
+        end
+    })
+    runtime:start()
+    local agent = runtime:create_aitheron({
+        name = "restricted",
+        tools = { "weather" }
+    })
+    assert(runtime:aitheron_chat(agent, {
+        role = "user",
+        content = "call secret"
+    }).message.content == "handled denial")
+    assert(secret_calls == 0, "denied tool must not execute")
+    assert(received[#received].role == "tool")
+    assert(received[#received].content == "tool_not_available")
+    runtime:stop()
+end
+
+-- Duplicate tool call ids in one provider response make result matching
+-- ambiguous; the response is rejected before any handler runs.
+do
+    local handler_calls = 0
+    local runtime = Aither.new({
+        debug = false,
+        timeout = 3,
+        chat_provider = {
+            supports_tools = true,
+            chat = function()
+                return {
+                    model = "fake-model",
+                    finish_reason = "tool_calls",
+                    message = {
+                        role = "assistant",
+                        content = "",
+                        tool_calls = {
+                            { id = "dup", name = "weather", arguments = {} },
+                            { id = "dup", name = "weather", arguments = {} }
+                        }
+                    }
+                }
+            end
+        },
+        tools = { allow = { "weather" } }
+    })
+    runtime:register_tool({
+        name = "weather",
+        input_schema = { type = "object" },
+        handler = function()
+            handler_calls = handler_calls + 1
+            return "18C"
+        end
+    })
+    runtime:start()
+    assert_error(function()
+        runtime:chat({ { role = "user", content = "weather?" } })
+    end, "duplicate tool call id 'dup'")
+    assert(handler_calls == 0, "duplicate ids must not execute handlers")
+    runtime:stop()
+end
+
 print("Tool loop tests passed")

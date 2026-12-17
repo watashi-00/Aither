@@ -23,7 +23,7 @@ function hostTools(scenario, calls) {
   return (scenario.tools ?? []).map((tool) => ({
     name: tool.name,
     description: `Conformance tool ${tool.name}`,
-    inputSchema: { type: "object" },
+    inputSchema: tool.input_schema ?? { type: "object" },
     ...(tool.timeout_ms ? { timeoutMs: tool.timeout_ms } : {}),
     handler: async () => {
       calls.push(tool.name);
@@ -34,6 +34,14 @@ function hostTools(scenario, calls) {
       }
       if (tool.behavior === "sleep") {
         await new Promise((resolve) => setTimeout(resolve, tool.sleep_ms));
+      }
+      if (tool.behavior === "invalid_result") {
+        const circular = {};
+        circular.self = circular;
+        return circular;
+      }
+      if (tool.behavior === "result_repeat") {
+        return "a".repeat(tool.repeat_count) + (tool.repeat_suffix ?? "");
       }
       return tool.result;
     }
@@ -47,6 +55,9 @@ async function openRuntime(scenario, calls) {
   }
   if (scenario.kind === "embed") {
     config.embedding = { provider: "fake", dimensions: scenario.dimensions };
+  }
+  if (scenario.session_store) {
+    config.session_store = { provider: scenario.session_store };
   }
   const runtime = await createRuntime(config, { tools: hostTools(scenario, calls) });
   await runtime.start();
@@ -74,12 +85,20 @@ for (const scenario of matrix.scenarios) {
     skip: !hasNativeRuntime || (exception ? `documented exception: ${exception}` : false)
   }, async () => {
     const calls = [];
+    if (scenario.expect.create_error_contains) {
+      await assert.rejects(
+        openRuntime(scenario, calls),
+        (error) => String(error.message)
+          .includes(scenario.expect.create_error_contains));
+      return;
+    }
     const runtime = await openRuntime(scenario, calls);
     try {
       if (scenario.expect.error_contains) {
         await assert.rejects(
           runtime.chat(scenario.messages, scenario.options ?? {}),
           (error) => String(error.message).includes(scenario.expect.error_contains));
+        checkExpectations(scenario, { calls });
         return;
       }
       if (scenario.kind === "chat") {
@@ -135,12 +154,22 @@ for (const scenario of matrix.scenarios) {
         await assert.rejects(runtime.chat(scenario.messages));
         return;
       } else if (scenario.kind === "aitheron") {
-        const aitheron = await runtime.createAitheron({
+        const aitheronConfig = {
           name: "conformance",
-          instructions: "Answer briefly."
-        });
+          instructions: "Answer briefly.",
+          ...(scenario.session_id ? { sessionId: scenario.session_id } : {}),
+          ...(scenario.aitheron_tools ? { tools: scenario.aitheron_tools } : {})
+        };
+        let aitheron = await runtime.createAitheron(aitheronConfig);
         let response;
-        for (const turn of scenario.turns) {
+        for (const [index, turn] of scenario.turns.entries()) {
+          if (index > 0 && scenario.recreate_aitheron) {
+            // Destroying and recreating the resident Aitheron with the
+            // same session id proves the history comes from the
+            // SessionStore, not from resident memory.
+            await aitheron.close();
+            aitheron = await runtime.createAitheron(aitheronConfig);
+          }
           response = await aitheron.chat({ role: "user", content: turn });
         }
         checkExpectations(scenario, { content: response.message.content, calls });

@@ -64,6 +64,8 @@ AitherRuntime runtime = AitherRuntime.builder()
 | `usage` | Token usage; default is a deterministic synthetic count derived from message/content byte lengths |
 | `latency_ms` | Simulated latency for this step |
 | `match_contains` | Fail unless the last message contains the substring, so script drift fails loudly |
+| `match_not_contains` | Fail if the last message contains the substring, for example to prove a tool result was truncated |
+| `match_history_contains` | Fail unless some message in the conversation contains the substring, for example to prove persisted history was loaded |
 | `error` | Fail the attempt: a message string, or `{ message, kind, status, retryable, retry_after, provider }`. With `deltas`, the failure surfaces mid-stream |
 
 Provider options: `model` (default `fake-model`), `latency_ms` (default

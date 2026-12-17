@@ -157,13 +157,22 @@ function Contract.validate_response(response)
         if not is_dense then
             error("Chat provider returned invalid tool calls", 3)
         end
+        local seen_call_ids = {}
         for index, call in ipairs(tool_calls) do
             if type(call) ~= "table"
-                or type(call.id) ~= "string"
-                or type(call.name) ~= "string"
+                or not Validation.is_non_empty_string(call.id)
+                or not Validation.is_non_empty_string(call.name)
                 or type(call.arguments) ~= "table" then
                 error("Chat provider returned invalid tool call at index " .. index, 3)
             end
+            if seen_call_ids[call.id] then
+                error(
+                    "Chat provider returned duplicate tool call id '"
+                        .. call.id .. "'",
+                    3
+                )
+            end
+            seen_call_ids[call.id] = true
         end
     end
 

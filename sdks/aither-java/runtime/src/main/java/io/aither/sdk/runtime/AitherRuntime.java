@@ -12,10 +12,13 @@ import io.aither.sdk.internal.stream.StreamCancellationRegistry;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -842,9 +845,23 @@ public final class AitherRuntime implements AutoCloseable {
         } else {
             try {
                 Object result = tool.execute(arguments);
-                envelope.put("ok", true);
-                if (result != null) {
-                    envelope.put("result", result);
+                // A value that cannot cross the native boundary as
+                // JSON-compatible data becomes a structured tool failure
+                // the model can recover from, like a handler exception
+                // or a timeout, instead of aborting the chat at the
+                // serialization boundary.
+                if (isSerializableToolResult(result)) {
+                    envelope.put("ok", true);
+                    if (result != null) {
+                        envelope.put("result", result);
+                    }
+                } else {
+                    envelope.put("ok", false);
+                    envelope.put("error", Map.of(
+                        "code", "invalid_tool_result",
+                        "message", "Host tool " + toolName
+                            + " returned a result that is not JSON-serializable"
+                    ));
                 }
             } catch (AitherTool.Failure failure) {
                 envelope.put("ok", false);
@@ -879,6 +896,63 @@ public final class AitherRuntime implements AutoCloseable {
             false
         );
         return true;
+    }
+
+    /**
+     * Mirrors what the native boundary accepts: null, booleans, finite
+     * numbers, strings without NUL, lists, and maps with string keys,
+     * nested at most 60 levels without cycles (the native
+     * boundary allows 64 including the result envelope).
+     */
+    private static boolean isSerializableToolResult(Object value) {
+        return isSerializableToolResult(
+            value,
+            Collections.newSetFromMap(new IdentityHashMap<>()),
+            0
+        );
+    }
+
+    private static boolean isSerializableToolResult(
+        Object value,
+        Set<Object> ancestors,
+        int depth
+    ) {
+        if (value == null || value instanceof Boolean) {
+            return true;
+        }
+        if (value instanceof Number number) {
+            return Double.isFinite(number.doubleValue());
+        }
+        if (value instanceof String text) {
+            return text.indexOf('\0') < 0;
+        }
+        if (depth > 60 || !ancestors.add(value)) {
+            return false;
+        }
+        try {
+            if (value instanceof List<?> list) {
+                for (Object item : list) {
+                    if (!isSerializableToolResult(item, ancestors, depth + 1)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            if (value instanceof Map<?, ?> map) {
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    if (!(entry.getKey() instanceof String key)
+                        || key.indexOf('\0') >= 0
+                        || !isSerializableToolResult(
+                            entry.getValue(), ancestors, depth + 1)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return false;
+        } finally {
+            ancestors.remove(value);
+        }
     }
 
     void closeChatStream(long id, long cancelToken) {

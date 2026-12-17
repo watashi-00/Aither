@@ -12,7 +12,22 @@ The matrix exists because SDK divergences used to surface in manual
 testing: a whitespace-only stream delta crashed the Java mapper while
 JavaScript accepted it, and a host tool timeout aborted the chat instead
 of becoming a structured failure. Both are scenarios here now, so a
-regression fails CI in the SDK that diverges.
+regression fails CI in the SDK that diverges. Completing the host tool
+coverage also caught runtime bugs the unit tests had missed: an
+Aitheron tool policy filtered which tools were offered to the provider
+but was not enforced at execution time, duplicate tool call ids in one
+provider response executed every handler, and a host tool result that
+was not JSON-serializable aborted the chat with an SDK-specific
+serialization error. All three are scenarios here now.
+
+Coverage follows the host tool acceptance criteria: chat and Aitheron
+host tools, persisted session history across Aitheron recreation,
+allowed and denied tools, invalid schema, arguments, and results,
+result size and tool step limits (at the Runtime defaults of 65536
+bytes and 8 steps, which the SDKs do not yet expose as
+configuration; see #208),
+unknown and duplicate call ids, callback failure, deadlines,
+cancellation, and runtime close.
 
 Both runners already execute inside the existing SDK CI workflows
 (`sdk-aither-java.yaml` through Maven, `sdk-aither-js.yaml` through
@@ -24,16 +39,30 @@ in sync.
 1. Append an entry to `scenarios.json` with a unique `id` and a `kind`:
    `chat`, `stream`, `embed`, `cancel`, `lifecycle`, or `aitheron`.
 2. Script the fake provider with `script` steps. A step carries
-   `content`, `deltas`, `tool_calls`, `error`, `finish_reason`, or
-   `match_contains`. Note that `match_contains` checks only the last
-   message the provider receives, which for tool results is the most
-   recent tool result, not the whole history.
+   `content`, `deltas`, `tool_calls`, `error`, `finish_reason`, or a
+   match assertion. `match_contains` and `match_not_contains` check
+   only the last message the provider receives, which for tool results
+   is the most recent tool result, not the whole history;
+   `match_history_contains` checks every message, which is how
+   persisted history is proven.
 3. Declare host tools with `tools`: `behavior` is `result`, `failure`
-   (structured `code` and `message`), or `sleep` (with `sleep_ms` and
-   `timeout_ms` for the deadline path).
-4. State the normalized expectation in `expect`. Keep it to what both
-   SDKs contractually expose; do not assert SDK-specific error classes.
-5. If the runners disagree, that is the matrix working. Fix the SDK that
+   (structured `code` and `message`), `sleep` (with `sleep_ms` and
+   `timeout_ms` for the deadline path), `invalid_result` (a value that
+   is not JSON-serializable in the host language), or `result_repeat`
+   (with `repeat_count` and `repeat_suffix`, for the result size
+   limit). A tool may set `input_schema`; the default accepts any
+   object.
+4. For `aitheron` scenarios, `aitheron_tools` sets the Aitheron tool
+   policy, and `session_store`, `session_id`, and `recreate_aitheron`
+   exercise persisted history: the resident Aitheron is destroyed and
+   recreated between turns with the same session id.
+5. State the normalized expectation in `expect`: `content`,
+   `finish_reason`, `model`, `deltas`, `tool_calls`, `parsed`,
+   `error_contains` (the chat rejects), or `create_error_contains`
+   (Runtime creation rejects, for example on an invalid tool schema).
+   Keep it to what both SDKs contractually expose; do not assert
+   SDK-specific error classes.
+6. If the runners disagree, that is the matrix working. Fix the SDK that
    diverges in the same change when the fix is small and safe. When it is
    not, open an issue and record the exception in the scenario with an
    `exceptions` entry naming the SDK, the observed behavior, and the

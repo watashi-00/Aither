@@ -96,6 +96,10 @@ export interface FakeScriptStep {
   latency_ms?: number;
   /** Fail unless the last message contains this substring. */
   match_contains?: string;
+  /** Fail if the last message contains this substring. */
+  match_not_contains?: string;
+  /** Fail unless some message in the conversation contains this substring. */
+  match_history_contains?: string;
   /** Fail this attempt instead of answering. Retryable errors consume one
    * step per attempt under the shared retry policy. With `deltas`, the
    * failure surfaces mid-stream and is never retried. */
