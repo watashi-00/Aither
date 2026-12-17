@@ -105,6 +105,7 @@ function Config.new(config)
     self.vector_store = config.vector_store
     self.session_store = config.session_store
     self.chat_provider = config.chat_provider
+    self.chat_providers = config.chat_providers or {}
     self.chat = config.chat
     self.provider_configs = config.provider_configs or {}
     self.tools = config.tools
@@ -122,6 +123,48 @@ function Config.new(config)
     self.events = config.events
 
     return self
+end
+
+local MAX_NAMED_CHAT_PROVIDERS = 64
+
+-- A named chat provider declaration is either a provider configuration
+-- table (the same shape as provider_configs.chat, resolved through the
+-- provider factory, including resilience and fallbacks) or, for direct
+-- Lua embedding, an already constructed chat provider instance.
+local function validate_chat_providers(chat_providers)
+    if chat_providers == nil then
+        return true
+    end
+    if type(chat_providers) ~= "table" then
+        return false, "chat_providers must be a table"
+    end
+    local count = 0
+    for name, declaration in pairs(chat_providers) do
+        count = count + 1
+        if count > MAX_NAMED_CHAT_PROVIDERS then
+            return false, "chat_providers must declare at most "
+                .. MAX_NAMED_CHAT_PROVIDERS .. " providers"
+        end
+        if not Validation.is_non_empty_string(name) or #name > 64 then
+            return false,
+                "chat_providers names must be non-empty strings of at most 64 bytes"
+        end
+        if type(declaration) ~= "table" then
+            return false, "chat_providers." .. name
+                .. " must be a provider configuration or instance"
+        end
+        if type(declaration.chat) == "function" then
+            local valid, contract_error =
+                ProviderContracts.validate("chat", declaration)
+            if not valid then
+                return false, "chat_providers." .. name .. ": " .. contract_error
+            end
+        elseif not Validation.is_non_empty_string(declaration.provider) then
+            return false, "chat_providers." .. name
+                .. " must declare a provider name or expose a chat function"
+        end
+    end
+    return true
 end
 
 ---@param config AitherConfig
@@ -143,6 +186,12 @@ function Config.validate(config)
                     .. tostring(capability)
             end
         end
+    end
+
+    local chat_providers_valid, chat_providers_error =
+        validate_chat_providers(config.chat_providers)
+    if not chat_providers_valid then
+        return false, chat_providers_error
     end
 
     if config.aitherons_enabled ~= nil and type(config.aitherons_enabled) ~= "boolean" then
@@ -328,6 +377,7 @@ end
 ---@field vector_store AitherVectorStore?
 ---@field session_store AitheronSessionStore?
 ---@field provider_configs table<string, table>?
+---@field chat_providers table<string, AitherModelProviderConfig|AitherChatModel>? Named chat providers an Aitheron can select by name.
 ---@field tools AitherToolConfiguration?
 
 ---@class AitherToolConfiguration

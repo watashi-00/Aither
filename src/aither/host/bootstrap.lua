@@ -20,6 +20,7 @@ return function(config)
         concurrency = config.concurrency,
         limits = config.limits,
         tools = config.tools,
+        chat_providers = config.chat_providers,
         provider_configs = {
             chat = config.chat,
             embedding = config.embedding,

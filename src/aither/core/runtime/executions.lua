@@ -113,7 +113,11 @@ function Executions.submit_aitheron_chat_stream(self, id, message, options)
     if not self.aitherons:is_active(id) then
         error("Aitheron is not active", 3)
     end
-    local provider = self.config.chat_provider
+    -- The worker-transport check and the scheduler provider limit key
+    -- follow the provider the Aitheron resolved, not the default: a
+    -- named provider is queued under its declared name so
+    -- concurrency.provider_limits can bound it separately.
+    local provider, provider_name = self.aitherons:provider_for(id)
     if not provider
         or type(provider.chat_stream) ~= "function"
         or provider.supports_worker_transport ~= true then
@@ -142,8 +146,8 @@ function Executions.submit_aitheron_chat_stream(self, id, message, options)
         options = options
     }
     ensure_worker_pool(self)
-    local execution_id, error_code =
-        self.scheduler:submit(request, "chat", deadline_ms, id)
+    local execution_id, error_code = self.scheduler:submit(
+        request, provider_name or "chat", deadline_ms, id)
     if execution_id then
         self.async_stream_aitherons[execution_id] = id
     end

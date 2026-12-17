@@ -113,9 +113,7 @@ local function initialize_aitherons(self)
             self.config.session_store,
             self,
             self.tool_registry,
-            function(name)
-                return self.provider_registries.chat:has(name)
-            end
+            self.named_chat_providers
         )
     end
 end
@@ -181,6 +179,13 @@ function Runtime.new(config)
         end
     end
     self.config.provider_configs = {}
+    self.named_chat_provider_specs, self.named_chat_providers =
+        Providers.prepare_named_chat(self)
+    -- The resolved instances replace the declarations in the config, so
+    -- config.chat_providers always reflects what an Aitheron can select.
+    -- The table identity is stable: deferred resolution fills it in place
+    -- and the Aitheron manager holds the same reference.
+    self.config.chat_providers = self.named_chat_providers
     local chat_provider_resolved = true
     for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
         local resolved = Providers.resolve(self, capability, true)
@@ -188,6 +193,7 @@ function Runtime.new(config)
             chat_provider_resolved = resolved
         end
     end
+    Providers.resolve_named_chat(self, true)
     if chat_provider_resolved then
         Providers.validate_chat(self)
         initialize_aitherons(self)
@@ -231,9 +237,30 @@ function Runtime:prepare()
     for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
         Providers.resolve(self, capability, false)
     end
+    Providers.resolve_named_chat(self, false)
     Providers.validate_chat(self)
     initialize_aitherons(self)
     return self
+end
+
+--- Names of the declared named chat providers, sorted. An Aitheron
+--- selects one of these through its provider field; without a name it
+--- uses the Runtime-level chat provider.
+---@return string[]
+function Runtime:list_named_chat_providers()
+    local names = {}
+    local seen = {}
+    for name in pairs(self.named_chat_providers or {}) do
+        seen[name] = true
+        names[#names + 1] = name
+    end
+    for name in pairs(self.named_chat_provider_specs or {}) do
+        if not seen[name] then
+            names[#names + 1] = name
+        end
+    end
+    table.sort(names)
+    return names
 end
 
 function Runtime:retry_persistence(options)

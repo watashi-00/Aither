@@ -106,6 +106,65 @@ function Providers.resolve(self, capability, defer_unknown)
     return true
 end
 
+--- Prepare the named chat provider declarations from the Runtime config.
+--- Each declaration is either a provider configuration (prepared through
+--- the same factory as the default chat provider, so resilience, ordered
+--- fallbacks, custom modules, and record options behave identically) or
+--- an already constructed instance supplied by a Lua host.
+--- Returns specs and instances keyed by the declared name.
+function Providers.prepare_named_chat(self)
+    local specs = {}
+    local instances = {}
+    for name, declaration in pairs(self.config.chat_providers or {}) do
+        if type(declaration.chat) == "function" then
+            instances[name] = declaration
+        else
+            specs[name] = ProviderFactory.prepare(declaration, "chat")
+        end
+    end
+    return specs, instances
+end
+
+--- Resolve prepared named chat providers into instances, in place.
+--- Mirrors Providers.resolve: an unregistered provider type is deferred
+--- while the Runtime is CREATED so the host can still register a custom
+--- provider factory before start, and is an explicit error afterwards.
+--- Returns true when every named provider is resolved.
+function Providers.resolve_named_chat(self, defer_unknown)
+    local registry = self.provider_registries.chat
+    local names = {}
+    for name in pairs(self.named_chat_provider_specs) do
+        names[#names + 1] = name
+    end
+    table.sort(names)
+    for _, name in ipairs(names) do
+        local spec = self.named_chat_provider_specs[name]
+        if spec then
+            for _, candidate in ipairs(ProviderFactory.specs(spec)) do
+                if not candidate.module and not registry:has(candidate.name) then
+                    if defer_unknown then
+                        return false
+                    end
+                    error(
+                        "Unsupported chat provider: " .. candidate.name
+                            .. " (named provider '" .. name .. "')",
+                        2
+                    )
+                end
+            end
+            self.named_chat_providers[name] = ProviderFactory.instantiate(
+                spec,
+                function(candidate)
+                    return candidate.module or registry:get(candidate.name)
+                end,
+                "chat"
+            )
+            self.named_chat_provider_specs[name] = nil
+        end
+    end
+    return true
+end
+
 function Providers.validate_chat(self)
     if type(self.config.chat_provider) == "table"
         and self.config.chat_provider.supports_tools == false
