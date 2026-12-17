@@ -84,6 +84,9 @@ function checkExpectations(scenario, outcome) {
   if (expect.dimensions !== undefined) {
     assert.equal(outcome.dimensions, expect.dimensions);
   }
+  if (expect.prompt_tokens !== undefined) {
+    assert.equal(outcome.promptTokens, expect.prompt_tokens);
+  }
 }
 
 for (const scenario of matrix.scenarios) {
@@ -161,13 +164,24 @@ for (const scenario of matrix.scenarios) {
         await assert.rejects(runtime.chat(scenario.messages));
         return;
       } else if (scenario.kind === "aitheron") {
+        const aitheronOptions = scenario.aitheron ?? {};
         const aitheronConfig = {
           name: "conformance",
-          instructions: "Answer briefly.",
+          instructions: aitheronOptions.instructions ?? "Answer briefly.",
           ...(scenario.session_id ? { sessionId: scenario.session_id } : {}),
           ...(scenario.aitheron_tools ? { tools: scenario.aitheron_tools } : {}),
           ...(scenario.aitheron_provider
             ? { provider: scenario.aitheron_provider }
+            : {}),
+          ...(aitheronOptions.context_budget !== undefined
+            ? { contextBudget: aitheronOptions.context_budget }
+            : {}),
+          ...(aitheronOptions.token_counter !== undefined
+            ? {
+                tokenCounter: typeof aitheronOptions.token_counter === "string"
+                  ? aitheronOptions.token_counter
+                  : { bytesPerToken: aitheronOptions.token_counter.bytes_per_token }
+              }
             : {})
         };
         let aitheron = await runtime.createAitheron(aitheronConfig);
@@ -185,6 +199,7 @@ for (const scenario of matrix.scenarios) {
         checkExpectations(scenario, {
           content: response.message.content,
           model: response.model,
+          promptTokens: response.usage?.prompt_tokens,
           calls
         });
         await aitheron.close();
