@@ -93,6 +93,7 @@ The repository test scripts and `docs/BUILDING.md` are authoritative for platfor
 - `docs/providers.md`: built-in and custom provider contracts.
 - `docs/retrieval.md`: VectorStore and retrieval contract.
 - `docs/persistence.md`: SessionStore, VectorStore persistence, and outbox semantics.
+- `docs/context-budget.md`: Aitheron context budget, token counting, and counter registration.
 - `docs/extensions.md`: extension manifests, loading, lifecycle, and trust model.
 - `docs/concurrency.md`: owner-thread model, scheduler, worker pool, limits, and scale claims.
 - `docs/service.md`: standalone HTTP API, deployment, authentication, and networking constraints.
