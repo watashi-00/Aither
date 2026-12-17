@@ -67,7 +67,7 @@ jobs:
               exit 1
             fi
             version="${GITHUB_REF_NAME#v}"
-          elif [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+          elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_NAME" == npm-v* ]]; then
             if [[ ! "$GITHUB_REF_NAME" =~ ^npm-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               echo "npm-only tag must use npm-vMAJOR.MINOR.PATCH."
               exit 1
