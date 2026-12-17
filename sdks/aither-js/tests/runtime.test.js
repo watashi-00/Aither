@@ -252,6 +252,75 @@ test("aitheron contextBudget validation and propagation", async () => {
   await runtime.close();
 });
 
+test("aitheron tokenCounter validation and propagation", async () => {
+  let hostConfiguration;
+  const { adapter, calls } = createAdapter({
+    create: async (configuration) => {
+      hostConfiguration = configuration;
+      return { id: "handle" };
+    }
+  });
+  const runtime = await AitherRuntime.create(
+    { aitherons_enabled: true, token_counter: "model-tokenizer" },
+    { adapter }
+  );
+  await runtime.start();
+  assert.equal(hostConfiguration.token_counter, "model-tokenizer");
+
+  const named = await runtime.createAitheron({
+    name: "named",
+    instructions: "Be concise.",
+    contextBudget: 100,
+    tokenCounter: "model-tokenizer"
+  });
+  assert.equal(named.tokenCounter, "model-tokenizer");
+  let createCall = calls.filter(({ method }) => method === "create_aitheron").at(-1);
+  assert.equal(createCall.args[0].token_counter, "model-tokenizer");
+
+  const ratio = await runtime.createAitheron({
+    name: "ratio",
+    instructions: "Be concise.",
+    tokenCounter: { bytesPerToken: 3 }
+  });
+  assert.deepEqual(ratio.tokenCounter, { bytesPerToken: 3 });
+  createCall = calls.filter(({ method }) => method === "create_aitheron").at(-1);
+  assert.deepEqual(createCall.args[0].token_counter, { bytes_per_token: 3 });
+
+  const snapshot = await named.contextUsageSnapshot();
+  assert.equal(snapshot.context_usage, 5);
+  assert.equal(snapshot.context_budget, 10);
+
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", tokenCounter: "" }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", tokenCounter: { bytesPerToken: 0 } }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", tokenCounter: { bytesPerToken: Number.NaN } }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", tokenCounter: () => 1 }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", tokenCounter: { charsPerToken: 4 } }),
+    TypeError
+  );
+
+  await named.close();
+  await ratio.close();
+  await runtime.close();
+
+  await assert.rejects(
+    AitherRuntime.create({ token_counter: { bytes_per_token: -1 } }, { adapter }),
+    TypeError
+  );
+});
+
 test("closing an Aitheron closes its streams before destroying it", async () => {
   const trace = [];
   const token = { id: 21 };

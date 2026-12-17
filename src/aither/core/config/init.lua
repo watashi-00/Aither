@@ -4,6 +4,7 @@ Config.__index = Config
 local ProviderContracts = require("aither.providers.contracts")
 local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
+local TokenCounter = require("aither.core.agents.token_counter")
 
 local DEFAULT_MAX_MEMORY_BYTES = 64 * 1024 * 1024
 local DEFAULT_MAX_INSTRUCTIONS_PER_CALL = 10000000
@@ -121,6 +122,7 @@ function Config.new(config)
     self.max_tool_result_bytes = config.max_tool_result_bytes
         or DEFAULT_MAX_TOOL_RESULT_BYTES
     self.events = config.events
+    self.token_counter = config.token_counter
 
     return self
 end
@@ -210,6 +212,13 @@ function Config.validate(config)
     if config.max_aitheron_history_turns ~= nil
         and not Validation.is_positive_integer(config.max_aitheron_history_turns) then
         return false, "max_aitheron_history_turns must be a positive integer"
+    end
+    if config.token_counter ~= nil then
+        local counter_valid, counter_error =
+            TokenCounter.validate_spec(config.token_counter)
+        if not counter_valid then
+            return false, counter_error
+        end
     end
 
     if type(config.debug) ~= "boolean" then
@@ -370,6 +379,7 @@ end
 ---@field max_resident_aitherons integer?
 ---@field max_aitheron_history_turns integer? Defaults to 100 retained turns per Aitheron.
 ---@field aitherons_enabled boolean? Enables logical Aitheron management; disabled by default.
+---@field token_counter AitherTokenCounterSpec? Default token counter for Aitheron context budgets.
 ---@field debug boolean
 ---@field concurrency AitherConcurrencyOptions?
 ---@field limits AitherRuntimeLimits?

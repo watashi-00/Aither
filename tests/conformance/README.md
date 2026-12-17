@@ -59,13 +59,19 @@ in sync.
    policy, and `session_store`, `session_id`, and `recreate_aitheron`
    exercise persisted history: the resident Aitheron is destroyed and
    recreated between turns with the same session id.
-6. State the normalized expectation in `expect`: `content`,
-   `finish_reason`, `model`, `deltas`, `tool_calls`, `parsed`,
+6. For `aitheron` scenarios, optionally set `aitheron` with
+   `instructions`, `context_budget`, and `token_counter` (a registered
+   name or `{ "bytes_per_token": number }`); `expect.prompt_tokens`
+   checks the fake provider's synthetic prompt usage, which reflects
+   the messages left after context trimming.
+7. State the normalized expectation in `expect`: `content`,
+   `finish_reason`, `model`, `prompt_tokens`, `deltas`, `tool_calls`,
+   `parsed`,
    `error_contains` (the chat rejects), or `create_error_contains`
    (Runtime creation rejects, for example on an invalid tool schema).
    Keep it to what both SDKs contractually expose; do not assert
    SDK-specific error classes.
-7. If the runners disagree, that is the matrix working. Fix the SDK that
+8. If the runners disagree, that is the matrix working. Fix the SDK that
    diverges in the same change when the fix is small and safe. When it is
    not, open an issue and record the exception in the scenario with an
    `exceptions` entry naming the SDK, the observed behavior, and the

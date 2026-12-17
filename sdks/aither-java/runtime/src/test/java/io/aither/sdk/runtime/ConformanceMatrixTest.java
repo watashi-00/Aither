@@ -161,25 +161,9 @@ final class ConformanceMatrixTest {
                         () -> runtime.chat(messages(scenario)));
                 }
                 case "aitheron" -> {
-                    AitheronConfig.Builder config = AitheronConfig.builder()
-                        .name("conformance")
-                        .instructions("Answer briefly.");
-                    if (scenario.get("session_id") != null) {
-                        config.sessionId((String) scenario.get("session_id"));
-                    }
-                    if (scenario.get("aitheron_provider") != null) {
-                        config.provider(
-                            (String) scenario.get("aitheron_provider"));
-                    }
-                    if (scenario.get("aitheron_tools") != null) {
-                        List<String> tools = new ArrayList<>();
-                        for (Object name : list(scenario.get("aitheron_tools"))) {
-                            tools.add((String) name);
-                        }
-                        config.tools(tools);
-                    }
                     ChatResponse response = null;
-                    Aitheron aitheron = runtime.createAitheron(config.build());
+                    Aitheron aitheron = runtime.createAitheron(
+                        aitheronConfig(scenario));
                     try {
                         List<Object> turns = list(scenario.get("turns"));
                         for (int index = 0; index < turns.size(); index++) {
@@ -190,7 +174,8 @@ final class ConformanceMatrixTest {
                                 // the history comes from the SessionStore,
                                 // not from resident memory.
                                 aitheron.close();
-                                aitheron = runtime.createAitheron(config.build());
+                                aitheron = runtime.createAitheron(
+                                    aitheronConfig(scenario));
                             }
                             response = aitheron.chat(
                                 ChatMessage.user((String) turns.get(index)));
@@ -263,6 +248,12 @@ final class ConformanceMatrixTest {
         if (expect.get("parsed") != null) {
             assertEquals(normalize(expect.get("parsed")), normalize(response.parsed()));
         }
+        if (expect.get("prompt_tokens") != null) {
+            assertEquals(
+                ((Number) expect.get("prompt_tokens")).longValue(),
+                response.usage().promptTokens()
+            );
+        }
     }
 
     /** Numbers cross the shim as longs or doubles; compare by value. */
@@ -280,6 +271,40 @@ final class ConformanceMatrixTest {
             return list.stream().map(this::normalize).toList();
         }
         return value;
+    }
+
+    private AitheronConfig aitheronConfig(Map<String, Object> scenario) {
+        Map<String, Object> config = map(scenario.get("aitheron"));
+        AitheronConfig.Builder builder = AitheronConfig.builder()
+            .name("conformance")
+            .instructions(config.get("instructions") instanceof String instructions
+                ? instructions
+                : "Answer briefly.");
+        if (config.get("context_budget") instanceof Number budget) {
+            builder.contextBudget(budget.intValue());
+        }
+        Object tokenCounter = config.get("token_counter");
+        if (tokenCounter instanceof String name) {
+            builder.tokenCounter(TokenCounter.named(name));
+        } else if (tokenCounter instanceof Map<?, ?> ratio
+            && ratio.get("bytes_per_token") instanceof Number bytesPerToken) {
+            builder.tokenCounter(
+                TokenCounter.bytesPerToken(bytesPerToken.doubleValue()));
+        }
+        if (scenario.get("session_id") != null) {
+            builder.sessionId((String) scenario.get("session_id"));
+        }
+        if (scenario.get("aitheron_provider") != null) {
+            builder.provider((String) scenario.get("aitheron_provider"));
+        }
+        if (scenario.get("aitheron_tools") != null) {
+            List<String> tools = new ArrayList<>();
+            for (Object name : list(scenario.get("aitheron_tools"))) {
+                tools.add((String) name);
+            }
+            builder.tools(tools);
+        }
+        return builder.build();
     }
 
     private List<ChatMessage> messages(Map<String, Object> scenario) {

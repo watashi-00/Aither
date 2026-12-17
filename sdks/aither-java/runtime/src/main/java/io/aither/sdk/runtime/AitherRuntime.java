@@ -184,6 +184,12 @@ public final class AitherRuntime implements AutoCloseable {
         if (configuration.contextBudget() != null) {
             aitheronConfiguration.put("context_budget", configuration.contextBudget());
         }
+        if (configuration.tokenCounter() != null) {
+            aitheronConfiguration.put(
+                "token_counter",
+                configuration.tokenCounter().toRuntimeValue()
+            );
+        }
         Object result = invokeInternal(
             "create_aitheron",
             new Object[] { aitheronConfiguration },
@@ -1017,8 +1023,9 @@ public final class AitherRuntime implements AutoCloseable {
 
     /**
      * Returns a read-only snapshot of this Aitheron's context budget and usage.
-     * The map keys are {@code context_budget}, {@code context_usage}, and
-     * {@code context_usage_history}.
+     * The map keys are {@code context_budget}, {@code context_usage},
+     * {@code context_usage_history}, {@code token_counter},
+     * {@code token_counter_errors}, and {@code token_counter_last_error}.
      */
     Map<String, Object> contextAitheronUsage(long id) {
         ensureStarted();

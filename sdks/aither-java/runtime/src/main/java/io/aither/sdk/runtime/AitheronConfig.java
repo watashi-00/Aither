@@ -16,6 +16,8 @@ import java.util.Objects;
  * @param providerOptions optional provider-specific options merged over Runtime-level options
  * @param tools optional allowed subset of Runtime-registered tool names for this Aitheron
  * @param contextBudget optional maximum estimated token budget for this Aitheron's context
+ * @param tokenCounter optional token counter for this Aitheron's context budget;
+ *                     defaults to the Runtime-level counter
  */
 public record AitheronConfig(
     String name,
@@ -24,11 +26,26 @@ public record AitheronConfig(
     String provider,
     Map<String, Object> providerOptions,
     List<String> tools,
-    Integer contextBudget
+    Integer contextBudget,
+    TokenCounter tokenCounter
 ) {
     /** Retains the original constructor for Aitherons without a SessionStore. */
     public AitheronConfig(String name, String instructions) {
-        this(name, instructions, null, null, null, null, null);
+        this(name, instructions, null, null, null, null, null, null);
+    }
+
+    /** Retains the constructor without a token counter. */
+    public AitheronConfig(
+        String name,
+        String instructions,
+        String sessionId,
+        String provider,
+        Map<String, Object> providerOptions,
+        List<String> tools,
+        Integer contextBudget
+    ) {
+        this(name, instructions, sessionId, provider, providerOptions, tools,
+            contextBudget, null);
     }
 
     /** Validates the identity, instruction, policy, and budget fields. */
@@ -73,6 +90,7 @@ public record AitheronConfig(
         private Map<String, Object> providerOptions;
         private List<String> tools;
         private Integer contextBudget;
+        private TokenCounter tokenCounter;
 
         private Builder() {}
 
@@ -130,9 +148,18 @@ public record AitheronConfig(
             return this;
         }
 
+        /**
+         * Sets the token counter for this Aitheron's context budget.
+         * Defaults to the Runtime-level counter when not set.
+         */
+        public Builder tokenCounter(TokenCounter tokenCounter) {
+            this.tokenCounter = tokenCounter;
+            return this;
+        }
+
         /** Validates and builds the configuration. */
         public AitheronConfig build() {
-            return new AitheronConfig(name, instructions, sessionId, provider, providerOptions, tools, contextBudget);
+            return new AitheronConfig(name, instructions, sessionId, provider, providerOptions, tools, contextBudget, tokenCounter);
         }
     }
 }

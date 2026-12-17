@@ -49,6 +49,15 @@ public final class Aitheron implements AutoCloseable {
     }
 
     /**
+     * Returns the configured token counter for this Aitheron, or
+     * {@code null} when the Runtime-level counter or the fallback estimate
+     * applies.
+     */
+    public TokenCounter tokenCounter() {
+        return configuration.tokenCounter();
+    }
+
+    /**
      * Returns the accumulated estimated token usage for this Aitheron, or
      * {@code null} when it cannot be read from the Runtime.
      */
@@ -56,6 +65,17 @@ public final class Aitheron implements AutoCloseable {
         Map<String, Object> usage = runtime.contextAitheronUsage(id);
         Object value = usage.get("context_usage");
         return value instanceof Number number ? number.intValue() : null;
+    }
+
+    /**
+     * Returns the full context budget snapshot for this Aitheron: the
+     * budget, accumulated usage and history, the configured token counter,
+     * and any recorded token counter failures. Keys are the Runtime's
+     * snake_case field names, such as {@code context_budget} and
+     * {@code token_counter_errors}.
+     */
+    public Map<String, Object> contextUsageSnapshot() {
+        return runtime.contextAitheronUsage(id);
     }
 
     /** Sends a user message and returns the completed response. */

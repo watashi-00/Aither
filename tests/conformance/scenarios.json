@@ -872,6 +872,34 @@
         "content": "from the named provider",
         "model": "alt-model"
       }
+    },
+    {
+      "id": "aitheron-context-budget-token-counter",
+      "kind": "aitheron",
+      "script": [
+        {
+          "content": "reply one"
+        },
+        {
+          "content": "reply two"
+        }
+      ],
+      "turns": [
+        "first turn here",
+        "second turn"
+      ],
+      "aitheron": {
+        "instructions": "Answer briefly.",
+        "context_budget": 55,
+        "token_counter": {
+          "bytes_per_token": 1
+        }
+      },
+      "expect": {
+        "content": "reply two",
+        "prompt_tokens": 35
+      },
+      "aitherons_enabled": true
     }
   ]
 }

@@ -123,8 +123,8 @@ local runtime = Aither.new({
 })
 ```
 
-Extensions that register providers, tools, or hooks must be loaded before
-`runtime:start()`:
+Extensions that register providers, tools, hooks, or token counters must
+be loaded before `runtime:start()`:
 
 ```lua
 return {
@@ -184,6 +184,7 @@ The extension access paths are:
 | Chat, embeddings, indexing, retrieval, Aitherons, and persistence | Call the corresponding documented Runtime methods on the Runtime object. |
 | Provider registration | Call `runtime:register_provider` during initialization, before `runtime:start()`. |
 | Tool registration | Call `runtime:register_tool` before start; the host must also allow the tool through `tools.allow`. |
+| Token counter registration | Call `runtime:register_token_counter` before start; the host selects the counter by name per Runtime or per Aitheron. |
 | Provider and tool hooks | Call `runtime:use_hook` before start. Hooks run only at their documented hook points; they are not general event listeners. |
 | Extension operations and declared capabilities | The host invokes them with `runtime:invoke_extension` or `runtime:invoke_extension_capability`. |
 | Chat and tool events | Consume events from a specific Lua chat stream or inspect `runtime:tool_events()`. Events are not broadcast to all extensions. |
@@ -224,13 +225,13 @@ runtime:register_tool({
 })
 ```
 
-The provider and tool registries, along with hook registration, freeze when
-`runtime:start()` completes. Registration afterward returns `registry_frozen`.
+The provider, tool, and token counter registries, along with hook
+registration, freeze when `runtime:start()` completes. Registration afterward returns `registry_frozen`.
 Registry names must match
 `^[a-z][a-z0-9_.%-]{0,63}$`.
 
-Extensions that do not register providers, tools, or hooks may also be loaded
-after the Runtime starts.
+Extensions that do not register providers, tools, hooks, or token counters
+may also be loaded after the Runtime starts.
 
 Registry errors use short codes:
 
@@ -370,7 +371,8 @@ standalone service API.
 
 `load_extension` takes the path to the extension's `manifest.lua` file, not
 just its containing directory. Load it before starting the Runtime when it
-registers providers, tools, or hooks. An extension that only adds operations
+registers providers, tools, hooks, or token counters. An extension that
+only adds operations
 can also be loaded after the Runtime starts:
 
 ```lua

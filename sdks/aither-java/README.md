@@ -422,25 +422,37 @@ Aitheron's chat calls.
 ### Context budget
 
 An Aitheron can optionally declare a `contextBudget` (an integer token limit).
-The estimated token usage of the messages sent to the provider is accumulated
-across turns. Before sending a turn, the Runtime trims the oldest complete
-turns when usage exceeds the budget, always preserving the first system message
-and tool-call/tool-result pairs (it never cuts in the middle of a pair). Token
-usage is summed from the provider's `prompt_tokens`/`completion_tokens` when
-present, otherwise estimated from message size (roughly 1 token per 4 bytes).
+Before sending a turn, the Runtime counts the messages and trims the oldest
+ones when the count exceeds the budget, always preserving the first system
+message and tool-call/tool-result pairs (it never cuts in the middle of a
+pair). Token usage is accumulated across turns from the provider's
+`prompt_tokens`/`completion_tokens` when present, otherwise from the counted
+estimate.
+
+How tokens are counted is configurable with `TokenCounter`, per Aitheron or
+as a Runtime-level default (builder `tokenCounter(...)`). A counter is either
+the name of a counter registered in the Runtime, for example by a Lua
+extension wrapping a model tokenizer, or a fixed bytes-per-token ratio.
+Without a counter, the Runtime estimates roughly 1 token per 4 ASCII bytes
+and 1 token per non-ASCII character.
 
 ```java
 Aitheron budgetAgent = runtime.createAitheron(
     AitheronConfig.builder()
         .name("budget-agent")
         .instructions("You are a concise assistant.")
-        .contextBudget(100)
+        .contextBudget(32000)
+        .tokenCounter(TokenCounter.named("acme-tokenizer"))
+        // or TokenCounter.bytesPerToken(3.0)
         .build()
 );
 ```
 
-Read the current usage through `Aitheron.contextBudget()` (the configured limit).
-Omit `contextBudget()` to retain unlimited history.
+Read the configured limit through `Aitheron.contextBudget()`, the accumulated
+usage through `Aitheron.contextUsage()`, and the full snapshot, including
+recorded token counter failures, through `Aitheron.contextUsageSnapshot()`.
+Omit `contextBudget()` to retain unlimited history. See the
+[context budget guide](../../docs/context-budget.md).
 
 ## Testing with the fake provider
 
