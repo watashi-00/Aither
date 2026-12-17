@@ -42,6 +42,8 @@ const hostConfigurationKeys = new Set([
   "total_timeout",
   "concurrency",
   "limits",
+  "max_tool_steps",
+  "max_tool_result_bytes",
   "token_counter"
 ]);
 
@@ -87,6 +89,16 @@ export class AitherRuntime {
         || typeof adapter.close !== "function") {
       throw new TypeError("adapter must implement create, invoke, and close");
     }
+    validateToolLimit(
+      hostConfiguration.max_tool_steps,
+      "max_tool_steps",
+      65536
+    );
+    validateToolLimit(
+      hostConfiguration.max_tool_result_bytes,
+      "max_tool_result_bytes",
+      16777216
+    );
     const hostTools = normalizeHostTools(tools);
     const normalizedConfiguration = { ...hostConfiguration };
     if (hostConfiguration.token_counter !== undefined) {
@@ -823,6 +835,17 @@ export class Aitheron {
     if (this.#closed || this.#closing) {
       throw new Error("Aitheron has been closed");
     }
+  }
+}
+
+// Mirrors the Runtime configuration validation so an invalid tool limit
+// fails at createRuntime instead of inside the native boundary.
+function validateToolLimit(value, fieldName, maximum) {
+  if (value !== undefined
+      && (!Number.isSafeInteger(value) || value <= 0 || value > maximum)) {
+    throw new TypeError(
+      `${fieldName} must be a positive integer no greater than ${maximum}`
+    );
   }
 }
 

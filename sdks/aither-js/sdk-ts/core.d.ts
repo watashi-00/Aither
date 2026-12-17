@@ -226,6 +226,18 @@ export interface RuntimeHostConfiguration {
     max_memory_bytes?: number;
     max_instructions_per_call?: number;
   };
+  /**
+   * Maximum tool executions in one chat tool loop (default 8, maximum
+   * 65536). A chat that requests another tool after the limit fails with
+   * `max_steps_exceeded`.
+   */
+  max_tool_steps?: number;
+  /**
+   * Maximum size of one tool result sent back to the provider, in bytes
+   * (default 65536, maximum 16777216). Longer results are truncated
+   * without splitting a UTF-8 sequence.
+   */
+  max_tool_result_bytes?: number;
   token_counter?: string | { bytes_per_token: number };
   debug?: boolean;
   timeout?: number;

@@ -35,6 +35,7 @@ public final class JniBoundarySmokeTest {
         verifyNativeRuntimeDirectoryCleanup();
         verifyReservedOptionGuards();
         verifyInstructionLimitConfiguration();
+        verifyToolLimitConfiguration();
 
         String input = "Hello, world 🌍";
         AitherRuntime lifecycleRuntime = AitherRuntime.builder().build();
@@ -362,6 +363,31 @@ public final class JniBoundarySmokeTest {
         );
         try (AitherRuntime ignored = AitherRuntime.builder()
             .maxInstructionsPerCall(100_000_000L)
+            .build()
+            .start()) {
+        }
+    }
+
+    private static void verifyToolLimitConfiguration() {
+        assertIllegalArgument(
+            () -> AitherRuntime.builder().maxToolSteps(0),
+            "between 1 and 65536"
+        );
+        assertIllegalArgument(
+            () -> AitherRuntime.builder().maxToolSteps(65_537),
+            "between 1 and 65536"
+        );
+        assertIllegalArgument(
+            () -> AitherRuntime.builder().maxToolResultBytes(0),
+            "between 1 and 16777216"
+        );
+        assertIllegalArgument(
+            () -> AitherRuntime.builder().maxToolResultBytes(16_777_217),
+            "between 1 and 16777216"
+        );
+        try (AitherRuntime ignored = AitherRuntime.builder()
+            .maxToolSteps(65_536)
+            .maxToolResultBytes(16_777_216)
             .build()
             .start()) {
         }

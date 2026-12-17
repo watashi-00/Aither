@@ -268,6 +268,44 @@ public final class AitherRuntimeBuilder {
     }
 
     /**
+     * Sets the maximum number of tool executions in one chat tool loop.
+     *
+     * <p>The default is 8 steps. A chat that requests another tool after
+     * the limit fails with {@code max_steps_exceeded}.</p>
+     *
+     * @param maxToolSteps tool step limit between 1 and 65536
+     * @return this builder
+     */
+    public AitherRuntimeBuilder maxToolSteps(int maxToolSteps) {
+        if (maxToolSteps <= 0 || maxToolSteps > 65_536) {
+            throw new IllegalArgumentException(
+                "maxToolSteps must be between 1 and 65536"
+            );
+        }
+        hostConfiguration.put("max_tool_steps", maxToolSteps);
+        return this;
+    }
+
+    /**
+     * Sets the maximum size of one tool result sent back to the provider.
+     *
+     * <p>The default is 65536 bytes. Longer results are truncated to this
+     * size without splitting a UTF-8 sequence.</p>
+     *
+     * @param maxToolResultBytes result size limit between 1 and 16777216
+     * @return this builder
+     */
+    public AitherRuntimeBuilder maxToolResultBytes(int maxToolResultBytes) {
+        if (maxToolResultBytes <= 0 || maxToolResultBytes > 16_777_216) {
+            throw new IllegalArgumentException(
+                "maxToolResultBytes must be between 1 and 16777216"
+            );
+        }
+        hostConfiguration.put("max_tool_result_bytes", maxToolResultBytes);
+        return this;
+    }
+
+    /**
      * Sets the overall streaming deadline; defaults to {@code timeoutSeconds}.
      *
      * @param timeout finite positive deadline in seconds
