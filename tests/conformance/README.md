@@ -24,8 +24,7 @@ Coverage follows the host tool acceptance criteria: chat and Aitheron
 host tools, persisted session history across Aitheron recreation,
 allowed and denied tools, invalid schema, arguments, and results,
 result size and tool step limits (at the Runtime defaults of 65536
-bytes and 8 steps, which the SDKs do not yet expose as
-configuration; see #208),
+bytes and 8 steps, and with configured non-default values),
 unknown and duplicate call ids, callback failure, deadlines,
 cancellation, and runtime close.
 
@@ -47,7 +46,9 @@ in sync.
    persisted history is proven.
 3. An `aitheron` scenario may declare named chat providers with
    `chat_providers` (name to `{ model, script }`) and select one with
-   `aitheron_provider`.
+   `aitheron_provider`. Any scenario may set `max_tool_steps` or
+   `max_tool_result_bytes` to run with configured tool limits instead
+   of the Runtime defaults.
 4. Declare host tools with `tools`: `behavior` is `result`, `failure`
    (structured `code` and `message`), `sleep` (with `sleep_ms` and
    `timeout_ms` for the deadline path), `invalid_result` (a value that

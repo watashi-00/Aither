@@ -805,6 +805,164 @@
       }
     },
     {
+      "id": "host-tool-step-limit-configured",
+      "kind": "chat",
+      "max_tool_steps": 9,
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "Finished after nine tool steps."
+        }
+      ],
+      "tools": [
+        {
+          "name": "loop_tool",
+          "behavior": "result",
+          "result": "again"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "loop nine times"
+        }
+      ],
+      "expect": {
+        "content": "Finished after nine tool steps.",
+        "tool_calls": [
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool",
+          "loop_tool"
+        ]
+      }
+    },
+    {
+      "id": "host-tool-result-size-limit-configured",
+      "kind": "chat",
+      "max_tool_result_bytes": 131072,
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "big_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "The full result arrived.",
+          "match_contains": "TAILMARKER"
+        }
+      ],
+      "tools": [
+        {
+          "name": "big_tool",
+          "behavior": "result_repeat",
+          "repeat_count": 70000,
+          "repeat_suffix": "TAILMARKER"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "run the big tool"
+        }
+      ],
+      "expect": {
+        "content": "The full result arrived.",
+        "tool_calls": [
+          "big_tool"
+        ]
+      }
+    },
+    {
       "id": "host-tool-duplicate-call-ids",
       "kind": "chat",
       "script": [
