@@ -2,6 +2,13 @@ name: SDK and Runtime CI Orchestrator
 
 on:
   pull_request:
+  # Pushes to main also run the full suite so dependency caches
+  # (vcpkg, Maven, npm, Lua, Docker layers) are saved under the default
+  # branch, the only cache scope every pull request can restore from.
+  # Caches saved by a pull request are scoped to that pull request and
+  # are invisible to the next one.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
