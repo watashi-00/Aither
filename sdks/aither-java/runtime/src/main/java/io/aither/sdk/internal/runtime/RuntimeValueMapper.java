@@ -35,6 +35,11 @@ public final class RuntimeValueMapper {
             }
             return new ChatStreamEvent(type, content, null);
         }
+        if (type.equals("tool_call_started") || type.equals("tool_call_finished")) {
+            // Tool lifecycle events pass through to the stream consumer,
+            // matching the JavaScript SDK. They carry no delta content.
+            return new ChatStreamEvent(type, null, null);
+        }
         if (type.equals("completed")) {
             return new ChatStreamEvent(
                 type,

@@ -34,6 +34,18 @@ final class RuntimeValueMapperTest {
     }
 
     @Test
+    void mapsToolLifecycleStreamEvents() {
+        for (String type : List.of("tool_call_started", "tool_call_finished")) {
+            ChatStreamEvent event = RuntimeValueMapper.readChatStreamEvent(
+                Map.of("type", type, "id", "call-1", "name", "get_weather")
+            );
+            assertEquals(type, event.type());
+            assertNull(event.content());
+            assertNull(event.response());
+        }
+    }
+
+    @Test
     void mapsWhitespaceOnlyStreamDelta() {
         ChatStreamEvent event = RuntimeValueMapper.readChatStreamEvent(
             Map.of("type", "delta", "content", "\n\n")
