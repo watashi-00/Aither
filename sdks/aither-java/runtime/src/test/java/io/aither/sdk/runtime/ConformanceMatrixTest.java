@@ -1,0 +1,393 @@
+package io.aither.sdk.runtime;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatProviderConfig;
+import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.TestFactory;
+
+/**
+ * Shared cross-SDK conformance matrix. The scenario definitions live in
+ * tests/conformance/scenarios.json and the JavaScript runner executes the
+ * same file against the deterministic fake provider. A divergence between
+ * SDKs fails here or there, not in production.
+ */
+final class ConformanceMatrixTest {
+
+    @TestFactory
+    List<DynamicTest> conformanceScenarios() throws IOException {
+        Map<String, Object> matrix = Json.parseObject(
+            Files.readString(scenariosPath()));
+        List<DynamicTest> tests = new ArrayList<>();
+        for (Object entry : list(matrix.get("scenarios"))) {
+            Map<String, Object> scenario = map(entry);
+            Object exception = map(scenario.get("exceptions")).get("java");
+            tests.add(DynamicTest.dynamicTest(
+                "conformance: " + scenario.get("id")
+                    + (exception == null ? "" : " (documented exception: " + exception + ")"),
+                () -> {
+                    if (exception == null) {
+                        runScenario(scenario);
+                    }
+                }));
+        }
+        return tests;
+    }
+
+    private void runScenario(Map<String, Object> scenario) {
+        List<String> calls = new CopyOnWriteArrayList<>();
+        Map<String, Object> expect = map(scenario.get("expect"));
+        AitherRuntimeBuilder builder = AitherRuntime.builder();
+        if (scenario.get("script") != null) {
+            builder.chatProvider(ChatProviderConfig.builder("fake")
+                .option("script", scenario.get("script"))
+                .build());
+        }
+        if ("embed".equals(scenario.get("kind"))) {
+            builder.embeddingProvider(EmbeddingProviderConfig.builder("fake")
+                .option("dimensions", scenario.get("dimensions"))
+                .build());
+        }
+        if (Boolean.TRUE.equals(scenario.get("aitherons_enabled"))) {
+            builder.enableAitherons();
+        }
+        for (Object entry : list(scenario.get("tools"))) {
+            builder.tool(hostTool(map(entry), calls));
+        }
+        try (AitherRuntime runtime = builder.build().start()) {
+            if (expect.get("error_contains") != null) {
+                RuntimeException error = assertThrows(RuntimeException.class,
+                    () -> runtime.chat(messages(scenario), options(scenario)));
+                assertTrue(String.valueOf(error.getMessage())
+                    .contains((String) expect.get("error_contains")),
+                    () -> "unexpected error: " + error.getMessage());
+                return;
+            }
+            switch ((String) scenario.get("kind")) {
+                case "chat" -> {
+                    ChatResponse response = runtime.chat(
+                        messages(scenario), options(scenario));
+                    check(expect, response, null, calls);
+                }
+                case "stream" -> {
+                    List<String> deltas = new ArrayList<>();
+                    ChatResponse completed = null;
+                    try (ChatStream stream = runtime.chatStream(messages(scenario))) {
+                        while (stream.hasNext()) {
+                            ChatStreamEvent event = stream.next();
+                            if (event.type().equals("delta")) {
+                                deltas.add(event.content());
+                            } else {
+                                completed = event.response();
+                            }
+                        }
+                    }
+                    check(expect, completed, deltas, calls);
+                }
+                case "embed" -> {
+                    Embedding embedding = runtime.embed((String) scenario.get("input"));
+                    assertEquals(
+                        ((Number) expect.get("dimensions")).intValue(),
+                        embedding.dimensions());
+                    assertEquals(expect.get("model"), embedding.model());
+                    Embedding again = runtime.embed((String) scenario.get("input"));
+                    assertEquals(embedding.vector(), again.vector());
+                }
+                case "cancel" -> {
+                    boolean cancelled = false;
+                    int seen = 0;
+                    try (ChatStream stream = runtime.chatStream(messages(scenario))) {
+                        while (stream.hasNext()) {
+                            ChatStreamEvent event = stream.next();
+                            if (event.type().equals("delta")) {
+                                seen++;
+                                if (seen >= ((Number) scenario
+                                        .get("cancel_after_deltas")).intValue()) {
+                                    stream.close();
+                                    cancelled = true;
+                                    break;
+                                }
+                            }
+                        }
+                    } catch (RuntimeException error) {
+                        cancelled = true;
+                    }
+                    assertEquals(expect.get("cancelled"), cancelled);
+                }
+                case "lifecycle" -> {
+                    ChatResponse response = runtime.chat(messages(scenario));
+                    check(expect, response, null, calls);
+                    runtime.close();
+                    assertThrows(RuntimeException.class,
+                        () -> runtime.chat(messages(scenario)));
+                }
+                case "aitheron" -> {
+                    ChatResponse response = null;
+                    try (Aitheron aitheron = runtime.createAitheron(
+                            new AitheronConfig("conformance", "Answer briefly."))) {
+                        for (Object turn : list(scenario.get("turns"))) {
+                            response = aitheron.chat(ChatMessage.user((String) turn));
+                        }
+                    }
+                    check(expect, response, null, calls);
+                }
+                default -> fail("unknown scenario kind " + scenario.get("kind"));
+            }
+        }
+    }
+
+    private AitherTool hostTool(Map<String, Object> tool, List<String> calls) {
+        AitherTool.Builder builder = AitherTool.builder((String) tool.get("name"))
+            .description("Conformance tool " + tool.get("name"))
+            .inputSchema(Map.of("type", "object"));
+        if (tool.get("timeout_ms") != null) {
+            builder.timeoutMillis(((Number) tool.get("timeout_ms")).longValue());
+        }
+        return builder.handler(arguments -> {
+            calls.add((String) tool.get("name"));
+            if ("failure".equals(tool.get("behavior"))) {
+                throw new AitherTool.Failure(
+                    (String) tool.get("code"), (String) tool.get("message"));
+            }
+            if ("sleep".equals(tool.get("behavior"))) {
+                try {
+                    Thread.sleep(((Number) tool.get("sleep_ms")).longValue());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return tool.get("result");
+        }).build();
+    }
+
+    private void check(
+            Map<String, Object> expect,
+            ChatResponse response,
+            List<String> deltas,
+            List<String> calls) {
+        if (expect.get("content") != null) {
+            assertEquals(expect.get("content"), response.message().content());
+        }
+        if (expect.get("finish_reason") != null) {
+            assertEquals(expect.get("finish_reason"), response.finishReason());
+        }
+        if (expect.get("model") != null) {
+            assertEquals(expect.get("model"), response.model());
+        }
+        if (expect.get("deltas") != null) {
+            assertEquals(expect.get("deltas"), deltas);
+        }
+        if (expect.get("tool_calls") != null) {
+            assertEquals(expect.get("tool_calls"), calls);
+        }
+        if (expect.get("parsed") != null) {
+            assertEquals(normalize(expect.get("parsed")), normalize(response.parsed()));
+        }
+    }
+
+    /** Numbers cross the shim as longs or doubles; compare by value. */
+    private Object normalize(Object value) {
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        if (value instanceof Map<?, ?> map) {
+            Map<String, Object> normalized = new LinkedHashMap<>();
+            map.forEach((key, entry) ->
+                normalized.put(String.valueOf(key), normalize(entry)));
+            return normalized;
+        }
+        if (value instanceof List<?> list) {
+            return list.stream().map(this::normalize).toList();
+        }
+        return value;
+    }
+
+    private List<ChatMessage> messages(Map<String, Object> scenario) {
+        List<ChatMessage> messages = new ArrayList<>();
+        for (Object entry : list(scenario.get("messages"))) {
+            Map<String, Object> message = map(entry);
+            messages.add(new ChatMessage(
+                (String) message.get("role"), (String) message.get("content")));
+        }
+        return messages;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> options(Map<String, Object> scenario) {
+        Object options = scenario.get("options");
+        return options == null ? Map.of() : (Map<String, Object>) options;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(Object value) {
+        return value == null ? Map.of() : (Map<String, Object>) value;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> list(Object value) {
+        return value == null ? List.of() : (List<Object>) value;
+    }
+
+    private static Path scenariosPath() {
+        Path directory = Path.of("").toAbsolutePath();
+        while (directory != null) {
+            Path candidate = directory.resolve(
+                Path.of("tests", "conformance", "scenarios.json"));
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+            directory = directory.getParent();
+        }
+        throw new IllegalStateException("Could not locate conformance scenarios");
+    }
+
+    /** Minimal JSON reader for the controlled scenario file format. */
+    private static final class Json {
+        private final String text;
+        private int position;
+
+        private Json(String text) {
+            this.text = text;
+        }
+
+        static Map<String, Object> parseObject(String text) {
+            Json json = new Json(text);
+            Object value = json.value();
+            json.skipWhitespace();
+            if (json.position != text.length()) {
+                throw new IllegalArgumentException("Trailing JSON content");
+            }
+            return map(value);
+        }
+
+        private Object value() {
+            skipWhitespace();
+            char next = text.charAt(position);
+            return switch (next) {
+                case '{' -> object();
+                case '[' -> array();
+                case '"' -> string();
+                case 't' -> literal("true", Boolean.TRUE);
+                case 'f' -> literal("false", Boolean.FALSE);
+                case 'n' -> literal("null", null);
+                default -> number();
+            };
+        }
+
+        private Map<String, Object> object() {
+            Map<String, Object> object = new LinkedHashMap<>();
+            position++;
+            skipWhitespace();
+            if (text.charAt(position) == '}') {
+                position++;
+                return object;
+            }
+            while (true) {
+                skipWhitespace();
+                String key = string();
+                skipWhitespace();
+                expect(':');
+                object.put(key, value());
+                skipWhitespace();
+                if (text.charAt(position++) == '}') {
+                    return object;
+                }
+            }
+        }
+
+        private List<Object> array() {
+            List<Object> array = new ArrayList<>();
+            position++;
+            skipWhitespace();
+            if (text.charAt(position) == ']') {
+                position++;
+                return array;
+            }
+            while (true) {
+                array.add(value());
+                skipWhitespace();
+                if (text.charAt(position++) == ']') {
+                    return array;
+                }
+            }
+        }
+
+        private String string() {
+            StringBuilder builder = new StringBuilder();
+            position++;
+            while (true) {
+                char next = text.charAt(position++);
+                if (next == '"') {
+                    return builder.toString();
+                }
+                if (next != '\\') {
+                    builder.append(next);
+                    continue;
+                }
+                char escape = text.charAt(position++);
+                switch (escape) {
+                    case 'n' -> builder.append('\n');
+                    case 't' -> builder.append('\t');
+                    case 'r' -> builder.append('\r');
+                    case 'b' -> builder.append('\b');
+                    case 'f' -> builder.append('\f');
+                    case 'u' -> {
+                        builder.append((char) Integer.parseInt(
+                            text.substring(position, position + 4), 16));
+                        position += 4;
+                    }
+                    default -> builder.append(escape);
+                }
+            }
+        }
+
+        private Object literal(String literal, Object value) {
+            if (!text.startsWith(literal, position)) {
+                throw new IllegalArgumentException("Invalid JSON literal");
+            }
+            position += literal.length();
+            return value;
+        }
+
+        private Number number() {
+            int start = position;
+            while (position < text.length()
+                    && "-+0123456789.eE".indexOf(text.charAt(position)) >= 0) {
+                position++;
+            }
+            String token = text.substring(start, position);
+            return token.contains(".") || token.contains("e") || token.contains("E")
+                ? Double.parseDouble(token)
+                : Long.parseLong(token);
+        }
+
+        private void expect(char expected) {
+            if (text.charAt(position++) != expected) {
+                throw new IllegalArgumentException("Expected " + expected);
+            }
+        }
+
+        private void skipWhitespace() {
+            while (position < text.length()
+                    && Character.isWhitespace(text.charAt(position))) {
+                position++;
+            }
+        }
+    }
+}
