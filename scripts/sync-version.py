@@ -35,6 +35,11 @@ TARGETS = {
     "sdks/aither-js/package-lock.json": [
         rf'("name": "@aither-runtime/sdk-js",\s*"version": ")({SEMVER})(")',
         rf'("": \{{\s*"name": "@aither-runtime/sdk-js",\s*"version": ")({SEMVER})(")',
+        # Platform optionalDependencies must track VERSION or npm ci
+        # rejects the lockfile. The resolved/integrity entries for the
+        # platform packages can only refresh after npm publish, so the
+        # lockfile needs one regeneration commit after each release.
+        rf'("@aither-runtime/sdk-js-(?:linux|win32)-x64": ")({SEMVER})(")',
     ],
     "examples/quickstart/javascript/package.json": [
         rf'("@aither-runtime/sdk-js": "[^"]*?)({SEMVER})(")'
