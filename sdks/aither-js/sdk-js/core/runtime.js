@@ -82,24 +82,25 @@ export class AitherRuntime {
         );
       }
     }
-    if (hostConfiguration.token_counter !== undefined) {
-      normalizeTokenCounter(hostConfiguration.token_counter, "token_counter");
-    }
     if (!adapter || typeof adapter.create !== "function"
         || typeof adapter.invoke !== "function"
         || typeof adapter.close !== "function") {
       throw new TypeError("adapter must implement create, invoke, and close");
     }
     const hostTools = normalizeHostTools(tools);
-    const normalizedConfiguration = hostTools.size === 0
-      ? hostConfiguration
-      : {
-          ...hostConfiguration,
-          tools: {
-            allow: [...hostTools.keys()],
-            host: [...hostTools.values()].map((tool) => tool.descriptor)
-          }
-        };
+    const normalizedConfiguration = { ...hostConfiguration };
+    if (hostConfiguration.token_counter !== undefined) {
+      normalizedConfiguration.token_counter = normalizeTokenCounter(
+        hostConfiguration.token_counter,
+        "token_counter"
+      );
+    }
+    if (hostTools.size > 0) {
+      normalizedConfiguration.tools = {
+        allow: [...hostTools.keys()],
+        host: [...hostTools.values()].map((tool) => tool.descriptor)
+      };
+    }
     let handle;
     try {
       handle = await adapter.create(normalizedConfiguration);
