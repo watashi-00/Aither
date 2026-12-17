@@ -41,6 +41,21 @@ local function allowed_tools(runtime, allowed_tool_names)
     return tools
 end
 
+-- The per-Aitheron allowlist filters which tools are offered to the
+-- provider, but offering is not authorization: a provider can still
+-- request a tool it was not offered, so execution checks the same
+-- allowlist again before any handler runs.
+local function tool_permitted(state, tool)
+    if not tool or not tool.allowed then
+        return false
+    end
+    if state.allowed_tool_names
+        and not state.allowed_tool_names[tool.name] then
+        return false
+    end
+    return true
+end
+
 local function has_hooks(runtime)
     for _, hooks in pairs(runtime.hooks) do
         if #hooks > 0 then
@@ -180,6 +195,7 @@ local function start_state(runtime, messages, options, streaming, allowed_tool_n
         provider = provider,
         provider_options = provider_options,
         working = copy_messages(messages),
+        allowed_tool_names = allowed_tool_names,
         tool_messages = {},
         tool_events = {},
         response_format = copy_value(response_format),
@@ -423,7 +439,7 @@ local function execute_tool(
     local result
     local tool_error
     local total_timeout = false
-    if not tool or not tool.allowed then
+    if not tool_permitted(state, tool) then
         tool_error = "tool_not_available"
     else
         if tool.host then
@@ -495,7 +511,7 @@ end
 local function host_tool_request(self, call)
     local state = self.state
     local tool = state.runtime.tool_registry:find(call.name)
-    if not tool or not tool.allowed or not tool.host then
+    if not tool_permitted(state, tool) or not tool.host then
         return nil
     end
 
