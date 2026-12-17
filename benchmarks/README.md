@@ -9,6 +9,7 @@ dependencies.
 | Directory | Purpose |
 |-----------|---------|
 | `aither/` | Resident Aitheron capacity benchmark. Direct Lua Runtime and C Shim paths. Deterministic synthetic provider. No real model inference. |
+| `aither/capacity/` | Capacity characterization: process RSS, latency percentiles, throughput, worker-pool saturation, overload, recovery, cancellation. Fake providers plus a controlled loopback provider. No real model inference. |
 | `langchain/` | Comparative benchmark using LangChain's `ChatOllama` against a local Ollama endpoint. Python workload that simulates resident sessions client-side. |
 
 ## Resident Aitheron capacity benchmark (`aither/`)
@@ -51,3 +52,20 @@ python -m venv "$env:TEMP\aither-langchain-bench"
 ```
 
 See `benchmarks/langchain/README.md` for details.
+
+## Capacity characterization (`aither/capacity/`)
+
+Measures the Runtime operating envelope under load: RSS by resident
+count, synchronous mixed-load cost (chat, streaming, host tools,
+retrieval) against the fake providers, and worker-pool saturation,
+overload backpressure, recovery, and cancellation against a controlled
+loopback provider with constant delay.
+
+```bash
+python3 benchmarks/aither/capacity/capacity_benchmark.py
+```
+
+See `benchmarks/aither/capacity/README.md` for methodology and limits,
+and [docs/performance.md](../docs/performance.md) for the published
+baseline. There are no pass/fail thresholds; the manual
+`capacity-benchmark` workflow runs it informationally.

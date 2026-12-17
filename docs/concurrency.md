@@ -335,10 +335,16 @@ Each scale runs in its own process. Output is written to
 The scheduler prototype's burst-and-queue benchmark (`scheduler_scale.lua`,
 active limits of 1 to 20,000 with twice as many queued requests and a
 deterministic 8-18 ms virtual service delay) was removed with the old
-unified runner and has no current replacement; the scheduler figures below
-are historical. They measured scheduler bookkeeping and the fake driver's
-state, not real socket, TLS, kernel, provider, or process-RSS costs, and
-must not be described as 20,000 concurrent provider calls.
+unified runner; the scheduler figures below are historical. They measured
+scheduler bookkeeping and the fake driver's state, not real socket, TLS,
+kernel, provider, or process-RSS costs, and must not be described as
+20,000 concurrent provider calls. The current replacement for operational
+measurement is the capacity characterization harness in
+`benchmarks/aither/capacity/`, which drives the real worker pool against
+a controlled loopback provider and records RSS, latency percentiles,
+throughput, saturation, overload backpressure, recovery, and
+cancellation cost; results and limits are in
+[performance.md](performance.md).
 
 The largest successful scales in a report are a machine-specific measurement,
 not portable defaults or a universal support guarantee. No CI timing

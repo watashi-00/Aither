@@ -43,3 +43,12 @@ Custom scales are supported via `--scales`; output is written to
 `report.md`, together with `environment.json` capturing machine metadata and
 configuration. Results describe tested capacity on the measured machine only,
 not a universal supported-capacity guarantee.
+
+## Capacity characterization
+
+The `capacity/` subdirectory holds the operational characterization
+harness (issue #186): process RSS, latency percentiles, throughput,
+worker-pool saturation, overload backpressure, recovery, and
+cancellation cost. It complements this resident-capacity benchmark,
+which measures retained heap and the resident ceiling. See
+[capacity/README.md](capacity/README.md).
