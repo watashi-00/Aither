@@ -560,7 +560,26 @@ export class AitherRuntime {
     } else {
       try {
         const result = await tool.handler(event.arguments);
-        envelope = { ok: true, result };
+        // A handler that returns nothing is a void tool, matching a Java
+        // handler returning null. Any other value must cross the native
+        // boundary as JSON-compatible data; a value that cannot becomes
+        // a structured tool failure the model can recover from, like a
+        // handler exception or a timeout, instead of aborting the chat
+        // at the serialization boundary.
+        if (result === undefined) {
+          envelope = { ok: true, result: null };
+        } else if (isSerializableToolResult(result)) {
+          envelope = { ok: true, result };
+        } else {
+          envelope = {
+            ok: false,
+            error: {
+              code: "invalid_tool_result",
+              message: `Host tool ${event.name} returned a result that `
+                + "is not JSON-serializable"
+            }
+          };
+        }
       } catch (error) {
         const failure = isRecord(error) ? error : normalizeError(error);
         envelope = {
@@ -884,6 +903,44 @@ function normalizeHostTools(tools) {
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// Mirrors what the native boundary accepts: null, booleans, finite
+// numbers, strings without NUL, arrays, and objects with string keys,
+// nested at most 60 levels without cycles (the native boundary allows
+// 64 including the result envelope). Getters that throw make the result
+// invalid rather than propagating into the dispatch path.
+function isSerializableToolResult(value, ancestors = new Set(), depth = 0) {
+  if (value === null || typeof value === "boolean") {
+    return true;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value);
+  }
+  if (typeof value === "string") {
+    return !value.includes("\0");
+  }
+  if (typeof value !== "object" || depth > 60 || ancestors.has(value)) {
+    return false;
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let index = 0; index < value.length; index += 1) {
+        if (!isSerializableToolResult(value[index], ancestors, depth + 1)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return Object.entries(value).every(([key, item]) =>
+      !key.includes("\0")
+      && isSerializableToolResult(item, ancestors, depth + 1));
+  } catch {
+    return false;
+  } finally {
+    ancestors.delete(value);
+  }
 }
 
 function throwCollectedErrors(errors, message) {

@@ -238,8 +238,11 @@ const response = await runtime.chat([
 ]);
 ```
 
-Host handlers return JSON-compatible values. Throw an object or `Error` with
-`code` and `message` to return a structured tool failure to the model.
+Host handlers return JSON-compatible values; returning `undefined` is a void
+tool result. Throw an object or `Error` with `code` and `message` to return a
+structured tool failure to the model. A result that is not JSON-serializable
+(for example a `BigInt`, a function, or a circular object) also becomes a
+structured `invalid_tool_result` failure instead of aborting the chat.
 `runtime.chatStream(...)` dispatches the same registered handlers while keeping
 the public stream events as `delta` and `completed`.
 
