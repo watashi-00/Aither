@@ -10,6 +10,8 @@ import io.aither.sdk.chat.ChatProviderConfig;
 import io.aither.sdk.chat.ChatResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 final class AitheronPolicyIntegrationTest {
@@ -90,6 +92,45 @@ final class AitheronPolicyIntegrationTest {
             assertNotNull(usage);
             assertTrue(usage >= 0);
         }
+    }
+
+    @Test
+    void chatsThroughDeclaredNamedProvider() {
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .chatProvider(ChatProviderConfig.builder("fake")
+                .model("default-model")
+                .option("script", List.of(Map.of("content", "from default")))
+                .build())
+            .namedChatProvider("fast", ChatProviderConfig.builder("fake")
+                .model("fast-model")
+                .option("script", List.of(Map.of("content", "from fast")))
+                .build())
+            .enableAitherons()
+            .build()
+            .start()) {
+
+            try (Aitheron aitheron = runtime.createAitheron(AitheronConfig.builder()
+                    .name("fast-agent")
+                    .instructions("instructions")
+                    .provider("fast")
+                    .build())) {
+                ChatResponse response = aitheron.chat(ChatMessage.user("hello"));
+                assertEquals("from fast", response.message().content());
+                assertEquals("fast-model", response.model());
+            }
+        }
+    }
+
+    @Test
+    void rejectsDuplicateNamedProviderDeclaration() {
+        AitherRuntimeBuilder builder = AitherRuntime.builder()
+            .namedChatProvider("fast", "ollama", "fast-model");
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> builder.namedChatProvider("fast", "ollama", "other-model"));
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> builder.namedChatProvider(" ", "ollama", "other-model"));
     }
 
     private static Path fixturePath(String name) {

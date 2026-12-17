@@ -53,6 +53,13 @@ async function openRuntime(scenario, calls) {
   if (scenario.script) {
     config.chat = fakeProvider(scenario.script);
   }
+  if (scenario.chat_providers) {
+    config.chat_providers = Object.fromEntries(
+      Object.entries(scenario.chat_providers).map(([name, named]) => [
+        name,
+        fakeProvider(named.script, { model: named.model })
+      ]));
+  }
   if (scenario.kind === "embed") {
     config.embedding = { provider: "fake", dimensions: scenario.dimensions };
   }
@@ -158,7 +165,10 @@ for (const scenario of matrix.scenarios) {
           name: "conformance",
           instructions: "Answer briefly.",
           ...(scenario.session_id ? { sessionId: scenario.session_id } : {}),
-          ...(scenario.aitheron_tools ? { tools: scenario.aitheron_tools } : {})
+          ...(scenario.aitheron_tools ? { tools: scenario.aitheron_tools } : {}),
+          ...(scenario.aitheron_provider
+            ? { provider: scenario.aitheron_provider }
+            : {})
         };
         let aitheron = await runtime.createAitheron(aitheronConfig);
         let response;
@@ -172,7 +182,11 @@ for (const scenario of matrix.scenarios) {
           }
           response = await aitheron.chat({ role: "user", content: turn });
         }
-        checkExpectations(scenario, { content: response.message.content, calls });
+        checkExpectations(scenario, {
+          content: response.message.content,
+          model: response.model,
+          calls
+        });
         await aitheron.close();
       } else {
         assert.fail(`unknown scenario kind ${scenario.kind}`);

@@ -190,6 +190,12 @@ export interface RetrieveOptions {
 
 export interface RuntimeHostConfiguration {
   chat?: ProviderConfiguration;
+  /**
+   * Named chat providers an Aitheron can select through its `provider`
+   * field. Each entry has the same shape as `chat`, including resilience
+   * and fallbacks. Aitherons without a provider name keep using `chat`.
+   */
+  chat_providers?: Record<string, ProviderConfiguration>;
   embedding?: ProviderConfiguration;
   vector_store?: ProviderConfiguration;
   session_store?: ProviderConfiguration;
@@ -216,6 +222,11 @@ export interface AitheronConfiguration {
   name: string;
   instructions?: string;
   sessionId?: string;
+  /**
+   * Name of a chat provider declared in `chat_providers`. An unknown
+   * name fails Aitheron creation; omit to use the Runtime-level `chat`
+   * provider.
+   */
   provider?: string;
   providerOptions?: Record<string, JsonValue>;
   tools?: string[];

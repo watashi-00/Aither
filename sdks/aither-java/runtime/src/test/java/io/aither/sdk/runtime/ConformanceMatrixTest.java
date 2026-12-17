@@ -64,6 +64,15 @@ final class ConformanceMatrixTest {
                 .option("dimensions", scenario.get("dimensions"))
                 .build());
         }
+        for (Map.Entry<String, Object> named
+                : map(scenario.get("chat_providers")).entrySet()) {
+            Map<String, Object> namedConfig = map(named.getValue());
+            builder.namedChatProvider(named.getKey(),
+                ChatProviderConfig.builder("fake")
+                    .model((String) namedConfig.get("model"))
+                    .option("script", namedConfig.get("script"))
+                    .build());
+        }
         if (Boolean.TRUE.equals(scenario.get("aitherons_enabled"))) {
             builder.enableAitherons();
         }
@@ -157,6 +166,10 @@ final class ConformanceMatrixTest {
                         .instructions("Answer briefly.");
                     if (scenario.get("session_id") != null) {
                         config.sessionId((String) scenario.get("session_id"));
+                    }
+                    if (scenario.get("aitheron_provider") != null) {
+                        config.provider(
+                            (String) scenario.get("aitheron_provider"));
                     }
                     if (scenario.get("aitheron_tools") != null) {
                         List<String> tools = new ArrayList<>();

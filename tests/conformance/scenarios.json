@@ -844,6 +844,34 @@
         "error_contains": "duplicate tool call id",
         "tool_calls": []
       }
+    },
+    {
+      "id": "aitheron-named-provider",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "script": [
+        {
+          "content": "from the default provider"
+        }
+      ],
+      "chat_providers": {
+        "alt": {
+          "model": "alt-model",
+          "script": [
+            {
+              "content": "from the named provider"
+            }
+          ]
+        }
+      },
+      "aitheron_provider": "alt",
+      "turns": [
+        "hi"
+      ],
+      "expect": {
+        "content": "from the named provider",
+        "model": "alt-model"
+      }
     }
   ]
 }

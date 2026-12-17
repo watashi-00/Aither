@@ -383,6 +383,7 @@ import java.util.Map;
 
 try (AitherRuntime runtime = AitherRuntime.builder()
     .chatProvider("ollama", "llama3.2:latest")
+    .namedChatProvider("custom-provider", "ollama", "llama3.2:1b")
     .concurrency(4, 8, 4, 65536)
     .build()
     .start()) {
@@ -409,7 +410,8 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 }
 ```
 
-The `provider` must name a provider registered in the Runtime before `start()`.
+The `provider` must name a chat provider declared with `namedChatProvider`
+on the builder; an unknown name fails Aitheron creation.
 Tools listed in `tools` must be registered and allowed at the Runtime level;
 the Aitheron can only use the intersection of its allowed tools and the globally
 allowed tools.
