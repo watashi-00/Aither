@@ -1,6 +1,7 @@
 local Chat = require("aither.core.chat")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local AgentChatStream = require("aither.core.agents.chat_stream")
+local TokenCounter = require("aither.core.agents.token_counter")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
 
@@ -52,6 +53,7 @@ end
 ---@field provider_options table? Provider-specific options merged over the Runtime-level options.
 ---@field tools string[]? Allowed subset of Runtime-registered tool names for this Aitheron.
 ---@field context_budget integer? Maximum estimated token budget for this Aitheron's context.
+---@field token_counter AitherTokenCounterSpec? Counter for this Aitheron; defaults to the Runtime-level counter.
 
 ---@class AitheronBatchResult
 ---@field id integer? Created aitheron ID when successful.
@@ -108,7 +110,10 @@ function Agents.new(
     session_store,
     tool_runtime,
     tool_registry,
-    named_chat_providers
+    named_chat_providers,
+    has_chat_provider,
+    default_token_counter,
+    resolve_token_counter
 )
     return setmetatable({
         max_resident_aitherons = max_resident_aitherons,
@@ -118,6 +123,9 @@ function Agents.new(
         tool_runtime = tool_runtime,
         tool_registry = tool_registry,
         named_chat_providers = named_chat_providers or {},
+        has_chat_provider = has_chat_provider,
+        default_token_counter = default_token_counter,
+        resolve_token_counter = resolve_token_counter,
         timeout = timeout,
         total_timeout = total_timeout,
         next_id = 0,
@@ -243,36 +251,30 @@ local function copy_history(history, max_turns)
     return result
 end
 
-local function estimate_tokens(text)
-    if type(text) ~= "string" then
-        return 0
-    end
-    return math.ceil(#text / 4)
+local function new_counter_state(aitheron)
+    return TokenCounter.new_state(aitheron.token_counter, function(message)
+        aitheron.token_counter_errors = (aitheron.token_counter_errors or 0) + 1
+        aitheron.token_counter_last_error = message
+    end)
 end
 
-local function estimate_message_tokens(message)
-    if type(message) ~= "table" then
-        return 0
+-- Resolves the counter for a new Aitheron: its own spec when configured,
+-- otherwise the Runtime-level default. Returns the counter (nil for the
+-- fallback estimate) or nil plus an error message for an invalid spec or an
+-- unknown registered name, so misconfiguration fails at creation time
+-- instead of silently estimating with the wrong tokenizer.
+local function resolve_aitheron_counter(self, config)
+    local spec = config.token_counter
+    if spec == nil then
+        spec = self.default_token_counter
     end
-    local total = estimate_tokens(message.role or "")
-    if type(message.content) == "string" then
-        total = total + estimate_tokens(message.content)
-    elseif type(message.content) == "table" then
-        for _, block in ipairs(message.content) do
-            if type(block) == "table" and type(block.text) == "string" then
-                total = total + estimate_tokens(block.text)
-            end
-        end
+    if spec == nil then
+        return nil
     end
-    return total
-end
-
-local function estimate_tokens_for_messages(messages)
-    local total = 0
-    for _, message in ipairs(messages) do
-        total = total + estimate_message_tokens(message)
+    if not self.resolve_token_counter then
+        return TokenCounter.resolve(spec, nil)
     end
-    return total
+    return self.resolve_token_counter(spec)
 end
 
 -- Returns the inclusive end index of the atomic unit beginning at start_index.
@@ -305,12 +307,12 @@ end
 -- preserved, and tool-call / tool-result pairs are never split: an assistant
 -- message that issued tool calls is grouped with the tool results that follow
 -- it, so the trim never cuts in the middle of a pair.
-local function trim_context_to_budget(messages, max_tokens)
+local function trim_context_to_budget(messages, max_tokens, counter_state)
     if not max_tokens or max_tokens <= 0 then
         return messages
     end
 
-    local total = estimate_tokens_for_messages(messages)
+    local total = TokenCounter.messages_tokens(counter_state, messages)
     if total <= max_tokens then
         return messages
     end
@@ -331,7 +333,7 @@ local function trim_context_to_budget(messages, max_tokens)
     end
 
     while true do
-        local current = estimate_tokens_for_messages(working)
+        local current = TokenCounter.messages_tokens(counter_state, working)
         if current <= max_tokens then
             break
         end
@@ -379,6 +381,12 @@ function AgentManager:create(config)
         if not Validation.is_positive_integer(config.context_budget) then
             error("Aitheron context_budget must be a positive integer", 2)
         end
+    end
+
+    local token_counter, token_counter_error =
+        resolve_aitheron_counter(self, config)
+    if token_counter_error then
+        error(token_counter_error, 2)
     end
 
     if config.tools ~= nil then
@@ -458,6 +466,8 @@ function AgentManager:create(config)
         provider_options = config.provider_options,
         allowed_tools = config.tools,
         context_budget = config.context_budget,
+        token_counter = token_counter,
+        token_counter_errors = 0,
         context_usage = 0,
         context_usage_history = {}
     }
@@ -530,6 +540,14 @@ function AgentManager:create_batch(configs)
                 results[index] = result
                 goto continue
             end
+        end
+
+        local token_counter, token_counter_error =
+            resolve_aitheron_counter(self, config)
+        if token_counter_error then
+            result.error = token_counter_error
+            results[index] = result
+            goto continue
         end
 
         if config.tools ~= nil then
@@ -612,6 +630,8 @@ function AgentManager:create_batch(configs)
             provider_options = config.provider_options,
             allowed_tools = config.tools,
             context_budget = config.context_budget,
+            token_counter = token_counter,
+            token_counter_errors = 0,
             context_usage = 0,
             context_usage_history = {}
         }
@@ -760,9 +780,10 @@ function AgentManager:chat(id, message, options)
 
     local messages, user_message = prepare_messages(aitheron, message)
 
+    local counter_state = new_counter_state(aitheron)
     local context_budget = aitheron.context_budget
     if context_budget and context_budget > 0 then
-        messages = trim_context_to_budget(messages, context_budget)
+        messages = trim_context_to_budget(messages, context_budget, counter_state)
     end
 
     local response
@@ -789,7 +810,8 @@ function AgentManager:chat(id, message, options)
     local completion_tokens = usage.completion_tokens or 0
     local turn_tokens = prompt_tokens + completion_tokens
     if turn_tokens == 0 then
-        turn_tokens = estimate_tokens_for_messages(messages) + estimate_tokens_for_messages({response.message})
+        turn_tokens = TokenCounter.messages_tokens(counter_state, messages)
+            + TokenCounter.messages_tokens(counter_state, { response.message })
     end
 
     local aitheron = self.aitherons[id]
@@ -840,9 +862,10 @@ local function create_chat_stream(self, id, message, options, defer_history_comm
 
     local messages, user_message = prepare_messages(aitheron, message)
 
+    local counter_state = new_counter_state(aitheron)
     local context_budget = aitheron.context_budget
     if context_budget and context_budget > 0 then
-        messages = trim_context_to_budget(messages, context_budget)
+        messages = trim_context_to_budget(messages, context_budget, counter_state)
     end
 
     local source
@@ -897,10 +920,18 @@ function AgentManager:context_usage(id)
     if not aitheron then
         error("Aitheron is not active", 2)
     end
+    local counter = aitheron.token_counter
     return {
         context_budget = aitheron.context_budget,
         context_usage = aitheron.context_usage,
-        context_usage_history = copy_value(aitheron.context_usage_history or {})
+        context_usage_history = copy_value(aitheron.context_usage_history or {}),
+        token_counter = counter and {
+            kind = counter.kind,
+            name = counter.name,
+            bytes_per_token = counter.bytes_per_token
+        } or nil,
+        token_counter_errors = aitheron.token_counter_errors or 0,
+        token_counter_last_error = aitheron.token_counter_last_error
     }
 end
 

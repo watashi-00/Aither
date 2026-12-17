@@ -16,6 +16,7 @@ local AsyncTools = require("aither.core.runtime.async_tools")
 local Events = require("aither.core.events")
 local Providers = require("aither.core.runtime.providers")
 local Tools = require("aither.core.runtime.tools")
+local TokenCounter = require("aither.core.agents.token_counter")
 
 ---@class AitherRuntime
 ---@field config AitherConfig
@@ -52,6 +53,8 @@ local Tools = require("aither.core.runtime.tools")
 ---@field invoke_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
 ---@field extension_capabilities fun(self: AitherRuntime): table
 ---@field invoke_extension_capability fun(self: AitherRuntime, capability: string, name: string, operation: string, arguments: table?): any
+---@field register_token_counter fun(self: AitherRuntime, name: string, counter: fun(text: string): number): table
+---@field list_token_counters fun(self: AitherRuntime): string[]
 ---@field create_aitheron fun(self: AitherRuntime, config: AitheronConfig): integer
 ---@field create_aitherons_batch fun(self: AitherRuntime, configs: AitheronConfig[]): AitheronBatchResult[]
 ---@field aitheron_chat fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
@@ -113,7 +116,16 @@ local function initialize_aitherons(self)
             self.config.session_store,
             self,
             self.tool_registry,
-            self.named_chat_providers
+            self.named_chat_providers,
+            function(name)
+                return self.provider_registries.chat:has(name)
+            end,
+            self.config.token_counter,
+            function(spec)
+                return TokenCounter.resolve(spec, function(name)
+                    return self.token_counter_registry:find(name)
+                end)
+            end
         )
     end
 end
@@ -159,6 +171,7 @@ function Runtime.new(config)
         self.provider_registries[capability] = Registry.new(capability .. " provider")
     end
     self.tool_registry = Registry.new("tool")
+    self.token_counter_registry = Registry.new("token counter")
     Tools.register_host(self)
     self.hooks = {
         before_provider = {},
@@ -306,10 +319,20 @@ function Runtime:start()
     end
 
     self:prepare()
+    if self.config.aitherons_enabled
+        and type(self.config.token_counter) == "string"
+        and not self.token_counter_registry:has(self.config.token_counter) then
+        error(
+            "Unknown token counter '" .. self.config.token_counter
+                .. "'; register it with runtime:register_token_counter before start",
+            2
+        )
+    end
     for _, registry in pairs(self.provider_registries) do
         registry:freeze()
     end
     self.tool_registry:freeze()
+    self.token_counter_registry:freeze()
     self.state = RuntimeState.RUNNING
     self:retry_persistence()
     return self
@@ -427,6 +450,34 @@ end
 
 function Runtime:list_tools()
     return Tools.list_allowed(self)
+end
+
+--- Registers a named token counter for Aitheron context budgets. The
+-- counter is a synchronous Lua function from text to a token count; it is
+-- how a host or extension plugs in a model tokenizer without the Runtime
+-- embedding one. Registration is only allowed before start, like provider
+-- and tool registration. Aitherons select the counter by name through
+-- `token_counter`, per Aitheron or as the Runtime-level default.
+---@param name string
+---@param counter fun(text: string): number
+---@return table entry
+function Runtime:register_token_counter(name, counter)
+    if self.state ~= RuntimeState.CREATED then
+        error("registry_frozen: token counter registry is frozen", 2)
+    end
+    if type(counter) ~= "function" then
+        error(
+            "registry_invalid_entry: token counter '" .. tostring(name)
+                .. "' must be a function",
+            2
+        )
+    end
+    return self.token_counter_registry:register(name, { count = counter })
+end
+
+---@return string[]
+function Runtime:list_token_counters()
+    return self.token_counter_registry:list()
 end
 
 ---@param id integer
