@@ -227,6 +227,14 @@ non-finite number, or a cyclic map) returns a structured
 `invalid_tool_result` failure instead of aborting the chat. Cancellation and
 timeout remain Runtime stream outcomes.
 
+The tool loop is bounded by `maxToolSteps(...)` (default 8, maximum
+65536) tool executions per chat and `maxToolResultBytes(...)` (default
+65536, maximum 16777216) bytes per tool result sent back to the
+provider. Set them on the builder for longer loops or larger results;
+longer results are truncated to the byte limit, and a chat that requests
+another tool after the step limit fails with `max_steps_exceeded`.
+Invalid values are rejected by the builder.
+
 `runtime.chat(...)` is stateless: the host supplies any conversation history
 and no Aitheron is created. `runtime.chatStream(...)` offers the same stateless
 contract with incremental response events. To use embeddings without chat,

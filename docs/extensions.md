@@ -248,7 +248,11 @@ Registry errors use short codes:
 When a chat provider requests a tool call, the Runtime executes registered and
 allowed tools, sends the tool result back to the provider, and repeats until
 the provider returns a normal response. Tool calls are limited by
-`max_tool_steps` (default 8) and `max_tool_result_bytes` (default 65536). An
+`max_tool_steps` (default 8, maximum 65536) and `max_tool_result_bytes`
+(default 65536, maximum 16777216). Both are Runtime configuration options;
+the Java builder exposes them as `maxToolSteps(...)` and
+`maxToolResultBytes(...)`, and the JavaScript host configuration uses the
+same `max_tool_steps` and `max_tool_result_bytes` keys. An
 Aitheron tool policy is enforced at execution time, not only when tools are
 offered to the provider: a requested tool outside the policy returns a
 `tool_not_available` result without running its handler. A provider response
