@@ -197,6 +197,11 @@ function Runtime.new(config)
     self.worker_pool = nil
     self.async_tasks = {}
     self.async_agent_tasks = {}
+    -- Accepted scheduled chat streams and whether their terminal stream
+    -- event was already delivered, so a stream cancelled or expired
+    -- while still queued still emits exactly one terminal event.
+    self.async_stream_aitherons = {}
+    self.async_stream_terminals_sent = {}
     self.native_tasks = {}
     self.extensions = Extensions.new(self)
     if self.config.concurrency then
@@ -305,6 +310,16 @@ end
 ---@return table events
 function Runtime:poll_executions()
     return Executions.poll(self)
+end
+
+--- Deliver a host tool result to a scheduled Aitheron chat stream that
+--- emitted a tool_call_requested stream event through poll_executions.
+---@param id integer Execution identifier from submit_aitheron_chat_stream.
+---@param call_id string Host tool call identifier from the stream event.
+---@param envelope table { ok = boolean, result = any?, error = table? }
+---@return boolean accepted
+function Runtime:submit_execution_tool_result(id, call_id, envelope)
+    return Executions.submit_tool_result(self, id, call_id, envelope)
 end
 
 ---@return AitherWorkerPoolStats
@@ -467,11 +482,22 @@ end
 
 --- Cancel every queued and in-flight execution tracked by the scheduler and
 --- async tools, then drain terminal events. Used by stop() in cancel mode and
---- as a fallback when the drain deadline expires.
----@return nil
+--- as a fallback when the drain deadline expires. Returns the terminal
+--- stream and completion events produced while cancelling, so callers can
+--- deliver them instead of dropping them with the internal polls.
+---@return table events { stream_events = table[], completions = table[] }
 function Runtime:cancel_all_executions()
+    local collected = { stream_events = {}, completions = {} }
     if not self.scheduler then
-        return
+        return collected
+    end
+    local function collect(events)
+        for _, event in ipairs(events.stream_events) do
+            collected.stream_events[#collected.stream_events + 1] = event
+        end
+        for _, event in ipairs(events.completions) do
+            collected.completions[#collected.completions + 1] = event
+        end
     end
     -- Cancel every scheduler task. Agent-stream tasks (aitheron_id ~= nil)
     -- are completed directly by cancel_task; direct executions (no aitheron_id)
@@ -481,13 +507,15 @@ function Runtime:cancel_all_executions()
     for _, id in ipairs(self.scheduler:task_ids()) do
         Executions.cancel(self, id)
     end
-    self:poll_executions()
+    collect(self:poll_executions())
     -- Acknowledge any remaining CANCELLING direct executions so they reach a
     -- terminal state.
     -- acknowledge_cancel ignores executions that are not CANCELLING.
     for _, id in ipairs(self.scheduler:task_ids()) do
         self.scheduler:acknowledge_cancel(id)
     end
+    collect(self:poll_executions())
+    return collected
 end
 
 --- Stop the Runtime with a bounded drain/cancel contract.
@@ -537,8 +565,23 @@ function Runtime:stop(options)
         error("Runtime can only be stopped from RUNNING state", 2)
     end
 
+    -- Terminal events produced during shutdown go to the host event drain
+    -- so every accepted execution stays observable via poll_events() or
+    -- use_event callbacks after stop() returns, in both modes.
+    local function record_shutdown_events(events)
+        if not events then
+            return
+        end
+        for _, event in ipairs(events.stream_events) do
+            self.events:push(event)
+        end
+        for _, event in ipairs(events.completions) do
+            self.events:push(event)
+        end
+    end
+
     if mode == "cancel" then
-        self:cancel_all_executions()
+        record_shutdown_events(self:cancel_all_executions())
     end
 
     -- Drain: cancel queued executions so they are not dispatched during
@@ -551,7 +594,7 @@ function Runtime:stop(options)
                 Executions.cancel(self, id)
             end
         end
-        self:poll_executions()
+        record_shutdown_events(self:poll_executions())
         while true do
             if deadline_ms and self.scheduler.clock() >= deadline_ms then
                 break
@@ -560,14 +603,15 @@ function Runtime:stop(options)
                 break
             end
             local events = self:poll_executions()
-            -- Deliver terminal events produced during shutdown to the host
-            -- event drain so they are observable via poll_events() or
-            -- use_event callbacks after stop() returns.
-            for _, ev in ipairs(events.stream_events) do
-                self.events:push(ev)
-            end
-            for _, ev in ipairs(events.completions) do
-                self.events:push(ev)
+            record_shutdown_events(events)
+            if #events.stream_events == 0 and #events.completions == 0
+                and #events.requests == 0 and #events.cancellations == 0 then
+                -- Waiting on provider or host I/O: yield the owner thread
+                -- briefly instead of busy-spinning poll_executions.
+                local ok, transport = pcall(require, "aither.transport.native")
+                if ok and type(transport.sleep_ms) == "function" then
+                    transport.sleep_ms(1)
+                end
             end
         end
     end
@@ -576,12 +620,12 @@ function Runtime:stop(options)
     -- any work that did not complete during the bounded drain loop).
     if mode == "cancel" or (deadline_ms and self.scheduler.clock() >= deadline_ms) or
        (self.scheduler and not self.scheduler:is_idle()) then
-        self:cancel_all_executions()
+        record_shutdown_events(self:cancel_all_executions())
     end
 
     -- Final drain poll to deliver terminal completion events.
     if self.scheduler then
-        self:poll_executions()
+        record_shutdown_events(self:poll_executions())
     end
 
     local stream_error = self.chat_streams:close_all()

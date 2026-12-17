@@ -202,8 +202,12 @@ drain/cancel contract:
   stops.
 
 In both modes every accepted execution receives exactly one terminal result
-(`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`). Cleanup is idempotent:
-stopping an already-stopped Runtime is a no-op. If a cleanup step fails, the
+(`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`). Terminal stream and
+completion events produced during shutdown are delivered to the host event
+drain, so they stay observable through `runtime:poll_events()` or
+`use_event` callbacks after `stop()` returns; async tool and storage
+outcomes stay available through `runtime:poll_async_tools()`. Cleanup is
+idempotent: stopping an already-stopped Runtime is a no-op. If a cleanup step fails, the
 remaining steps still run, the Runtime becomes `STOPPED`, and `stop()` then
 raises the collected errors. Options: `mode`
 (`"drain"` or `"cancel"`, default `"drain"`) and `timeout` in seconds; when the
@@ -223,6 +227,18 @@ local events = runtime:poll_executions()
 -- events.stream_events contains { id, aitheron_id, event } deltas/completions
 runtime:cancel_execution(execution_id)
 ```
+
+Every accepted stream emits exactly one terminal stream event: the
+`completed` event on success, or a `{ type = "cancelled" | "timed_out" |
+"failed" }` event otherwise, including streams cancelled or expired while
+still queued. When the model calls a host-owned tool, the stream emits a
+`tool_call_requested` event and parks without consuming a worker; deliver
+the result with
+`runtime:submit_execution_tool_result(execution_id, call_id, envelope)`,
+where the envelope is `{ ok = true, result = ... }` or
+`{ ok = false, error = { code = ..., message = ... } }`. The stream resumes
+on the next `poll_executions()` call. Cancellation and the total deadline
+still apply while parked.
 
 For active worker-pool streams, the total deadline starts when the Runtime
 accepts the submission. Time spent in the scheduler queue, setting up the

@@ -142,7 +142,12 @@ function Executions.submit_aitheron_chat_stream(self, id, message, options)
         options = options
     }
     ensure_worker_pool(self)
-    return self.scheduler:submit(request, "chat", deadline_ms, id)
+    local execution_id, error_code =
+        self.scheduler:submit(request, "chat", deadline_ms, id)
+    if execution_id then
+        self.async_stream_aitherons[execution_id] = id
+    end
+    return execution_id, error_code
 end
 
 ---@return table events
@@ -174,7 +179,28 @@ function Executions.poll(self)
         return state, state == "SUCCEEDED" or state == "FAILED"
     end
 
+    local function forget_task(task)
+        if self.async_tasks[task.id] == task then
+            self.async_tasks[task.id] = nil
+        end
+        -- A cancelled or timed-out task can surface again through a late
+        -- transport event after its Aitheron already started a new chat;
+        -- never clear the newer task's mapping.
+        if self.async_agent_tasks[task.aitheron_id] == task.id then
+            self.async_agent_tasks[task.aitheron_id] = nil
+        end
+    end
+
     local function append_terminal_event(task, event_type, failure)
+        -- Cancellation and deadline expiry complete a waiting task
+        -- directly in the scheduler, and the transport cancellation then
+        -- resumes its coroutine, which ends or fails a second time. The
+        -- first terminal event wins; later ones are the same outcome.
+        if task.terminal_event_sent then
+            return
+        end
+        task.terminal_event_sent = true
+        self.async_stream_terminals_sent[task.id] = true
         local stream_event = {
             id = task.id,
             aitheron_id = task.aitheron_id,
@@ -231,8 +257,7 @@ function Executions.poll(self)
                         .. tostring(close_error)
                 end
             end
-            self.async_tasks[task.id] = nil
-            self.async_agent_tasks[task.aitheron_id] = nil
+            forget_task(task)
             local event_type = complete_failed_task(task)
             append_terminal_event(task, event_type, task.failure)
             return
@@ -240,8 +265,7 @@ function Executions.poll(self)
 
         if coroutine.status(task.coroutine) == "dead" then
             task.state = "finished"
-            self.async_tasks[task.id] = nil
-            self.async_agent_tasks[task.aitheron_id] = nil
+            forget_task(task)
             local completion_state, accepted =
                 finish_task(task, task.result)
             if accepted and completion_state == "SUCCEEDED" then
@@ -249,6 +273,8 @@ function Executions.poll(self)
                     task.stream:commit_history()
                 end
                 if task.pending_event then
+                    task.terminal_event_sent = true
+                    self.async_stream_terminals_sent[task.id] = true
                     output.stream_events[#output.stream_events + 1] = {
                         id = task.id,
                         aitheron_id = task.aitheron_id,
@@ -258,7 +284,9 @@ function Executions.poll(self)
                 end
             else
                 task.cancel_requested = true
-                task.cancel_reason = completion_state
+                if completion_state ~= nil then
+                    task.cancel_reason = completion_state
+                end
                 local event_type
                 local failure
                 if completion_state == "TIMED_OUT" then
@@ -285,7 +313,15 @@ function Executions.poll(self)
         elseif yielded == "io" then
             task.state = "waiting_io"
         elseif yielded == "event" then
-            task.state = "ready"
+            if value.type == "tool_call_requested" then
+                -- Park until the host delivers the result through
+                -- submit_execution_tool_result, or the execution is
+                -- cancelled or reaches its deadline.
+                task.state = "waiting_host_tool"
+                task.pending_host_call_id = value.id
+            else
+                task.state = "ready"
+            end
             output.stream_events[#output.stream_events + 1] = {
                 id = task.id,
                 aitheron_id = task.aitheron_id,
@@ -304,8 +340,7 @@ function Executions.poll(self)
                         .. tostring(close_error)
                 end
             end
-            self.async_tasks[task.id] = nil
-            self.async_agent_tasks[task.aitheron_id] = nil
+            forget_task(task)
             local event_type = complete_failed_task(task)
             append_terminal_event(task, event_type, task.failure)
         end
@@ -385,8 +420,7 @@ function Executions.poll(self)
             output.completions[#output.completions + 1] = completion
             local task = self.async_tasks[completion.id]
             if task then
-                self.async_tasks[completion.id] = nil
-                self.async_agent_tasks[task.aitheron_id] = nil
+                forget_task(task)
                 task.cancel_requested = true
                 task.cancel_reason = completion.state
                 local event_type
@@ -411,7 +445,30 @@ function Executions.poll(self)
                     end
                 end
                 append_terminal_event(task, event_type, failure)
+            elseif self.async_stream_aitherons[completion.id] ~= nil
+                and not self.async_stream_terminals_sent[completion.id] then
+                -- The stream was cancelled or expired while queued, before
+                -- its task ever started. It still owes the host exactly
+                -- one terminal stream event.
+                local event_type = "failed"
+                local failure
+                if completion.state == "TIMED_OUT" then
+                    event_type = "timed_out"
+                elseif completion.state == "CANCELLED" then
+                    event_type = "cancelled"
+                elseif completion.state == "FAILED" then
+                    failure = completion.error
+                else
+                    failure = "Scheduler returned unexpected completion state: "
+                        .. tostring(completion.state)
+                end
+                append_terminal_event({
+                    id = completion.id,
+                    aitheron_id = self.async_stream_aitherons[completion.id]
+                }, event_type, failure)
             end
+            self.async_stream_aitherons[completion.id] = nil
+            self.async_stream_terminals_sent[completion.id] = nil
         end
         for _, execution in ipairs(batch.requests) do
             start_task(execution)
@@ -466,6 +523,28 @@ function Executions.complete(self, id, result, failure)
         error("Runtime-managed Agent streams complete through poll_executions", 3)
     end
     self.scheduler:complete(id, result, failure)
+end
+
+--- Deliver a host tool result to a scheduled Aitheron chat stream that
+--- emitted a tool_call_requested stream event. The stream resumes on the
+--- next poll_executions call.
+---@param id integer Execution identifier from submit_aitheron_chat_stream.
+---@param call_id string Host tool call identifier from the stream event.
+---@param envelope table { ok = boolean, result = any?, error = table? }
+---@return boolean accepted
+function Executions.submit_tool_result(self, id, call_id, envelope)
+    ensure_scheduler(self)
+    local task = self.async_tasks[id]
+    if not task or task.state ~= "waiting_host_tool" then
+        error("Execution has no pending host tool call", 3)
+    end
+    if task.pending_host_call_id ~= call_id then
+        error("host_tool_call_id_mismatch: result does not match the pending call", 3)
+    end
+    local accepted = task.stream:submit_tool_result(call_id, envelope)
+    task.pending_host_call_id = nil
+    task.state = "ready"
+    return accepted
 end
 
 ---@param id integer

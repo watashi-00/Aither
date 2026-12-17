@@ -270,8 +270,12 @@ opt-in and require the Runtime to be started with concurrency configured
     the Runtime stops anyway, cancelling remaining in-flight work.
 
   Every accepted execution receives exactly one terminal result
-  (`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`). Cleanup is idempotent:
-  stopping an already-stopped Runtime is a no-op.
+  (`SUCCEEDED`, `FAILED`, `TIMED_OUT`, or `CANCELLED`). In the Lua
+  Runtime, terminal stream and completion events produced during
+  shutdown are delivered to the host event drain (`poll_events()` /
+  `use_event`), and async outcomes stay available through
+  `poll_async_tools()`. Cleanup is idempotent: stopping an
+  already-stopped Runtime is a no-op.
 - **Not HTTP-exposed:** async tool and storage operations are embedded-Runtime
   only; the standalone HTTP service does not expose them.
 
