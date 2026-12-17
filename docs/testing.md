@@ -259,6 +259,36 @@ Cases carry `name`, `input` (or full `messages`), optional chat
 case carries `name`, `ok`, `failures` (`{ property, message }`), the
 final `content`, tool events, and the `error` when the turn failed.
 
+## Interleaved concurrency stress
+
+`tests/runtime/lua/runtime/interleaved_stress_test.lua` interleaves
+Aitheron chat streams, async host tools, async storage operations and
+direct passive executions on one scheduler with tight in-flight, queued
+and per-provider limits. Providers succeed, call local and host tools,
+fail early or mid-stream, and hang on a controlled transport; a seeded
+PRNG interleaves submissions, completions, cancellations, host tool
+results, transport deliveries and virtual-clock advances, so deadlines
+and random cancellation race without wall-clock timing. The suite asserts
+that every accepted execution reaches exactly one terminal state, every
+chat stream emits exactly one terminal stream event, in-flight and
+queued counts return to zero with no Aitheron left busy, history and the
+session store gain exactly the succeeded turns once, and shutdown in
+both modes with work in flight releases the worker pool while still
+delivering one terminal event per accepted execution.
+
+The short profile (3 rounds, well under a second) runs in CI as part of
+the Lua suite. The seed is printed on every run; replay a failure with
+the same values:
+
+```bash
+AITHER_STRESS_SEED=149149 AITHER_STRESS_ROUNDS=3 \
+  lua tests/runtime/lua/runtime/interleaved_stress_test.lua
+```
+
+For a long local soak, raise `AITHER_STRESS_ROUNDS` (for example `200`,
+a few seconds) and vary `AITHER_STRESS_SEED`. The long mode is opt-in
+and is not part of CI.
+
 ## This repository's CI
 
 The Lua test suite (`scripts/run-lua-tests.sh`, part of the full

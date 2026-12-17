@@ -344,4 +344,183 @@ assert(#success_runtime.aitherons.aitherons[success_agent].history == 4)
 success_runtime:destroy_aitheron(success_agent)
 success_runtime:stop()
 
+-- Scheduled streams park on host tool requests until the host delivers the
+-- result; they must not fail with host_tool_result_required on the next poll.
+local host_provider = {
+    supports_tools = true,
+    supports_worker_transport = true,
+    chat = function()
+        error("Scheduled tool loops must use provider streaming")
+    end,
+    chat_stream = function(_, messages, options)
+        local last = messages[#messages]
+        if last.role == "tool" then
+            return completed_stream({
+                model = "async-host",
+                finish_reason = "stop",
+                message = { role = "assistant", content = "after host tool" }
+            })
+        end
+        if last.content == "hang" then
+            local channel = options._aither_transport.open_tcp(
+                "provider.test", 80, 1000, 1000, nil, 1024)
+            channel:send("GET /pending HTTP/1.1\r\n\r\n")
+            return {
+                next = function()
+                    channel:receive(1)
+                    return { type = "delta", content = "unexpected" }
+                end,
+                close = function()
+                    channel:close()
+                end
+            }
+        end
+        if last.content == "host" then
+            return completed_stream({
+                model = "async-host",
+                finish_reason = "tool_calls",
+                message = {
+                    role = "assistant",
+                    content = "",
+                    tool_calls = {
+                        { id = "host-call", name = "host_lookup", arguments = {} }
+                    }
+                }
+            })
+        end
+        return completed_stream({
+            model = "async-host",
+            finish_reason = "stop",
+            message = { role = "assistant", content = "plain" }
+        })
+    end
+}
+local function new_host_runtime(max_in_flight)
+    local runtime = Aither.new({
+        aitherons_enabled = true,
+        max_resident_aitherons = 2,
+        debug = false,
+        timeout = 5,
+        total_timeout = 5,
+        chat_provider = host_provider,
+        tools = {
+            allow = { "host_lookup" },
+            host = {
+                { name = "host_lookup", input_schema = { type = "object" } }
+            }
+        },
+        concurrency = {
+            max_in_flight = max_in_flight,
+            max_queued = 4
+        }
+    })
+    runtime:start()
+    return runtime
+end
+
+local host_runtime = new_host_runtime(1)
+local host_agent = host_runtime:create_aitheron({ name = "host-park" })
+local host_execution = assert(host_runtime:submit_aitheron_chat_stream(
+    host_agent, { role = "user", content = "host" }))
+events = host_runtime:poll_executions()
+assert(#events.stream_events == 1)
+assert(events.stream_events[1].event.type == "tool_call_requested")
+assert(events.stream_events[1].event.id == "host-call")
+assert(#events.completions == 0)
+-- Parked: further polls neither fail nor complete the stream.
+events = host_runtime:poll_executions()
+assert(#events.stream_events == 0 and #events.completions == 0)
+local mismatch_ok = pcall(function()
+    host_runtime:submit_execution_tool_result(
+        host_execution, "wrong-call", { ok = true, result = "x" })
+end)
+assert(not mismatch_ok)
+assert(host_runtime:submit_execution_tool_result(
+    host_execution, "host-call", { ok = true, result = "host result" }))
+local host_done = false
+for _ = 1, 5 do
+    events = host_runtime:poll_executions()
+    if #events.completions > 0 then
+        host_done = true
+        break
+    end
+end
+assert(host_done and events.completions[1].state == "SUCCEEDED")
+assert(#host_runtime.aitherons.aitherons[host_agent].history == 4)
+host_runtime:destroy_aitheron(host_agent)
+host_runtime:stop()
+
+-- Cancelling a stream blocked on transport I/O emits exactly one terminal
+-- stream event, even though the transport cancellation later resumes the
+-- coroutine. The Aitheron must accept new work afterwards.
+local hang_runtime = new_host_runtime(1)
+local hang_agent = hang_runtime:create_aitheron({ name = "hang-cancel" })
+local hang_execution = assert(hang_runtime:submit_aitheron_chat_stream(
+    hang_agent, { role = "user", content = "hang" }))
+hang_runtime:poll_executions()
+assert(hang_runtime:cancel_execution(hang_execution))
+local hang_terminals = 0
+local hang_completions = 0
+for _ = 1, 5 do
+    events = hang_runtime:poll_executions()
+    for _, stream_event in ipairs(events.stream_events) do
+        if stream_event.id == hang_execution and stream_event.type then
+            hang_terminals = hang_terminals + 1
+            assert(stream_event.type == "cancelled")
+        end
+    end
+    hang_completions = hang_completions + #events.completions
+end
+assert(hang_terminals == 1, "expected one terminal stream event")
+assert(hang_completions == 1, "expected one completion")
+local after_execution = assert(hang_runtime:submit_aitheron_chat_stream(
+    hang_agent, { role = "user", content = "plain" }))
+local after_done = false
+for _ = 1, 5 do
+    events = hang_runtime:poll_executions()
+    if #events.completions > 0 then
+        after_done = events.completions[1].id == after_execution
+            and events.completions[1].state == "SUCCEEDED"
+        break
+    end
+end
+assert(after_done)
+hang_runtime:destroy_aitheron(hang_agent)
+hang_runtime:stop()
+
+-- A chat cancelled while still queued never starts its task, but still
+-- emits exactly one terminal stream event.
+local queued_runtime = new_host_runtime(1)
+local queued_agent_a = queued_runtime:create_aitheron({ name = "queued-a" })
+local queued_agent_b = queued_runtime:create_aitheron({ name = "queued-b" })
+local blocking_execution = assert(queued_runtime:submit_aitheron_chat_stream(
+    queued_agent_a, { role = "user", content = "hang" }))
+local queued_execution = assert(queued_runtime:submit_aitheron_chat_stream(
+    queued_agent_b, { role = "user", content = "plain" }))
+queued_runtime:poll_executions()
+assert(queued_runtime:cancel_execution(queued_execution))
+local queued_terminals = 0
+local queued_completions = 0
+for _ = 1, 5 do
+    events = queued_runtime:poll_executions()
+    for _, stream_event in ipairs(events.stream_events) do
+        if stream_event.id == queued_execution and stream_event.type then
+            queued_terminals = queued_terminals + 1
+            assert(stream_event.type == "cancelled")
+            assert(stream_event.aitheron_id == queued_agent_b)
+        end
+    end
+    for _, completion in ipairs(events.completions) do
+        if completion.id == queued_execution then
+            queued_completions = queued_completions + 1
+            assert(completion.state == "CANCELLED")
+        end
+    end
+end
+assert(queued_terminals == 1, "queued chat must emit one terminal stream event")
+assert(queued_completions == 1)
+assert(queued_runtime:cancel_execution(blocking_execution))
+queued_runtime:poll_executions()
+queued_runtime:stop({ mode = "cancel" })
+
 print("Async tool loop tests passed")
