@@ -41,7 +41,8 @@ const hostConfigurationKeys = new Set([
   "timeout",
   "total_timeout",
   "concurrency",
-  "limits"
+  "limits",
+  "token_counter"
 ]);
 
 export class AitherRuntime {
@@ -80,6 +81,9 @@ export class AitherRuntime {
             + [...hostConfigurationKeys].join(", ")
         );
       }
+    }
+    if (hostConfiguration.token_counter !== undefined) {
+      normalizeTokenCounter(hostConfiguration.token_counter, "token_counter");
     }
     if (!adapter || typeof adapter.create !== "function"
         || typeof adapter.invoke !== "function"
@@ -333,6 +337,15 @@ export class AitherRuntime {
           throw new Error("Runtime returned an invalid Aitheron context usage");
         }
         return result.context_usage;
+      },
+      contextUsageSnapshot: async (aitheronId) => {
+        const result = await this.#call(methods.aitheronContextUsage, [
+          aitheronId
+        ]);
+        if (!result || typeof result !== "object") {
+          throw new Error("Runtime returned an invalid Aitheron context usage");
+        }
+        return result;
       }
     });
   }
@@ -714,6 +727,10 @@ export class Aitheron {
     return this.#configuration.contextBudget;
   }
 
+  get tokenCounter() {
+    return this.#configuration.tokenCounter;
+  }
+
   /**
    * Reads the accumulated estimated token usage for this Aitheron from the
    * Runtime. Resolves to null when usage is not available.
@@ -721,6 +738,16 @@ export class Aitheron {
   async contextUsage() {
     this.#ensureOpen();
     return this.#dispatch.contextUsage(this.#id);
+  }
+
+  /**
+   * Reads the full context budget snapshot for this Aitheron: the budget,
+   * accumulated usage and history, the configured token counter, and any
+   * recorded token counter failures.
+   */
+  async contextUsageSnapshot() {
+    this.#ensureOpen();
+    return this.#dispatch.contextUsageSnapshot(this.#id);
   }
 
   async chat(message, options = {}) {
@@ -798,6 +825,45 @@ export class Aitheron {
   }
 }
 
+/**
+ * Validates a token counter spec and returns the Runtime form: a registered
+ * counter name, or `{ bytes_per_token }` for a fixed byte ratio. A host
+ * function cannot cross the native boundary; register a Lua counter through
+ * an extension and select it by name instead. Accepts both the camelCase
+ * Aitheron form (`{ bytesPerToken }`) and the snake_case host configuration
+ * form (`{ bytes_per_token }`).
+ */
+function normalizeTokenCounter(tokenCounter, fieldName) {
+  if (typeof tokenCounter === "string") {
+    if (!tokenCounter.trim()) {
+      throw new TypeError(`Aitheron ${fieldName} name must be a non-empty string`);
+    }
+    return tokenCounter;
+  }
+  if (isRecord(tokenCounter)) {
+    const bytesPerToken = tokenCounter.bytesPerToken
+      ?? tokenCounter.bytes_per_token;
+    const keys = Object.keys(tokenCounter);
+    if (keys.length !== 1
+        || (keys[0] !== "bytesPerToken" && keys[0] !== "bytes_per_token")) {
+      throw new TypeError(
+        `Aitheron ${fieldName} must be a registered counter name or { bytesPerToken }`
+      );
+    }
+    if (typeof bytesPerToken !== "number"
+        || !Number.isFinite(bytesPerToken)
+        || bytesPerToken <= 0) {
+      throw new TypeError(
+        `Aitheron ${fieldName}.bytesPerToken must be a finite positive number`
+      );
+    }
+    return { bytes_per_token: bytesPerToken };
+  }
+  throw new TypeError(
+    `Aitheron ${fieldName} must be a registered counter name or { bytesPerToken }`
+  );
+}
+
 function normalizeAitheronConfiguration(configuration) {
   if (!isRecord(configuration)) {
     throw new TypeError("Aitheron configuration must be an object");
@@ -845,6 +911,12 @@ function normalizeAitheronConfiguration(configuration) {
     }
     normalized.context_budget = configuration.contextBudget;
   }
+  if (configuration.tokenCounter !== undefined) {
+    normalized.token_counter = normalizeTokenCounter(
+      configuration.tokenCounter,
+      "tokenCounter"
+    );
+  }
   return {
     normalized,
     publicConfiguration: {
@@ -854,7 +926,8 @@ function normalizeAitheronConfiguration(configuration) {
       provider: configuration.provider,
       providerOptions: configuration.providerOptions,
       tools: configuration.tools,
-      contextBudget: configuration.contextBudget
+      contextBudget: configuration.contextBudget,
+      tokenCounter: configuration.tokenCounter
     }
   };
 }

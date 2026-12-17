@@ -188,6 +188,26 @@ export interface RetrieveOptions {
   [option: string]: JsonValue | undefined;
 }
 
+/**
+ * Token counter for Aitheron context budgets: the name of a counter
+ * registered in the Runtime (for example by an extension wrapping a model
+ * tokenizer), or a fixed bytes-per-token ratio.
+ */
+export type TokenCounter = string | { bytesPerToken: number };
+
+export interface ContextUsageSnapshot {
+  context_budget?: number | null;
+  context_usage: number;
+  context_usage_history: Array<Record<string, JsonValue>>;
+  token_counter?: {
+    kind: "function" | "registered" | "bytes_per_token";
+    name?: string | null;
+    bytes_per_token?: number | null;
+  } | null;
+  token_counter_errors: number;
+  token_counter_last_error?: string | null;
+}
+
 export interface RuntimeHostConfiguration {
   chat?: ProviderConfiguration;
   /**
@@ -206,6 +226,7 @@ export interface RuntimeHostConfiguration {
     max_memory_bytes?: number;
     max_instructions_per_call?: number;
   };
+  token_counter?: string | { bytes_per_token: number };
   debug?: boolean;
   timeout?: number;
   total_timeout?: number;
@@ -231,6 +252,7 @@ export interface AitheronConfiguration {
   providerOptions?: Record<string, JsonValue>;
   tools?: string[];
   contextBudget?: number;
+  tokenCounter?: TokenCounter;
 }
 
 export interface PersistenceStatus {
@@ -335,6 +357,7 @@ export class Aitheron {
   readonly instructions: string;
   readonly sessionId?: string;
   readonly contextBudget?: number;
+  readonly tokenCounter?: TokenCounter;
   chat(message: ChatMessage, options?: Record<string, JsonValue>): Promise<ChatResponse>;
   chatStream(
     message: ChatMessage,
@@ -343,6 +366,7 @@ export class Aitheron {
   ): Promise<ChatStream>;
   clearHistory(): Promise<void>;
   contextUsage(): Promise<number | null>;
+  contextUsageSnapshot(): Promise<ContextUsageSnapshot>;
   close(): Promise<void>;
 }
 
