@@ -200,6 +200,20 @@ public final class AitherRuntimeBuilder {
         return this;
     }
 
+    /**
+     * Sets the default token counter for Aitheron context budgets. An
+     * Aitheron can override it through
+     * {@link AitheronConfig.Builder#tokenCounter(TokenCounter)}.
+     *
+     * @param tokenCounter registered counter name or fixed byte ratio
+     * @return this builder
+     */
+    public AitherRuntimeBuilder tokenCounter(TokenCounter tokenCounter) {
+        Objects.requireNonNull(tokenCounter, "tokenCounter");
+        hostConfiguration.put("token_counter", tokenCounter.toRuntimeValue());
+        return this;
+    }
+
     /** Registers an application-owned tool implemented by this Java process. */
     public AitherRuntimeBuilder tool(AitherTool tool) {
         Objects.requireNonNull(tool, "tool");

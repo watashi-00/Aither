@@ -122,6 +122,41 @@ final class AitheronPolicyIntegrationTest {
     }
 
     @Test
+    void acceptsTokenCounterAndReportsSnapshot() {
+        String modulePath = fixturePath("policy_test_provider.lua").toString();
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .chatProvider(ChatProviderConfig.builder("custom")
+                .modulePath(modulePath)
+                .model("policy-test-model")
+                .build())
+            .enableAitherons()
+            .tokenCounter(TokenCounter.bytesPerToken(2.0))
+            .concurrency(4, 4, 4, 65536)
+            .build()
+            .start()) {
+
+            Aitheron aitheron = runtime.createAitheron(AitheronConfig.builder()
+                .name("counted-agent")
+                .instructions("instructions")
+                .contextBudget(100)
+                .tokenCounter(TokenCounter.bytesPerToken(1.0))
+                .build());
+            assertEquals(1.0, aitheron.tokenCounter().bytesPerToken());
+
+            aitheron.chat(ChatMessage.user("hello"));
+
+            java.util.Map<String, Object> snapshot = aitheron.contextUsageSnapshot();
+            assertEquals(0, ((Number) snapshot.get("token_counter_errors")).intValue());
+            Object counter = snapshot.get("token_counter");
+            assertTrue(counter instanceof java.util.Map<?, ?>);
+            assertEquals(
+                "bytes_per_token",
+                ((java.util.Map<?, ?>) counter).get("kind")
+            );
+        }
+    }
+
+    @Test
     void rejectsDuplicateNamedProviderDeclaration() {
         AitherRuntimeBuilder builder = AitherRuntime.builder()
             .namedChatProvider("fast", "ollama", "fast-model");
@@ -131,6 +166,30 @@ final class AitheronPolicyIntegrationTest {
         assertThrows(
             IllegalArgumentException.class,
             () -> builder.namedChatProvider(" ", "ollama", "other-model"));
+    }
+
+    @Test
+    void rejectsUnknownNamedTokenCounter() {
+        String modulePath = fixturePath("policy_test_provider.lua").toString();
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .chatProvider(ChatProviderConfig.builder("custom")
+                .modulePath(modulePath)
+                .model("policy-test-model")
+                .build())
+            .enableAitherons()
+            .concurrency(4, 4, 4, 65536)
+            .build()
+            .start()) {
+
+            assertThrows(
+                IllegalStateException.class,
+                () -> runtime.createAitheron(AitheronConfig.builder()
+                    .name("agent-with-unknown-counter")
+                    .instructions("instructions")
+                    .tokenCounter(TokenCounter.named("nonexistent-counter"))
+                    .build())
+            );
+        }
     }
 
     private static Path fixturePath(String name) {

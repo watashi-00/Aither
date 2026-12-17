@@ -62,6 +62,7 @@ final class AitheronConfigPolicyTest {
         assertNull(config.providerOptions());
         assertNull(config.tools());
         assertNull(config.contextBudget());
+        assertNull(config.tokenCounter());
         assertEquals("a", config.name());
         assertEquals("i", config.instructions());
     }
@@ -89,6 +90,52 @@ final class AitheronConfigPolicyTest {
         assertThrows(
             IllegalArgumentException.class,
             () -> AitheronConfig.builder().name("a").instructions("i").contextBudget(-5).build()
+        );
+    }
+
+    @Test
+    void acceptsNamedTokenCounter() {
+        AitheronConfig config = AitheronConfig.builder()
+            .name("a")
+            .instructions("i")
+            .tokenCounter(TokenCounter.named("model-tokenizer"))
+            .build();
+        assertEquals("model-tokenizer", config.tokenCounter().name());
+        assertNull(config.tokenCounter().bytesPerToken());
+    }
+
+    @Test
+    void acceptsBytesPerTokenCounter() {
+        AitheronConfig config = AitheronConfig.builder()
+            .name("a")
+            .instructions("i")
+            .tokenCounter(TokenCounter.bytesPerToken(3.0))
+            .build();
+        assertNull(config.tokenCounter().name());
+        assertEquals(3.0, config.tokenCounter().bytesPerToken());
+    }
+
+    @Test
+    void rejectsInvalidTokenCounters() {
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> TokenCounter.named("  ")
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> TokenCounter.bytesPerToken(0)
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> TokenCounter.bytesPerToken(Double.NaN)
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new TokenCounter("named", 3.0)
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new TokenCounter(null, null)
         );
     }
 
