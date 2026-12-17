@@ -8,6 +8,11 @@ on:
         required: false
         default: false
         type: boolean
+      native_only:
+        description: Only build native prebuilds, skipping static checks and runtime compatibility.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -240,6 +245,7 @@ jobs:
           retention-days: 1
 
   sdk-static-checks:
+    if: ${{ !inputs.native_only }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
@@ -267,6 +273,7 @@ jobs:
           npm run check
 
   runtime-compatibility:
+    if: ${{ !inputs.native_only }}
     needs: native-build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20

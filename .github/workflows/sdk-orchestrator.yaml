@@ -24,6 +24,7 @@ jobs:
       service: ${{ steps.filter.outputs.service }}
       integration: ${{ steps.filter.outputs.integration }}
       fuzz: ${{ steps.filter.outputs.fuzz }}
+      packaging: ${{ steps.filter.outputs.packaging }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -85,6 +86,18 @@ jobs:
               - 'tests/fuzz/**'
               - '.github/workflows/runtime.yaml'
               - '.github/workflows/sdk-orchestrator.yaml'
+            packaging:
+              - 'sdks/aither-js/package.json'
+              - 'sdks/aither-js/package-lock.json'
+              - 'sdks/aither-js/platforms/**'
+              - 'sdks/aither-js/scripts/prepare-package.js'
+              - 'sdks/aither-js/scripts/verify-package.js'
+              - 'sdks/aither-js/bridge/napi/**'
+              - 'native/**'
+              - '.github/workflows/reusable-validate-npm.yml'
+              - '.github/workflows/reusable-publish-npm.yml'
+              - '.github/workflows/sdk-aither-js.yaml'
+              - '.github/workflows/sdk-orchestrator.yaml'
             integration:
               - 'src/aither/core/retrieval/**'
               - 'src/aither/providers/postgres/**'
@@ -130,6 +143,18 @@ jobs:
     needs: changes
     if: needs.changes.outputs.js == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
     uses: ./.github/workflows/sdk-aither-js.yaml
+    with:
+      # Stage npm prebuilds in the same run so the packaging validation
+      # below can pack and smoke-test the exact tarballs a release
+      # would publish, without publish secrets.
+      package_prebuilds: ${{ needs.changes.outputs.packaging == 'true' }}
+    permissions:
+      contents: read
+
+  validate-npm-packaging:
+    needs: [changes, aither-js]
+    if: needs.changes.outputs.packaging == 'true'
+    uses: ./.github/workflows/reusable-validate-npm.yml
     permissions:
       contents: read
 
@@ -137,7 +162,7 @@ jobs:
     # Single always-reported status: skipped path-filtered jobs count as
     # success, so this can be the required check without trapping merges
     # on docs-only or single-SDK pull requests.
-    needs: [changes, runtime, aither-java, aither-js]
+    needs: [changes, runtime, aither-java, aither-js, validate-npm-packaging]
     if: always()
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -148,4 +173,5 @@ jobs:
           || needs.runtime.result == 'failure' || needs.runtime.result == 'cancelled'
           || needs.aither-java.result == 'failure' || needs.aither-java.result == 'cancelled'
           || needs.aither-js.result == 'failure' || needs.aither-js.result == 'cancelled'
+          || needs.validate-npm-packaging.result == 'failure' || needs.validate-npm-packaging.result == 'cancelled'
         run: exit 1
