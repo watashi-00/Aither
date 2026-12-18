@@ -63,6 +63,8 @@ final class AitheronConfigPolicyTest {
         assertNull(config.tools());
         assertNull(config.contextBudget());
         assertNull(config.tokenCounter());
+        assertNull(config.compaction());
+        assertNull(config.memory());
         assertEquals("a", config.name());
         assertEquals("i", config.instructions());
     }
@@ -137,6 +139,98 @@ final class AitheronConfigPolicyTest {
             IllegalArgumentException.class,
             () -> new TokenCounter(null, null)
         );
+    }
+
+    @Test
+    void acceptsCompactionAndMemoryPolicies() {
+        AitheronConfig config = AitheronConfig.builder()
+            .name("a")
+            .instructions("i")
+            .sessionId("user-42")
+            .contextBudget(32000)
+            .compaction(AitheronCompactionConfig.builder()
+                .summarization(
+                    AitheronCompactionConfig.Summarization.DETERMINISTIC)
+                .keepRecentTurns(2)
+                .build())
+            .memory(AitheronMemoryConfig.builder()
+                .writePolicy(AitheronMemoryConfig.WritePolicy.EXPLICIT)
+                .retrieveLimit(3)
+                .build())
+            .build();
+        assertNull(config.compaction().enabled());
+        assertEquals(
+            AitheronCompactionConfig.Summarization.DETERMINISTIC,
+            config.compaction().summarization());
+        assertEquals(Integer.valueOf(2), config.compaction().keepRecentTurns());
+        assertNull(config.memory().enabled());
+        assertEquals(
+            AitheronMemoryConfig.WritePolicy.EXPLICIT,
+            config.memory().writePolicy());
+        assertEquals(Integer.valueOf(3), config.memory().retrieveLimit());
+        assertEquals(
+            "deterministic",
+            AitheronCompactionConfig.Summarization.DETERMINISTIC.wireName());
+        assertEquals(
+            AitheronCompactionConfig.Summarization.OFF,
+            AitheronCompactionConfig.Summarization.fromWireName("off"));
+        assertEquals(
+            AitheronMemoryConfig.WritePolicy.OFF,
+            AitheronMemoryConfig.WritePolicy.fromWireName("off"));
+    }
+
+    @Test
+    void rejectsInvalidCompactionAndMemoryPolicies() {
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AitheronCompactionConfig.builder().keepRecentTurns(-1).build()
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AitheronMemoryConfig.builder().retrieveLimit(0).build()
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AitheronCompactionConfig.Summarization.fromWireName("magic")
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AitheronMemoryConfig.WritePolicy.fromWireName("silent")
+        );
+        // Declaring compaction enables it, so a budget is required.
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AitheronConfig.builder()
+                .name("a")
+                .instructions("i")
+                .compaction(AitheronCompactionConfig.builder().build())
+                .build()
+        );
+        // Declaring memory enables it, so a session id is required.
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> AitheronConfig.builder()
+                .name("a")
+                .instructions("i")
+                .memory(AitheronMemoryConfig.builder().build())
+                .build()
+        );
+    }
+
+    @Test
+    void acceptsDisabledCompactionAndMemoryWithoutPrerequisites() {
+        AitheronConfig config = AitheronConfig.builder()
+            .name("a")
+            .instructions("i")
+            .compaction(AitheronCompactionConfig.builder()
+                .enabled(false)
+                .build())
+            .memory(AitheronMemoryConfig.builder()
+                .enabled(false)
+                .build())
+            .build();
+        assertEquals(Boolean.FALSE, config.compaction().enabled());
+        assertEquals(Boolean.FALSE, config.memory().enabled());
     }
 
     @Test
