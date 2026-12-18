@@ -1199,11 +1199,16 @@ function AgentStream:_finish(stop_reason, error_value, response)
     if stop_reason == "completed" then
         self:_queue({
             type = "completed",
+            step = self.steps,
             response = response,
             result = result
         })
     else
-        self:_queue({ type = "stopped", result = result })
+        self:_queue({
+            type = "stopped",
+            step = self.steps,
+            result = result
+        })
     end
 end
 
