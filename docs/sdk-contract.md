@@ -90,7 +90,7 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   providers independently. Provider-specific options are passed through to
   their providers; a `SessionStore` and `VectorStore` are independent
   capabilities. Java requires a stable `sessionId` when its `SessionStore` is
-  configured. Java's upcoming 0.5.1 builder adds `maxInstructionsPerCall` for
+  configured. Java's upcoming 0.6.0 builder adds `maxInstructionsPerCall` for
   configuring the per-call Lua instruction budget. Both SDKs expose the
   tool-loop limits with the Runtime defaults and bounds: Java through
   `maxToolSteps(...)` (default 8, maximum 65536) and

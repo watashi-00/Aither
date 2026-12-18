@@ -1,6 +1,6 @@
 {
   "name": "@aither-runtime/sdk-js",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Self-contained JavaScript SDK for the embeddable Aither Runtime.",
   "type": "module",
   "license": "Apache-2.0",
@@ -51,8 +51,8 @@
     "typescript": "^5.8.3"
   },
   "optionalDependencies": {
-    "@aither-runtime/sdk-js-linux-x64": "0.5.1",
-    "@aither-runtime/sdk-js-win32-x64": "0.5.1"
+    "@aither-runtime/sdk-js-linux-x64": "0.6.0",
+    "@aither-runtime/sdk-js-win32-x64": "0.6.0"
   },
   "keywords": [
     "aither",

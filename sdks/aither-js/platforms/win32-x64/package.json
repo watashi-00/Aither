@@ -1,6 +1,6 @@
 {
   "name": "@aither-runtime/sdk-js-win32-x64",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Windows x64 native binaries for @aither-runtime/sdk-js.",
   "license": "Apache-2.0",
   "repository": {

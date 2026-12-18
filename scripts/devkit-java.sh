@@ -74,7 +74,7 @@ elif [ "$platform" = "linux-arm64" ]; then
     || { echo "error: artifact download failed. Is there a completed 'Package artifacts' run, and are you logged in (gh auth login)?" >&2; exit 1; }
   fi
 else
-  coord="$(node -p "require('./devkit.json').sources['$platform'].maven" 2>/dev/null || echo 'io.github.watashi-00:aither-sdk:0.5.1')"
+  coord="$(node -p "require('./devkit.json').sources['$platform'].maven" 2>/dev/null || echo 'io.github.watashi-00:aither-sdk:0.6.0')"
   group="${coord%%:*}"; rest="${coord#*:}"; artifact="${rest%%:*}"; version="${rest##*:}"
   url="https://repo1.maven.org/maven2/${group//.//}/$artifact/$version/$artifact-$version.jar"
   echo "Downloading pinned native bundle from Maven Central: $coord"
