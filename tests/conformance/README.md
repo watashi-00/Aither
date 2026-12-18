@@ -57,7 +57,9 @@ in sync.
    `chat_providers` (name to `{ model, script }`) and select one with
    `aitheron_provider`. Any scenario may set `max_tool_steps` or
    `max_tool_result_bytes` to run with configured tool limits instead
-   of the Runtime defaults.
+   of the Runtime defaults, or `runtime_token_counter` (a registered
+   name or `{ "bytes_per_token": number }`) to configure the
+   Runtime-level default token counter through the SDK.
 4. Declare host tools with `tools`: `behavior` is `result`, `failure`
    (structured `code` and `message`), `sleep` (with `sleep_ms` and
    `timeout_ms` for the deadline path), `invalid_result` (a value that
