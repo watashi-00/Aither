@@ -7,6 +7,11 @@ import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
+import io.aither.sdk.runtime.AgentApprovalRequest;
+import io.aither.sdk.runtime.AgentEvent;
+import io.aither.sdk.runtime.AgentRunError;
+import io.aither.sdk.runtime.AgentRunResult;
+import io.aither.sdk.runtime.AgentStopReason;
 import io.aither.sdk.runtime.AsyncToolResult;
 import io.aither.sdk.runtime.PersistenceStatus;
 import java.util.ArrayList;
@@ -189,6 +194,138 @@ public final class RuntimeValueMapper {
             results.put(capability, Map.copyOf(fields));
         }
         return Map.copyOf(results);
+    }
+
+    /**
+     * Converts a native agent stream event to its public SDK representation.
+     *
+     * @param value native event value
+     * @return converted SDK event
+     */
+    public static AgentEvent readAgentStreamEvent(Object value) {
+        Map<?, ?> event = requireMap(value, "agent stream event");
+        String type = requireString(event.get("type"), "agent stream event type");
+        int step = (int) requireNonNegativeLong(
+            event.get("step"), "agent stream event step");
+        return switch (type) {
+            case "step_started" -> new AgentEvent(
+                type, step, null, null, 0, null, null, null, null, null,
+                null, null, null);
+            case "step_completed" -> new AgentEvent(
+                type, step, null, null, 0, null, null, null,
+                (int) requireNonNegativeLong(
+                    event.get("tool_calls"), "agent step tool calls"),
+                optionalString(event.get("finish_reason"), "finish reason"),
+                null, null, null);
+            case "tool_call_started" -> new AgentEvent(
+                type, step,
+                requireString(event.get("id"), "tool call id"),
+                requireString(event.get("name"), "tool name"),
+                (int) requirePositiveLong(event.get("attempt"), "tool attempt"),
+                null, null, null, null, null, null, null, null);
+            case "tool_call_finished" -> new AgentEvent(
+                type, step,
+                requireString(event.get("id"), "tool call id"),
+                requireString(event.get("name"), "tool name"),
+                (int) requirePositiveLong(event.get("attempt"), "tool attempt"),
+                requireBoolean(event.get("ok"), "tool call outcome"),
+                requireNonNegativeLong(
+                    event.get("duration_ms"), "tool call duration"),
+                optionalString(event.get("error_code"), "tool error code"),
+                null, null, null, null, null);
+            case "approval_requested" -> new AgentEvent(
+                type, step, null, null, 0, null, null, null, null, null,
+                readApprovalRequests(event.get("approvals"), step),
+                null, null);
+            case "completed" -> new AgentEvent(
+                type, step, null, null, 0, null, null, null, null, null,
+                null,
+                readChatResponse(event.get("response")),
+                readAgentRunResult(event.get("result")));
+            case "stopped" -> new AgentEvent(
+                type, step, null, null, 0, null, null, null, null, null,
+                null, null, readAgentRunResult(event.get("result")));
+            default -> throw new IllegalStateException(
+                "Unsupported agent stream event type: " + type);
+        };
+    }
+
+    /**
+     * Converts a native agent run result to its public SDK representation.
+     *
+     * @param value native result value
+     * @return converted SDK result
+     */
+    public static AgentRunResult readAgentRunResult(Object value) {
+        Map<?, ?> result = requireMap(value, "agent run result");
+        Object rawError = result.get("error");
+        AgentRunError error = null;
+        if (rawError != null) {
+            Map<?, ?> fields = requireMap(rawError, "agent run error");
+            error = new AgentRunError(
+                requireString(fields.get("code"), "agent error code"),
+                optionalString(fields.get("message"), "agent error message"),
+                optionalString(fields.get("tool"), "agent error tool"),
+                optionalString(fields.get("call_id"), "agent error call id"));
+        }
+        Object rawUsage = result.get("usage");
+        return new AgentRunResult(
+            AgentStopReason.fromWireName(
+                requireString(result.get("stop_reason"), "agent stop reason")),
+            (int) requireNonNegativeLong(result.get("steps"), "agent steps"),
+            (int) requireNonNegativeLong(
+                result.get("tool_calls"), "agent tool calls"),
+            result.get("response") == null
+                ? null : readChatResponse(result.get("response")),
+            result.get("last_response") == null
+                ? null : readChatResponse(result.get("last_response")),
+            readMessageMaps(result.get("tool_messages")),
+            readMessageMaps(result.get("messages")),
+            rawUsage == null ? null : readUsage(rawUsage),
+            error);
+    }
+
+    private static List<AgentApprovalRequest> readApprovalRequests(
+            Object value, int step) {
+        List<AgentApprovalRequest> requests = new ArrayList<>();
+        for (Object item : requireList(value, "tool approvals")) {
+            Map<?, ?> approval = requireMap(item, "tool approval");
+            requests.add(new AgentApprovalRequest(
+                requireString(approval.get("id"), "approval call id"),
+                requireString(approval.get("name"), "approval tool name"),
+                readStringMap(approval.get("arguments"), "approval arguments"),
+                step,
+                requirePositiveLong(
+                    approval.get("timeout_ms"), "approval timeout")));
+        }
+        return List.copyOf(requests);
+    }
+
+    private static List<Map<String, Object>> readMessageMaps(Object value) {
+        if (value == null
+            || (value instanceof Map<?, ?> map && map.isEmpty())) {
+            // An empty Lua table crosses the boundary as an empty map.
+            return List.of();
+        }
+        List<Map<String, Object>> messages = new ArrayList<>();
+        for (Object item : requireList(value, "agent messages")) {
+            messages.add(readStringMap(item, "agent message"));
+        }
+        return List.copyOf(messages);
+    }
+
+    private static Map<String, Object> readStringMap(
+            Object value, String description) {
+        Map<?, ?> raw = requireMap(value, description);
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : raw.entrySet()) {
+            if (!(entry.getKey() instanceof String key)) {
+                throw new IllegalStateException(
+                    description + " keys must be strings");
+            }
+            result.put(key, entry.getValue());
+        }
+        return Map.copyOf(result);
     }
 
     /**

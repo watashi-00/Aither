@@ -22,11 +22,14 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongConsumer;
 
@@ -321,6 +324,80 @@ public final class AitherRuntime implements AutoCloseable {
                 "chat stream identifier"
             );
             return new ChatStream(this, streamId, cancelToken);
+        } catch (RuntimeException | Error error) {
+            releaseStreamCancellationTokenAfterFailure(cancelToken, error);
+            throw error;
+        }
+    }
+
+    /**
+     * Runs a bounded agent loop to its stop reason.
+     *
+     * <p>The result always returns for provider, tool, approval, budget,
+     * and deadline stops; it throws only for invalid options or Runtime
+     * misuse. Host tool batches execute in parallel and tool result
+     * order stays deterministic.</p>
+     *
+     * @param messages conversation history for the run
+     * @param options bounded agent run policy
+     * @return the terminal run result
+     */
+    public AgentRunResult runAgent(
+        List<ChatMessage> messages,
+        AgentRunOptions options
+    ) {
+        try (AgentStream stream = agentStream(messages, options)) {
+            while (stream.hasNext()) {
+                AgentEvent event = stream.next();
+                if (event.type().equals("completed")
+                    || event.type().equals("stopped")) {
+                    return event.result();
+                }
+            }
+            throw new IllegalStateException(
+                "Aither agent stream ended without a terminal event");
+        }
+    }
+
+    /** Runs a bounded agent loop with default options. */
+    public AgentRunResult runAgent(List<ChatMessage> messages) {
+        return runAgent(messages, AgentRunOptions.defaults());
+    }
+
+    /**
+     * Opens a pull-based stream of agent step events.
+     *
+     * @param messages conversation history for the run
+     * @param options bounded agent run policy
+     * @return the stream of step events
+     */
+    public AgentStream agentStream(
+        List<ChatMessage> messages,
+        AgentRunOptions options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(messages, "messages");
+        Objects.requireNonNull(options, "options");
+        List<Map<String, Object>> request = new ArrayList<>(messages.size());
+        for (ChatMessage message : messages) {
+            request.add(chatMessageMap(Objects.requireNonNull(message, "message")));
+        }
+        long cancelToken = createStreamCancellationToken(0);
+        try {
+            registerStreamCancellationToken(cancelToken);
+            Object result = invokeInternal(
+                "open_agent_stream",
+                new Object[] {
+                    request,
+                    withCancellationToken(options.toRuntimeOptions(), cancelToken)
+                },
+                true
+            );
+            long streamId = RuntimeValueMapper.requirePositiveLong(
+                result,
+                "agent stream identifier"
+            );
+            return new AgentStream(this, streamId, cancelToken, options);
         } catch (RuntimeException | Error error) {
             releaseStreamCancellationTokenAfterFailure(cancelToken, error);
             throw error;
@@ -807,6 +884,37 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
+    AgentStream openAitheronAgentStream(
+        long id,
+        ChatMessage message,
+        AgentRunOptions options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(message, "message");
+        Objects.requireNonNull(options, "options");
+        long cancelToken = createStreamCancellationToken(id);
+        try {
+            registerStreamCancellationToken(cancelToken);
+            Object result = invokeInternal(
+                "open_aitheron_agent_stream",
+                new Object[] {
+                    id,
+                    chatMessageMap(message),
+                    withCancellationToken(options.toRuntimeOptions(), cancelToken)
+                },
+                true
+            );
+            long streamId = RuntimeValueMapper.requirePositiveLong(
+                result,
+                "Aitheron agent stream identifier"
+            );
+            return new AgentStream(this, streamId, cancelToken, options);
+        } catch (RuntimeException | Error error) {
+            releaseStreamCancellationTokenAfterFailure(cancelToken, error);
+            throw error;
+        }
+    }
+
     Object nextChatStream(long id) {
         ensureStarted();
         return invokeInternal("next_chat_stream", new Object[] { id }, true);
@@ -817,7 +925,173 @@ public final class AitherRuntime implements AutoCloseable {
             || !"tool_call_requested".equals(event.get("type"))) {
             return false;
         }
+        Map<String, Object> envelope = executeHostTool(event);
+        invokeInternal(
+            "submit_tool_result",
+            new Object[] { streamId, event.get("id"), Map.copyOf(envelope) },
+            false
+        );
+        return true;
+    }
 
+    boolean dispatchAgentStreamEvent(
+        long streamId,
+        Object value,
+        AgentRunOptions options
+    ) {
+        if (!(value instanceof Map<?, ?> event)) {
+            return false;
+        }
+        if ("tool_calls_requested".equals(event.get("type"))) {
+            if (!(event.get("calls") instanceof List<?> calls)) {
+                throw new IllegalStateException(
+                    "Host tool batch request has invalid calls");
+            }
+            dispatchHostToolBatch(streamId, calls);
+            return true;
+        }
+        if ("approval_requested".equals(event.get("type"))) {
+            AgentEvent approvalEvent =
+                RuntimeValueMapper.readAgentStreamEvent(value);
+            if (options.onEvent() != null) {
+                options.onEvent().accept(approvalEvent);
+            }
+            for (AgentApprovalRequest request : approvalEvent.approvals()) {
+                Map<String, Object> decision =
+                    decideApproval(options.approvalHandler(), request);
+                invokeInternal(
+                    "submit_tool_approval",
+                    new Object[] { streamId, request.id(), decision },
+                    false
+                );
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Runs one host tool batch in parallel and submits each result as
+     * it completes; the Runtime appends tool messages in call order.
+     */
+    private void dispatchHostToolBatch(long streamId, List<?> calls) {
+        ExecutorService executor = Executors.newCachedThreadPool(
+            daemonThreadFactory("aither-host-tool"));
+        try {
+            ExecutorCompletionService<Map.Entry<String, Map<String, Object>>>
+                completion = new ExecutorCompletionService<>(executor);
+            for (Object item : calls) {
+                if (!(item instanceof Map<?, ?> call)) {
+                    throw new IllegalStateException(
+                        "Host tool batch request has invalid calls");
+                }
+                completion.submit(() -> Map.entry(
+                    String.valueOf(call.get("id")),
+                    executeHostTool(call)));
+            }
+            for (int index = 0; index < calls.size(); index++) {
+                Map.Entry<String, Map<String, Object>> completed;
+                try {
+                    completed = completion.take().get();
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException(
+                        "Interrupted while waiting for host tool results", error);
+                } catch (ExecutionException error) {
+                    Throwable cause = error.getCause();
+                    if (cause instanceof RuntimeException runtimeError) {
+                        throw runtimeError;
+                    }
+                    throw new IllegalStateException(
+                        "Host tool dispatch failed", cause);
+                }
+                invokeInternal(
+                    "submit_tool_result",
+                    new Object[] {
+                        streamId, completed.getKey(), Map.copyOf(completed.getValue())
+                    },
+                    false
+                );
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Asks the host approval handler for one tool call, bounded by the
+     * approval timeout. An exception, a null decision, or a timeout
+     * denies the tool; approval is never granted by default.
+     */
+    private Map<String, Object> decideApproval(
+        AgentApprovalHandler handler,
+        AgentApprovalRequest request
+    ) {
+        if (handler == null) {
+            return Map.of(
+                "approved", false,
+                "code", "approval_handler_error",
+                "reason", "No approval handler is registered for tool "
+                    + request.name());
+        }
+        ExecutorService executor = Executors.newSingleThreadExecutor(
+            daemonThreadFactory("aither-tool-approval"));
+        try {
+            Future<AgentApprovalDecision> pending =
+                executor.submit(() -> handler.decide(request));
+            AgentApprovalDecision decision;
+            try {
+                decision = pending.get(
+                    request.timeoutMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException timeout) {
+                pending.cancel(true);
+                return Map.of(
+                    "approved", false,
+                    "code", "approval_timeout",
+                    "reason", "Approval for tool " + request.name() + " timed out");
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                pending.cancel(true);
+                return Map.of(
+                    "approved", false,
+                    "code", "approval_handler_error",
+                    "reason", "Approval for tool " + request.name()
+                        + " was interrupted");
+            } catch (ExecutionException error) {
+                Throwable cause = error.getCause();
+                return Map.of(
+                    "approved", false,
+                    "code", "approval_handler_error",
+                    "reason", "Approval handler failed for tool " + request.name()
+                        + ": " + (cause == null ? "unknown" : cause.getMessage()));
+            }
+            if (decision == null) {
+                return Map.of(
+                    "approved", false,
+                    "code", "approval_handler_error",
+                    "reason", "Approval handler for tool " + request.name()
+                        + " returned no decision");
+            }
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("approved", decision.approved());
+            if (decision.reason() != null) {
+                result.put("reason", decision.reason());
+            }
+            return Map.copyOf(result);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static ThreadFactory daemonThreadFactory(String name) {
+        return runnable -> {
+            Thread thread = new Thread(runnable, name);
+            thread.setDaemon(true);
+            return thread;
+        };
+    }
+
+    private Map<String, Object> executeHostTool(Map<?, ?> event) {
         Object rawCallId = event.get("id");
         if (!(rawCallId instanceof String callId)
             || callId.isBlank()) {
@@ -877,14 +1151,6 @@ public final class AitherRuntime implements AutoCloseable {
                         ? "Aither host tool failed"
                         : failure.getMessage()
                 ));
-            } catch (RuntimeException failure) {
-                envelope.put("ok", false);
-                envelope.put("error", Map.of(
-                    "code", "tool_failed",
-                    "message", failure.getMessage() == null
-                        ? "Aither host tool failed"
-                        : failure.getMessage()
-                ));
             } catch (Throwable failure) {
                 envelope.put("ok", false);
                 envelope.put("error", Map.of(
@@ -895,13 +1161,7 @@ public final class AitherRuntime implements AutoCloseable {
                 ));
             }
         }
-
-        invokeInternal(
-            "submit_tool_result",
-            new Object[] { streamId, callId, Map.copyOf(envelope) },
-            false
-        );
-        return true;
+        return envelope;
     }
 
     /**
@@ -977,6 +1237,10 @@ public final class AitherRuntime implements AutoCloseable {
         return RuntimeValueMapper.readChatStreamEvent(value);
     }
 
+    static AgentEvent readAgentStreamEvent(Object value) {
+        return RuntimeValueMapper.readAgentStreamEvent(value);
+    }
+
     private static Map<String, Object> chatMessageMap(ChatMessage message) {
         return Map.of("role", message.role(), "content", message.content());
     }
@@ -984,11 +1248,16 @@ public final class AitherRuntime implements AutoCloseable {
     private static void rejectInternalOptionsForInvoke(String method, Object[] arguments) {
         int optionsIndex = switch (method) {
             case "retry_persistence" -> 0;
-            case "retrieve", "retrieve_async", "chat", "open_chat_stream", "chat_stream" -> 1;
+            case "retrieve", "retrieve_async", "chat", "open_chat_stream",
+                "chat_stream", "run_agent", "open_agent_stream",
+                "agent_stream" -> 1;
             case "aitheron_chat",
                 "aitheron_chat_stream",
                 "open_aitheron_chat_stream",
-                "submit_aitheron_chat_stream" -> 2;
+                "submit_aitheron_chat_stream",
+                "aitheron_run_agent",
+                "open_aitheron_agent_stream",
+                "aitheron_agent_stream" -> 2;
             default -> -1;
         };
         if (optionsIndex >= 0
