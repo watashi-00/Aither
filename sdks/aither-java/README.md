@@ -227,6 +227,51 @@ non-finite number, or a cyclic map) returns a structured
 `invalid_tool_result` failure instead of aborting the chat. Cancellation and
 timeout remain Runtime stream outcomes.
 
+For multi-step tool use, `runtime.runAgent(messages, options)` runs a
+bounded agent loop owned by the Runtime and returns a typed result instead of
+throwing for provider, tool, approval, budget, or deadline stops:
+
+```java
+import io.aither.sdk.runtime.AgentApprovalDecision;
+import io.aither.sdk.runtime.AgentRunOptions;
+import io.aither.sdk.runtime.AgentRunResult;
+import io.aither.sdk.runtime.AgentStopReason;
+import java.util.List;
+import java.util.Map;
+
+AgentRunResult result = runtime.runAgent(
+    List.of(ChatMessage.user("Check order order-42 and refund it if unpaid")),
+    AgentRunOptions.builder()
+        .maxSteps(6)
+        .maxToolCalls(10)
+        .maxTotalTokens(20000)
+        .maxDurationMillis(30000)
+        .approvalTools(List.of("refund_order"))
+        .approvalTimeoutMillis(15000)
+        .approvalHandler(request -> confirmWithUser(request)
+            ? AgentApprovalDecision.approve()
+            : AgentApprovalDecision.deny("not approved"))
+        .toolRetries(Map.of("get_order", 2))
+        .onEvent(event -> renderProgress(event))
+        .build());
+if (result.stopReason() == AgentStopReason.COMPLETED) {
+    System.out.println(result.response().message().content());
+} else {
+    System.out.println(result.stopReason() + " " + result.error().code());
+}
+```
+
+One step is one provider call. Tool calls in one assistant message run as a
+batch: approvals are decided before anything in the batch executes, host
+handlers run in parallel on daemon worker threads, and tool results reach
+the model in the original call order. A denied or timed-out approval, or a
+batch that does not fit `maxToolCalls`, executes nothing. `toolRetries`
+retries execution failures per tool; enable it only for idempotent tools.
+`runtime.agentStream(...)` exposes the same run as a pull-based stream of
+step events, and `aitheron.run(message, options)` /
+`aitheron.agentStream(...)` run the loop for a resident Aitheron, committing
+history only when the run completes.
+
 `runtime.chat(...)` is stateless: the host supplies any conversation history
 and no Aitheron is created. `runtime.chatStream(...)` offers the same stateless
 contract with incremental response events. To use embeddings without chat,
