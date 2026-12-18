@@ -18,22 +18,31 @@ if (-not (Get-Command mvn -ErrorAction SilentlyContinue)) {
 
 $work = Join-Path ([IO.Path]::GetTempPath()) ("aither-devkit-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Force -Path $work | Out-Null
+
+# Expand-Archive only accepts the .zip extension, and a .jar is a zip
+# archive, so stage jar bundles under a .zip name before expanding.
+function Expand-BundleArchive([string]$Archive, [string]$Destination) {
+  if ($Archive -match '\.jar$') {
+    $zip = Join-Path $work "bundle.zip"
+    Copy-Item -Force $Archive $zip
+    $Archive = $zip
+  }
+  Expand-Archive -Force $Archive $Destination
+}
+
 try {
   if ($Bundle) {
     Write-Host "Using local bundle: $Bundle"
     if (Test-Path $Bundle -PathType Container) { Copy-Item -Recurse -Force "$Bundle\*" $work }
-    elseif ($Bundle -match '\.(jar|zip)$') { Expand-Archive -Force $Bundle $work }
+    elseif ($Bundle -match '\.(jar|zip)$') { Expand-BundleArchive $Bundle $work }
     else { throw "Unsupported bundle archive: $Bundle" }
   } else {
-    $coord = "io.github.watashi-00:aither-sdk:0.3.0"
-    if (Get-Command node -ErrorAction SilentlyContinue) {
-      $coord = node -p "require('./devkit.json').sources['win32-x64'].maven"
-    }
+    $coord = (Get-Content -Raw devkit.json | ConvertFrom-Json).sources.'win32-x64'.maven
     $parts = $coord -split ":"
     $url = "https://repo1.maven.org/maven2/$($parts[0] -replace '\.','/')/$($parts[1])/$($parts[2])/$($parts[1])-$($parts[2]).jar"
     Write-Host "Downloading pinned native bundle from Maven Central: $coord"
     Invoke-WebRequest -Uri $url -OutFile "$work\bundle.jar"
-    Expand-Archive -Force "$work\bundle.jar" $work
+    Expand-BundleArchive "$work\bundle.jar" $work
   }
   $src = @("$work\META-INF\aither\native\$javaDir", "$work\java\$javaDir", "$work\$javaDir", $work) |
     Where-Object { Get-ChildItem -Path $_ -Filter "*aither_java.*" -ErrorAction SilentlyContinue } |

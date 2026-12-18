@@ -30,7 +30,10 @@ try {
     Push-Location $work; npm pack $pkg --silent | Out-Null; Pop-Location
     tar -xzf (Get-ChildItem "$work\*.tgz" | Select-Object -First 1).FullName -C $work
   }
-  $src = @("$work\package\prebuilds\$platform", "$work\prebuilds\$platform", "$work\$platform", $work) |
+  # The published platform package (@aither-runtime/sdk-js-<platform>)
+  # carries the binaries directly under package/prebuilds; workflow
+  # artifacts and local bundles use prebuilds/<platform> instead.
+  $src = @("$work\package\prebuilds\$platform", "$work\package\prebuilds", "$work\prebuilds\$platform", "$work\$platform", $work) |
     Where-Object { Test-Path (Join-Path $_ "aither_napi.node") } | Select-Object -First 1
   if (-not $src) { throw "Bundle does not contain prebuilds/$platform/aither_napi.node" }
   $dest = "sdks\aither-js\prebuilds\$platform"
