@@ -116,13 +116,23 @@ function Hooks.after(runtime, point, data)
                 index = index,
                 error = "hook_failed"
             }
-            runtime.events:push({
-                type = "hook",
-                operation = point,
-                provider = "runtime",
-                outcome = "error",
-                error_code = "hook_failed"
-            })
+            if runtime.observability then
+                runtime.observability:emit({
+                    type = "hook",
+                    operation = point,
+                    provider = "runtime",
+                    outcome = "error",
+                    error_code = "hook_failed"
+                })
+            else
+                runtime.events:push({
+                    type = "hook",
+                    operation = point,
+                    provider = "runtime",
+                    outcome = "error",
+                    error_code = "hook_failed"
+                })
+            end
         end
     end
 end

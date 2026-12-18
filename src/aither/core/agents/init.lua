@@ -5,6 +5,7 @@ local AgentChatStream = require("aither.core.agents.chat_stream")
 local TokenCounter = require("aither.core.agents.token_counter")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
+local Observability = require("aither.core.observability")
 
 local Agents = {}
 local AgentManager = {}
@@ -965,7 +966,7 @@ local SUMMARIZATION_TRANSCRIPT_MAX_CHARS = 32000
 -- provider. Returns the summary text, or nil plus an error message.
 -- This is a direct synchronous provider call: it does not run the tool
 -- loop and does not fire chat hooks; the compaction event records it.
-local function provider_summary(self, aitheron, provider, previous_summary, old_messages)
+local function provider_summary(self, aitheron, provider, previous_summary, old_messages, context)
     local transcript = table.concat(transcript_lines(old_messages, 500), "\n")
     if #transcript > SUMMARIZATION_TRANSCRIPT_MAX_CHARS then
         transcript = transcript:sub(1, SUMMARIZATION_TRANSCRIPT_MAX_CHARS)
@@ -986,18 +987,62 @@ local function provider_summary(self, aitheron, provider, previous_summary, old_
             options[key] = value
         end
     end
-    local ok, response = pcall(Chat.complete, {
-        chat_provider = provider,
-        timeout = self.timeout,
-        total_timeout = self.total_timeout
-    }, {
+    local tracker = self.tool_runtime
+        and self.tool_runtime.observability or nil
+    local span_id = tracker and tracker:new_span_id() or nil
+    local started = tracker and tracker:now_ms() or 0
+    local summary_messages = {
         {
             role = "system",
             content = "You summarize earlier conversation turns for an "
                 .. "AI agent so they can be replaced by a compact summary."
         },
         { role = "user", content = prompt }
-    }, options)
+    }
+    local ok, response = pcall(Chat.complete, {
+        chat_provider = provider,
+        timeout = self.timeout,
+        total_timeout = self.total_timeout
+    }, summary_messages, options)
+    if tracker then
+        local provider_name, model = Observability.provider_identity(
+            provider, context and context.provider_name)
+        if ok then
+            tracker:emit({
+                type = "provider",
+                operation = "compaction_summary",
+                trace_id = context and context.trace_id or nil,
+                span_id = span_id,
+                aitheron_id = context and context.aitheron_id or nil,
+                provider = provider_name,
+                model = response.model or model,
+                duration_ms = math.max(0, tracker:now_ms() - started),
+                outcome = "success",
+                finish_reason = response.finish_reason,
+                usage = response.usage and copy_value(response.usage)
+                    or nil,
+                payload = tracker.include_payloads and {
+                    messages = Observability.bounded_payload(
+                        summary_messages)
+                } or nil
+            })
+        else
+            local code = Observability.error_code(
+                response, "provider_error")
+            tracker:emit({
+                type = "provider",
+                operation = "compaction_summary",
+                trace_id = context and context.trace_id or nil,
+                span_id = span_id,
+                aitheron_id = context and context.aitheron_id or nil,
+                provider = provider_name,
+                model = model,
+                duration_ms = math.max(0, tracker:now_ms() - started),
+                outcome = "error",
+                error_code = code
+            })
+        end
+    end
     if not ok then
         return nil, tostring(response)
     end
@@ -1031,7 +1076,7 @@ end
 -- history; a configured SessionStore still holds them, so a reloaded
 -- session compacts them again instead of loading a persisted summary.
 local function compact_history(
-    self, aitheron, provider, counter_state, budget, options
+    self, aitheron, provider, counter_state, budget, options, context
 )
     local turns = split_history_turns(aitheron.history)
     local keep = aitheron.compaction.keep_recent_turns
@@ -1073,7 +1118,7 @@ local function compact_history(
             previous_summary, old_messages, counter_state, summary_cap)
     else
         local summary, summary_error, summary_usage = provider_summary(
-            self, aitheron, provider, previous_summary, old_messages)
+            self, aitheron, provider, previous_summary, old_messages, context)
         summarization_usage = summary_usage
         if summary then
             new_summary = bound_summary_text(
@@ -1131,7 +1176,7 @@ local MEMORY_BLOCK_MAX_CHARS = 4000
 -- Retrieval failure degrades the turn to no memory block, recorded in
 -- stats and an event; it never fails the chat turn and is never silent.
 local function retrieve_memory_block(
-    self, aitheron, user_message, counter_state, budget, options
+    self, aitheron, user_message, counter_state, budget, options, context
 )
     local query = collapse_text(message_text(user_message))
     if query == "" then
@@ -1158,7 +1203,7 @@ local function retrieve_memory_block(
             aither_memory_namespace = aitheron.session_id,
             aither_memory = true
         }
-    })
+    }, context)
     if not ok then
         stats.retrieval_failures = stats.retrieval_failures + 1
         stats.last_retrieved = 0
@@ -1401,12 +1446,19 @@ local function record_context_usage(self, id, usage, fallback_tokens)
         turn_tokens = fallback_tokens or 0
     end
     aitheron.context_usage = (aitheron.context_usage or 0) + turn_tokens
-    table.insert(aitheron.context_usage_history or {}, {
+    local history = aitheron.context_usage_history or {}
+    aitheron.context_usage_history = history
+    history[#history + 1] = {
         turn_tokens = turn_tokens,
         prompt_tokens = prompt_tokens,
         completion_tokens = completion_tokens,
         total_usage = aitheron.context_usage
-    })
+    }
+    -- Bounded like every other observability buffer: the cumulative
+    -- total above stays exact, only the recent-turn list is capped.
+    while #history > 128 do
+        table.remove(history, 1)
+    end
 end
 
 -- Shared turn preparation for chat and agent runs: provider resolution,
@@ -1446,6 +1498,16 @@ local function prepare_turn(self, id, message, options)
     end
 
     local user_message = validate_user_message(message)
+    -- One trace per turn: memory retrieval, compaction summarization,
+    -- provider calls, tool calls, and agent steps all correlate here.
+    local context = {
+        aitheron_id = id,
+        provider_name = aitheron.provider
+    }
+    if self.tool_runtime and self.tool_runtime.observability then
+        context.trace_id = self.tool_runtime.observability
+            :new_trace(id).trace_id
+    end
     local counter_state = new_counter_state(aitheron)
     local context_budget = aitheron.context_budget
     local compaction_enabled = aitheron.compaction ~= nil
@@ -1454,7 +1516,7 @@ local function prepare_turn(self, id, message, options)
     if aitheron.memory and aitheron.memory.enabled then
         memory_block = retrieve_memory_block(
             self, aitheron, user_message, counter_state,
-            context_budget, options)
+            context_budget, options, context)
     end
 
     local messages, prefix, body, summary_index, memory_index =
@@ -1467,7 +1529,7 @@ local function prepare_turn(self, id, message, options)
         if compaction_enabled and tokens_before > context_budget then
             compaction_info = compact_history(
                 self, aitheron, provider, counter_state,
-                context_budget, options)
+                context_budget, options, context)
             if compaction_info then
                 messages, prefix, body, summary_index, memory_index =
                     assemble_turn_messages(
@@ -1535,7 +1597,8 @@ local function prepare_turn(self, id, message, options)
         allowed_tool_names = allowed_tool_names,
         messages = messages,
         user_message = user_message,
-        counter_state = counter_state
+        counter_state = counter_state,
+        context = context
     }
 end
 
@@ -1555,7 +1618,8 @@ function AgentManager:chat(id, message, options)
             turn.messages,
             turn.options,
             turn.allowed_tool_names,
-            turn.provider
+            turn.provider,
+            turn.context
         )
     else
         response = Chat.complete({
@@ -1595,7 +1659,8 @@ function AgentManager:run_agent(id, message, options)
         turn.messages,
         turn.options,
         turn.allowed_tool_names,
-        turn.provider
+        turn.provider,
+        turn.context
     )
     local fallback_tokens = 0
     if not result.usage then
@@ -1624,7 +1689,8 @@ local function create_chat_stream(self, id, message, options, defer_history_comm
             turn.messages,
             turn.options,
             turn.allowed_tool_names,
-            turn.provider
+            turn.provider,
+            turn.context
         )
     else
         source = Chat.open_stream({
@@ -1677,7 +1743,8 @@ function AgentManager:agent_stream(id, message, options)
         turn.messages,
         turn.options,
         turn.allowed_tool_names,
-        turn.provider
+        turn.provider,
+        turn.context
     )
     local stream = AgentChatStream.new(
         self,
@@ -1740,6 +1807,10 @@ function AgentManager:context_usage(id)
         compaction_stats = copy_value(aitheron.compaction_stats),
         memory_stats = copy_value(aitheron.memory_stats),
         context_events = events,
+        usage = self.tool_runtime
+            and self.tool_runtime.observability
+            and self.tool_runtime.observability:aitheron_snapshot(id)
+            or nil,
         token_counter = counter and {
             kind = counter.kind,
             name = counter.name,
@@ -1789,6 +1860,11 @@ function AgentManager:remember(id, text)
         error("Aitheron memory text must be a non-empty string", 2)
     end
     local document_id = memory_document_id(aitheron.session_id, text)
+    local context = { aitheron_id = id }
+    if self.tool_runtime and self.tool_runtime.observability then
+        context.trace_id = self.tool_runtime.observability
+            :new_trace(id).trace_id
+    end
     Retrieval.index_documents(self.retrieval_config, {
         {
             id = document_id,
@@ -1798,7 +1874,7 @@ function AgentManager:remember(id, text)
                 aither_memory = true
             }
         }
-    })
+    }, nil, context)
     aitheron.memory_stats.writes = aitheron.memory_stats.writes + 1
     record_context_event(aitheron, {
         type = "memory_write",
