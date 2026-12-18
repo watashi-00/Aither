@@ -77,7 +77,7 @@ function Streams:next(id)
         self:close(id)
         return nil
     end
-    if event.type == "completed" then
+    if event.type == "completed" or event.type == "stopped" then
         record.completed = true
         self:close(id)
     end
@@ -121,6 +121,42 @@ function Streams:submit_tool_result(id, call_id, result)
 end
 
 ---@param id integer
+---@param call_id string
+---@param decision boolean|table Approval decision for a pending agent approval.
+function Streams:submit_tool_approval(id, call_id, decision)
+    if not Validation.is_positive_integer(id) then
+        error("Chat stream identifier must be a positive integer", 2)
+    end
+    local record = self.active[id]
+    if not record then
+        error("Chat stream is not active", 2)
+    end
+    if type(record.stream.submit_tool_approval) ~= "function" then
+        error("Chat stream does not have a pending tool approval", 2)
+    end
+
+    local ok, response = pcall(
+        record.stream.submit_tool_approval,
+        record.stream,
+        call_id,
+        decision
+    )
+    if not ok then
+        self.active[id] = nil
+        local close_ok, close_error = pcall(close_record, record)
+        if not close_ok then
+            error(
+                tostring(response) .. "; failed to close chat stream: "
+                    .. tostring(close_error),
+                0
+            )
+        end
+        error(response, 0)
+    end
+    return response
+end
+
+---@param id integer
 function Streams:close(id)
     local record = self.active[id]
     if not record then
@@ -141,7 +177,9 @@ function Streams:reader(id)
                 return nil
             end
             local event = streams:next(id)
-            if event == nil or event.type == "completed" then
+            if event == nil
+                or event.type == "completed"
+                or event.type == "stopped" then
                 closed = true
             end
             return event
@@ -151,6 +189,12 @@ function Streams:reader(id)
                 error("Chat stream is closed", 2)
             end
             return streams:submit_tool_result(id, call_id, result)
+        end,
+        submit_tool_approval = function(_, call_id, decision)
+            if closed then
+                error("Chat stream is closed", 2)
+            end
+            return streams:submit_tool_approval(id, call_id, decision)
         end,
         close = function()
             if closed then

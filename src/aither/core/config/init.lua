@@ -584,13 +584,68 @@ end
 ---@field parsed any?
 
 ---@class AitherChatStreamEvent
----@field type "delta"|"completed"|"tool_call_started"|"tool_call_finished"
+---@field type "delta"|"completed"|"tool_call_started"|"tool_call_finished"|"step_started"|"step_completed"|"approval_requested"|"tool_calls_requested"|"stopped"
 ---@field content string?
 ---@field response AitherChatResponse?
+---@field result AitherAgentRunResult? Terminal agent run result.
+---@field step integer? Agent step the event belongs to.
+---@field attempt integer? Tool attempt within the step batch.
+---@field approvals AitherToolApprovalRequest[]? Pending approval batch.
+---@field calls AitherHostToolRequest[]? Pending host tool batch.
+---@field tool_calls integer? Tool calls in the completed step batch.
+---@field finish_reason string?
+---@field error_code string?
 ---@field id string?
 ---@field name string?
 ---@field ok boolean?
 ---@field duration_ms number?
+
+---@class AitherToolApprovalRequest
+---@field id string Tool call identifier.
+---@field name string Tool name.
+---@field arguments table Validated tool arguments after hooks.
+---@field timeout_ms integer Approval decision deadline.
+---@field step integer? Present when passed to a Lua approval handler.
+
+---@class AitherHostToolRequest
+---@field id string Tool call identifier.
+---@field name string Tool name.
+---@field arguments table Validated tool arguments after hooks.
+---@field timeout_ms integer Host handler deadline.
+---@field attempt integer Tool attempt within the step batch.
+
+---@class AitherAgentApprovalOptions
+---@field tools string[]? Tools that require host approval before execution.
+---@field timeout_ms integer? Approval decision deadline; defaults to 30000.
+---@field handler fun(request: AitherToolApprovalRequest): boolean|table? Lua run_agent approval callback.
+
+---@class AitherAgentRunOptions
+---@field max_steps integer? Maximum provider calls; defaults to 8.
+---@field max_tool_calls integer? Maximum tool executions including retries; defaults to the Runtime max_tool_steps.
+---@field max_total_tokens integer? Maximum summed provider-reported tokens.
+---@field max_duration_ms integer? Run deadline; caps total_timeout.
+---@field approval AitherAgentApprovalOptions?
+---@field tool_retries table<string, integer>? Per-tool retry budget for execution failures; defaults to 0.
+---@field on_event fun(event: AitherChatStreamEvent)? Lua run_agent step event observer.
+
+---@alias AitherAgentStopReason "completed"|"max_steps"|"approval_denied"|"tool_budget_exhausted"|"token_budget_exhausted"|"deadline_exceeded"|"provider_error"
+
+---@class AitherAgentRunError
+---@field code string
+---@field message string
+---@field tool string?
+---@field call_id string?
+
+---@class AitherAgentRunResult
+---@field stop_reason AitherAgentStopReason
+---@field steps integer Provider calls made.
+---@field tool_calls integer Tool executions attempted, including retries.
+---@field response AitherChatResponse? Final response when completed.
+---@field last_response AitherChatResponse? Most recent provider response.
+---@field tool_messages AitherChatMessage[] Assistant tool-call and tool result messages.
+---@field messages AitherChatMessage[] Full working transcript at the stop point.
+---@field usage AitherChatUsage? Summed provider-reported usage.
+---@field error AitherAgentRunError? Structured failure when not completed.
 
 ---@class AitherChatModelStream
 ---@field next fun(self: AitherChatModelStream): AitherChatStreamEvent?

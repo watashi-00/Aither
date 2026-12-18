@@ -77,13 +77,17 @@ end
 
 -- provider_override carries the instance an Aitheron resolved from its
 -- declared named provider; nil means the Runtime-level chat provider.
+-- agent carries the normalized agent-loop policy (see
+-- normalize_agent_options); nil keeps the plain chat tool loop, whose
+-- limits and error surface are unchanged.
 local function start_state(
     runtime,
     messages,
     options,
     streaming,
     allowed_tool_names,
-    provider_override
+    provider_override,
+    agent
 )
     Contract.validate_messages(messages)
     local provider = provider_override or runtime.config.chat_provider
@@ -134,7 +138,8 @@ local function start_state(
         error("max_repairs requires response_format", 3)
     end
 
-    if #runtime.tool_registry:list() == 0
+    if not agent
+        and #runtime.tool_registry:list() == 0
         and not has_hooks(runtime)
         and response_format == nil then
         return nil
@@ -198,6 +203,15 @@ local function start_state(
     if not Validation.is_finite_positive_number(total_timeout) then
         error("total_timeout must be a finite positive number", 3)
     end
+    if agent and agent.max_duration_ms then
+        -- The run deadline caps the whole loop; it never extends the
+        -- configured total_timeout.
+        total_timeout = math.min(
+            total_timeout,
+            agent.max_duration_ms / 1000
+        )
+        provider_options.total_timeout = total_timeout
+    end
 
     local state = {
         runtime = runtime,
@@ -211,6 +225,7 @@ local function start_state(
         max_repairs = max_repairs or 0,
         repairs = 0,
         steps = 0,
+        agent = agent,
         deadline_ms = monotonic_ms(runtime) + math.ceil(total_timeout * 1000),
         timeout = provider_options.timeout or runtime.config.timeout
     }
@@ -924,5 +939,1053 @@ end
 function ToolLoop.events(runtime)
     return runtime.tool_call_events or {}
 end
+
+-- First-class agent loop.
+--
+-- The plain chat tool loop above answers one chat turn and raises on
+-- limit exhaustion. The agent loop is the bounded orchestration surface
+-- for hosts that run a model through several tool steps: the Runtime
+-- owns step, tool, token, and deadline budgets, approval gating,
+-- per-tool retry budgets, and deterministic batch result ordering, and
+-- every run ends in an explicit stop reason instead of an exception.
+-- Programming errors (invalid options, an approval policy naming a tool
+-- that is not allowed) still raise before the first provider call.
+--
+-- One step is one provider call. All tool calls in one assistant
+-- message form one batch: approval is decided for the whole batch
+-- before anything executes, host tools in the batch are dispatched
+-- together so the host SDK can run them in parallel, Lua tools run
+-- sequentially on the owner thread, and tool result messages are
+-- appended in the original call order regardless of completion order.
+-- A batch that does not fit the remaining tool budget, or that contains
+-- a denied approval, executes nothing.
+
+local AgentStream = {}
+AgentStream.__index = AgentStream
+
+local AGENT_OPTION_KEYS = {
+    max_steps = true,
+    max_tool_calls = true,
+    max_total_tokens = true,
+    max_duration_ms = true,
+    approval = true,
+    tool_retries = true,
+    on_event = true
+}
+
+local DEFAULT_AGENT_MAX_STEPS = 8
+local DEFAULT_APPROVAL_TIMEOUT_MS = 30000
+local MAX_AGENT_LIMIT = 65536
+local MAX_TOOL_RETRIES = 10
+
+local function agent_option_error(message)
+    error("invalid_agent_options: " .. message, 3)
+end
+
+local function require_allowed_agent_tool(
+    runtime,
+    allowed_tool_names,
+    name,
+    option
+)
+    local tool = runtime.tool_registry:find(name)
+    if not tool
+        or not tool.allowed
+        or (allowed_tool_names and not allowed_tool_names[name]) then
+        agent_option_error(
+            option .. " names tool '" .. name
+                .. "', which is not an allowed tool for this run"
+        )
+    end
+end
+
+-- Split agent-loop policy from chat options and validate it. Returns
+-- the normalized policy and the remaining chat options, so agent keys
+-- never reach the provider.
+local function normalize_agent_options(runtime, options, allowed_tool_names)
+    if options == nil then
+        options = {}
+    end
+    if type(options) ~= "table" then
+        error("Chat options must be a table", 3)
+    end
+
+    local chat_options = {}
+    for key, value in pairs(options) do
+        if not AGENT_OPTION_KEYS[key] then
+            chat_options[key] = value
+        end
+    end
+
+    local agent = {
+        max_steps = DEFAULT_AGENT_MAX_STEPS,
+        max_tool_calls = runtime.config.max_tool_steps,
+        approval_tools = {},
+        approval_timeout_ms = DEFAULT_APPROVAL_TIMEOUT_MS,
+        tool_retries = {}
+    }
+
+    if options.max_steps ~= nil then
+        if not Validation.is_positive_integer(options.max_steps)
+            or options.max_steps > MAX_AGENT_LIMIT then
+            agent_option_error(
+                "max_steps must be a positive integer no greater than "
+                    .. MAX_AGENT_LIMIT
+            )
+        end
+        agent.max_steps = options.max_steps
+    end
+    if options.max_tool_calls ~= nil then
+        if not Validation.is_non_negative_integer(options.max_tool_calls)
+            or options.max_tool_calls > MAX_AGENT_LIMIT then
+            agent_option_error(
+                "max_tool_calls must be a non-negative integer no greater than "
+                    .. MAX_AGENT_LIMIT
+            )
+        end
+        agent.max_tool_calls = options.max_tool_calls
+    end
+    if options.max_total_tokens ~= nil then
+        if not Validation.is_positive_integer(options.max_total_tokens)
+            or options.max_total_tokens > 9007199254740991 then
+            agent_option_error(
+                "max_total_tokens must be a positive safe integer"
+            )
+        end
+        agent.max_total_tokens = options.max_total_tokens
+    end
+    if options.max_duration_ms ~= nil then
+        if not Validation.is_positive_integer(options.max_duration_ms)
+            or options.max_duration_ms > 4294967295 then
+            agent_option_error(
+                "max_duration_ms must be a positive 32-bit integer"
+            )
+        end
+        agent.max_duration_ms = options.max_duration_ms
+    end
+    if options.on_event ~= nil then
+        if type(options.on_event) ~= "function" then
+            agent_option_error("on_event must be a function")
+        end
+        agent.on_event = options.on_event
+    end
+
+    if options.approval ~= nil then
+        local approval = options.approval
+        if type(approval) ~= "table" then
+            agent_option_error("approval must be a table")
+        end
+        for key in pairs(approval) do
+            if key ~= "tools" and key ~= "timeout_ms" and key ~= "handler" then
+                agent_option_error(
+                    "approval contains an unsupported option: "
+                        .. tostring(key)
+                )
+            end
+        end
+        if approval.tools ~= nil then
+            local is_dense, count = Validation.is_dense_array(approval.tools)
+            if not is_dense then
+                agent_option_error("approval.tools must be an array of tool names")
+            end
+            for index = 1, count do
+                local name = approval.tools[index]
+                if not Validation.is_non_empty_string(name) then
+                    agent_option_error(
+                        "approval.tools must contain only non-empty strings"
+                    )
+                end
+                if agent.approval_tools[name] then
+                    agent_option_error(
+                        "approval.tools contains duplicate name '" .. name .. "'"
+                    )
+                end
+                require_allowed_agent_tool(
+                    runtime, allowed_tool_names, name, "approval.tools"
+                )
+                agent.approval_tools[name] = true
+            end
+        end
+        if approval.timeout_ms ~= nil then
+            if not Validation.is_positive_integer(approval.timeout_ms)
+                or approval.timeout_ms > 4294967295 then
+                agent_option_error(
+                    "approval.timeout_ms must be a positive 32-bit integer"
+                )
+            end
+            agent.approval_timeout_ms = approval.timeout_ms
+        end
+        if approval.handler ~= nil then
+            if type(approval.handler) ~= "function" then
+                agent_option_error("approval.handler must be a function")
+            end
+            agent.approval_handler = approval.handler
+        end
+    end
+
+    if options.tool_retries ~= nil then
+        if type(options.tool_retries) ~= "table" then
+            agent_option_error(
+                "tool_retries must be a table mapping tool names to retry counts"
+            )
+        end
+        for name, retries in pairs(options.tool_retries) do
+            if not Validation.is_non_empty_string(name) then
+                agent_option_error("tool_retries keys must be tool names")
+            end
+            if not Validation.is_non_negative_integer(retries)
+                or retries > MAX_TOOL_RETRIES then
+                agent_option_error(
+                    "tool_retries." .. name
+                        .. " must be a non-negative integer no greater than "
+                        .. MAX_TOOL_RETRIES
+                )
+            end
+            require_allowed_agent_tool(
+                runtime, allowed_tool_names, name, "tool_retries"
+            )
+            agent.tool_retries[name] = retries
+        end
+    end
+
+    return agent, chat_options
+end
+
+local function classify_agent_error(err)
+    if Errors.is(err) then
+        return err.kind or "provider_error",
+            err.message or tostring(err)
+    end
+    local message = tostring(err)
+    -- Lua prefixes raised errors with a source location; the structured
+    -- result carries the message itself.
+    message = message:match("^.-:%d+: (.*)$") or message
+    if message == "total_timeout exceeded" then
+        return "deadline_exceeded", message
+    end
+    local code = message:match("^([%w_]+):")
+    return code or "provider_error", message
+end
+
+function AgentStream:_queue(event)
+    self.queue[#self.queue + 1] = event
+end
+
+function AgentStream:_finish(stop_reason, error_value, response)
+    if self.completed then
+        return
+    end
+    self.completed = true
+    self.phase = "done"
+    self.pending_approvals = nil
+    self.pending_host = nil
+    local result = {
+        stop_reason = stop_reason,
+        steps = self.steps,
+        tool_calls = self.tool_executions,
+        tool_messages = copy_messages(self.state.tool_messages),
+        messages = copy_messages(self.state.working),
+        usage = self.usage and copy_value(self.usage) or nil,
+        -- The final response is handed to the caller as-is, matching
+        -- chat; last_response shares it when the run completed on that
+        -- response instead of copying the same table again.
+        last_response = self.last_response == response
+            and response
+            or (self.last_response and copy_value(self.last_response) or nil),
+        response = response,
+        error = error_value
+    }
+    self.result = result
+    if stop_reason == "completed" then
+        self:_queue({
+            type = "completed",
+            response = response,
+            result = result
+        })
+    else
+        self:_queue({ type = "stopped", result = result })
+    end
+end
+
+function AgentStream:_finish_error(err)
+    local code, message = classify_agent_error(err)
+    if code == "deadline_exceeded" then
+        self:_finish("deadline_exceeded", {
+            code = code,
+            message = "Agent run exceeded its deadline"
+        })
+    else
+        self:_finish("provider_error", { code = code, message = message })
+    end
+end
+
+function AgentStream:tool_messages()
+    return copy_messages(self.state.tool_messages)
+end
+
+function AgentStream:close()
+    self.closed = true
+    self.pending_approvals = nil
+    self.pending_host = nil
+end
+
+local function agent_entry_outcome(entry, ok, content, error_code, retryable)
+    entry.ok = ok
+    entry.content = content
+    entry.error_code = error_code
+    entry.retryable = retryable == true
+end
+
+function AgentStream:_build_batch(calls)
+    local state = self.state
+    local entries = {}
+    for index, call in ipairs(calls) do
+        local entry = {
+            call = call,
+            index = index,
+            attempt = 1,
+            tool = state.runtime.tool_registry:find(call.name)
+        }
+        entries[index] = entry
+        if not tool_permitted(state, entry.tool) then
+            agent_entry_outcome(entry, false, "tool_not_available",
+                "tool_not_available", false)
+        else
+            local hook_ok, arguments = pcall(
+                Hooks.before_tool, state.runtime, call.arguments, entry.tool.name
+            )
+            if not hook_ok then
+                return nil, arguments
+            end
+            if type(arguments) ~= "table" then
+                return nil, "hook_failed: before_tool"
+            end
+            entry.arguments = arguments
+            if not Schema.matches(arguments, entry.tool.input_schema) then
+                agent_entry_outcome(entry, false, "invalid_arguments",
+                    "invalid_arguments", false)
+            end
+        end
+        entry.executable = entry.ok == nil
+    end
+    return entries
+end
+
+function AgentStream:_step()
+    local state = self.state
+    local agent = state.agent
+    if self.steps >= agent.max_steps then
+        self:_finish("max_steps", {
+            code = "max_steps_exceeded",
+            message = "Agent run reached max_steps = " .. agent.max_steps
+        })
+        return
+    end
+    if monotonic_ms(state.runtime) >= state.deadline_ms then
+        self:_finish("deadline_exceeded", {
+            code = "deadline_exceeded",
+            message = "Agent run exceeded its deadline"
+        })
+        return
+    end
+
+    self.steps = self.steps + 1
+    self:_queue({ type = "step_started", step = self.steps })
+    local ok, response = pcall(request_chat, state)
+    if not ok then
+        self:_finish_error(response)
+        return
+    end
+    self.last_response = response
+
+    if response.usage then
+        self.usage = self.usage or {
+            prompt_tokens = 0,
+            completion_tokens = 0,
+            total_tokens = 0
+        }
+        for _, field in ipairs({
+            "prompt_tokens", "completion_tokens", "total_tokens"
+        }) do
+            if response.usage[field] then
+                self.usage[field] = self.usage[field] + response.usage[field]
+            end
+        end
+    end
+    if agent.max_total_tokens then
+        local step_total
+        if response.usage then
+            step_total = response.usage.total_tokens
+            if step_total == nil
+                and response.usage.prompt_tokens
+                and response.usage.completion_tokens then
+                step_total = response.usage.prompt_tokens
+                    + response.usage.completion_tokens
+            end
+        end
+        if step_total == nil then
+            self:_finish("provider_error", {
+                code = "usage_unavailable",
+                message = "Provider did not report token usage, which "
+                    .. "max_total_tokens requires"
+            })
+            return
+        end
+        self.usage_total = self.usage_total + step_total
+        if self.usage_total > agent.max_total_tokens then
+            self:_finish("token_budget_exhausted", {
+                code = "token_budget_exhausted",
+                message = "Agent run used " .. self.usage_total
+                    .. " tokens, exceeding max_total_tokens = "
+                    .. agent.max_total_tokens
+            })
+            return
+        end
+    end
+    if monotonic_ms(state.runtime) >= state.deadline_ms then
+        self:_finish("deadline_exceeded", {
+            code = "deadline_exceeded",
+            message = "Agent run exceeded its deadline"
+        })
+        return
+    end
+
+    if not response_has_tool_calls(response) then
+        local valid, validation_error =
+            parse_structured_response(state, response)
+        if valid then
+            self:_queue({
+                type = "step_completed",
+                step = self.steps,
+                tool_calls = 0,
+                finish_reason = response.finish_reason
+            })
+            self:_finish("completed", nil, response)
+            return
+        end
+        if state.repairs >= state.max_repairs then
+            self:_finish("provider_error", {
+                code = "invalid_structured_output",
+                message = "invalid_structured_output: " .. validation_error
+            })
+            return
+        end
+        state.repairs = state.repairs + 1
+        append_repair_message(state, validation_error)
+        self:_queue({
+            type = "step_completed",
+            step = self.steps,
+            tool_calls = 0,
+            finish_reason = response.finish_reason
+        })
+        self.phase = "step"
+        return
+    end
+
+    if type(response.message.tool_calls) ~= "table"
+        or #response.message.tool_calls == 0 then
+        self:_finish("provider_error", {
+            code = "provider_error",
+            message = "Chat provider returned tool_calls without any calls"
+        })
+        return
+    end
+
+    local calls = prepare_calls(state, response)
+    local entries, build_error = self:_build_batch(calls)
+    if not entries then
+        self:_finish_error(build_error)
+        return
+    end
+    self.batch = entries
+
+    if self.tool_executions + #entries > agent.max_tool_calls then
+        self:_finish("tool_budget_exhausted", {
+            code = "tool_budget_exhausted",
+            message = "Agent run tool budget of " .. agent.max_tool_calls
+                .. " cannot cover a batch of " .. #entries .. " tool call(s)"
+        })
+        return
+    end
+
+    local approvals = {}
+    for _, entry in ipairs(entries) do
+        if entry.executable and agent.approval_tools[entry.call.name] then
+            approvals[#approvals + 1] = entry
+        end
+    end
+    if #approvals > 0 then
+        local now = monotonic_ms(state.runtime)
+        local remaining_ms = state.deadline_ms - now
+        local timeout_ms = math.max(
+            1,
+            math.min(agent.approval_timeout_ms, remaining_ms)
+        )
+        self.pending_approvals = {}
+        local requested = {}
+        for _, entry in ipairs(approvals) do
+            entry.approval_deadline_ms = now + timeout_ms
+            entry.approval_decision = nil
+            self.pending_approvals[entry.call.id] = entry
+            requested[#requested + 1] = {
+                id = entry.call.id,
+                name = entry.call.name,
+                arguments = copy_value(entry.arguments),
+                timeout_ms = math.floor(timeout_ms)
+            }
+        end
+        self.phase = "approval"
+        self:_queue({
+            type = "approval_requested",
+            step = self.steps,
+            approvals = requested
+        })
+        return
+    end
+
+    self.round = entries
+    self.phase = "execute"
+end
+
+function AgentStream:submit_tool_approval(call_id, decision)
+    if self.closed or self.completed then
+        error("Agent stream is not active", 2)
+    end
+    local pending = self.pending_approvals
+    if not pending then
+        error("No tool approval is pending for this agent stream", 2)
+    end
+    local entry = pending[call_id]
+    if not entry then
+        error(
+            "tool_approval_call_id_mismatch: decision does not match "
+                .. "a pending approval",
+            2
+        )
+    end
+    local approved
+    local reason
+    local code
+    if type(decision) == "boolean" then
+        approved = decision
+    elseif type(decision) == "table" and type(decision.approved) == "boolean" then
+        for key in pairs(decision) do
+            if key ~= "approved" and key ~= "reason" and key ~= "code" then
+                error(
+                    "invalid_tool_approval: unsupported field '"
+                        .. tostring(key) .. "'",
+                    2
+                )
+            end
+        end
+        if decision.reason ~= nil and type(decision.reason) ~= "string" then
+            error("invalid_tool_approval: reason must be a string", 2)
+        end
+        if decision.code ~= nil
+            and not Validation.is_non_empty_string(decision.code) then
+            error("invalid_tool_approval: code must be a non-empty string", 2)
+        end
+        approved = decision.approved
+        reason = decision.reason
+        code = decision.code
+    else
+        error(
+            "invalid_tool_approval: expected a boolean or an object "
+                .. "with boolean approved",
+            2
+        )
+    end
+
+    if monotonic_ms(self.state.runtime) >= entry.approval_deadline_ms then
+        -- A decision that arrives after the approval deadline is a
+        -- denial, matching the host tool deadline rule: the tool never
+        -- runs on a late approval.
+        approved = false
+        code = "approval_timeout"
+        reason = "Approval for tool " .. entry.call.name .. " timed out"
+    end
+    entry.approval_decision = {
+        approved = approved,
+        reason = reason,
+        code = code
+    }
+    pending[call_id] = nil
+    if next(pending) ~= nil then
+        return true
+    end
+    self.pending_approvals = nil
+
+    for _, batch_entry in ipairs(self.batch) do
+        local entry_decision = batch_entry.approval_decision
+        if entry_decision and not entry_decision.approved then
+            self:_finish("approval_denied", {
+                code = entry_decision.code or "approval_denied",
+                message = entry_decision.reason
+                    or ("Approval denied for tool " .. batch_entry.call.name),
+                tool = batch_entry.call.name,
+                call_id = batch_entry.call.id
+            })
+            return true
+        end
+    end
+    self.round = self.batch
+    self.phase = "execute"
+    return true
+end
+
+local function agent_host_outcome(state, entry, envelope)
+    local ok, value = validate_host_tool_result(envelope)
+    if ok then
+        local encoded_ok, encoded = pcall(encode_result, value)
+        if not encoded_ok then
+            error("invalid_host_tool_result: result is not JSON serializable", 3)
+        end
+        return true,
+            truncate_result(encoded, state.runtime.config.max_tool_result_bytes),
+            nil,
+            false
+    end
+    local encoded_ok, encoded = pcall(JSON.encode, {
+        error = { code = value.code, message = value.message }
+    })
+    if not encoded_ok then
+        error("invalid_host_tool_result: error is not JSON serializable", 3)
+    end
+    return false,
+        truncate_result(encoded, state.runtime.config.max_tool_result_bytes),
+        value.code,
+        value.code ~= "tool_not_available"
+end
+
+function AgentStream:submit_tool_result(call_id, envelope)
+    if self.closed or self.completed then
+        error("Agent stream is not active", 2)
+    end
+    local pending = self.pending_host
+    if not pending then
+        error("No host tool result is pending for this agent stream", 2)
+    end
+    local entry = pending[call_id]
+    if not entry then
+        error(
+            "host_tool_call_id_mismatch: result does not match "
+                .. "a pending call",
+            2
+        )
+    end
+    local now = monotonic_ms(self.state.runtime)
+    if now >= entry.deadline_ms then
+        envelope = {
+            ok = false,
+            error = {
+                code = "tool_timeout",
+                message = "Host tool " .. entry.tool.name
+                    .. " exceeded its timeout"
+            }
+        }
+    end
+    local ok, content, error_code, retryable =
+        agent_host_outcome(self.state, entry, envelope)
+    entry.duration_ms = math.max(0, now - entry.started_ms)
+    agent_entry_outcome(entry, ok, content, error_code, retryable)
+    Hooks.after(self.state.runtime, "after_tool", {
+        name = entry.tool.name,
+        arguments = entry.arguments,
+        result = ok and content or nil,
+        error = error_code,
+        ok = ok
+    })
+    pending[call_id] = nil
+    if next(pending) == nil then
+        self.pending_host = nil
+        self.phase = "execute_lua"
+    end
+    return true
+end
+
+function AgentStream:_run_lua_entry(entry)
+    local state = self.state
+    local started = monotonic_ms(state.runtime)
+    entry.started_ms = started
+    if started >= state.deadline_ms then
+        entry.duration_ms = 0
+        agent_entry_outcome(entry, false, "deadline_exceeded",
+            "deadline_exceeded", false)
+        return
+    end
+    local invoke_ok, ok, value = pcall(
+        invoke_handler, state, entry.tool, entry.arguments
+    )
+    entry.duration_ms = math.max(0, monotonic_ms(state.runtime) - started)
+    local result
+    local tool_error
+    if not invoke_ok then
+        if tostring(ok):find("total_timeout exceeded", 1, true) then
+            agent_entry_outcome(entry, false, "deadline_exceeded",
+                "deadline_exceeded", false)
+            Hooks.after(state.runtime, "after_tool", {
+                name = entry.tool.name,
+                arguments = entry.arguments,
+                result = nil,
+                error = "deadline_exceeded",
+                ok = false
+            })
+            return
+        end
+        tool_error = "tool_failed"
+    elseif not ok then
+        tool_error = "tool_failed"
+    else
+        local encoded_ok, encoded = pcall(encode_result, value)
+        if not encoded_ok then
+            tool_error = "tool_failed"
+        else
+            result = truncate_result(
+                encoded,
+                state.runtime.config.max_tool_result_bytes
+            )
+        end
+    end
+    Hooks.after(state.runtime, "after_tool", {
+        name = entry.tool.name,
+        arguments = entry.arguments,
+        result = result,
+        error = tool_error,
+        ok = tool_error == nil
+    })
+    if tool_error then
+        agent_entry_outcome(entry, false, tool_error, tool_error, true)
+    else
+        agent_entry_outcome(entry, true, result, nil, false)
+    end
+end
+
+function AgentStream:_execute_round()
+    local state = self.state
+    if monotonic_ms(state.runtime) >= state.deadline_ms then
+        self:_finish("deadline_exceeded", {
+            code = "deadline_exceeded",
+            message = "Agent run exceeded its deadline"
+        })
+        return
+    end
+    self.tool_executions = self.tool_executions + #self.round
+    for _, entry in ipairs(self.round) do
+        if entry.executable then
+            entry.ok = nil
+            entry.content = nil
+            entry.error_code = nil
+            entry.retryable = false
+        end
+        entry.duration_ms = 0
+        record_event(state, {
+            type = "tool_call_started",
+            id = entry.call.id,
+            name = entry.call.name
+        })
+        self:_queue({
+            type = "tool_call_started",
+            step = self.steps,
+            id = entry.call.id,
+            name = entry.call.name,
+            attempt = entry.attempt
+        })
+    end
+
+    local host_entries = {}
+    for _, entry in ipairs(self.round) do
+        if entry.executable and entry.tool.host then
+            host_entries[#host_entries + 1] = entry
+        end
+    end
+    if #host_entries > 0 then
+        local now = monotonic_ms(state.runtime)
+        local remaining_ms = state.deadline_ms - now
+        self.pending_host = {}
+        local calls = {}
+        for _, entry in ipairs(host_entries) do
+            local timeout_ms = math.min(entry.tool.timeout, remaining_ms)
+            entry.started_ms = now
+            entry.deadline_ms = now + timeout_ms
+            self.pending_host[entry.call.id] = entry
+            calls[#calls + 1] = {
+                id = entry.call.id,
+                name = entry.call.name,
+                arguments = copy_value(entry.arguments),
+                timeout_ms = math.max(1, math.floor(timeout_ms)),
+                attempt = entry.attempt
+            }
+        end
+        self.phase = "host"
+        self:_queue({
+            type = "tool_calls_requested",
+            step = self.steps,
+            calls = calls
+        })
+        return
+    end
+    self.phase = "execute_lua"
+end
+
+function AgentStream:_execute_lua_round()
+    for _, entry in ipairs(self.round) do
+        if entry.executable and entry.ok == nil and not entry.tool.host then
+            self:_run_lua_entry(entry)
+        end
+    end
+    for _, entry in ipairs(self.round) do
+        record_event(self.state, {
+            type = "tool_call_finished",
+            id = entry.call.id,
+            name = entry.call.name,
+            ok = entry.ok,
+            duration_ms = entry.duration_ms or 0
+        })
+        self:_queue({
+            type = "tool_call_finished",
+            step = self.steps,
+            id = entry.call.id,
+            name = entry.call.name,
+            attempt = entry.attempt,
+            ok = entry.ok,
+            duration_ms = entry.duration_ms or 0,
+            error_code = entry.error_code
+        })
+    end
+    self.phase = "after_round"
+end
+
+function AgentStream:_after_round()
+    local agent = self.state.agent
+    local retries = {}
+    for _, entry in ipairs(self.batch) do
+        local allowed_retries = agent.tool_retries[entry.call.name] or 0
+        if entry.ok == false
+            and entry.retryable
+            and entry.attempt <= allowed_retries then
+            retries[#retries + 1] = entry
+        end
+    end
+    if #retries > 0 then
+        if self.tool_executions + #retries > agent.max_tool_calls then
+            self:_finish("tool_budget_exhausted", {
+                code = "tool_budget_exhausted",
+                message = "Agent run tool budget of " .. agent.max_tool_calls
+                    .. " cannot cover " .. #retries .. " tool retry(ies)"
+            })
+            return
+        end
+        for _, entry in ipairs(retries) do
+            entry.attempt = entry.attempt + 1
+        end
+        self.round = retries
+        self.phase = "execute"
+        return
+    end
+
+    for _, entry in ipairs(self.batch) do
+        append_tool_message(self.state, {
+            role = "tool",
+            content = entry.content,
+            tool_call_id = entry.call.id
+        })
+    end
+    self:_queue({
+        type = "step_completed",
+        step = self.steps,
+        tool_calls = #self.batch,
+        finish_reason = self.last_response
+            and self.last_response.finish_reason or nil
+    })
+    self.batch = nil
+    self.round = nil
+    if monotonic_ms(self.state.runtime) >= self.state.deadline_ms then
+        self:_finish("deadline_exceeded", {
+            code = "deadline_exceeded",
+            message = "Agent run exceeded its deadline"
+        })
+        return
+    end
+    self.phase = "step"
+end
+
+function AgentStream:next()
+    if self.closed then
+        return nil
+    end
+    while self.queue_head > #self.queue and not self.completed do
+        if self.phase == "step" then
+            self:_step()
+        elseif self.phase == "execute" then
+            self:_execute_round()
+        elseif self.phase == "execute_lua" then
+            self:_execute_lua_round()
+        elseif self.phase == "after_round" then
+            self:_after_round()
+        elseif self.phase == "approval" then
+            error(
+                "tool_approval_required: submit every pending approval "
+                    .. "decision before reading again",
+                2
+            )
+        elseif self.phase == "host" then
+            error(
+                "host_tool_result_required: submit every pending tool "
+                    .. "result before reading again",
+                2
+            )
+        else
+            break
+        end
+    end
+    if self.queue_head > #self.queue then
+        return nil
+    end
+    local event = self.queue[self.queue_head]
+    self.queue[self.queue_head] = nil
+    self.queue_head = self.queue_head + 1
+    if self.queue_head > #self.queue then
+        self.queue = {}
+        self.queue_head = 1
+    end
+    return event
+end
+
+local function open_agent_stream(
+    runtime,
+    messages,
+    options,
+    allowed_tool_names,
+    provider
+)
+    local agent, chat_options =
+        normalize_agent_options(runtime, options, allowed_tool_names)
+    local state = start_state(
+        runtime, messages, chat_options, false, allowed_tool_names,
+        provider, agent
+    )
+    return setmetatable({
+        state = state,
+        queue = {},
+        queue_head = 1,
+        phase = "step",
+        steps = 0,
+        tool_executions = 0,
+        usage_total = 0,
+        completed = false,
+        closed = false
+    }, AgentStream), agent
+end
+
+--- Open an agent run as a pull-based stream of step events. Host tool
+--- batches arrive as one tool_calls_requested event and approval
+--- batches as one approval_requested event; submit every result or
+--- decision before reading again. The terminal event is completed
+--- (with response and result) or stopped (with result).
+function ToolLoop.open_agent_stream(
+    runtime,
+    messages,
+    options,
+    allowed_tool_names,
+    provider
+)
+    local stream, agent = open_agent_stream(
+        runtime, messages, options, allowed_tool_names, provider
+    )
+    if agent.approval_handler then
+        stream:close()
+        error(
+            "invalid_agent_options: approval.handler is only supported "
+                .. "by run_agent; submit decisions to the agent stream",
+            2
+        )
+    end
+    if agent.on_event then
+        stream:close()
+        error(
+            "invalid_agent_options: on_event is only supported by "
+                .. "run_agent; consume the agent stream events",
+            2
+        )
+    end
+    return stream
+end
+
+--- Run an agent loop to its stop reason with Lua tools. Host tools
+--- require the stream form, matching chat: the host SDK drives
+--- open_agent_stream and dispatches handlers itself.
+function ToolLoop.run_agent(
+    runtime,
+    messages,
+    options,
+    allowed_tool_names,
+    provider
+)
+    local stream, agent = open_agent_stream(
+        runtime, messages, options, allowed_tool_names, provider
+    )
+    if next(agent.approval_tools) ~= nil and not agent.approval_handler then
+        stream:close()
+        error(
+            "invalid_agent_options: approval.tools requires "
+                .. "approval.handler in run_agent",
+            2
+        )
+    end
+    local ok, result = pcall(function()
+        while true do
+            local event = stream:next()
+            if event == nil then
+                error("Agent stream ended before completion", 2)
+            end
+            if event.type == "approval_requested" then
+                if agent.on_event then
+                    agent.on_event(copy_value(event))
+                end
+                for _, approval in ipairs(event.approvals) do
+                    local handler_ok, decision = pcall(
+                        agent.approval_handler,
+                        {
+                            id = approval.id,
+                            name = approval.name,
+                            arguments = copy_value(approval.arguments),
+                            step = event.step,
+                            timeout_ms = approval.timeout_ms
+                        }
+                    )
+                    if not handler_ok then
+                        decision = {
+                            approved = false,
+                            code = "approval_handler_error",
+                            reason = "Approval handler failed for tool "
+                                .. approval.name .. ": "
+                                .. tostring(decision)
+                        }
+                    end
+                    stream:submit_tool_approval(approval.id, decision)
+                end
+            elseif event.type == "tool_calls_requested" then
+                error(
+                    "host_tool_requires_stream: use open_agent_stream "
+                        .. "and submit_tool_result",
+                    2
+                )
+            else
+                if agent.on_event then
+                    agent.on_event(copy_value(event))
+                end
+                if event.type == "completed" or event.type == "stopped" then
+                    return event.result
+                end
+            end
+        end
+    end)
+    stream:close()
+    if not ok then
+        error(result, 0)
+    end
+    return result
+end
+
 
 return ToolLoop
