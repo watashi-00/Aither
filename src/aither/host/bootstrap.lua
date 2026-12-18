@@ -21,6 +21,7 @@ return function(config)
         limits = config.limits,
         max_tool_steps = config.max_tool_steps,
         max_tool_result_bytes = config.max_tool_result_bytes,
+        token_counter = config.token_counter,
         tools = config.tools,
         chat_providers = config.chat_providers,
         provider_configs = {

@@ -97,6 +97,14 @@ final class ConformanceMatrixTest {
         if (scenario.get("max_tool_result_bytes") instanceof Number maxBytes) {
             builder.maxToolResultBytes(maxBytes.intValue());
         }
+        Object runtimeTokenCounter = scenario.get("runtime_token_counter");
+        if (runtimeTokenCounter instanceof String name) {
+            builder.tokenCounter(TokenCounter.named(name));
+        } else if (runtimeTokenCounter instanceof Map<?, ?> ratio
+                && ratio.get("bytes_per_token") instanceof Number bytesPerToken) {
+            builder.tokenCounter(
+                TokenCounter.bytesPerToken(bytesPerToken.doubleValue()));
+        }
         for (Object entry : list(scenario.get("tools"))) {
             builder.tool(hostTool(map(entry), calls));
         }
@@ -342,6 +350,18 @@ final class ConformanceMatrixTest {
                     ((Number) agent.get("approval_timeout_ms")).longValue());
             }
             options.approvalHandler(request -> {
+                if (Boolean.TRUE.equals(agent.get("approval_never_resolves"))) {
+                    // Never resolves within the test: the approval
+                    // timeout is the only possible outcome, however
+                    // loaded the runner is, so no timer race decides
+                    // the result. The SDK cancels this handler when
+                    // the timeout fires, interrupting the sleep.
+                    try {
+                        Thread.sleep(60_000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 if (agent.get("approval_delay_ms") != null) {
                     try {
                         Thread.sleep(

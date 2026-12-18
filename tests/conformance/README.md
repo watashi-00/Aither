@@ -57,7 +57,9 @@ in sync.
    `chat_providers` (name to `{ model, script }`) and select one with
    `aitheron_provider`. Any scenario may set `max_tool_steps` or
    `max_tool_result_bytes` to run with configured tool limits instead
-   of the Runtime defaults.
+   of the Runtime defaults, or `runtime_token_counter` (a registered
+   name or `{ "bytes_per_token": number }`) to configure the
+   Runtime-level default token counter through the SDK.
 4. Declare host tools with `tools`: `behavior` is `result`, `failure`
    (structured `code` and `message`), `sleep` (with `sleep_ms` and
    `timeout_ms` for the deadline path), `invalid_result` (a value that
@@ -91,7 +93,9 @@ in sync.
    (`max_steps`, `max_tool_calls`, `max_total_tokens`,
    `max_duration_ms`, `tool_retries`, `approval_tools`,
    `approval_timeout_ms`, `approval` as `approve` or `deny`, and
-   `approval_delay_ms` for the timeout path). With
+   `approval_never_resolves` for the timeout path, where the handler
+   never answers so the timeout is the only possible outcome instead
+   of a race between two real timers). With
    `aitherons_enabled` the run targets a resident Aitheron and an
    optional `followup` chat turn proves history commit. Set
    `parallel` when handler invocation order is nondeterministic; tool
