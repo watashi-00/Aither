@@ -212,8 +212,22 @@ final class ConformanceMatrixTest {
                                 aitheron = runtime.createAitheron(
                                     aitheronConfig(scenario));
                             }
-                            response = aitheron.chat(
-                                ChatMessage.user((String) turns.get(index)));
+                            if (Boolean.TRUE.equals(
+                                    scenario.get("stream_turns"))) {
+                                try (ChatStream stream = aitheron.chatStream(
+                                        ChatMessage.user(
+                                            (String) turns.get(index)))) {
+                                    while (stream.hasNext()) {
+                                        ChatStreamEvent event = stream.next();
+                                        if (event.type().equals("completed")) {
+                                            response = event.response();
+                                        }
+                                    }
+                                }
+                            } else {
+                                response = aitheron.chat(
+                                    ChatMessage.user((String) turns.get(index)));
+                            }
                             if (scenario.get("remember_after_turn")
                                     instanceof Number afterTurn
                                     && afterTurn.intValue() == index + 1) {

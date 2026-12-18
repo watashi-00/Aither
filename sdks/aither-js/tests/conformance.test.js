@@ -410,7 +410,14 @@ for (const scenario of matrix.scenarios) {
               await aitheron.close();
               aitheron = await runtime.createAitheron(aitheronConfig);
             }
-            response = await aitheron.chat({ role: "user", content: turn });
+            if (scenario.stream_turns) {
+              for await (const event of await aitheron.chatStream(
+                  { role: "user", content: turn })) {
+                if (event.type === "completed") response = event.response;
+              }
+            } else {
+              response = await aitheron.chat({ role: "user", content: turn });
+            }
             if (scenario.remember_after_turn === index + 1) {
               await rememberFacts();
             }

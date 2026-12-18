@@ -1638,7 +1638,26 @@ local function create_chat_stream(self, id, message, options, defer_history_comm
         id,
         turn.user_message,
         source,
-        defer_history_commit
+        defer_history_commit,
+        function(event)
+            -- Mirror the synchronous chat path: provider usage when
+            -- present, token-counter fallback otherwise. AgentChatStream
+            -- invokes this exactly once, on the terminal event, so a
+            -- deferred history commit or repeated terminal reads cannot
+            -- record the turn twice.
+            local response = event.response or {}
+            local usage = response.usage or {}
+            local fallback_tokens = 0
+            if (usage.prompt_tokens or 0)
+                    + (usage.completion_tokens or 0) == 0
+                and not usage.total_tokens then
+                fallback_tokens = TokenCounter.messages_tokens(
+                        turn.counter_state, turn.messages)
+                    + TokenCounter.messages_tokens(
+                        turn.counter_state, { response.message })
+            end
+            record_context_usage(self, id, usage, fallback_tokens)
+        end
     )
     self.active_streams[id] = stream
     return stream
