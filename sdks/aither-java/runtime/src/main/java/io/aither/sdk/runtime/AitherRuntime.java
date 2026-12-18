@@ -882,8 +882,8 @@ public final class AitherRuntime implements AutoCloseable {
         }
         try {
             awaitOperation(operation, "Could not stop the Aither Runtime");
-            deliverObservabilityEvents(finalEvents.get());
         } finally {
+            deliverObservabilityEvents(finalEvents.get());
             ownerExecutor.shutdown();
             releaseAllStreamCancellationTokens();
         }

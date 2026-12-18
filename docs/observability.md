@@ -40,6 +40,10 @@ children. One Aitheron turn is one trace: memory retrieval, its embedding,
 a compaction summary, provider calls, tool calls, steps, and the run share
 the `trace_id`. Retrieval embeddings are children of the retrieval span.
 
+The `provider` field is the configured provider identity and `model` comes
+from the provider response when it reports one; with resilience fallbacks
+the provider name is the primary provider of the configured chain.
+
 Events are emitted when a span completes, so a trace reads in completion
 order: children before their parents. A stream emits one provider span per
 stream segment, including a `cancelled` span when the host closes it early.
