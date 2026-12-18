@@ -119,11 +119,11 @@ and retrieval additionally need an embedding model, e.g.
 | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | `createRuntime(...)`                                                                                                       | Creates an `AitherRuntime` using the default Node-API adapter, or an injected adapter. |
 | `AitherRuntime`                                                                                                            | Manages lifecycle, capabilities, Aitherons, and persistence operations.                |
-| `Aitheron`                                                                                                                 | Resident conversation handle with chat, streaming, history clear, and close methods.   |
+| `Aitheron`                                                                                                                 | Resident conversation handle with chat, streaming, explicit memory writes, history clear, and close methods.   |
 | `ChatStream`                                                                                                               | Async iterator for incremental chat events.                                            |
 | `AitherError`                                                                                                              | Normalized provider/native-operation error with a `code` property.                     |
 | `NapiAdapter`                                                                                                              | Default adapter that connects JavaScript to the native Shim.                           |
-| `AitheronConfiguration`, `PersistenceStatus`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results.                                           |
+| `AitheronConfiguration`, `AitheronCompactionConfiguration`, `AitheronMemoryConfiguration`, `ContextUsageSnapshot`, `PersistenceStatus`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results.                                           |
 
 The `AitherRuntime` methods are grouped by capability:
 
@@ -408,6 +408,46 @@ Read the current limit through `aitheron.contextBudget`, the accumulated
 usage through `aitheron.contextUsage()`, and the full snapshot, including
 recorded token counter failures, through `aitheron.contextUsageSnapshot()`.
 Omit `contextBudget` to retain unlimited history. See the
+[context budget guide](../../docs/context-budget.md).
+
+### History compaction and long-term memory
+
+An Aitheron can opt in to history compaction with the `compaction` field:
+when a turn crosses the context budget, older turns are replaced by a
+summary block while the most recent turns stay verbatim. Declaring the
+policy enables it unless `enabled: false` is set, and enabled compaction
+requires a `contextBudget`. Summarization is `"provider"` by default (the
+Aitheron's own chat provider, with a deterministic fallback),
+`"deterministic"` for a local extractive summary with no provider call,
+or `"off"` to drop older turns without a summary.
+
+Long-term memory is declared with the `memory` field and backed by the
+Runtime VectorStore. Enabled memory requires a stable `sessionId` (the
+memory namespace), a VectorStore with metadata filter support, and an
+embedding provider; missing prerequisites fail Aitheron creation. Memory
+is only ever written explicitly through `aitheron.remember(text)`, which
+resolves to the deterministic document ID; chat turns are never
+remembered silently. With `writePolicy: "off"`, writes are refused while
+retrieval of previously written facts still works. Relevant facts are
+retrieved before each turn, always inside the Aitheron's own namespace.
+
+```js
+const supportAgent = await runtime.createAitheron({
+  name: "support-agent",
+  instructions: "You are a support agent.",
+  sessionId: "user-42",
+  contextBudget: 32000,
+  compaction: { summarization: "deterministic", keepRecentTurns: 4 },
+  memory: { writePolicy: "explicit", retrieveLimit: 5 },
+});
+
+const documentId = await supportAgent.remember(
+  "The customer deploys on Friday afternoons");
+```
+
+The context usage snapshot also carries the normalized `compaction` and
+`memory` configuration (absent when not declared), `compaction_stats`,
+`memory_stats`, and the bounded `context_events` list. See the
 [context budget guide](../../docs/context-budget.md).
 
 `embedMany(inputs)` returns embeddings in input order. It uses a provider's

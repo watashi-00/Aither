@@ -181,9 +181,20 @@ the owner thread, and degrades the same recorded way.
   recheck), and `memory_retrieval_failed` (with `error`).
 
 These Lua Runtime surfaces are the shared semantics. The Java and
-JavaScript SDKs do not expose compaction or memory configuration yet;
-their context usage snapshots keep the previously documented fields
-until that exposure lands.
+JavaScript SDKs expose the same policies: Java through
+`AitheronCompactionConfig` and `AitheronMemoryConfig` on
+`AitheronConfig` (builder `compaction(...)` and `memory(...)`),
+JavaScript through the `compaction` (`enabled`, `summarization`,
+`keepRecentTurns`) and `memory` (`enabled`, `writePolicy`,
+`retrieveLimit`) fields of `AitheronConfiguration`. Declaring a policy
+enables it unless `enabled` is explicitly false in both SDKs, and
+local validation mirrors the Runtime prerequisites: enabled compaction
+requires a context budget and enabled memory requires a stable
+session ID. The explicit write is `Aitheron.remember(text)` in Java
+and `aitheron.remember(text)` in JavaScript, resolving to the same
+deterministic document ID. Both SDKs return the accounting fields
+above from `contextUsageSnapshot()`, with `compaction` and `memory`
+absent when the policy was not declared.
 
 ## Counter forms
 

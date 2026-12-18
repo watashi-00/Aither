@@ -508,6 +508,55 @@ recorded token counter failures, through `Aitheron.contextUsageSnapshot()`.
 Omit `contextBudget()` to retain unlimited history. See the
 [context budget guide](../../docs/context-budget.md).
 
+### History compaction and long-term memory
+
+An Aitheron can opt in to history compaction with
+`AitheronCompactionConfig`: when a turn crosses the context budget, older
+turns are replaced by a summary block while the most recent turns stay
+verbatim. Declaring the policy enables it unless `enabled(false)` is set,
+and enabled compaction requires a `contextBudget`. Summarization is
+`PROVIDER` by default (the Aitheron's own chat provider, with a
+deterministic fallback), `DETERMINISTIC` for a local extractive summary
+with no provider call, or `OFF` to drop older turns without a summary.
+
+Long-term memory is declared with `AitheronMemoryConfig` and backed by the
+Runtime VectorStore. Enabled memory requires a stable `sessionId` (the
+memory namespace), a VectorStore with metadata filter support, and an
+embedding provider; missing prerequisites fail Aitheron creation. Memory
+is only ever written explicitly through `Aitheron.remember(text)`, which
+returns the deterministic document ID; chat turns are never remembered
+silently. With `WritePolicy.OFF`, writes are refused while retrieval of
+previously written facts still works. Relevant facts are retrieved before
+each turn, always inside the Aitheron's own namespace.
+
+```java
+Aitheron supportAgent = runtime.createAitheron(
+    AitheronConfig.builder()
+        .name("support-agent")
+        .instructions("You are a support agent.")
+        .sessionId("user-42")
+        .contextBudget(32000)
+        .compaction(AitheronCompactionConfig.builder()
+            .summarization(
+                AitheronCompactionConfig.Summarization.DETERMINISTIC)
+            .keepRecentTurns(4)
+            .build())
+        .memory(AitheronMemoryConfig.builder()
+            .writePolicy(AitheronMemoryConfig.WritePolicy.EXPLICIT)
+            .retrieveLimit(5)
+            .build())
+        .build()
+);
+
+String documentId = supportAgent.remember(
+    "The customer deploys on Friday afternoons");
+```
+
+The context usage snapshot also carries the normalized `compaction` and
+`memory` configuration (absent when not declared), `compaction_stats`,
+`memory_stats`, and the bounded `context_events` list. See the
+[context budget guide](../../docs/context-budget.md).
+
 ## Testing with the fake provider
 
 `io.aither.sdk.testing.FakeProvider` builds a deterministic, zero-network
