@@ -255,6 +255,45 @@ longer results are truncated to the byte limit, and a chat that requests
 another tool after the step limit fails with `max_steps_exceeded`.
 Invalid values are rejected by `createRuntime`.
 
+For multi-step tool use, `runtime.runAgent(messages, options)` runs a bounded
+agent loop owned by the Runtime and resolves with a typed result instead of
+throwing for provider, tool, approval, budget, or deadline stops:
+
+```js
+const result = await runtime.runAgent(
+  [{ role: "user", content: "Check order order-42 and refund it if unpaid" }],
+  {
+    maxSteps: 6,
+    maxToolCalls: 10,
+    maxTotalTokens: 20000,
+    maxDurationMs: 30000,
+    approval: {
+      tools: ["refund_order"],
+      timeoutMs: 15000,
+      handler: async ({ name, arguments: args }) =>
+        confirmWithUser(name, args),
+    },
+    toolRetries: { get_order: 2 },
+    onEvent: (event) => renderProgress(event),
+  },
+);
+if (result.stopReason === "completed") {
+  console.log(result.response.message.content);
+} else {
+  console.log(result.stopReason, result.error.code, result.error.message);
+}
+```
+
+One step is one provider call. Tool calls in one assistant message run as a
+batch: approvals are decided before anything in the batch executes, host
+handlers run in parallel, and tool results reach the model in the original
+call order. A denied or timed-out approval, or a batch that does not fit
+`maxToolCalls`, executes nothing. `toolRetries` retries execution failures
+per tool; enable it only for idempotent tools. `runtime.agentStream(...)`
+exposes the same run as an async iterable of step events, and
+`aitheron.run(message, options)` / `aitheron.agentStream(...)` run the loop
+for a resident Aitheron, committing history only when the run completes.
+
 Enable `aitherons_enabled` to create resident conversations. When a
 `session_store` is configured, supply a stable `sessionId`; closing the
 Aitheron releases the resident handle but does not delete its persisted
