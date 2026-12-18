@@ -53,7 +53,7 @@ function hostTools(scenario, calls) {
   });
 }
 
-async function openRuntime(scenario, calls) {
+async function openRuntime(scenario, calls, observedEvents = []) {
   const config = scenario.aitherons_enabled ? { aitherons_enabled: true } : {};
   if (scenario.script) {
     config.chat = fakeProvider(scenario.script);
@@ -92,7 +92,15 @@ async function openRuntime(scenario, calls) {
   if (scenario.runtime_token_counter !== undefined) {
     config.token_counter = scenario.runtime_token_counter;
   }
-  const runtime = await createRuntime(config, { tools: hostTools(scenario, calls) });
+  if (scenario.observability !== undefined) {
+    config.observability = scenario.observability;
+  }
+  const runtime = await createRuntime(config, {
+    tools: hostTools(scenario, calls),
+    ...(scenario.collect === "callback"
+      ? { onEvent: (event) => observedEvents.push(event) }
+      : {})
+  });
   await runtime.start();
   return runtime;
 }
@@ -196,7 +204,8 @@ for (const scenario of matrix.scenarios) {
           .includes(scenario.expect.create_error_contains));
       return;
     }
-    const runtime = await openRuntime(scenario, calls);
+    const observedEvents = [];
+    const runtime = await openRuntime(scenario, calls, observedEvents);
     try {
       if (scenario.expect.error_contains) {
         await assert.rejects(
@@ -342,6 +351,87 @@ for (const scenario of matrix.scenarios) {
           errorCode: result.error?.code,
           finishedTools
         });
+      } else if (scenario.kind === "observability") {
+        const aitheron = await runtime.createAitheron({
+          name: "conformance",
+          instructions: "Answer briefly.",
+          sessionId: scenario.session_id,
+          memory: { writePolicy: "explicit", retrieveLimit: 3 }
+        });
+        try {
+          for (const fact of scenario.remember ?? []) {
+            await aitheron.remember(fact);
+          }
+          // The remember write has its own trace; the assertions below
+          // cover the agent run trace only.
+          if (scenario.collect === "callback") {
+            observedEvents.length = 0;
+          } else {
+            await runtime.pollObservabilityEvents();
+          }
+          const result = await aitheron.run(
+            { role: "user", content: scenario.message }, { maxSteps: 4 });
+          assert.equal(result.response?.message.content,
+            scenario.expect.content);
+          const events = scenario.collect === "callback"
+            ? [...observedEvents]
+            : (await runtime.pollObservabilityEvents()).events;
+          assert.deepEqual(events.map((event) => event.type),
+            scenario.expect.event_types);
+          const traceIds = new Set(events.map((event) => event.trace_id));
+          assert.equal(traceIds.size, 1, "one trace for the whole turn");
+          const aitheronIds = new Set(
+            events.map((event) => event.aitheron_id));
+          assert.equal(aitheronIds.size, 1);
+          assert.ok(!aitheronIds.has(undefined));
+          const byType = (type) => events.filter(
+            (event) => event.type === type);
+          const [embedding] = byType("embedding");
+          const [retrieval] = byType("retrieval");
+          const providers = byType("provider");
+          const [tool] = byType("tool");
+          const steps = byType("agent_step");
+          const [run] = byType("agent_run");
+          assert.equal(embedding.parent_span_id, retrieval.span_id);
+          assert.equal(providers[0].parent_span_id, steps[0].span_id);
+          assert.equal(tool.parent_span_id, steps[0].span_id);
+          assert.equal(steps[0].parent_span_id, run.span_id);
+          assert.equal(providers[0].provider, "fake");
+          assert.equal(providers[0].model, "fake-model");
+          assert.equal(run.usage.total_tokens,
+            scenario.expect.total_tokens);
+          const serialized = JSON.stringify(events);
+          for (const marker of scenario.expect.redacted) {
+            assert.ok(!serialized.includes(marker),
+              `event payload leaked ${marker}`);
+          }
+          const snapshot = await runtime.usageSnapshot();
+          assert.equal(snapshot.totals.total_tokens,
+            scenario.expect.total_tokens);
+          assert.equal(snapshot.totals.provider_calls,
+            scenario.expect.provider_calls);
+          assert.equal(snapshot.totals.tool_calls,
+            scenario.expect.tool_calls);
+          if (scenario.expect.cost_amount === null) {
+            assert.equal(snapshot.totals.cost, undefined,
+              "cost must be absent without a price table");
+            for (const event of providers) {
+              assert.equal(event.cost, undefined);
+            }
+          } else {
+            assert.equal(snapshot.totals.cost.amount,
+              scenario.expect.cost_amount);
+            assert.equal(snapshot.totals.cost.currency,
+              scenario.expect.cost_currency);
+            assert.equal(providers[0].cost.amount,
+              scenario.expect.cost_amount / 2);
+          }
+          assert.equal(snapshot.by_aitheron.length, 1);
+          assert.equal(snapshot.by_aitheron[0].total_tokens,
+            scenario.expect.total_tokens);
+        } finally {
+          await aitheron.close();
+        }
       } else if (scenario.kind === "aitheron") {
         const aitheronOptions = scenario.aitheron ?? {};
         const buildConfig = (name, sessionId) => ({
