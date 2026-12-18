@@ -21,7 +21,10 @@ was not JSON-serializable aborted the chat with an SDK-specific
 serialization error. All three are scenarios here now.
 
 Coverage follows the host tool acceptance criteria: chat and Aitheron
-host tools, persisted session history across Aitheron recreation,
+host tools, agent runs (multi-step parallel batches with approval,
+max steps, approval denial and timeout, tool retries, tool and token
+budgets, provider errors, and Aitheron history commit), persisted
+session history across Aitheron recreation,
 allowed and denied tools, invalid schema, arguments, and results,
 result size and tool step limits (at the Runtime defaults of 65536
 bytes and 8 steps, which the SDKs do not yet expose as
@@ -37,7 +40,8 @@ in sync.
 ## Adding a scenario
 
 1. Append an entry to `scenarios.json` with a unique `id` and a `kind`:
-   `chat`, `stream`, `embed`, `cancel`, `lifecycle`, or `aitheron`.
+   `chat`, `stream`, `embed`, `cancel`, `lifecycle`, `aitheron`, or
+   `agent`.
 2. Script the fake provider with `script` steps. A step carries
    `content`, `deltas`, `tool_calls`, `error`, `finish_reason`, or a
    match assertion. `match_contains` and `match_not_contains` check
@@ -64,14 +68,26 @@ in sync.
    name or `{ "bytes_per_token": number }`); `expect.prompt_tokens`
    checks the fake provider's synthetic prompt usage, which reflects
    the messages left after context trimming.
-7. State the normalized expectation in `expect`: `content`,
+7. An `agent` scenario declares run policy under `agent`
+   (`max_steps`, `max_tool_calls`, `max_total_tokens`,
+   `max_duration_ms`, `tool_retries`, `approval_tools`,
+   `approval_timeout_ms`, `approval` as `approve` or `deny`, and
+   `approval_delay_ms` for the timeout path). With
+   `aitherons_enabled` the run targets a resident Aitheron and an
+   optional `followup` chat turn proves history commit. Set
+   `parallel` when handler invocation order is nondeterministic; tool
+   result and finished-event order stay deterministic and are asserted
+   through `finished_tools`.
+8. State the normalized expectation in `expect`: `content`,
    `finish_reason`, `model`, `prompt_tokens`, `deltas`, `tool_calls`,
    `parsed`,
-   `error_contains` (the chat rejects), or `create_error_contains`
+   `error_contains` (the chat rejects), `stop_reason`, `steps`,
+   `tool_call_count`, `error_code`, `finished_tools` (agent runs), or
+   `create_error_contains`
    (Runtime creation rejects, for example on an invalid tool schema).
    Keep it to what both SDKs contractually expose; do not assert
    SDK-specific error classes.
-8. If the runners disagree, that is the matrix working. Fix the SDK that
+9. If the runners disagree, that is the matrix working. Fix the SDK that
    diverges in the same change when the fix is small and safe. When it is
    not, open an issue and record the exception in the scenario with an
    `exceptions` entry naming the SDK, the observed behavior, and the

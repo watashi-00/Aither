@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
@@ -160,6 +161,7 @@ final class ConformanceMatrixTest {
                     assertThrows(RuntimeException.class,
                         () -> runtime.chat(messages(scenario)));
                 }
+                case "agent" -> runAgentScenario(scenario, runtime, expect, calls);
                 case "aitheron" -> {
                     ChatResponse response = null;
                     Aitheron aitheron = runtime.createAitheron(
@@ -190,6 +192,120 @@ final class ConformanceMatrixTest {
         }
     }
 
+    private void runAgentScenario(
+            Map<String, Object> scenario,
+            AitherRuntime runtime,
+            Map<String, Object> expect,
+            List<String> calls) {
+        Map<String, Object> agent = map(scenario.get("agent"));
+        List<String> finishedTools = new CopyOnWriteArrayList<>();
+        AgentRunOptions.Builder options = AgentRunOptions.builder()
+            .onEvent(event -> {
+                if (event.type().equals("tool_call_finished")) {
+                    finishedTools.add(event.name());
+                }
+            });
+        if (agent.get("max_steps") != null) {
+            options.maxSteps(((Number) agent.get("max_steps")).intValue());
+        }
+        if (agent.get("max_tool_calls") != null) {
+            options.maxToolCalls(
+                ((Number) agent.get("max_tool_calls")).intValue());
+        }
+        if (agent.get("max_total_tokens") != null) {
+            options.maxTotalTokens(
+                ((Number) agent.get("max_total_tokens")).longValue());
+        }
+        if (agent.get("max_duration_ms") != null) {
+            options.maxDurationMillis(
+                ((Number) agent.get("max_duration_ms")).longValue());
+        }
+        if (agent.get("tool_retries") != null) {
+            Map<String, Integer> retries = new LinkedHashMap<>();
+            map(agent.get("tool_retries")).forEach((name, count) ->
+                retries.put(name, ((Number) count).intValue()));
+            options.toolRetries(retries);
+        }
+        if (agent.get("approval_tools") != null) {
+            List<String> approvalTools = new ArrayList<>();
+            for (Object name : list(agent.get("approval_tools"))) {
+                approvalTools.add((String) name);
+            }
+            options.approvalTools(approvalTools);
+            if (agent.get("approval_timeout_ms") != null) {
+                options.approvalTimeoutMillis(
+                    ((Number) agent.get("approval_timeout_ms")).longValue());
+            }
+            options.approvalHandler(request -> {
+                if (agent.get("approval_delay_ms") != null) {
+                    try {
+                        Thread.sleep(
+                            ((Number) agent.get("approval_delay_ms")).longValue());
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return "deny".equals(agent.get("approval"))
+                    ? AgentApprovalDecision.deny("denied by scenario")
+                    : AgentApprovalDecision.approve();
+            });
+        }
+
+        AgentRunResult result;
+        String content;
+        if (Boolean.TRUE.equals(scenario.get("aitherons_enabled"))) {
+            Aitheron aitheron = runtime.createAitheron(aitheronConfig(scenario));
+            try {
+                result = aitheron.run(
+                    ChatMessage.user((String) list(scenario.get("turns")).get(0)),
+                    options.build());
+                content = result.response() == null
+                    ? null : (String) result.response().message().content();
+                if (scenario.get("followup") != null) {
+                    content = (String) aitheron.chat(ChatMessage.user(
+                        (String) scenario.get("followup"))).message().content();
+                }
+            } finally {
+                aitheron.close();
+            }
+        } else {
+            result = runtime.runAgent(messages(scenario), options.build());
+            content = result.response() == null
+                ? null : (String) result.response().message().content();
+        }
+
+        if (expect.get("content") != null) {
+            assertEquals(expect.get("content"), content);
+        }
+        if (expect.get("stop_reason") != null) {
+            assertEquals(expect.get("stop_reason"), result.stopReason().wireName());
+        }
+        if (expect.get("steps") != null) {
+            assertEquals(
+                ((Number) expect.get("steps")).intValue(), result.steps());
+        }
+        if (expect.get("tool_call_count") != null) {
+            assertEquals(
+                ((Number) expect.get("tool_call_count")).intValue(),
+                result.toolCalls());
+        }
+        if (expect.get("error_code") != null) {
+            assertEquals(expect.get("error_code"), result.error().code());
+        }
+        if (expect.get("finished_tools") != null) {
+            assertEquals(expect.get("finished_tools"), finishedTools);
+        }
+        if (expect.get("tool_calls") != null) {
+            List<String> actual = new ArrayList<>(calls);
+            List<Object> expected = new ArrayList<>(list(expect.get("tool_calls")));
+            if (Boolean.TRUE.equals(scenario.get("parallel"))) {
+                actual.sort(null);
+                expected.sort(null);
+            }
+            assertEquals(expected, actual);
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private AitherTool hostTool(Map<String, Object> tool, List<String> calls) {
         AitherTool.Builder builder = AitherTool.builder((String) tool.get("name"))
@@ -200,9 +316,14 @@ final class ConformanceMatrixTest {
         if (tool.get("timeout_ms") != null) {
             builder.timeoutMillis(((Number) tool.get("timeout_ms")).longValue());
         }
+        AtomicInteger failuresLeft = new AtomicInteger(
+            tool.get("fail_times") == null
+                ? 0 : ((Number) tool.get("fail_times")).intValue());
         return builder.handler(arguments -> {
             calls.add((String) tool.get("name"));
-            if ("failure".equals(tool.get("behavior"))) {
+            if ("failure".equals(tool.get("behavior"))
+                || ("fail_then_result".equals(tool.get("behavior"))
+                    && failuresLeft.getAndDecrement() > 0)) {
                 throw new AitherTool.Failure(
                     (String) tool.get("code"), (String) tool.get("message"));
             }
