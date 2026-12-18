@@ -163,6 +163,56 @@ public final class Aitheron implements AutoCloseable {
         return chatStream(message, Objects.requireNonNull(options, "options").asMap());
     }
 
+    /**
+     * Runs a bounded agent loop for this Aitheron's next turn.
+     *
+     * <p>History commits only when the run completes; a stopped run
+     * leaves resident history untouched and returns the partial
+     * transcript in the result.</p>
+     *
+     * @param message user message for the next turn
+     * @param options bounded agent run policy
+     * @return the terminal run result
+     */
+    public synchronized AgentRunResult run(
+        ChatMessage message,
+        AgentRunOptions options
+    ) {
+        try (AgentStream stream = agentStream(message, options)) {
+            while (stream.hasNext()) {
+                AgentEvent event = stream.next();
+                if (event.type().equals("completed")
+                    || event.type().equals("stopped")) {
+                    return event.result();
+                }
+            }
+            throw new IllegalStateException(
+                "Aitheron agent stream ended without a terminal event");
+        }
+    }
+
+    /** Runs a bounded agent loop with default options. */
+    public synchronized AgentRunResult run(ChatMessage message) {
+        return run(message, AgentRunOptions.defaults());
+    }
+
+    /**
+     * Opens a pull-based stream of agent step events for the next turn.
+     *
+     * @param message user message for the next turn
+     * @param options bounded agent run policy
+     * @return the stream of step events
+     */
+    public AgentStream agentStream(
+        ChatMessage message,
+        AgentRunOptions options
+    ) {
+        ensureOpen();
+        Objects.requireNonNull(message, "message");
+        Objects.requireNonNull(options, "options");
+        return runtime.openAitheronAgentStream(id, message, options);
+    }
+
     /** Clears this Aitheron's retained conversation history. */
     public synchronized void clearHistory() {
         ensureOpen();
