@@ -305,6 +305,60 @@ scheduler:complete(execution_id, response, error)
 `poll()` returns ready requests, cancellation requests, and terminal completion
 events. This is an internal prototype, not yet a stable Runtime or SDK API.
 
+## Agent loop execution
+
+An agent run executes on the Runtime owner thread like chat. Each step is
+one provider call; the tool calls in one assistant message form one batch.
+Within a batch, approval decisions are collected first and a denied or
+late approval executes nothing in the batch. Host tools are then
+dispatched together in one `tool_calls_requested` event, so the host SDK
+can execute them in parallel on its own threads or event loop while the
+Runtime parks the stream; Lua tools execute sequentially on the owner
+thread after the host batch completes. Tool result messages and
+`tool_call_finished` events are emitted in the original call order
+regardless of host completion order, so the transcript the model sees is
+deterministic. Retried tools form a new round of the same batch and count
+against the same tool budget.
+
+Bounds are explicit and checked before side effects where the batch
+shape allows it: `max_steps` provider calls, `max_tool_calls` tool
+executions including retries (a batch or retry round that does not fit
+executes nothing), `max_total_tokens` summed provider-reported tokens
+(checked after the provider response, before its tools run), and a run
+deadline from `total_timeout` capped by `max_duration_ms`. Per-tool
+timeouts and the approval timeout are also capped by the remaining run
+deadline; a host result or approval decision that arrives after its
+deadline becomes a structured `tool_timeout` failure or an approval
+denial instead of executing late. Cancellation closes the stream and
+takes effect between steps and while parked on host dispatch; an
+in-flight provider call is bounded by its transport timeout rather than
+interrupted mid-call, because agent steps use the non-streaming provider
+call so providers without streaming support can run agents.
+
+Per-step allocation is bounded by the run policy: one step event pair,
+one started and finished event per tool attempt, one entry per call in
+the current batch, and the working transcript, whose tool results are
+truncated to `max_tool_result_bytes` each. The transcript grows with
+steps and tool calls, and each provider call copies it for hooks exactly
+like chat; the terminal result copies the transcript and tool messages
+once. There is no per-step allocation that scales with anything other
+than the current transcript and batch.
+
+Measured with `benchmarks/aither/agent_loop_overhead.lua` (synthetic
+provider answering immediately, Lua 5.5.1, Linux x86_64, AMD EPYC 9D25,
+median of five rounds of 3,000 operations), orchestration only:
+
+| Workload | Direct chat | Agent loop | Overhead |
+| --- | ---: | ---: | ---: |
+| One step, no tools | 36 us/op | 46 us/op | about 10 us |
+| Three Lua tool steps plus final answer | 269 us/op | 356 us/op | about 87 us, roughly 22 us per step |
+
+The percentages against an immediate synthetic provider (about 26% and
+32%) overstate the cost next to any real provider call, which is
+milliseconds at best; the absolute per-step overhead is the number to
+budget with. Re-run the benchmark on the target machine before quoting
+it for capacity planning.
+
 ## Capacity controls
 
 Use explicit, independently enforced limits:
