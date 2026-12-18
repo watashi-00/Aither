@@ -471,6 +471,11 @@ do
     local under_snapshot = runtime:aitheron_context_usage(under_id)
     assert(under_snapshot.compaction_stats.count == 0)
     assert(#under_snapshot.context_events == 0)
+    -- Empty array fields stay arrays across the native boundary.
+    assert(getmetatable(under_snapshot.context_events).__aither_array
+        == true)
+    assert(getmetatable(under_snapshot.context_usage_history)
+        .__aither_array == true)
 
     local disabled_id = runtime:create_aitheron({
         name = "compaction-disabled",

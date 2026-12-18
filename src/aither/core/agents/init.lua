@@ -1706,15 +1706,21 @@ function AgentManager:context_usage(id)
         error("Aitheron is not active", 2)
     end
     local counter = aitheron.token_counter
+    -- Mark the array fields so an empty history or event list crosses
+    -- the native boundary as an array, not an empty object.
+    local history = copy_value(aitheron.context_usage_history or {})
+    setmetatable(history, { __aither_array = true })
+    local events = copy_value(aitheron.context_events or {})
+    setmetatable(events, { __aither_array = true })
     return {
         context_budget = aitheron.context_budget,
         context_usage = aitheron.context_usage,
-        context_usage_history = copy_value(aitheron.context_usage_history or {}),
+        context_usage_history = history,
         compaction = copy_value(aitheron.compaction),
         memory = copy_value(aitheron.memory),
         compaction_stats = copy_value(aitheron.compaction_stats),
         memory_stats = copy_value(aitheron.memory_stats),
-        context_events = copy_value(aitheron.context_events or {}),
+        context_events = events,
         token_counter = counter and {
             kind = counter.kind,
             name = counter.name,
