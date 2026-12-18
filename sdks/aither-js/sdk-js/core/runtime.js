@@ -1,3 +1,4 @@
+import { AgentStream } from "./agent-stream.js";
 import { ChatStream } from "./chat-stream.js";
 import { normalizeError } from "./errors.js";
 
@@ -322,6 +323,18 @@ export class AitherRuntime {
           streamOptions,
           onClose
         ),
+      agentStream: (aitheronId, message, options, onClose) => {
+        const agent = normalizeAgentOptions(options);
+        return this.#openChatStream(
+          "open_aitheron_agent_stream",
+          [aitheronId, message, agent.runtimeOptions],
+          { signal: agent.signal },
+          onClose,
+          (streamId, token, signal, closeCallback) => new AgentStream(
+            this, streamId, token, signal, closeCallback, agent
+          )
+        );
+      },
       clearHistory: (aitheronId) => this.#call(
         methods.clearAitheronHistory,
         [aitheronId]
@@ -367,7 +380,39 @@ export class AitherRuntime {
     );
   }
 
-  async #openChatStream(method, args, { signal } = {}, onClose) {
+  /**
+   * Run a bounded agent loop to its stop reason. The result always
+   * resolves for provider, tool, approval, budget, and deadline stops;
+   * it rejects only for invalid options or Runtime misuse.
+   */
+  async runAgent(messages, options = {}) {
+    const stream = await this.agentStream(messages, options);
+    try {
+      for await (const event of stream) {
+        if (event.type === "completed" || event.type === "stopped") {
+          return event.result;
+        }
+      }
+      throw new Error("Aither agent stream ended without a terminal event");
+    } finally {
+      await stream.return();
+    }
+  }
+
+  async agentStream(messages, options = {}) {
+    const agent = normalizeAgentOptions(options);
+    return this.#openChatStream(
+      "open_agent_stream",
+      [messages, agent.runtimeOptions],
+      { signal: agent.signal },
+      undefined,
+      (streamId, token, signal, onClose) => new AgentStream(
+        this, streamId, token, signal, onClose, agent
+      )
+    );
+  }
+
+  async #openChatStream(method, args, { signal } = {}, onClose, createStream) {
     this.#ensureRunning();
     if (signal?.aborted) {
       throw createAbortError(signal.reason);
@@ -400,7 +445,9 @@ export class AitherRuntime {
           if (!Number.isSafeInteger(streamId) || streamId <= 0) {
             throw new Error("Runtime returned an invalid chat stream identifier");
           }
-          const stream = new ChatStream(this, streamId, token, signal, onClose);
+          const stream = createStream
+            ? createStream(streamId, token, signal, onClose)
+            : new ChatStream(this, streamId, token, signal, onClose);
           this.#streams.add(stream);
           registered = false;
           return stream;
@@ -552,6 +599,46 @@ export class AitherRuntime {
     if (!event || event.type !== "tool_call_requested") {
       return false;
     }
+    const envelope = await this.#executeHostTool(event);
+    await this.#invoke("submit_tool_result", [streamId, event.id, envelope]);
+    return true;
+  }
+
+  async _dispatchAgentStreamEvent(streamId, event, approvalHandler, signal) {
+    if (event.type === "tool_calls_requested") {
+      if (!Array.isArray(event.calls)) {
+        throw new Error("Host tool batch request has invalid calls");
+      }
+      // Host handlers run in parallel; each result is submitted as it
+      // completes and the Runtime appends tool messages in call order.
+      await Promise.all(event.calls.map(async (call) => {
+        const envelope = await this.#executeHostTool(call);
+        await this.#invoke("submit_tool_result", [streamId, call.id, envelope]);
+      }));
+      return true;
+    }
+    if (event.type === "approval_requested") {
+      if (!Array.isArray(event.approvals)) {
+        throw new Error("Tool approval request has invalid approvals");
+      }
+      for (const approval of event.approvals) {
+        const decision = await decideApproval(
+          approvalHandler, approval, event.step, signal
+        );
+        await this.#invoke(
+          "submit_tool_approval", [streamId, approval.id, decision]
+        );
+      }
+      return true;
+    }
+    return false;
+  }
+
+  _normalizeAgentEvent(event) {
+    return normalizeAgentEvent(event);
+  }
+
+  async #executeHostTool(event) {
     if (typeof event.id !== "string" || !event.id.trim()) {
       throw new Error("Host tool request has an invalid call identifier");
     }
@@ -563,55 +650,51 @@ export class AitherRuntime {
     }
 
     const tool = this.#hostTools.get(event.name);
-    let envelope;
     if (!tool) {
-      envelope = {
+      return {
         ok: false,
         error: {
           code: "tool_not_available",
           message: `No JavaScript host tool is registered for ${event.name}`
         }
       };
-    } else {
-      try {
-        const result = await tool.handler(event.arguments);
-        // A handler that returns nothing is a void tool, matching a Java
-        // handler returning null. Any other value must cross the native
-        // boundary as JSON-compatible data; a value that cannot becomes
-        // a structured tool failure the model can recover from, like a
-        // handler exception or a timeout, instead of aborting the chat
-        // at the serialization boundary.
-        if (result === undefined) {
-          envelope = { ok: true, result: null };
-        } else if (isSerializableToolResult(result)) {
-          envelope = { ok: true, result };
-        } else {
-          envelope = {
-            ok: false,
-            error: {
-              code: "invalid_tool_result",
-              message: `Host tool ${event.name} returned a result that `
-                + "is not JSON-serializable"
-            }
-          };
-        }
-      } catch (error) {
-        const failure = isRecord(error) ? error : normalizeError(error);
-        envelope = {
-          ok: false,
-          error: {
-            code: typeof failure.code === "string" && failure.code
-              ? failure.code
-              : "tool_failed",
-            message: typeof failure.message === "string" && failure.message
-              ? failure.message
-              : "Aither host tool failed"
-          }
-        };
-      }
     }
-    await this.#invoke("submit_tool_result", [streamId, event.id, envelope]);
-    return true;
+    try {
+      const result = await tool.handler(event.arguments);
+      // A handler that returns nothing is a void tool, matching a Java
+      // handler returning null. Any other value must cross the native
+      // boundary as JSON-compatible data; a value that cannot becomes
+      // a structured tool failure the model can recover from, like a
+      // handler exception or a timeout, instead of aborting the chat
+      // at the serialization boundary.
+      if (result === undefined) {
+        return { ok: true, result: null };
+      }
+      if (isSerializableToolResult(result)) {
+        return { ok: true, result };
+      }
+      return {
+        ok: false,
+        error: {
+          code: "invalid_tool_result",
+          message: `Host tool ${event.name} returned a result that `
+            + "is not JSON-serializable"
+        }
+      };
+    } catch (error) {
+      const failure = isRecord(error) ? error : normalizeError(error);
+      return {
+        ok: false,
+        error: {
+          code: typeof failure.code === "string" && failure.code
+            ? failure.code
+            : "tool_failed",
+          message: typeof failure.message === "string" && failure.message
+            ? failure.message
+            : "Aither host tool failed"
+        }
+      };
+    }
   }
 
   async _closeStream(streamId, token, stream) {
@@ -763,6 +846,46 @@ export class Aitheron {
       message,
       options,
       streamOptions,
+      (closedStream) => this.#streams.delete(closedStream)
+    );
+    this.#pendingStreams.add(opening);
+    try {
+      const stream = await opening;
+      if (this.#closing || this.#closed) {
+        await stream.return();
+        throw new Error("Aitheron has been closed");
+      }
+      this.#streams.add(stream);
+      return stream;
+    } finally {
+      this.#pendingStreams.delete(opening);
+    }
+  }
+
+  /**
+   * Run a bounded agent loop for this Aitheron's next turn. History
+   * commits only when the run completes.
+   */
+  async run(message, options = {}) {
+    const stream = await this.agentStream(message, options);
+    try {
+      for await (const event of stream) {
+        if (event.type === "completed" || event.type === "stopped") {
+          return event.result;
+        }
+      }
+      throw new Error("Aitheron agent stream ended without a terminal event");
+    } finally {
+      await stream.return();
+    }
+  }
+
+  async agentStream(message, options = {}) {
+    this.#ensureOpen();
+    const opening = this.#dispatch.agentStream(
+      this.#id,
+      message,
+      options,
       (closedStream) => this.#streams.delete(closedStream)
     );
     this.#pendingStreams.add(opening);
@@ -1033,4 +1156,277 @@ function createAbortError(reason) {
   error.name = "AbortError";
   error.code = "ABORT_ERR";
   return error;
+}
+
+const agentOptionKeys = new Set([
+  "maxSteps",
+  "maxToolCalls",
+  "maxTotalTokens",
+  "maxDurationMs",
+  "approval",
+  "toolRetries",
+  "onEvent",
+  "chatOptions",
+  "signal"
+]);
+
+/**
+ * Validate agent-loop options and split host callbacks from the policy
+ * that crosses into the Runtime. Unknown keys fail fast so a typo in a
+ * limit cannot silently widen the run.
+ */
+function normalizeAgentOptions(options) {
+  if (options === undefined) {
+    options = {};
+  }
+  if (!isRecord(options)) {
+    throw new TypeError("Agent run options must be an object");
+  }
+  for (const key of Object.keys(options)) {
+    if (!agentOptionKeys.has(key)) {
+      throw new TypeError(
+        `Unknown agent run option: ${key}. Supported options: `
+          + [...agentOptionKeys].join(", ")
+      );
+    }
+  }
+  const runtimeOptions = {};
+  const integerOption = (name, runtimeName, minimum) => {
+    const value = options[name];
+    if (value === undefined) {
+      return;
+    }
+    if (!Number.isSafeInteger(value) || value < minimum) {
+      throw new TypeError(
+        `Agent run ${name} must be an integer no less than ${minimum}`
+      );
+    }
+    runtimeOptions[runtimeName] = value;
+  };
+  integerOption("maxSteps", "max_steps", 1);
+  integerOption("maxToolCalls", "max_tool_calls", 0);
+  integerOption("maxTotalTokens", "max_total_tokens", 1);
+  integerOption("maxDurationMs", "max_duration_ms", 1);
+
+  let approvalHandler;
+  if (options.approval !== undefined) {
+    const approval = options.approval;
+    if (!isRecord(approval)) {
+      throw new TypeError("Agent run approval must be an object");
+    }
+    for (const key of Object.keys(approval)) {
+      if (key !== "tools" && key !== "timeoutMs" && key !== "handler") {
+        throw new TypeError(`Unknown approval option: ${key}`);
+      }
+    }
+    const tools = approval.tools ?? [];
+    if (!Array.isArray(tools)
+        || tools.some((name) => typeof name !== "string" || !name.trim())) {
+      throw new TypeError("approval.tools must be an array of tool names");
+    }
+    if (approval.timeoutMs !== undefined
+        && (!Number.isSafeInteger(approval.timeoutMs)
+          || approval.timeoutMs < 1)) {
+      throw new TypeError("approval.timeoutMs must be a positive integer");
+    }
+    if (approval.handler !== undefined
+        && typeof approval.handler !== "function") {
+      throw new TypeError("approval.handler must be a function");
+    }
+    if (tools.length > 0 && typeof approval.handler !== "function") {
+      throw new TypeError(
+        "approval.tools requires an approval.handler in the JavaScript SDK"
+      );
+    }
+    approvalHandler = approval.handler;
+    runtimeOptions.approval = {
+      tools,
+      ...(approval.timeoutMs !== undefined
+        ? { timeout_ms: approval.timeoutMs }
+        : {})
+    };
+  }
+  if (options.toolRetries !== undefined) {
+    if (!isRecord(options.toolRetries)) {
+      throw new TypeError(
+        "toolRetries must be an object mapping tool names to retry counts"
+      );
+    }
+    for (const [name, retries] of Object.entries(options.toolRetries)) {
+      if (!Number.isSafeInteger(retries) || retries < 0) {
+        throw new TypeError(
+          `toolRetries.${name} must be a non-negative integer`
+        );
+      }
+    }
+    runtimeOptions.tool_retries = options.toolRetries;
+  }
+  if (options.onEvent !== undefined
+      && typeof options.onEvent !== "function") {
+    throw new TypeError("Agent run onEvent must be a function");
+  }
+  if (options.chatOptions !== undefined) {
+    if (!isRecord(options.chatOptions)) {
+      throw new TypeError("Agent run chatOptions must be an object");
+    }
+    for (const [key, value] of Object.entries(options.chatOptions)) {
+      if (key.startsWith("_aither_")) {
+        throw new TypeError(`Chat option ${key} is reserved for the Runtime`);
+      }
+      runtimeOptions[key] = value;
+    }
+  }
+  return {
+    runtimeOptions,
+    approvalHandler,
+    onEvent: options.onEvent,
+    signal: options.signal
+  };
+}
+
+/**
+ * Ask the host approval handler for one tool call, bounded by the
+ * approval timeout. A handler exception, an invalid decision, or a
+ * timeout denies the tool; approval is never granted by default.
+ */
+async function decideApproval(handler, approval, step, signal) {
+  if (typeof handler !== "function") {
+    return {
+      approved: false,
+      code: "approval_handler_error",
+      reason: `No approval handler is registered for tool ${approval.name}`
+    };
+  }
+  const request = {
+    id: approval.id,
+    name: approval.name,
+    arguments: approval.arguments,
+    step,
+    timeoutMs: approval.timeout_ms
+  };
+  let timer;
+  try {
+    const decision = await Promise.race([
+      Promise.resolve().then(() => handler(request)),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({
+          approved: false,
+          code: "approval_timeout",
+          reason: `Approval for tool ${approval.name} timed out`
+        }), approval.timeout_ms);
+      })
+    ]);
+    if (signal?.aborted) {
+      return {
+        approved: false,
+        code: "approval_denied",
+        reason: "Agent run was aborted during approval"
+      };
+    }
+    if (typeof decision === "boolean") {
+      return { approved: decision };
+    }
+    if (isRecord(decision) && typeof decision.approved === "boolean") {
+      return {
+        approved: decision.approved,
+        ...(typeof decision.reason === "string"
+          ? { reason: decision.reason }
+          : {})
+      };
+    }
+    return {
+      approved: false,
+      code: "approval_handler_error",
+      reason: `Approval handler for tool ${approval.name} returned `
+        + "an invalid decision"
+    };
+  } catch (error) {
+    const failure = normalizeError(error);
+    return {
+      approved: false,
+      code: "approval_handler_error",
+      reason: `Approval handler failed for tool ${approval.name}: `
+        + failure.message
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeAgentResult(result) {
+  if (!isRecord(result) || typeof result.stop_reason !== "string") {
+    throw new Error("Runtime returned an invalid agent run result");
+  }
+  return {
+    stopReason: result.stop_reason,
+    steps: result.steps,
+    toolCalls: result.tool_calls,
+    response: result.response ?? null,
+    lastResponse: result.last_response ?? null,
+    toolMessages: result.tool_messages ?? [],
+    messages: result.messages ?? [],
+    usage: result.usage ?? null,
+    error: result.error
+      ? {
+          code: result.error.code,
+          message: result.error.message,
+          tool: result.error.tool ?? null,
+          callId: result.error.call_id ?? null
+        }
+      : null
+  };
+}
+
+function normalizeAgentEvent(event) {
+  switch (event.type) {
+    case "step_started":
+      return { type: event.type, step: event.step };
+    case "step_completed":
+      return {
+        type: event.type,
+        step: event.step,
+        toolCalls: event.tool_calls,
+        finishReason: event.finish_reason ?? null
+      };
+    case "tool_call_started":
+      return {
+        type: event.type,
+        step: event.step,
+        id: event.id,
+        name: event.name,
+        attempt: event.attempt
+      };
+    case "tool_call_finished":
+      return {
+        type: event.type,
+        step: event.step,
+        id: event.id,
+        name: event.name,
+        attempt: event.attempt,
+        ok: event.ok,
+        durationMs: event.duration_ms,
+        errorCode: event.error_code ?? null
+      };
+    case "approval_requested":
+      return {
+        type: event.type,
+        step: event.step,
+        approvals: (event.approvals ?? []).map((approval) => ({
+          id: approval.id,
+          name: approval.name,
+          arguments: approval.arguments,
+          timeoutMs: approval.timeout_ms
+        }))
+      };
+    case "completed":
+      return {
+        type: event.type,
+        response: event.response,
+        result: normalizeAgentResult(event.result)
+      };
+    case "stopped":
+      return { type: event.type, result: normalizeAgentResult(event.result) };
+    default:
+      throw new Error(`Unsupported agent stream event type: ${event.type}`);
+  }
 }

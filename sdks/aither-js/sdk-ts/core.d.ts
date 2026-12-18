@@ -327,6 +327,110 @@ export type ChatStreamEvent =
   | { type: "delta"; content: string }
   | { type: "completed"; response: ChatResponse };
 
+export type AgentStopReason =
+  | "completed"
+  | "max_steps"
+  | "approval_denied"
+  | "tool_budget_exhausted"
+  | "token_budget_exhausted"
+  | "deadline_exceeded"
+  | "provider_error";
+
+export interface AgentApprovalRequest {
+  id: string;
+  name: string;
+  arguments: Record<string, JsonValue>;
+  step: number;
+  timeoutMs: number;
+}
+
+export type AgentApprovalDecision =
+  | boolean
+  | { approved: boolean; reason?: string };
+
+export interface AgentRunOptions {
+  /** Maximum provider calls (default 8). */
+  maxSteps?: number;
+  /** Maximum tool executions including retries (default: Runtime max_tool_steps). */
+  maxToolCalls?: number;
+  /** Maximum summed provider-reported tokens; providers must report usage. */
+  maxTotalTokens?: number;
+  /** Run deadline in milliseconds; caps the Runtime total_timeout. */
+  maxDurationMs?: number;
+  approval?: {
+    /** Tools that require host approval before execution. */
+    tools: string[];
+    /** Approval decision deadline in milliseconds (default 30000). */
+    timeoutMs?: number;
+    /** Decide one approval; exceptions, invalid decisions, and timeouts deny. */
+    handler: (
+      request: AgentApprovalRequest
+    ) => AgentApprovalDecision | Promise<AgentApprovalDecision>;
+  };
+  /** Per-tool retry budget for execution failures (default 0; idempotent tools only). */
+  toolRetries?: Record<string, number>;
+  /** Observe step events, including approval requests before the handler runs. */
+  onEvent?: (event: AgentStreamEvent) => void;
+  /** Provider generation options, in the same shape as chat options. */
+  chatOptions?: Record<string, JsonValue>;
+  signal?: AbortSignal;
+}
+
+export interface AgentRunResult {
+  stopReason: AgentStopReason;
+  /** Provider calls made. */
+  steps: number;
+  /** Tool executions attempted, including retries. */
+  toolCalls: number;
+  /** Final response when the run completed, otherwise null. */
+  response: ChatResponse | null;
+  /** Most recent provider response, when any step ran. */
+  lastResponse: ChatResponse | null;
+  toolMessages: ChatMessage[];
+  /** Full working transcript at the stop point. */
+  messages: ChatMessage[];
+  usage: ChatResponse["usage"];
+  error: {
+    code: string;
+    message: string;
+    tool: string | null;
+    callId: string | null;
+  } | null;
+}
+
+export type AgentStreamEvent =
+  | { type: "step_started"; step: number }
+  | {
+      type: "step_completed";
+      step: number;
+      toolCalls: number;
+      finishReason: string | null;
+    }
+  | {
+      type: "tool_call_started";
+      step: number;
+      id: string;
+      name: string;
+      attempt: number;
+    }
+  | {
+      type: "tool_call_finished";
+      step: number;
+      id: string;
+      name: string;
+      attempt: number;
+      ok: boolean;
+      durationMs: number;
+      errorCode: string | null;
+    }
+  | {
+      type: "approval_requested";
+      step: number;
+      approvals: Array<Omit<AgentApprovalRequest, "step">>;
+    }
+  | { type: "completed"; response: ChatResponse; result: AgentRunResult }
+  | { type: "stopped"; result: AgentRunResult };
+
 export interface RuntimeAdapter<Handle = unknown, Token = unknown> {
   create(configuration: RuntimeHostConfiguration): Handle | Promise<Handle>;
   invoke(handle: Handle, method: string, args: unknown[]): Promise<unknown>;
@@ -350,6 +454,13 @@ export class ChatStream implements AsyncIterableIterator<ChatStreamEvent> {
   cancel(): Promise<IteratorResult<ChatStreamEvent>>;
 }
 
+export class AgentStream implements AsyncIterableIterator<AgentStreamEvent> {
+  [Symbol.asyncIterator](): AsyncIterableIterator<AgentStreamEvent>;
+  next(): Promise<IteratorResult<AgentStreamEvent>>;
+  return(value?: unknown): Promise<IteratorResult<AgentStreamEvent>>;
+  cancel(): Promise<IteratorResult<AgentStreamEvent>>;
+}
+
 export class Aitheron {
   private constructor();
   readonly id: number;
@@ -359,6 +470,12 @@ export class Aitheron {
   readonly contextBudget?: number;
   readonly tokenCounter?: TokenCounter;
   chat(message: ChatMessage, options?: Record<string, JsonValue>): Promise<ChatResponse>;
+  /** Run a bounded agent loop; history commits only on completion. */
+  run(message: ChatMessage, options?: AgentRunOptions): Promise<AgentRunResult>;
+  agentStream(
+    message: ChatMessage,
+    options?: AgentRunOptions
+  ): Promise<AgentStream>;
   chatStream(
     message: ChatMessage,
     options?: Record<string, JsonValue>,
@@ -382,6 +499,15 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   close(options?: { mode?: "drain" | "cancel"; timeout?: number }): Promise<void>;
   invoke(method: string, args?: unknown[]): Promise<unknown>;
   chat(messages: ChatMessage[], options?: Record<string, JsonValue>): Promise<ChatResponse>;
+  /** Run a bounded agent loop to its typed stop reason. */
+  runAgent(
+    messages: ChatMessage[],
+    options?: AgentRunOptions
+  ): Promise<AgentRunResult>;
+  agentStream(
+    messages: ChatMessage[],
+    options?: AgentRunOptions
+  ): Promise<AgentStream>;
   embed(input: string): Promise<Embedding>;
   embedMany(inputs: string[]): Promise<Embedding[]>;
   indexDocuments(documents: Document[], options?: IndexDocumentsOptions): Promise<number>;
