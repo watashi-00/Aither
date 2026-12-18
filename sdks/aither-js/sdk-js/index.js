@@ -5,6 +5,7 @@ export {
   AitherError,
   Aitheron,
   AitherRuntime,
+  AgentStream,
   ChatStream,
   fakeProvider,
   replayProvider
