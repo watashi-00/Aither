@@ -66,6 +66,7 @@ AitherRuntime runtime = AitherRuntime.builder()
 | `match_contains` | Fail unless the last message contains the substring, so script drift fails loudly |
 | `match_not_contains` | Fail if the last message contains the substring, for example to prove a tool result was truncated |
 | `match_history_contains` | Fail unless some message in the conversation contains the substring, for example to prove persisted history was loaded |
+| `match_history_not_contains` | Fail if any message in the conversation contains the substring, for example to prove one Aitheron's memory did not leak into another |
 | `error` | Fail the attempt: a message string, or `{ message, kind, status, retryable, retry_after, provider }`. With `deltas`, the failure surfaces mid-stream |
 
 Provider options: `model` (default `fake-model`), `latency_ms` (default

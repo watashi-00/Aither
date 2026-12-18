@@ -1510,6 +1510,160 @@
           "get_weather"
         ]
       }
+    },
+    {
+      "id": "aitheron-deterministic-compaction",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "script": [
+        {
+          "content": "reply one!"
+        },
+        {
+          "content": "reply two!"
+        },
+        {
+          "content": "reply 333!"
+        },
+        {
+          "content": "reply four"
+        },
+        {
+          "content": "final reply",
+          "match_history_contains": "charlie marker 3",
+          "match_history_not_contains": "alpha marker one"
+        }
+      ],
+      "turns": [
+        "alpha marker one aaaaaaaaaaaaa",
+        "bravo marker two bbbbbbbbbbbbb",
+        "charlie marker 3 ccccccccccccc",
+        "delta marker four ddddddddddd",
+        "echo final question eeeeeeeeee"
+      ],
+      "aitheron": {
+        "instructions": "Answer briefly.",
+        "context_budget": 240,
+        "token_counter": {
+          "bytes_per_token": 1
+        },
+        "compaction": {
+          "summarization": "deterministic",
+          "keep_recent_turns": 1
+        }
+      },
+      "expect": {
+        "content": "final reply",
+        "prompt_tokens": 187,
+        "context_snapshot": {
+          "compaction": {
+            "enabled": true,
+            "summarization": "deterministic",
+            "keep_recent_turns": 1
+          },
+          "compaction_stats": {
+            "count": 1,
+            "turns_compacted": 3,
+            "tokens_before": 266,
+            "tokens_after": 216,
+            "tokens_saved": 50,
+            "last_tokens_before": 266,
+            "last_tokens_after": 216,
+            "last_tokens_saved": 50,
+            "summarization_failures": 0
+          },
+          "memory_stats": {
+            "writes": 0,
+            "retrievals": 0,
+            "retrieved": 0,
+            "retrieval_failures": 0,
+            "last_retrieved": 0
+          }
+        },
+        "context_event_types": [
+          "compaction"
+        ]
+      }
+    },
+    {
+      "id": "aitheron-explicit-memory",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "max_resident_aitherons": 2,
+      "embedding_dimensions": 8,
+      "vector_store": "memory",
+      "session_id": "conformance-memory",
+      "script": [
+        {
+          "content": "hello reply"
+        },
+        {
+          "content": "Friday deploys.",
+          "match_history_contains": "The customer deploys on Friday afternoons"
+        },
+        {
+          "content": "no memory here",
+          "match_history_not_contains": "The customer deploys on Friday afternoons"
+        }
+      ],
+      "turns": [
+        "hello there",
+        "When does the customer deploy?"
+      ],
+      "remember": [
+        "The customer deploys on Friday afternoons"
+      ],
+      "remember_after_turn": 1,
+      "peer_aitheron": {
+        "name": "conformance-peer",
+        "session_id": "conformance-memory-peer",
+        "turns": [
+          "When does the customer deploy?"
+        ]
+      },
+      "aitheron": {
+        "instructions": "Answer briefly.",
+        "memory": {
+          "write_policy": "explicit",
+          "retrieve_limit": 3
+        }
+      },
+      "expect": {
+        "content": "Friday deploys.",
+        "remember_id_prefix": "aither-memory:conformance-memory:",
+        "context_snapshot": {
+          "memory": {
+            "enabled": true,
+            "write_policy": "explicit",
+            "retrieve_limit": 3
+          },
+          "memory_stats": {
+            "writes": 1,
+            "retrievals": 2,
+            "retrieved": 1,
+            "retrieval_failures": 0,
+            "last_retrieved": 1
+          }
+        },
+        "context_event_types": [
+          "memory_retrieval",
+          "memory_write",
+          "memory_retrieval"
+        ],
+        "peer_content": "no memory here",
+        "peer_context_snapshot": {
+          "memory_stats": {
+            "writes": 0,
+            "retrievals": 1,
+            "retrieved": 0,
+            "retrieval_failures": 0,
+            "last_retrieved": 0
+          }
+        },
+        "peer_context_event_types": [
+          "memory_retrieval"
+        ]
+      }
     }
   ]
 }

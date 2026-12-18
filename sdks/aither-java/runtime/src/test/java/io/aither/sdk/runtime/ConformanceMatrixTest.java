@@ -65,6 +65,17 @@ final class ConformanceMatrixTest {
                 .option("dimensions", scenario.get("dimensions"))
                 .build());
         }
+        if (scenario.get("embedding_dimensions") != null) {
+            builder.embeddingProvider(EmbeddingProviderConfig.builder("fake")
+                .option("dimensions", scenario.get("embedding_dimensions"))
+                .build());
+        }
+        if (scenario.get("vector_store") != null) {
+            builder.vectorStore((String) scenario.get("vector_store"), Map.of());
+        }
+        if (scenario.get("max_resident_aitherons") instanceof Number maxResident) {
+            builder.maxResidentAitherons(maxResident.intValue());
+        }
         for (Map.Entry<String, Object> named
                 : map(scenario.get("chat_providers")).entrySet()) {
             Map<String, Object> namedConfig = map(named.getValue());
@@ -179,9 +190,16 @@ final class ConformanceMatrixTest {
                 case "agent" -> runAgentScenario(scenario, runtime, expect, calls);
                 case "aitheron" -> {
                     ChatResponse response = null;
+                    List<String> rememberIds = new ArrayList<>();
                     Aitheron aitheron = runtime.createAitheron(
                         aitheronConfig(scenario));
+                    Aitheron peer = null;
                     try {
+                        if (scenario.get("remember") != null
+                                && scenario.get("remember_after_turn") == null) {
+                            rememberIds.addAll(
+                                rememberFacts(aitheron, scenario));
+                        }
                         List<Object> turns = list(scenario.get("turns"));
                         for (int index = 0; index < turns.size(); index++) {
                             if (index > 0 && Boolean.TRUE.equals(
@@ -196,11 +214,69 @@ final class ConformanceMatrixTest {
                             }
                             response = aitheron.chat(
                                 ChatMessage.user((String) turns.get(index)));
+                            if (scenario.get("remember_after_turn")
+                                    instanceof Number afterTurn
+                                    && afterTurn.intValue() == index + 1) {
+                                rememberIds.addAll(
+                                    rememberFacts(aitheron, scenario));
+                            }
                         }
+                        Map<String, Object> snapshot = null;
+                        if (expect.get("context_snapshot") != null
+                                || expect.get("context_event_types") != null) {
+                            snapshot = aitheron.contextUsageSnapshot();
+                        }
+                        String peerContent = null;
+                        Map<String, Object> peerSnapshot = null;
+                        if (scenario.get("peer_aitheron") != null) {
+                            // A second resident Aitheron with its own
+                            // session id proves memory stays inside its
+                            // namespace.
+                            Map<String, Object> peerConfig =
+                                map(scenario.get("peer_aitheron"));
+                            peer = runtime.createAitheron(aitheronConfig(
+                                scenario,
+                                (String) peerConfig.get("name"),
+                                (String) peerConfig.get("session_id")));
+                            ChatResponse peerResponse = null;
+                            for (Object turn : list(peerConfig.get("turns"))) {
+                                peerResponse = peer.chat(
+                                    ChatMessage.user((String) turn));
+                            }
+                            peerContent =
+                                (String) peerResponse.message().content();
+                            if (expect.get("peer_context_snapshot") != null
+                                    || expect.get(
+                                        "peer_context_event_types") != null) {
+                                peerSnapshot = peer.contextUsageSnapshot();
+                            }
+                        }
+                        check(expect, response, null, calls);
+                        if (expect.get("remember_id_prefix") != null) {
+                            assertTrue(!rememberIds.isEmpty(),
+                                "scenario should remember at least one fact");
+                            for (String documentId : rememberIds) {
+                                assertTrue(documentId.startsWith(
+                                    (String) expect.get("remember_id_prefix")),
+                                    () -> "unexpected document id: "
+                                        + documentId);
+                            }
+                        }
+                        checkSnapshot(expect, snapshot,
+                            "context_snapshot", "context_event_types");
+                        if (expect.get("peer_content") != null) {
+                            assertEquals(
+                                expect.get("peer_content"), peerContent);
+                        }
+                        checkSnapshot(expect, peerSnapshot,
+                            "peer_context_snapshot",
+                            "peer_context_event_types");
                     } finally {
+                        if (peer != null) {
+                            peer.close();
+                        }
                         aitheron.close();
                     }
-                    check(expect, response, null, calls);
                 }
                 default -> fail("unknown scenario kind " + scenario.get("kind"));
             }
@@ -392,6 +468,55 @@ final class ConformanceMatrixTest {
         }
     }
 
+    private List<String> rememberFacts(
+            Aitheron aitheron, Map<String, Object> scenario) {
+        List<String> documentIds = new ArrayList<>();
+        for (Object fact : list(scenario.get("remember"))) {
+            documentIds.add(aitheron.remember((String) fact));
+        }
+        return documentIds;
+    }
+
+    private void checkSnapshot(
+            Map<String, Object> expect,
+            Map<String, Object> snapshot,
+            String snapshotKey,
+            String eventTypesKey) {
+        if (expect.get(snapshotKey) != null) {
+            assertSnapshotSubset(
+                map(expect.get(snapshotKey)), snapshot, snapshotKey);
+        }
+        if (expect.get(eventTypesKey) != null) {
+            List<Object> types = new ArrayList<>();
+            for (Object event : list(snapshot.get("context_events"))) {
+                types.add(map(event).get("type"));
+            }
+            assertEquals(list(expect.get(eventTypesKey)), types);
+        }
+    }
+
+    // The snapshot carries more fields than a scenario pins down; every
+    // declared field must match exactly, nested objects included.
+    private void assertSnapshotSubset(
+            Map<String, Object> expected,
+            Map<String, Object> actual,
+            String path) {
+        for (Map.Entry<String, Object> entry : expected.entrySet()) {
+            Object value = entry.getValue();
+            Object actualValue = actual == null ? null : actual.get(entry.getKey());
+            if (value instanceof Map<?, ?>) {
+                assertTrue(actualValue instanceof Map<?, ?>,
+                    () -> path + "." + entry.getKey()
+                        + " should be an object");
+                assertSnapshotSubset(
+                    map(value), map(actualValue), path + "." + entry.getKey());
+            } else {
+                assertEquals(normalize(value), normalize(actualValue),
+                    path + "." + entry.getKey());
+            }
+        }
+    }
+
     /** Numbers cross the shim as longs or doubles; compare by value. */
     private Object normalize(Object value) {
         if (value instanceof Number number) {
@@ -410,9 +535,15 @@ final class ConformanceMatrixTest {
     }
 
     private AitheronConfig aitheronConfig(Map<String, Object> scenario) {
+        return aitheronConfig(
+            scenario, "conformance", (String) scenario.get("session_id"));
+    }
+
+    private AitheronConfig aitheronConfig(
+            Map<String, Object> scenario, String aitheronName, String sessionId) {
         Map<String, Object> config = map(scenario.get("aitheron"));
         AitheronConfig.Builder builder = AitheronConfig.builder()
-            .name("conformance")
+            .name(aitheronName)
             .instructions(config.get("instructions") instanceof String instructions
                 ? instructions
                 : "Answer briefly.");
@@ -427,8 +558,41 @@ final class ConformanceMatrixTest {
             builder.tokenCounter(
                 TokenCounter.bytesPerToken(bytesPerToken.doubleValue()));
         }
-        if (scenario.get("session_id") != null) {
-            builder.sessionId((String) scenario.get("session_id"));
+        if (config.get("compaction") != null) {
+            Map<String, Object> compaction = map(config.get("compaction"));
+            AitheronCompactionConfig.Builder compactionBuilder =
+                AitheronCompactionConfig.builder();
+            if (compaction.get("enabled") instanceof Boolean enabled) {
+                compactionBuilder.enabled(enabled);
+            }
+            if (compaction.get("summarization") instanceof String summarization) {
+                compactionBuilder.summarization(
+                    AitheronCompactionConfig.Summarization.fromWireName(
+                        summarization));
+            }
+            if (compaction.get("keep_recent_turns") instanceof Number keep) {
+                compactionBuilder.keepRecentTurns(keep.intValue());
+            }
+            builder.compaction(compactionBuilder.build());
+        }
+        if (config.get("memory") != null) {
+            Map<String, Object> memory = map(config.get("memory"));
+            AitheronMemoryConfig.Builder memoryBuilder =
+                AitheronMemoryConfig.builder();
+            if (memory.get("enabled") instanceof Boolean enabled) {
+                memoryBuilder.enabled(enabled);
+            }
+            if (memory.get("write_policy") instanceof String writePolicy) {
+                memoryBuilder.writePolicy(
+                    AitheronMemoryConfig.WritePolicy.fromWireName(writePolicy));
+            }
+            if (memory.get("retrieve_limit") instanceof Number limit) {
+                memoryBuilder.retrieveLimit(limit.intValue());
+            }
+            builder.memory(memoryBuilder.build());
+        }
+        if (sessionId != null) {
+            builder.sessionId(sessionId);
         }
         if (scenario.get("aitheron_provider") != null) {
             builder.provider((String) scenario.get("aitheron_provider"));
