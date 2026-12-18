@@ -1058,6 +1058,457 @@
         "prompt_tokens": 35
       },
       "aitherons_enabled": true
+    },
+    {
+      "id": "agent-multi-step-parallel-approval",
+      "kind": "agent",
+      "parallel": true,
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "slow_tool",
+              "arguments": {}
+            },
+            {
+              "name": "fast_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "fast_tool",
+              "arguments": {}
+            }
+          ],
+          "match_contains": "fast-result"
+        },
+        {
+          "content": "all steps done",
+          "match_contains": "fast-result"
+        }
+      ],
+      "tools": [
+        {
+          "name": "slow_tool",
+          "behavior": "sleep",
+          "sleep_ms": 90,
+          "result": "slow-result"
+        },
+        {
+          "name": "fast_tool",
+          "behavior": "result",
+          "result": "fast-result"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "run the plan"
+        }
+      ],
+      "agent": {
+        "max_steps": 4,
+        "approval_tools": [
+          "fast_tool"
+        ],
+        "approval": "approve"
+      },
+      "expect": {
+        "stop_reason": "completed",
+        "steps": 3,
+        "tool_call_count": 3,
+        "content": "all steps done",
+        "finished_tools": [
+          "slow_tool",
+          "fast_tool",
+          "fast_tool"
+        ]
+      }
+    },
+    {
+      "id": "agent-max-steps",
+      "kind": "agent",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "loop_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "never reached"
+        }
+      ],
+      "tools": [
+        {
+          "name": "loop_tool",
+          "behavior": "result",
+          "result": "again"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "loop"
+        }
+      ],
+      "agent": {
+        "max_steps": 2
+      },
+      "expect": {
+        "stop_reason": "max_steps",
+        "steps": 2,
+        "tool_call_count": 2,
+        "error_code": "max_steps_exceeded",
+        "tool_calls": [
+          "loop_tool",
+          "loop_tool"
+        ]
+      }
+    },
+    {
+      "id": "agent-approval-denied",
+      "kind": "agent",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "safe_tool",
+              "arguments": {}
+            },
+            {
+              "name": "danger_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "never reached"
+        }
+      ],
+      "tools": [
+        {
+          "name": "safe_tool",
+          "behavior": "result",
+          "result": "ok"
+        },
+        {
+          "name": "danger_tool",
+          "behavior": "result",
+          "result": "boom"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "do both"
+        }
+      ],
+      "agent": {
+        "approval_tools": [
+          "danger_tool"
+        ],
+        "approval": "deny"
+      },
+      "expect": {
+        "stop_reason": "approval_denied",
+        "steps": 1,
+        "tool_call_count": 0,
+        "error_code": "approval_denied",
+        "tool_calls": []
+      }
+    },
+    {
+      "id": "agent-approval-timeout",
+      "kind": "agent",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "danger_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "never reached"
+        }
+      ],
+      "tools": [
+        {
+          "name": "danger_tool",
+          "behavior": "result",
+          "result": "boom"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "do it"
+        }
+      ],
+      "agent": {
+        "approval_tools": [
+          "danger_tool"
+        ],
+        "approval": "approve",
+        "approval_timeout_ms": 50,
+        "approval_delay_ms": 250
+      },
+      "expect": {
+        "stop_reason": "approval_denied",
+        "steps": 1,
+        "tool_call_count": 0,
+        "error_code": "approval_timeout",
+        "tool_calls": []
+      }
+    },
+    {
+      "id": "agent-tool-retry",
+      "kind": "agent",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "flaky_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "recovered",
+          "match_contains": "fixed"
+        }
+      ],
+      "tools": [
+        {
+          "name": "flaky_tool",
+          "behavior": "fail_then_result",
+          "fail_times": 1,
+          "code": "transient",
+          "message": "try again",
+          "result": "fixed"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        }
+      ],
+      "agent": {
+        "tool_retries": {
+          "flaky_tool": 1
+        }
+      },
+      "expect": {
+        "stop_reason": "completed",
+        "steps": 2,
+        "tool_call_count": 2,
+        "content": "recovered",
+        "tool_calls": [
+          "flaky_tool",
+          "flaky_tool"
+        ]
+      }
+    },
+    {
+      "id": "agent-tool-budget-exhausted",
+      "kind": "agent",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "a_tool",
+              "arguments": {}
+            },
+            {
+              "name": "b_tool",
+              "arguments": {}
+            }
+          ]
+        },
+        {
+          "content": "never reached"
+        }
+      ],
+      "tools": [
+        {
+          "name": "a_tool",
+          "behavior": "result",
+          "result": "a"
+        },
+        {
+          "name": "b_tool",
+          "behavior": "result",
+          "result": "b"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "both"
+        }
+      ],
+      "agent": {
+        "max_tool_calls": 1
+      },
+      "expect": {
+        "stop_reason": "tool_budget_exhausted",
+        "steps": 1,
+        "tool_call_count": 0,
+        "error_code": "tool_budget_exhausted",
+        "tool_calls": []
+      }
+    },
+    {
+      "id": "agent-provider-error",
+      "kind": "agent",
+      "script": [
+        {
+          "error": {
+            "message": "provider exploded",
+            "kind": "upstream_http",
+            "status": 503,
+            "retryable": false
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "agent": {
+        "max_steps": 3
+      },
+      "expect": {
+        "stop_reason": "provider_error",
+        "steps": 1,
+        "tool_call_count": 0,
+        "error_code": "upstream_http",
+        "tool_calls": []
+      }
+    },
+    {
+      "id": "agent-token-budget-exhausted",
+      "kind": "agent",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "echo_tool",
+              "arguments": {}
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 90,
+            "completion_tokens": 20,
+            "total_tokens": 110
+          }
+        },
+        {
+          "content": "never reached"
+        }
+      ],
+      "tools": [
+        {
+          "name": "echo_tool",
+          "behavior": "result",
+          "result": "ok"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "go"
+        }
+      ],
+      "agent": {
+        "max_total_tokens": 100
+      },
+      "expect": {
+        "stop_reason": "token_budget_exhausted",
+        "steps": 1,
+        "tool_call_count": 0,
+        "error_code": "token_budget_exhausted",
+        "tool_calls": []
+      }
+    },
+    {
+      "id": "agent-aitheron-history",
+      "kind": "agent",
+      "aitherons_enabled": true,
+      "aitheron_tools": [
+        "get_weather"
+      ],
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "get_weather",
+              "arguments": {
+                "city": "Springfield"
+              }
+            }
+          ]
+        },
+        {
+          "content": "It is 18C in Springfield.",
+          "match_contains": "18C"
+        },
+        {
+          "content": "Earlier it was 18C.",
+          "match_history_contains": "18C"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "behavior": "result",
+          "result": "18C"
+        }
+      ],
+      "turns": [
+        "weather?"
+      ],
+      "followup": "what was it earlier?",
+      "agent": {
+        "max_steps": 3
+      },
+      "expect": {
+        "stop_reason": "completed",
+        "steps": 2,
+        "tool_call_count": 1,
+        "content": "Earlier it was 18C.",
+        "tool_calls": [
+          "get_weather"
+        ]
+      }
     }
   ]
 }
