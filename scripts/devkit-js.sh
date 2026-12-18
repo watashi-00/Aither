@@ -6,7 +6,8 @@
 # no vcpkg, no local OpenSSL, no compiling the C shim.
 #
 # Bundle sources (pinned in devkit.json, platforms in native/platforms.json):
-#   linux-x64 / win32-x64  public npm package @aither-runtime/sdk-js
+#   linux-x64 / win32-x64  public npm platform package
+#                          @aither-runtime/sdk-js-<platform>
 #   linux-arm64            R2 package mirror (packages.studiosync.com.br,
 #                          SHA-256 pinned in devkit.json) when pinned, else
 #                          "Package artifacts" workflow artifact, downloaded
@@ -80,10 +81,10 @@ else
 fi
 
 # Locate the prebuild directory inside whatever layout we downloaded:
-# npm tarball -> package/prebuilds/<platform>; workflow artifact and local
+# npm platform tarball -> package/prebuilds; workflow artifact and local
 # bundles -> prebuilds/<platform> (or the platform directory itself).
 src=""
-for candidate in "$work/package/prebuilds/$platform" "$work/prebuilds/$platform" "$work/$platform" "$work"; do
+for candidate in "$work/package/prebuilds/$platform" "$work/package/prebuilds" "$work/prebuilds/$platform" "$work/$platform" "$work"; do
   if [ -f "$candidate/aither_napi.node" ]; then src="$candidate"; break; fi
 done
 [ -n "$src" ] || { echo "error: bundle does not contain prebuilds/$platform/aither_napi.node" >&2; exit 1; }
