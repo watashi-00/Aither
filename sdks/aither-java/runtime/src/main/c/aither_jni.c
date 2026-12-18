@@ -173,7 +173,7 @@ static void invoke_stream_cancel_token_method(
         &error
     );
     if (status != AITHER_SHIM_OK) {
-        aither_jni_throw_shim_error(env, method, &error);
+        aither_jni_throw_shim_error(env, "invoke", &error);
     }
     aither_shim_error_clear(&error);
 }
@@ -300,7 +300,7 @@ JNIEXPORT jobject JNICALL Java_io_aither_sdk_runtime_AitherRuntime_nativeInvoke(
         &error
     );
     if (status != AITHER_SHIM_OK) {
-        aither_jni_throw_shim_error(env, method_bytes.data, &error);
+        aither_jni_throw_shim_error(env, "invoke", &error);
         aither_jni_arena_clear(&arena);
         aither_shim_value_clear(&result);
         aither_shim_error_clear(&error);

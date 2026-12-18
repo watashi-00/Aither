@@ -36,6 +36,7 @@ public final class JniBoundarySmokeTest {
         verifyReservedOptionGuards();
         verifyInstructionLimitConfiguration();
         verifyToolLimitConfiguration();
+        verifyInvokeErrorSurface();
 
         String input = "Hello, world 🌍";
         AitherRuntime lifecycleRuntime = AitherRuntime.builder().build();
@@ -391,6 +392,51 @@ public final class JniBoundarySmokeTest {
             .build()
             .start()) {
         }
+    }
+
+    private static void verifyInvokeErrorSurface() {
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .chatProvider(ChatProviderConfig.builder("fake")
+                .model("fake-model")
+                .option("script", List.of(Map.of("content", "ok")))
+                .build())
+            .enableAitherons()
+            .build()
+            .start()) {
+            // The Shim already prefixes Lua errors with the internal
+            // method name. The Java surface must name it once, in the
+            // same shape the JavaScript SDK exposes.
+            assertInvokeError(
+                () -> runtime.createAitheron(AitheronConfig.builder()
+                    .name("memory-without-store")
+                    .sessionId("memory-without-store")
+                    .memory(AitheronMemoryConfig.builder().build())
+                    .build()),
+                "Aither invoke failed: create_aitheron: "
+                    + "Aitheron memory requires a configured vector_store"
+            );
+            Aitheron plain = runtime.createAitheron(AitheronConfig.builder()
+                .name("plain")
+                .build());
+            assertInvokeError(
+                () -> plain.remember("a fact"),
+                "Aither invoke failed: aitheron_remember: "
+                    + "Aitheron long-term memory is not enabled for this Aitheron"
+            );
+        }
+    }
+
+    private static void assertInvokeError(Runnable operation, String expectedMessage) {
+        try {
+            operation.run();
+        } catch (IllegalStateException error) {
+            if (expectedMessage.equals(error.getMessage())) {
+                return;
+            }
+            throw new AssertionError(
+                "Unexpected invoke error message: " + error.getMessage(), error);
+        }
+        throw new AssertionError("Expected IllegalStateException: " + expectedMessage);
     }
 
     private static void verifyCustomProviderModulePath() throws IOException {
