@@ -129,7 +129,8 @@ local function initialize_aitherons(self)
                 return TokenCounter.resolve(spec, function(name)
                     return self.token_counter_registry:find(name)
                 end)
-            end
+            end,
+            self.config
         )
     end
 end

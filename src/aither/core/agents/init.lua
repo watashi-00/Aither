@@ -1,4 +1,5 @@
 local Chat = require("aither.core.chat")
+local Retrieval = require("aither.core.retrieval")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local AgentChatStream = require("aither.core.agents.chat_stream")
 local TokenCounter = require("aither.core.agents.token_counter")
@@ -45,15 +46,27 @@ local function copy_message(message)
     return copy
 end
 
+---@class AitheronCompactionConfig
+---@field enabled boolean? Defaults to true when the compaction table is present.
+---@field summarization "provider"|"deterministic"|"off"? How compacted turns are summarized; defaults to "provider". "off" drops old turns without a summary.
+---@field keep_recent_turns integer? Recent turns kept verbatim when compaction runs; defaults to 4.
+
+---@class AitheronMemoryConfig
+---@field enabled boolean? Defaults to true when the memory table is present.
+---@field write_policy "explicit"|"off"? "explicit" allows runtime:aitheron_remember writes; "off" refuses them. Defaults to "explicit". Nothing is ever remembered silently.
+---@field retrieve_limit integer? Maximum memory facts retrieved per turn; defaults to 5.
+
 ---@class AitheronConfig
 ---@field name string
 ---@field instructions string?
----@field session_id string? Stable host-provided ID required when session_store is configured.
+---@field session_id string? Stable host-provided ID required when session_store is configured, and the long-term memory namespace when memory is enabled.
 ---@field provider string? Name of a chat provider declared in the Runtime chat_providers configuration; defaults to the Runtime-level chat provider.
 ---@field provider_options table? Provider-specific options merged over the Runtime-level options.
 ---@field tools string[]? Allowed subset of Runtime-registered tool names for this Aitheron.
 ---@field context_budget integer? Maximum estimated token budget for this Aitheron's context.
 ---@field token_counter AitherTokenCounterSpec? Counter for this Aitheron; defaults to the Runtime-level counter.
+---@field compaction AitheronCompactionConfig? History compaction; requires context_budget when enabled.
+---@field memory AitheronMemoryConfig? Long-term memory backed by the Runtime VectorStore; requires session_id, a vector_store with metadata filter support, and an embedding provider when enabled.
 
 ---@class AitheronBatchResult
 ---@field id integer? Created aitheron ID when successful.
@@ -80,6 +93,8 @@ end
 ---@field chat_stream fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field chat_stream_deferred fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field append_history_turn fun(self: AitheronManager, id: integer, user_message: AitherChatMessage, assistant_message: AitherChatMessage)
+---@field remember fun(self: AitheronManager, id: integer, text: string): string
+---@field context_usage fun(self: AitheronManager, id: integer): table
 ---@field clear_history fun(self: AitheronManager, id: integer)
 ---@field delete_session fun(self: AitheronManager, session_id: string)
 ---@field destroy fun(self: AitheronManager, id: integer)
@@ -94,6 +109,9 @@ end
 ---@field chat_provider AitherChatModel? Instance resolved from provider at creation.
 ---@field provider_options table?
 ---@field allowed_tools string[]?
+---@field compaction AitheronCompactionConfig? Normalized compaction config, when declared.
+---@field memory AitheronMemoryConfig? Normalized memory config, when declared.
+---@field compacted_summary string? Resident summary of compacted turns.
 
 ---@param max_resident_aitherons integer
 ---@param chat_provider AitherChatModel?
@@ -115,7 +133,8 @@ function Agents.new(
     named_chat_providers,
     has_chat_provider,
     default_token_counter,
-    resolve_token_counter
+    resolve_token_counter,
+    retrieval_config
 )
     return setmetatable({
         max_resident_aitherons = max_resident_aitherons,
@@ -128,6 +147,11 @@ function Agents.new(
         has_chat_provider = has_chat_provider,
         default_token_counter = default_token_counter,
         resolve_token_counter = resolve_token_counter,
+        -- Live Runtime config reference: vector_store and
+        -- embedding_provider may only resolve after the manager exists
+        -- (deferred provider registration), so memory checks read the
+        -- current fields instead of a snapshot taken here.
+        retrieval_config = retrieval_config,
         timeout = timeout,
         total_timeout = total_timeout,
         next_id = 0,
@@ -279,6 +303,160 @@ local function resolve_aitheron_counter(self, config)
     return self.resolve_token_counter(spec)
 end
 
+--- Validates and normalizes the optional compaction config. Returns the
+-- normalized table (nil when compaction was not declared), or nil plus an
+-- error message. Declaring the table enables compaction unless enabled is
+-- explicitly false; an enabled compaction requires a context_budget,
+-- because crossing that budget is what triggers it.
+local function validate_compaction_config(config)
+    local compaction = config.compaction
+    if compaction == nil then
+        return nil
+    end
+    if type(compaction) ~= "table" then
+        return nil, "Aitheron compaction must be a table"
+    end
+    for key in pairs(compaction) do
+        if key ~= "enabled" and key ~= "summarization"
+            and key ~= "keep_recent_turns" then
+            return nil, "Aitheron compaction contains an unsupported option: "
+                .. tostring(key)
+        end
+    end
+    local enabled = compaction.enabled
+    if enabled == nil then
+        enabled = true
+    elseif type(enabled) ~= "boolean" then
+        return nil, "Aitheron compaction.enabled must be a boolean"
+    end
+    local summarization = compaction.summarization or "provider"
+    if summarization ~= "provider" and summarization ~= "deterministic"
+        and summarization ~= "off" then
+        return nil, "Aitheron compaction.summarization must be "
+            .. "\"provider\", \"deterministic\", or \"off\""
+    end
+    local keep_recent_turns = compaction.keep_recent_turns
+    if keep_recent_turns == nil then
+        keep_recent_turns = 4
+    elseif not Validation.is_non_negative_integer(keep_recent_turns) then
+        return nil, "Aitheron compaction.keep_recent_turns must be a "
+            .. "non-negative integer"
+    end
+    if enabled and config.context_budget == nil then
+        return nil, "Aitheron compaction requires context_budget when enabled"
+    end
+    return {
+        enabled = enabled,
+        summarization = summarization,
+        keep_recent_turns = keep_recent_turns
+    }
+end
+
+--- Validates and normalizes the optional long-term memory config. Returns
+-- the normalized table (nil when memory was not declared), or nil plus an
+-- error message. Enabled memory fails at creation when its prerequisites
+-- are missing instead of degrading silently on the first turn: a stable
+-- session_id as the memory namespace, a VectorStore that honors metadata
+-- filters (the isolation boundary between Aitherons), and an embedding
+-- provider to index and query facts.
+local function validate_memory_config(self, config)
+    local memory = config.memory
+    if memory == nil then
+        return nil
+    end
+    if type(memory) ~= "table" then
+        return nil, "Aitheron memory must be a table"
+    end
+    for key in pairs(memory) do
+        if key ~= "enabled" and key ~= "write_policy"
+            and key ~= "retrieve_limit" then
+            return nil, "Aitheron memory contains an unsupported option: "
+                .. tostring(key)
+        end
+    end
+    local enabled = memory.enabled
+    if enabled == nil then
+        enabled = true
+    elseif type(enabled) ~= "boolean" then
+        return nil, "Aitheron memory.enabled must be a boolean"
+    end
+    local write_policy = memory.write_policy or "explicit"
+    if write_policy ~= "explicit" and write_policy ~= "off" then
+        return nil, "Aitheron memory.write_policy must be "
+            .. "\"explicit\" or \"off\""
+    end
+    local retrieve_limit = memory.retrieve_limit
+    if retrieve_limit == nil then
+        retrieve_limit = 5
+    elseif not Validation.is_positive_integer(retrieve_limit) then
+        return nil, "Aitheron memory.retrieve_limit must be a positive integer"
+    end
+    if enabled then
+        if config.session_id == nil then
+            return nil, "Aitheron memory requires a stable session_id "
+                .. "when enabled"
+        end
+        local retrieval_config = self.retrieval_config
+        if not retrieval_config or not retrieval_config.vector_store then
+            return nil, "Aitheron memory requires a configured vector_store"
+        end
+        if not retrieval_config.embedding_provider then
+            return nil, "Aitheron memory requires a configured "
+                .. "embedding_provider"
+        end
+        if retrieval_config.vector_store.supports_metadata_filter ~= true then
+            return nil, "Aitheron memory requires a VectorStore with "
+                .. "metadata filter support (supports_metadata_filter)"
+        end
+    end
+    return {
+        enabled = enabled,
+        write_policy = write_policy,
+        retrieve_limit = retrieve_limit
+    }
+end
+
+-- Single construction site for resident Aitheron state, shared by create
+-- and create_batch so the two paths cannot drift apart.
+local function build_aitheron(
+    config, history, named_provider, token_counter, compaction, memory
+)
+    return {
+        name = config.name,
+        instructions = config.instructions or "",
+        history = history,
+        session_id = config.session_id,
+        provider = config.provider,
+        chat_provider = named_provider,
+        provider_options = config.provider_options,
+        allowed_tools = config.tools,
+        context_budget = config.context_budget,
+        token_counter = token_counter,
+        token_counter_errors = 0,
+        context_usage = 0,
+        context_usage_history = {},
+        compaction = compaction,
+        memory = memory,
+        compacted_summary = nil,
+        compaction_stats = {
+            count = 0,
+            turns_compacted = 0,
+            tokens_before = 0,
+            tokens_after = 0,
+            tokens_saved = 0,
+            summarization_failures = 0
+        },
+        memory_stats = {
+            writes = 0,
+            retrievals = 0,
+            retrieved = 0,
+            retrieval_failures = 0,
+            last_retrieved = 0
+        },
+        context_events = {}
+    }
+end
+
 -- Returns the inclusive end index of the atomic unit beginning at start_index.
 -- A unit is either a single message, or an assistant message that issued tool
 -- calls together with the tool results that immediately follow it.
@@ -391,6 +569,15 @@ function AgentManager:create(config)
         error(token_counter_error, 2)
     end
 
+    local compaction, compaction_error = validate_compaction_config(config)
+    if compaction_error then
+        error(compaction_error, 2)
+    end
+    local memory, memory_error = validate_memory_config(self, config)
+    if memory_error then
+        error(memory_error, 2)
+    end
+
     if config.tools ~= nil then
         if type(config.tools) ~= "table" then
             error("Aitheron tools must be a table", 2)
@@ -458,21 +645,9 @@ function AgentManager:create(config)
 
     self.next_id = self.next_id + 1
     self.active_count = self.active_count + 1
-    self.aitherons[self.next_id] = {
-        name = config.name,
-        instructions = config.instructions or "",
-        history = history,
-        session_id = config.session_id,
-        provider = config.provider,
-        chat_provider = named_provider,
-        provider_options = config.provider_options,
-        allowed_tools = config.tools,
-        context_budget = config.context_budget,
-        token_counter = token_counter,
-        token_counter_errors = 0,
-        context_usage = 0,
-        context_usage_history = {}
-    }
+    self.aitherons[self.next_id] = build_aitheron(
+        config, history, named_provider, token_counter, compaction, memory
+    )
     if self.session_store then
         self.active_session_ids[config.session_id] = self.next_id
     end
@@ -552,6 +727,20 @@ function AgentManager:create_batch(configs)
             goto continue
         end
 
+        local compaction, compaction_error =
+            validate_compaction_config(config)
+        if compaction_error then
+            result.error = compaction_error
+            results[index] = result
+            goto continue
+        end
+        local memory, memory_error = validate_memory_config(self, config)
+        if memory_error then
+            result.error = memory_error
+            results[index] = result
+            goto continue
+        end
+
         if config.tools ~= nil then
             if type(config.tools) ~= "table" then
                 result.error = "Aitheron tools must be a table"
@@ -622,21 +811,9 @@ function AgentManager:create_batch(configs)
 
         self.next_id = self.next_id + 1
         self.active_count = self.active_count + 1
-        self.aitherons[self.next_id] = {
-            name = config.name,
-            instructions = config.instructions or "",
-            history = history,
-            session_id = config.session_id,
-            provider = config.provider,
-            chat_provider = named_provider,
-            provider_options = config.provider_options,
-            allowed_tools = config.tools,
-            context_budget = config.context_budget,
-            token_counter = token_counter,
-            token_counter_errors = 0,
-            context_usage = 0,
-            context_usage_history = {}
-        }
+        self.aitherons[self.next_id] = build_aitheron(
+            config, history, named_provider, token_counter, compaction, memory
+        )
         if self.session_store then
             self.active_session_ids[config.session_id] = self.next_id
             session_ids_seen[config.session_id] = true
