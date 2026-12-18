@@ -25,11 +25,50 @@ function createAdapter(overrides = {}) {
       if (method === "open_aitheron_chat_stream") {
         return 8;
       }
+      if (method === "aitheron_remember") {
+        return "aither-memory:conversation-1:0123456789abcdef";
+      }
       if (method === "aitheron_context_usage") {
         return {
           context_budget: 10,
           context_usage: 5,
-          context_usage_history: []
+          context_usage_history: [],
+          compaction: {
+            enabled: true,
+            summarization: "deterministic",
+            keep_recent_turns: 2
+          },
+          memory: {
+            enabled: true,
+            write_policy: "explicit",
+            retrieve_limit: 3
+          },
+          compaction_stats: {
+            count: 1,
+            turns_compacted: 3,
+            tokens_before: 267,
+            tokens_after: 218,
+            tokens_saved: 49,
+            last_tokens_before: 267,
+            last_tokens_after: 218,
+            last_tokens_saved: 49,
+            summarization_failures: 0
+          },
+          memory_stats: {
+            writes: 1,
+            retrievals: 1,
+            retrieved: 1,
+            retrieval_failures: 0,
+            last_retrieved: 1
+          },
+          context_events: [
+            {
+              type: "memory_write",
+              document_id: "aither-memory:conversation-1:0123456789abcdef"
+            },
+            { type: "memory_retrieval", retrieved: 1, dropped: 0 }
+          ],
+          token_counter_errors: 0
         };
       }
       if (method === "persistence_status") {
@@ -319,6 +358,168 @@ test("aitheron tokenCounter validation and propagation", async () => {
     AitherRuntime.create({ token_counter: { bytes_per_token: -1 } }, { adapter }),
     TypeError
   );
+});
+
+test("aitheron compaction and memory validation, propagation, and remember", async () => {
+  const { adapter, calls } = createAdapter();
+  const runtime = await AitherRuntime.create(
+    { aitherons_enabled: true },
+    { adapter }
+  );
+  await runtime.start();
+
+  const aitheron = await runtime.createAitheron({
+    name: "support",
+    instructions: "Be concise.",
+    sessionId: "conversation-1",
+    contextBudget: 32000,
+    compaction: { summarization: "deterministic", keepRecentTurns: 2 },
+    memory: { retrieveLimit: 3 }
+  });
+  assert.deepEqual(aitheron.compaction, {
+    summarization: "deterministic",
+    keepRecentTurns: 2
+  });
+  assert.deepEqual(aitheron.memory, { retrieveLimit: 3 });
+
+  const createCall = calls.find(({ method }) => method === "create_aitheron");
+  assert.ok(createCall, "create_aitheron should be invoked");
+  assert.deepEqual(createCall.args[0].compaction, {
+    summarization: "deterministic",
+    keep_recent_turns: 2
+  });
+  assert.deepEqual(createCall.args[0].memory, { retrieve_limit: 3 });
+
+  const documentId = await aitheron.remember(
+    "The customer deploys on Friday afternoons");
+  assert.equal(documentId, "aither-memory:conversation-1:0123456789abcdef");
+  const rememberCall = calls.find(
+    ({ method }) => method === "aitheron_remember");
+  assert.deepEqual(rememberCall.args, [
+    9,
+    "The customer deploys on Friday afternoons"
+  ]);
+  await assert.rejects(aitheron.remember("  "), TypeError);
+  await assert.rejects(aitheron.remember(42), TypeError);
+
+  const snapshot = await aitheron.contextUsageSnapshot();
+  assert.equal(snapshot.compaction.summarization, "deterministic");
+  assert.equal(snapshot.memory.write_policy, "explicit");
+  assert.equal(snapshot.compaction_stats.tokens_saved, 49);
+  assert.equal(snapshot.memory_stats.retrieved, 1);
+  assert.equal(snapshot.context_events[0].type, "memory_write");
+  assert.equal(snapshot.context_events[1].type, "memory_retrieval");
+
+  // Declaring a policy enables it, so its prerequisites are required;
+  // explicitly disabled policies need none.
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", compaction: {} }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", memory: {} }),
+    TypeError
+  );
+  const disabled = await runtime.createAitheron({
+    name: "disabled",
+    compaction: { enabled: false },
+    memory: { enabled: false }
+  });
+  const disabledCall = calls
+    .filter(({ method }) => method === "create_aitheron").at(-1);
+  assert.deepEqual(disabledCall.args[0].compaction, { enabled: false });
+  assert.deepEqual(disabledCall.args[0].memory, { enabled: false });
+
+  await assert.rejects(
+    runtime.createAitheron({
+      name: "bad",
+      contextBudget: 100,
+      compaction: { summarization: "magic" }
+    }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({
+      name: "bad",
+      contextBudget: 100,
+      compaction: { keepRecentTurns: -1 }
+    }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({
+      name: "bad",
+      contextBudget: 100,
+      compaction: { keep_recent_turns: 2 }
+    }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({
+      name: "bad",
+      sessionId: "s1",
+      memory: { writePolicy: "silent" }
+    }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({
+      name: "bad",
+      sessionId: "s1",
+      memory: { retrieveLimit: 0 }
+    }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({
+      name: "bad",
+      sessionId: "s1",
+      memory: { retrieve_limit: 3 }
+    }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", compaction: true }),
+    TypeError
+  );
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", memory: { enabled: "yes" } }),
+    TypeError
+  );
+
+  await disabled.close();
+  await aitheron.close();
+  await runtime.close();
+});
+
+test("aitheron remember propagates Runtime errors", async () => {
+  const { adapter } = createAdapter({
+    invoke: async (_handle, method) => {
+      if (method === "create_aitheron") return 9;
+      if (method === "aitheron_remember") {
+        throw new Error(
+          'Aitheron memory write_policy is "off"; '
+            + "explicit memory writes are refused");
+      }
+      return null;
+    }
+  });
+  const runtime = await AitherRuntime.create(
+    { aitherons_enabled: true },
+    { adapter }
+  );
+  await runtime.start();
+  const aitheron = await runtime.createAitheron({
+    name: "read-only",
+    sessionId: "conversation-1",
+    memory: { writePolicy: "off" }
+  });
+  await assert.rejects(
+    aitheron.remember("must be refused"),
+    /explicit memory writes are refused/
+  );
+  await aitheron.close();
+  await runtime.close();
 });
 
 test("closing an Aitheron closes its streams before destroying it", async () => {
