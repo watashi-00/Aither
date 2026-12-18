@@ -1,4 +1,4 @@
-# Aitheron context budget and token counting
+# Aitheron context budget, compaction, memory, and token counting
 
 An Aitheron can declare a `context_budget`: a token limit for the messages
 sent to the provider on each turn. Before a turn is sent, the Runtime counts
@@ -8,7 +8,9 @@ fits. The first system message is always preserved, and an assistant message
 that issued tool calls is removed together with the tool results that follow
 it, so trimming never splits a tool-call/tool-result pair. Trimming only
 affects what is sent on that turn; the retained history is unchanged, and
-`max_aitheron_history_turns` still bounds how much history is kept.
+`max_aitheron_history_turns` still bounds how much history is kept. When
+history compaction is enabled (below), crossing the budget compacts older
+turns into a summary instead of silently discarding them.
 
 Counting also feeds usage accounting: when the provider reports
 `prompt_tokens`/`completion_tokens`, those numbers are accumulated as the
@@ -26,6 +28,159 @@ levels:
 - Aitheron level: `token_counter` in the Aitheron configuration overrides
   the Runtime default for that Aitheron, which is how two Aitherons on
   different models count with different tokenizers.
+
+## History compaction
+
+An Aitheron can opt in to history compaction, which requires a
+`context_budget` because crossing that budget is the trigger:
+
+```lua
+local id = runtime:create_aitheron({
+    name = "support",
+    instructions = "You are a support agent.",
+    context_budget = 32000,
+    compaction = {
+        enabled = true,               -- default when the table is present
+        summarization = "provider",   -- "provider" | "deterministic" | "off"
+        keep_recent_turns = 4         -- recent turns kept verbatim
+    }
+})
+```
+
+Before a turn is sent, the Runtime counts instructions, any existing
+compacted summary, any retrieved memory block, retained history, and the
+new user message. When the count exceeds the budget and history holds
+more than `keep_recent_turns` turns, the older turns are compacted: they
+leave the in-memory history and are replaced by a summary sent as a
+system block after the instructions, while the recent turns stay
+verbatim. A turn is a user message plus the assistant and tool messages
+that follow it, so compaction never splits a tool-call/tool-result pair.
+The summary block is capped at half the budget. After compaction a final
+deterministic trim still guarantees the sent context fits the budget:
+oldest history units are removed first, then the memory block, then the
+summary block. Only instructions plus the new user message can remain
+over budget, as with plain trimming.
+
+Summarization modes:
+
+- `"provider"` (default) asks the Aitheron's own chat provider to
+  summarize the compacted turns, including the previous summary when one
+  exists. It is a direct synchronous provider call made while preparing
+  the turn: it does not run the tool loop and does not fire chat hooks.
+  When the provider call fails, or returns an empty or non-text summary,
+  compaction falls back to the deterministic summary and records the
+  failure. Compaction therefore never depends on the provider being
+  reachable, and a long session stays within budget either way.
+- `"deterministic"` builds an extractive summary locally: the previous
+  summary plus one collapsed line per compacted message, dropping the
+  oldest lines until the block fits its cap. No provider call is made.
+- `"off"` drops the older turns without adding to the summary. An
+  existing summary from earlier turns is kept.
+
+The summary is resident state of the Aitheron. It is not written to a
+SessionStore: the store still holds the original turns, so a session
+reloaded from a SessionStore compacts them again instead of loading a
+persisted summary. `clear_aitheron_history` clears the summary together
+with the history. Without compaction enabled, budget trimming behaves
+exactly as described above.
+
+In scheduled executions (concurrency configured), provider summarization
+is not available because it would block the owner thread while the
+provider runs on a worker transport. Compaction degrades to the
+deterministic summary there and records the fallback.
+
+## Long-term memory
+
+An Aitheron can opt in to long-term memory backed by the Runtime
+VectorStore. Enabled memory requires a stable `session_id` (the memory
+namespace), a configured `vector_store` that honors metadata filters
+(`supports_metadata_filter`), and a configured `embedding_provider`;
+missing prerequisites fail Aitheron creation, including as a per-item
+error in batch creation.
+
+```lua
+local HostBootstrap = require("aither.host.bootstrap")
+
+local runtime = HostBootstrap({
+    aitherons_enabled = true,
+    chat = { provider = "ollama", model = "llama3.2" },
+    embedding = { provider = "ollama", model = "nomic-embed-text" },
+    vector_store = { provider = "memory" }
+})
+runtime:start()
+
+local id = runtime:create_aitheron({
+    name = "support",
+    session_id = "user-42",
+    memory = {
+        enabled = true,              -- default when the table is present
+        write_policy = "explicit",   -- "explicit" | "off"
+        retrieve_limit = 5           -- facts retrieved per turn
+    }
+})
+
+local document_id = runtime:aitheron_remember(
+    id, "The customer deploys on Friday afternoons")
+```
+
+Memory is only ever written explicitly through
+`runtime:aitheron_remember(id, text)`, which returns the deterministic
+document ID (`aither-memory:<session_id>:<content hash>`). Remembering
+the same fact again upserts the same document instead of duplicating it.
+Chat turns are never remembered silently. With `write_policy = "off"`,
+remember calls are refused while retrieval of previously written facts
+still works; with memory disabled or not configured, remember calls
+fail. Indexing failures propagate as structured retrieval errors.
+
+Facts are indexed in the VectorStore with metadata
+`aither_memory_namespace = <session_id>` and `aither_memory = true`.
+Before each turn, the Runtime retrieves up to `retrieve_limit` facts
+relevant to the user message, always with that metadata filter, and
+rechecks every result against the namespace before injecting it, so a
+store that ignores its filter still cannot leak another Aitheron's
+memory. Retrieved facts are sent as a bounded system block after the
+instructions and any compacted summary. The block counts against
+`context_budget` when one is set and is capped at a quarter of it,
+dropping the least relevant facts first; without a budget a fixed
+character cap bounds it. A later Aitheron with the same `session_id`,
+including in a new Runtime over the same store, recovers the facts;
+destroying an Aitheron or clearing its history does not delete memory.
+
+Retrieval failure (for example the embedding provider is down) degrades
+the turn to no memory block instead of failing the chat. The degradation
+is recorded in the accounting snapshot and event list described below,
+never silent. In scheduled executions memory retrieval is likewise
+unavailable, because the synchronous embedding and search would block
+the owner thread, and degrades the same recorded way.
+
+## Compaction and memory accounting
+
+`runtime:aitheron_context_usage(id)` additionally returns:
+
+- `compaction` and `memory`: the normalized configuration, or nil when
+  not declared.
+- `compaction_stats`: `count`, `turns_compacted`, accumulated
+  `tokens_before`, `tokens_after`, and `tokens_saved` across compactions,
+  the most recent compaction as `last_tokens_before`,
+  `last_tokens_after`, and `last_tokens_saved`, and
+  `summarization_failures` (provider summarizations that fell back).
+  Token counts use the Aitheron's configured counter and measure the
+  assembled context before compaction against what was actually sent.
+- `memory_stats`: `writes`, `retrievals`, `retrieved` facts injected,
+  `retrieval_failures`, and `last_retrieved`.
+- `context_events`: the most recent compaction and memory events,
+  bounded to 32. A `compaction` event carries `summarization` (the
+  effective mode), `requested_summarization`, `fallback`,
+  `fallback_error` when it fell back, `turns_compacted`,
+  `tokens_before`, `tokens_after`, and `tokens_saved`. Memory events are
+  `memory_write` (with `document_id`), `memory_retrieval` (with
+  `retrieved` and `dropped`, the results rejected by the namespace
+  recheck), and `memory_retrieval_failed` (with `error`).
+
+These Lua Runtime surfaces are the shared semantics. The Java and
+JavaScript SDKs do not expose compaction or memory configuration yet;
+their context usage snapshots keep the previously documented fields
+until that exposure lands.
 
 ## Counter forms
 
