@@ -205,11 +205,15 @@ limit_runtime:register_tool({
     end
 })
 limit_runtime:start()
-assert_error(function()
+local limit_ok, limit_err = pcall(function()
     limit_runtime:chat({
         { role = "user", content = "loop" }
     })
-end, "max_steps_exceeded")
+end)
+assert(not limit_ok)
+assert(type(limit_err) == "table" and limit_err.kind == "max_steps_exceeded",
+    tostring(limit_err))
+assert(not tostring(limit_err):find(".lua:", 1, true), tostring(limit_err))
 assert(limit_calls == 3)
 assert(limit_handler_calls == 2)
 limit_runtime:stop()
