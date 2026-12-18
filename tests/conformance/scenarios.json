@@ -1061,6 +1061,58 @@
       "aitherons_enabled": true
     },
     {
+      "id": "runtime-token-counter-default",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "runtime_token_counter": {
+        "bytes_per_token": 1
+      },
+      "script": [
+        {
+          "content": "reply one"
+        },
+        {
+          "content": "reply two"
+        }
+      ],
+      "turns": [
+        "first turn here",
+        "second turn"
+      ],
+      "aitheron": {
+        "instructions": "Answer briefly.",
+        "context_budget": 55
+      },
+      "expect": {
+        "content": "reply two",
+        "prompt_tokens": 35,
+        "context_snapshot": {
+          "token_counter": {
+            "kind": "bytes_per_token",
+            "bytes_per_token": 1
+          },
+          "token_counter_errors": 0
+        }
+      }
+    },
+    {
+      "id": "runtime-token-counter-unknown",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "runtime_token_counter": "missing-counter",
+      "script": [
+        {
+          "content": "never reached"
+        }
+      ],
+      "turns": [
+        "hi"
+      ],
+      "expect": {
+        "create_error_contains": "Unknown token counter 'missing-counter'"
+      }
+    },
+    {
       "id": "agent-multi-step-parallel-approval",
       "kind": "agent",
       "parallel": true,

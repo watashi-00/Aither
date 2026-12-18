@@ -97,6 +97,14 @@ final class ConformanceMatrixTest {
         if (scenario.get("max_tool_result_bytes") instanceof Number maxBytes) {
             builder.maxToolResultBytes(maxBytes.intValue());
         }
+        Object runtimeTokenCounter = scenario.get("runtime_token_counter");
+        if (runtimeTokenCounter instanceof String name) {
+            builder.tokenCounter(TokenCounter.named(name));
+        } else if (runtimeTokenCounter instanceof Map<?, ?> ratio
+                && ratio.get("bytes_per_token") instanceof Number bytesPerToken) {
+            builder.tokenCounter(
+                TokenCounter.bytesPerToken(bytesPerToken.doubleValue()));
+        }
         for (Object entry : list(scenario.get("tools"))) {
             builder.tool(hostTool(map(entry), calls));
         }
