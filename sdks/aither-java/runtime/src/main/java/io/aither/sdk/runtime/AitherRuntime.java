@@ -31,6 +31,9 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
 /**
@@ -52,6 +55,9 @@ public final class AitherRuntime implements AutoCloseable {
     private final boolean aitheronsEnabled;
     private final boolean sessionStoreConfigured;
     private final Map<String, AitherTool> hostTools;
+    private final List<Consumer<ObservabilityEvent>> eventListeners =
+        new CopyOnWriteArrayList<>();
+    private final AtomicBoolean drainingEvents = new AtomicBoolean();
     private Future<?> closeOperation;
 
     AitherRuntime(
@@ -644,6 +650,60 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     /**
+     * Registers an observability event listener. The SDK drains the
+     * Runtime's bounded event buffer after each synchronous operation
+     * and delivers events in emission order on the calling thread; a
+     * throwing listener never fails the operation that produced the
+     * event. Registering a listener consumes the buffer, so
+     * {@link #pollObservabilityEvents()} then only sees events no
+     * listener took.
+     *
+     * @param listener event listener
+     * @return a runnable that unregisters the listener
+     */
+    public Runnable onEvent(Consumer<ObservabilityEvent> listener) {
+        Objects.requireNonNull(listener, "listener");
+        if (eventListeners.size() >= 64) {
+            throw new IllegalStateException(
+                "observability listener limit exceeded: at most 64");
+        }
+        eventListeners.add(listener);
+        return () -> eventListeners.remove(listener);
+    }
+
+    /**
+     * Drains pending observability events: provider, tool, retrieval,
+     * embedding, agent step and run spans with trace correlation, usage,
+     * and cost when a host price table priced the call.
+     *
+     * @return drained events and the bounded-buffer drop count
+     */
+    public ObservabilityEventBatch pollObservabilityEvents() {
+        ensureStarted();
+        Object raw = invokeInternal(
+            "poll_observability_events", new Object[0], true);
+        return RuntimeValueMapper.readObservabilityEvents(raw);
+    }
+
+    /**
+     * Aggregated token usage and cost for this Runtime: totals, a bounded
+     * provider/model breakdown, and a bounded per-Aitheron breakdown.
+     * Cost is absent, not zero, when no host price table priced a call.
+     *
+     * @return usage snapshot with totals and breakdowns
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> usageSnapshot() {
+        ensureStarted();
+        Object raw = invokeInternal("usage_snapshot", new Object[0], true);
+        if (raw instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
+        }
+        throw new IllegalStateException(
+            "Runtime returned an invalid usage snapshot");
+    }
+
+    /**
      * Drains scheduler events so the Runtime can be stopped cleanly after
      * asynchronous operations complete.
      */
@@ -767,6 +827,8 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         cancelAllStreamTokens();
+        AtomicReference<List<ObservabilityEvent>> finalEvents =
+            new AtomicReference<>(List.of());
         Future<?> operation;
         synchronized (lifecycleLock) {
             if (closeOperation != null) {
@@ -795,6 +857,21 @@ public final class AitherRuntime implements AutoCloseable {
                                 new Object[] { shimOptions },
                                 false
                             );
+                            if (!eventListeners.isEmpty()) {
+                                try {
+                                    Object raw = nativeInvoke(
+                                        currentHandle,
+                                        "poll_observability_events",
+                                        new Object[0],
+                                        true
+                                    );
+                                    finalEvents.set(RuntimeValueMapper
+                                        .readObservabilityEvents(raw)
+                                        .events());
+                                } catch (RuntimeException | Error ignored) {
+                                    // Final drain is best effort.
+                                }
+                            }
                         }
                     } finally {
                         nativeDestroy(currentHandle);
@@ -805,6 +882,7 @@ public final class AitherRuntime implements AutoCloseable {
         }
         try {
             awaitOperation(operation, "Could not stop the Aither Runtime");
+            deliverObservabilityEvents(finalEvents.get());
         } finally {
             ownerExecutor.shutdown();
             releaseAllStreamCancellationTokens();
@@ -1485,7 +1563,63 @@ public final class AitherRuntime implements AutoCloseable {
                 () -> nativeInvoke(currentHandle, method, arguments, captureResult)
             );
         }
-        return awaitOperation(operation, "Could not invoke Runtime method " + method);
+        Object result = null;
+        Throwable failure = null;
+        try {
+            result = awaitOperation(
+                operation, "Could not invoke Runtime method " + method);
+        } catch (RuntimeException | Error error) {
+            failure = error;
+        }
+        if (!method.equals("poll_observability_events")
+            && !method.equals("usage_snapshot")) {
+            drainObservabilityEvents();
+        }
+        if (failure instanceof RuntimeException runtimeError) {
+            throw runtimeError;
+        }
+        if (failure instanceof Error fatalError) {
+            throw fatalError;
+        }
+        return result;
+    }
+
+    private void drainObservabilityEvents() {
+        if (eventListeners.isEmpty()
+            || Thread.currentThread() == ownerThread.get()
+            || !drainingEvents.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            while (!eventListeners.isEmpty()) {
+                ObservabilityEventBatch batch;
+                try {
+                    Object raw = invokeInternal(
+                        "poll_observability_events", new Object[0], true);
+                    batch = RuntimeValueMapper.readObservabilityEvents(raw);
+                } catch (RuntimeException | Error error) {
+                    return;
+                }
+                if (batch.events().isEmpty()) {
+                    return;
+                }
+                deliverObservabilityEvents(batch.events());
+            }
+        } finally {
+            drainingEvents.set(false);
+        }
+    }
+
+    private void deliverObservabilityEvents(List<ObservabilityEvent> events) {
+        for (ObservabilityEvent event : events) {
+            for (Consumer<ObservabilityEvent> listener : eventListeners) {
+                try {
+                    listener.accept(event);
+                } catch (RuntimeException | Error ignored) {
+                    // Observability listeners never fail the operation.
+                }
+            }
+        }
     }
 
     private void ensureOpen() {
