@@ -123,7 +123,7 @@ and retrieval additionally need an embedding model, e.g.
 | `ChatStream`                                                                                                               | Async iterator for incremental chat events.                                            |
 | `AitherError`                                                                                                              | Normalized provider/native-operation error with a `code` property.                     |
 | `NapiAdapter`                                                                                                              | Default adapter that connects JavaScript to the native Shim.                           |
-| `AitheronConfiguration`, `AitheronCompactionConfiguration`, `AitheronMemoryConfiguration`, `ContextUsageSnapshot`, `PersistenceStatus`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results.                                           |
+| `AitheronConfiguration`, `AitheronCompactionConfiguration`, `AitheronMemoryConfiguration`, `ContextUsageSnapshot`, `ObservabilityConfiguration`, `ObservabilityEvent`, `UsageSnapshot`, `PersistenceStatus`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results.                                           |
 
 The `AitherRuntime` methods are grouped by capability:
 
@@ -136,6 +136,7 @@ The `AitherRuntime` methods are grouped by capability:
 | Persistence | `persistenceStatus()` and `retryPersistence(options)`                                          |
 | Aitherons   | `createAitheron(configuration)` and `deleteAitheronSession(sessionId)`                         |
 | Extensions  | `loadExtension(...)`, `loadExtensions(...)`, `extensionCapabilities()`, and invocation methods |
+| Observability | `onEvent(handler)`, `pollObservabilityEvents()`, and `usageSnapshot()` |
 
 `RuntimeHostConfiguration` accepts independent `chat`, `embedding`,
 `vector_store`, and `session_store` provider configurations, plus Runtime
@@ -670,6 +671,47 @@ operation is still pending. Complete storage operations with
 
 See the [public API and SDK contract](../../docs/sdk-contract.md) for the
 cross-language async contract.
+
+## Observability, usage, and cost
+
+Every completed provider call, tool call, retrieval, embedding, agent step,
+and agent run produces a structured event with trace and span correlation,
+duration, outcome, and provider-reported token usage. Payloads are redacted
+by default; prompt and tool content is never exported unless the host opts
+in. Register a handler at creation or later, or poll the bounded buffer:
+
+```js
+const runtime = await createRuntime({
+  chat: { provider: "ollama", model: "llama3.2:latest" },
+  observability: {
+    max_events: 1024,
+    prices: {
+      currency: "USD",
+      models: [{
+        provider: "ollama",
+        model: "llama3.2:latest",
+        prompt_per_million: 0,
+        completion_per_million: 0
+      }]
+    }
+  }
+}, {
+  onEvent: (event) => exporter.send(event)
+});
+await runtime.start();
+await runtime.chat([{ role: "user", content: "Hello" }]);
+const usage = await runtime.usageSnapshot();
+console.log(usage.totals.total_tokens, usage.totals.cost);
+```
+
+The SDK drains the Runtime buffer after each operation and delivers events
+in emission order; a throwing handler never fails the operation. Without a
+handler, `pollObservabilityEvents()` returns `{ events, dropped }`, where
+`dropped` counts bounded-buffer overflow since the last drain. Cost is
+estimated only from the host price table and is absent, not zero, when no
+table priced the call. See the
+[observability guide](../../docs/observability.md) for the event schema and
+an OpenTelemetry exporter example.
 
 ## Lifecycle and errors
 
