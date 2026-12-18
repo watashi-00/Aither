@@ -59,21 +59,29 @@ These are separate mechanisms, and availability differs by surface:
 | Provider/tool hooks | `before_provider`, `after_provider`, `before_tool`, `after_tool` | Not in the typed API | Not in the typed API | Register hooks before Runtime start | Not exposed |
 | Chat stream | `delta`, optional tool-call events, and `completed` | `delta` and `completed` | `delta` and `completed` | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | `delta` and `completed`; internal tool events are not forwarded |
 | Agent stream | `step_started`, `step_completed`, tool-call events, `approval_requested`, `tool_calls_requested`, and terminal `completed` or `stopped` | Step, tool lifecycle, approval, and terminal events; host dispatch is internal | Step, tool lifecycle, approval, and terminal events; host dispatch is internal | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | Not exposed |
-| Tool-call event inspection | `Runtime:tool_events()` and Lua stream/scheduled execution events | Not in the typed API | Not in the typed API | Available through the Runtime method and applicable Lua stream APIs | Not exposed |
-| Bounded lifecycle & operation events | `Runtime:use_event(callback)`, `Runtime:poll_events()`, `Runtime:event_count()` | Not in the typed API | Not in the typed API | Not exposed | Not exposed |
+| Tool-call event inspection | `Runtime:tool_events()` and Lua stream/scheduled execution events | Through observability `tool` events | Through observability `tool` events | Available through the Runtime method and applicable Lua stream APIs | Not exposed |
+| Bounded observability events | `Runtime:use_event(callback)`, `Runtime:poll_events()`, `Runtime:usage_snapshot()` | `onEvent(handler)`, `pollObservabilityEvents()`, `usageSnapshot()` | `onEvent(handler)`, `pollObservabilityEvents()`, `usageSnapshot()` | Register `runtime:use_event` before start, or poll | Not exposed |
 
-Java and JavaScript currently type only `delta` and `completed` chat stream
-events. A Runtime event is not automatically a callback to extensions:
-extensions receive lifecycle callbacks, register hook callbacks, or consume
-events from a specific stream. See the [extension guide](extensions.md) for
-callback arguments, lifecycle constraints, and tool event contents.
+Java and JavaScript type only `delta` and `completed` chat stream events;
+observability events are a separate typed surface in both SDKs. A Runtime
+event is not automatically a callback to extensions: extensions receive
+lifecycle callbacks, register hook callbacks, register an observability
+callback before start, or consume events from a specific stream. See the
+[extension guide](extensions.md) for callback arguments and lifecycle
+constraints, and the [observability guide](observability.md) for the event
+schema.
 
-The bounded event drain emits provider, tool, retry, persistence, lifecycle,
-and hook failure events. Each event carries an operation, provider, model, duration, outcome,
-and optional error code and attempt number. Events never include prompts, tool
-arguments, credentials, or response content by default. The buffer is bounded
-(`events.max_events`, default 1024); overflow drops the oldest events and
-reports the drop count on the next drain.
+The bounded event drain emits provider, tool, retrieval, embedding, agent
+step, agent run, retry, and hook failure events with trace and span
+correlation, duration, outcome, provider-reported token usage, and cost
+estimated from a host-supplied price table. Events never include prompts,
+tool arguments, credentials, or response content unless the host opts in
+to bounded payloads. The buffer is bounded (`observability.max_events`,
+default 1024); overflow drops the oldest events and reports the drop count
+on the next drain. Both SDKs drain the buffer after each operation when a
+handler is registered, and a throwing handler never fails the operation.
+The standalone HTTP service does not expose events or usage snapshots, and
+its `/metrics` endpoint keeps only fixed HTTP counters.
 
 ## Data and operation semantics
 

@@ -188,6 +188,7 @@ The extension access paths are:
 | Provider and tool hooks | Call `runtime:use_hook` before start. Hooks run only at their documented hook points; they are not general event listeners. |
 | Extension operations and declared capabilities | The host invokes them with `runtime:invoke_extension` or `runtime:invoke_extension_capability`. |
 | Chat and tool events | Consume events from a specific Lua chat stream or inspect `runtime:tool_events()`. Events are not broadcast to all extensions. |
+| Observability events | Register `runtime:use_event(callback)` during initialization, before start, or poll with `runtime:poll_events()` and read `runtime:usage_snapshot()`. Payloads are redacted unless the host opted in. |
 
 Extensions are trusted code in the Runtime's Lua state and are not sandboxed.
 Manifest `provides` declarations describe extension operations; they do not
@@ -282,10 +283,17 @@ Lua tool handlers are trusted code running on the Runtime owner thread. The
 instruction and time limits guard against runaway Lua code; they are not a
 sandbox or a security boundary.
 
-Tool arguments and results are not added to debug logs or events. The Runtime
-exposes `tool_call_started` and `tool_call_finished` through
-`runtime:tool_events()`, chat streams, and scheduled Aitheron stream events.
-These events include only the tool-call ID, name, success flag, and duration.
+Tool arguments and results are not added to debug logs or events unless the
+host opted in to bounded observability payloads. The Runtime exposes
+`tool_call_started` and `tool_call_finished` through `runtime:tool_events()`,
+chat streams, and scheduled Aitheron stream events. These events include only
+the tool-call ID, name, success flag, and duration. Structured observability
+events (provider, tool, retrieval, embedding, agent step and run, retry, and
+hook failure spans with usage and host-priced cost) are available to an
+extension that registers `runtime:use_event` before start or polls
+`runtime:poll_events()`; see the [observability guide](observability.md).
+Metrics exposure built on those events belongs to the extension: the Runtime
+core does not serve metrics.
 The standalone service keeps its documented `delta`/`completed` SSE format and
 does not forward internal tool events.
 
