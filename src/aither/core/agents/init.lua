@@ -1007,7 +1007,7 @@ local function provider_summary(self, aitheron, provider, previous_summary, old_
         return nil, "summarization provider returned an empty or "
             .. "non-text summary"
     end
-    return (content:match("^%s*(.-)%s*$"))
+    return (content:match("^%s*(.-)%s*$")), nil, response.usage
 end
 
 -- Groups history messages into turns. A turn starts at a user message
@@ -1054,6 +1054,7 @@ local function compact_history(
     local effective = requested
     local fallback = false
     local fallback_error
+    local summarization_usage
     local new_summary
     if requested == "off" then
         new_summary = previous_summary
@@ -1071,8 +1072,9 @@ local function compact_history(
         new_summary = deterministic_summary(
             previous_summary, old_messages, counter_state, summary_cap)
     else
-        local summary, summary_error = provider_summary(
+        local summary, summary_error, summary_usage = provider_summary(
             self, aitheron, provider, previous_summary, old_messages)
+        summarization_usage = summary_usage
         if summary then
             new_summary = bound_summary_text(
                 summary, counter_state, summary_cap)
@@ -1095,7 +1097,8 @@ local function compact_history(
         requested_summarization = requested,
         summarization = effective,
         fallback = fallback,
-        fallback_error = fallback_error
+        fallback_error = fallback_error,
+        summarization_usage = summarization_usage
     }
 end
 
@@ -1382,6 +1385,30 @@ function AgentManager:append_history_turn(
     aitheron.history = next_history
 end
 
+local function record_context_usage(self, id, usage, fallback_tokens)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        return
+    end
+    usage = usage or {}
+    local prompt_tokens = usage.prompt_tokens or 0
+    local completion_tokens = usage.completion_tokens or 0
+    local turn_tokens = prompt_tokens + completion_tokens
+    if turn_tokens == 0 and usage.total_tokens then
+        turn_tokens = usage.total_tokens
+    end
+    if turn_tokens == 0 then
+        turn_tokens = fallback_tokens or 0
+    end
+    aitheron.context_usage = (aitheron.context_usage or 0) + turn_tokens
+    table.insert(aitheron.context_usage_history or {}, {
+        turn_tokens = turn_tokens,
+        prompt_tokens = prompt_tokens,
+        completion_tokens = completion_tokens,
+        total_usage = aitheron.context_usage
+    })
+end
+
 -- Shared turn preparation for chat and agent runs: provider resolution,
 -- provider option merging, tool allowlist, history, and context budget
 -- trimming behave identically on both paths.
@@ -1462,6 +1489,13 @@ local function prepare_turn(self, id, message, options)
             end
         end
         if compaction_info then
+            -- The summarization provider call is real spend; account
+            -- it in context usage instead of hiding it behind the
+            -- compaction savings.
+            if compaction_info.summarization_usage then
+                record_context_usage(
+                    self, id, compaction_info.summarization_usage, 0)
+            end
             local tokens_after = TokenCounter.messages_tokens(
                 counter_state, messages)
             local tokens_saved = tokens_before - tokens_after
@@ -1505,29 +1539,6 @@ local function prepare_turn(self, id, message, options)
     }
 end
 
-local function record_context_usage(self, id, usage, fallback_tokens)
-    local aitheron = self.aitherons[id]
-    if not aitheron then
-        return
-    end
-    usage = usage or {}
-    local prompt_tokens = usage.prompt_tokens or 0
-    local completion_tokens = usage.completion_tokens or 0
-    local turn_tokens = prompt_tokens + completion_tokens
-    if turn_tokens == 0 and usage.total_tokens then
-        turn_tokens = usage.total_tokens
-    end
-    if turn_tokens == 0 then
-        turn_tokens = fallback_tokens or 0
-    end
-    aitheron.context_usage = (aitheron.context_usage or 0) + turn_tokens
-    table.insert(aitheron.context_usage_history or {}, {
-        turn_tokens = turn_tokens,
-        prompt_tokens = prompt_tokens,
-        completion_tokens = completion_tokens,
-        total_usage = aitheron.context_usage
-    })
-end
 
 ---@param id integer
 ---@param message AitherChatMessage

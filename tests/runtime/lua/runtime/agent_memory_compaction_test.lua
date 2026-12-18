@@ -254,7 +254,8 @@ do
                     message = {
                         role = "assistant",
                         content = "condensed facts from earlier turns"
-                    }
+                    },
+                    usage = { prompt_tokens = 10, completion_tokens = 5 }
                 }
             end
             chat_calls[#chat_calls + 1] = messages
@@ -307,6 +308,15 @@ do
     assert(event.summarization == "provider")
     assert(event.fallback == false)
     assert(event.tokens_saved > 0)
+    -- Summarization provider spend is accounted in context usage.
+    local accounted_summarization = false
+    for _, entry in ipairs(snapshot.context_usage_history) do
+        if entry.turn_tokens == 15 and entry.prompt_tokens == 10 then
+            accounted_summarization = true
+        end
+    end
+    assert(accounted_summarization,
+        "summarization usage should appear in context usage history")
     -- Snapshot is a copy.
     snapshot.compaction_stats.count = 999
     assert(runtime:aitheron_context_usage(id).compaction_stats.count ~= 999)

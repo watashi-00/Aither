@@ -70,7 +70,10 @@ Summarization modes:
   When the provider call fails, or returns an empty or non-text summary,
   compaction falls back to the deterministic summary and records the
   failure. Compaction therefore never depends on the provider being
-  reachable, and a long session stays within budget either way.
+  reachable, and a long session stays within budget either way. When the
+  summarization call reports usage, it is accumulated into
+  `context_usage` like any other provider spend, so the reported
+  compaction savings do not hide the summarization cost.
 - `"deterministic"` builds an extractive summary locally: the previous
   summary plus one collapsed line per compacted message, dropping the
   oldest lines until the block fits its cap. No provider call is made.
