@@ -480,4 +480,336 @@ do
     runtime:stop()
 end
 
+
+------------------------------------------------------------------------
+-- Memory: written in one session, recovered in a later session
+------------------------------------------------------------------------
+local function memory_runtime(store, captured, extra)
+    local config = {
+        embedding_provider = word_embedding_provider(),
+        vector_store = store,
+        chat_provider = echo_provider(captured)
+    }
+    for key, value in pairs(extra or {}) do
+        config[key] = value
+    end
+    return new_runtime(config)
+end
+
+do
+    local store = MemoryVectorStore.new()
+    local captured = {}
+    local runtime = memory_runtime(store, captured)
+    local id = runtime:create_aitheron({
+        name = "remembering",
+        session_id = "user-1",
+        memory = { write_policy = "explicit", retrieve_limit = 3 }
+    })
+
+    -- Nothing is remembered silently from chat turns.
+    runtime:aitheron_chat(id, { role = "user", content = "hello there" })
+    assert(not joined_contents(captured[#captured])
+        :find("Relevant long-term memory", 1, true))
+    local snapshot = runtime:aitheron_context_usage(id)
+    assert(snapshot.memory.enabled == true)
+    assert(snapshot.memory_stats.writes == 0)
+    assert(snapshot.memory_stats.last_retrieved == 0)
+
+    local document_id = runtime:aitheron_remember(
+        id, "The deploy window is on Friday afternoon")
+    assert(document_id:find("aither-memory:user-1:", 1, true) == 1,
+        document_id)
+    -- Remembering the same fact again is the same document.
+    assert(runtime:aitheron_remember(
+        id, "The deploy window is on Friday afternoon") == document_id)
+    assert(runtime:aitheron_remember(
+        id, "The staging database is named atlas") ~= document_id)
+    snapshot = runtime:aitheron_context_usage(id)
+    assert(snapshot.memory_stats.writes == 3)
+    local write_event = snapshot.context_events[#snapshot.context_events]
+    assert(write_event.type == "memory_write")
+    assert(write_event.document_id ~= nil)
+
+    runtime:destroy_aitheron(id)
+
+    -- A later resident Aitheron with the same session_id recovers it.
+    local later_id = runtime:create_aitheron({
+        name = "remembering-again",
+        session_id = "user-1",
+        memory = {}
+    })
+    runtime:aitheron_chat(later_id, {
+        role = "user",
+        content = "When is the deploy window?"
+    })
+    local joined = joined_contents(captured[#captured])
+    assert(joined:find("Relevant long-term memory", 1, true), joined)
+    assert(joined:find("deploy window is on Friday", 1, true), joined)
+    snapshot = runtime:aitheron_context_usage(later_id)
+    assert(snapshot.memory_stats.retrievals == 1)
+    assert(snapshot.memory_stats.last_retrieved >= 1)
+    runtime:stop()
+
+    -- A new Runtime over the same store (a later process session)
+    -- recovers the same fact for the same session_id.
+    local captured2 = {}
+    local runtime2 = memory_runtime(store, captured2)
+    local id2 = runtime2:create_aitheron({
+        name = "next-process",
+        session_id = "user-1",
+        memory = {}
+    })
+    runtime2:aitheron_chat(id2, {
+        role = "user",
+        content = "Remind me about the deploy window"
+    })
+    assert(joined_contents(captured2[#captured2])
+        :find("deploy window is on Friday", 1, true))
+    runtime2:stop()
+end
+
+------------------------------------------------------------------------
+-- Memory: isolation between Aitherons
+------------------------------------------------------------------------
+do
+    local store = MemoryVectorStore.new()
+    local captured = {}
+    local runtime = memory_runtime(store, captured)
+    local alice = runtime:create_aitheron({
+        name = "alice",
+        session_id = "alice",
+        memory = {}
+    })
+    local bob = runtime:create_aitheron({
+        name = "bob",
+        session_id = "bob",
+        memory = {}
+    })
+    runtime:aitheron_remember(alice, "Alice prefers window seats on flights")
+    runtime:aitheron_remember(bob, "Bob prefers aisle seats on flights")
+
+    runtime:aitheron_chat(alice, {
+        role = "user",
+        content = "Which seats on flights do I prefer?"
+    })
+    local alice_joined = joined_contents(captured[#captured])
+    assert(alice_joined:find("Alice prefers window seats", 1, true),
+        alice_joined)
+    assert(not alice_joined:find("Bob prefers", 1, true), alice_joined)
+
+    runtime:aitheron_chat(bob, {
+        role = "user",
+        content = "Which seats on flights do I prefer?"
+    })
+    local bob_joined = joined_contents(captured[#captured])
+    assert(bob_joined:find("Bob prefers aisle seats", 1, true), bob_joined)
+    assert(not bob_joined:find("Alice prefers", 1, true), bob_joined)
+    runtime:stop()
+end
+
+do
+    -- Even a store that claims filter support but ignores the filter
+    -- cannot leak memory: results are rechecked against the namespace.
+    local backing = MemoryVectorStore.new()
+    local ignoring_store = {
+        supports_metadata_filter = true,
+        upsert = function(_, entries, options)
+            return backing:upsert(entries, options)
+        end,
+        search = function(_, vector, options)
+            local unfiltered = {}
+            for key, value in pairs(options) do
+                if key ~= "filter" then
+                    unfiltered[key] = value
+                end
+            end
+            return backing:search(vector, unfiltered)
+        end
+    }
+    local captured = {}
+    local runtime = memory_runtime(ignoring_store, captured)
+    local alice = runtime:create_aitheron({
+        name = "alice",
+        session_id = "alice",
+        memory = {}
+    })
+    local bob = runtime:create_aitheron({
+        name = "bob",
+        session_id = "bob",
+        memory = {}
+    })
+    runtime:aitheron_remember(alice, "Alice secret project codename is falcon")
+    runtime:aitheron_remember(bob, "Bob secret project codename is badger")
+    runtime:aitheron_chat(alice, {
+        role = "user",
+        content = "What is my secret project codename?"
+    })
+    local joined = joined_contents(captured[#captured])
+    assert(joined:find("falcon", 1, true), joined)
+    assert(not joined:find("badger", 1, true), joined)
+    local snapshot = runtime:aitheron_context_usage(alice)
+    local event = snapshot.context_events[#snapshot.context_events]
+    assert(event.type == "memory_retrieval")
+    assert(event.dropped >= 1, "foreign memory should be dropped")
+    runtime:stop()
+end
+
+------------------------------------------------------------------------
+-- Memory: write policy, disabled memory, retrieve limit
+------------------------------------------------------------------------
+do
+    local store = MemoryVectorStore.new()
+    local captured = {}
+    local runtime = memory_runtime(store, captured)
+    local writer = runtime:create_aitheron({
+        name = "writer",
+        session_id = "shared",
+        memory = {}
+    })
+    runtime:aitheron_remember(writer, "The office plants need water on Mondays")
+    runtime:destroy_aitheron(writer)
+
+    -- write_policy off refuses writes but still retrieves.
+    local reader = runtime:create_aitheron({
+        name = "reader",
+        session_id = "shared",
+        memory = { write_policy = "off" }
+    })
+    assert_error(function()
+        runtime:aitheron_remember(reader, "A new fact")
+    end, "write_policy is \"off\"")
+    runtime:aitheron_chat(reader, {
+        role = "user",
+        content = "When do the office plants need water?"
+    })
+    assert(joined_contents(captured[#captured])
+        :find("office plants need water on Mondays", 1, true))
+
+    local plain = runtime:create_aitheron({ name = "plain" })
+    assert_error(function()
+        runtime:aitheron_remember(plain, "A fact")
+    end, "long-term memory is not enabled")
+    assert_error(function()
+        runtime:aitheron_remember(reader, "   ")
+    end, "write_policy")
+    runtime:stop()
+end
+
+do
+    local store = MemoryVectorStore.new()
+    local captured = {}
+    local runtime = memory_runtime(store, captured)
+    local id = runtime:create_aitheron({
+        name = "limited",
+        session_id = "limited",
+        memory = { retrieve_limit = 1 }
+    })
+    runtime:aitheron_remember(id, "Travel rule one: book flights early")
+    runtime:aitheron_remember(id, "Travel rule two: pack light for flights")
+    runtime:aitheron_remember(id, "Travel rule three: check flight status")
+    runtime:aitheron_chat(id, {
+        role = "user",
+        content = "What are the travel rules for flights?"
+    })
+    local joined = joined_contents(captured[#captured])
+    local _, bullets = joined:gsub("\n%- ", "\n- ")
+    assert(bullets == 1, "expected one memory fact, got: " .. joined)
+    assert(runtime:aitheron_context_usage(id).memory_stats.last_retrieved == 1)
+    runtime:stop()
+end
+
+------------------------------------------------------------------------
+-- Memory: retrieval failure degrades with a recorded event
+------------------------------------------------------------------------
+do
+    local store = MemoryVectorStore.new()
+    local captured = {}
+    local failing_embedding = word_embedding_provider()
+    local embed_many = failing_embedding.embed_many
+    failing_embedding.embed = function()
+        error("embedding service down")
+    end
+    failing_embedding.embed_many = embed_many
+    local runtime = new_runtime({
+        embedding_provider = failing_embedding,
+        vector_store = store,
+        chat_provider = echo_provider(captured)
+    })
+    local id = runtime:create_aitheron({
+        name = "degraded",
+        session_id = "degraded",
+        memory = {}
+    })
+    runtime:aitheron_remember(id, "The backup runs at midnight")
+    local response = runtime:aitheron_chat(id, {
+        role = "user",
+        content = "When does the backup run?"
+    })
+    assert(response.message.content == "reply")
+    assert(not joined_contents(captured[#captured])
+        :find("Relevant long-term memory", 1, true))
+    local snapshot = runtime:aitheron_context_usage(id)
+    assert(snapshot.memory_stats.retrieval_failures == 1)
+    local event = snapshot.context_events[#snapshot.context_events]
+    assert(event.type == "memory_retrieval_failed")
+    assert(event.error:find("embedding service down", 1, true),
+        tostring(event.error))
+    runtime:stop()
+end
+
+------------------------------------------------------------------------
+-- Memory and compaction together stay within the budget
+------------------------------------------------------------------------
+do
+    local store = MemoryVectorStore.new()
+    local chat_calls = {}
+    local provider = {
+        chat = function(_, messages)
+            if messages[1].content:find("summarize earlier", 1, true) then
+                return {
+                    model = "test",
+                    message = {
+                        role = "assistant",
+                        content = "condensed facts"
+                    }
+                }
+            end
+            chat_calls[#chat_calls + 1] = messages
+            return {
+                model = "test",
+                message = { role = "assistant", content = "reply" }
+            }
+        end
+    }
+    local runtime = new_runtime({
+        embedding_provider = word_embedding_provider(),
+        vector_store = store,
+        chat_provider = provider
+    })
+    local id = runtime:create_aitheron({
+        name = "combined",
+        instructions = "You are helpful.",
+        session_id = "combined",
+        context_budget = 160,
+        compaction = { keep_recent_turns = 2 },
+        memory = { retrieve_limit = 2 }
+    })
+    runtime:aitheron_remember(id, "filler schedule is weekly")
+    for index = 1, 10 do
+        runtime:aitheron_chat(id, { role = "user", content = turn_text(index) })
+    end
+    for _, messages in ipairs(chat_calls) do
+        assert(messages_tokens(messages) <= 160,
+            "combined context exceeds budget: " .. messages_tokens(messages))
+    end
+    local joined = joined_contents(chat_calls[#chat_calls])
+    assert(joined:find("Relevant long-term memory", 1, true), joined)
+    assert(joined:find("filler schedule is weekly", 1, true), joined)
+    assert(joined:find("Summary of earlier conversation", 1, true), joined)
+    local snapshot = runtime:aitheron_context_usage(id)
+    assert(snapshot.compaction_stats.count >= 1)
+    assert(snapshot.memory_stats.retrieved >= 1)
+    runtime:stop()
+end
+
 print("agent memory compaction tests passed")

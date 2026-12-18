@@ -893,14 +893,16 @@ local function transcript_lines(messages, per_message_chars)
     return lines
 end
 
--- Truncates summary text until its system block fits the token cap.
--- Proportional cuts keep most of a slightly oversized provider summary
--- instead of discarding half of it.
-local function bound_summary_text(text, counter_state, max_tokens)
+-- Truncates block text until its system block fits the token cap.
+-- Proportional cuts keep most of a slightly oversized text instead of
+-- discarding half of it.
+local function bound_block_text(header, text, counter_state, max_tokens)
     local bounded = text
     for _ = 1, 16 do
-        local tokens = TokenCounter.message_tokens(
-            counter_state, summary_block_message(bounded))
+        local tokens = TokenCounter.message_tokens(counter_state, {
+            role = "system",
+            content = header .. bounded
+        })
         if tokens <= max_tokens or bounded == "" then
             return bounded
         end
@@ -920,6 +922,11 @@ local function bound_summary_text(text, counter_state, max_tokens)
         bounded = cut
     end
     return bounded
+end
+
+local function bound_summary_text(text, counter_state, max_tokens)
+    return bound_block_text(
+        SUMMARY_BLOCK_HEADER, text, counter_state, max_tokens)
 end
 
 -- Deterministic extractive summary: the previous summary followed by
@@ -1089,6 +1096,131 @@ local function compact_history(
         summarization = effective,
         fallback = fallback,
         fallback_error = fallback_error
+    }
+end
+
+
+-- Long-term memory documents live in the Runtime VectorStore under a
+-- metadata namespace equal to the Aitheron session_id. The document ID
+-- is a deterministic content hash inside that namespace, so remembering
+-- the same fact again upserts the same document instead of duplicating
+-- it, in this session or a later one.
+local function memory_document_id(session_id, text)
+    local fnv = 2166136261
+    local djb = 5381
+    for index = 1, #text do
+        local byte = text:byte(index)
+        fnv = ((fnv ~ byte) * 16777619) & 0xffffffff
+        djb = ((djb * 33) ~ byte) & 0xffffffff
+    end
+    return string.format(
+        "aither-memory:%s:%08x%08x", session_id, fnv, djb)
+end
+
+local MEMORY_FACT_MAX_CHARS = 1000
+local MEMORY_BLOCK_MAX_CHARS = 4000
+
+-- Retrieves memory facts relevant to the user message and builds the
+-- bounded system block injected after the instructions and summary.
+-- The metadata filter is always applied, and results are checked
+-- against the namespace again before injection, so a store that
+-- ignores its filter still cannot leak another Aitheron's memory.
+-- Retrieval failure degrades the turn to no memory block, recorded in
+-- stats and an event; it never fails the chat turn and is never silent.
+local function retrieve_memory_block(
+    self, aitheron, user_message, counter_state, budget, options
+)
+    local query = collapse_text(message_text(user_message))
+    if query == "" then
+        return nil
+    end
+    local stats = aitheron.memory_stats
+    stats.retrievals = stats.retrievals + 1
+    if options and options._aither_transport then
+        -- Scheduled executions run providers on a worker transport; a
+        -- synchronous embedding and search would block the owner
+        -- thread, so degrade and record it like a retrieval failure.
+        stats.retrieval_failures = stats.retrieval_failures + 1
+        stats.last_retrieved = 0
+        record_context_event(aitheron, {
+            type = "memory_retrieval_failed",
+            error = "memory retrieval is not available in "
+                .. "scheduled executions"
+        })
+        return nil
+    end
+    local ok, results = pcall(Retrieval.retrieve, self.retrieval_config, query, {
+        limit = aitheron.memory.retrieve_limit,
+        filter = {
+            aither_memory_namespace = aitheron.session_id,
+            aither_memory = true
+        }
+    })
+    if not ok then
+        stats.retrieval_failures = stats.retrieval_failures + 1
+        stats.last_retrieved = 0
+        record_context_event(aitheron, {
+            type = "memory_retrieval_failed",
+            error = collapse_text(tostring(results), 200)
+        })
+        return nil
+    end
+
+    local facts = {}
+    local dropped = 0
+    for _, result in ipairs(results) do
+        local document = result.document
+        local metadata = document.metadata
+        if type(metadata) == "table"
+            and metadata.aither_memory_namespace == aitheron.session_id
+            and metadata.aither_memory == true then
+            facts[#facts + 1] = "- "
+                .. collapse_text(document.text, MEMORY_FACT_MAX_CHARS)
+        else
+            dropped = dropped + 1
+        end
+    end
+
+    -- The block counts against the context budget: cap it at a quarter
+    -- of the budget, dropping the least relevant facts first. Without
+    -- a budget, a fixed character cap still bounds it.
+    local function block_text()
+        return table.concat(facts, "\n")
+    end
+    if budget and budget > 0 then
+        local cap = math.max(1, math.floor(budget / 4))
+        while #facts > 1 and TokenCounter.message_tokens(counter_state, {
+            role = "system",
+            content = MEMORY_BLOCK_HEADER .. block_text()
+        }) > cap do
+            table.remove(facts)
+        end
+        if #facts == 1 then
+            facts[1] = bound_block_text(
+                MEMORY_BLOCK_HEADER, facts[1], counter_state, cap)
+            if facts[1] == "" then
+                facts = {}
+            end
+        end
+    else
+        while #facts > 1 and #block_text() > MEMORY_BLOCK_MAX_CHARS do
+            table.remove(facts)
+        end
+    end
+
+    stats.retrieved = stats.retrieved + #facts
+    stats.last_retrieved = #facts
+    record_context_event(aitheron, {
+        type = "memory_retrieval",
+        retrieved = #facts,
+        dropped = dropped
+    })
+    if #facts == 0 then
+        return nil
+    end
+    return {
+        role = "system",
+        content = MEMORY_BLOCK_HEADER .. block_text()
     }
 end
 
@@ -1291,7 +1423,12 @@ local function prepare_turn(self, id, message, options)
     local context_budget = aitheron.context_budget
     local compaction_enabled = aitheron.compaction ~= nil
         and aitheron.compaction.enabled
-    local memory_block = nil
+    local memory_block
+    if aitheron.memory and aitheron.memory.enabled then
+        memory_block = retrieve_memory_block(
+            self, aitheron, user_message, counter_state,
+            context_budget, options)
+    end
 
     local messages, prefix, body, summary_index, memory_index =
         assemble_turn_messages(aitheron, memory_block, user_message)
@@ -1590,6 +1727,48 @@ function AgentManager:provider_for(id)
         error("Aitheron is not active", 2)
     end
     return aitheron.chat_provider or self.chat_provider, aitheron.provider
+end
+
+
+--- Explicitly writes one long-term memory fact for this Aitheron.
+-- This is the only way memory is written: chat turns are never
+-- remembered silently. Returns the deterministic document ID.
+-- Indexing failures propagate as structured retrieval errors.
+---@param id integer
+---@param text string
+---@return string document_id
+function AgentManager:remember(id, text)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        error("Aitheron is not active", 2)
+    end
+    if not aitheron.memory or not aitheron.memory.enabled then
+        error("Aitheron long-term memory is not enabled for this Aitheron", 2)
+    end
+    if aitheron.memory.write_policy ~= "explicit" then
+        error("Aitheron memory write_policy is \"off\"; "
+            .. "explicit memory writes are refused", 2)
+    end
+    if not Validation.is_non_empty_string(text) then
+        error("Aitheron memory text must be a non-empty string", 2)
+    end
+    local document_id = memory_document_id(aitheron.session_id, text)
+    Retrieval.index_documents(self.retrieval_config, {
+        {
+            id = document_id,
+            text = text,
+            metadata = {
+                aither_memory_namespace = aitheron.session_id,
+                aither_memory = true
+            }
+        }
+    })
+    aitheron.memory_stats.writes = aitheron.memory_stats.writes + 1
+    record_context_event(aitheron, {
+        type = "memory_write",
+        document_id = document_id
+    })
+    return document_id
 end
 
 ---@param id integer

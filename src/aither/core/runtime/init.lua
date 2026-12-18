@@ -67,6 +67,7 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field delete_aitheron_session fun(self: AitherRuntime, session_id: string)
 ---@field destroy_aitheron fun(self: AitherRuntime, id: integer)
 ---@field aitheron_context_usage fun(self: AitherRuntime, id: integer): table
+---@field aitheron_remember fun(self: AitherRuntime, id: integer, text: string): string
 ---@field chat_streams AitherChatStreams
 ---@field scheduler AitherScheduler?
 ---@field worker_pool AitherNativeWorkerPool?
@@ -1173,6 +1174,22 @@ function Runtime:destroy_aitheron(id)
     if stream_error then
         error(stream_error, 2)
     end
+end
+
+--- Explicitly writes one long-term memory fact for an Aitheron with
+--- memory enabled and write_policy "explicit". Returns the
+--- deterministic memory document ID. Chat turns are never remembered
+--- silently; this call is the only memory write path.
+---@param id integer
+---@param text string
+---@return string document_id
+function Runtime:aitheron_remember(id, text)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to write Aitheron memory", 2)
+    end
+    local aitherons = require_aitherons(self, 2)
+    ensure_aitheron_has_no_execution(self, id)
+    return aitherons:remember(id, text)
 end
 
 ---@param id integer
