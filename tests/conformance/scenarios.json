@@ -801,7 +801,8 @@
           "loop_tool",
           "loop_tool",
           "loop_tool"
-        ]
+        ],
+        "error_code": "max_steps_exceeded"
       }
     },
     {

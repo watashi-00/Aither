@@ -104,6 +104,15 @@ final class ConformanceMatrixTest {
                 assertTrue(String.valueOf(error.getMessage())
                     .contains((String) expect.get("error_contains")),
                     () -> "unexpected error: " + error.getMessage());
+                assertTrue(!String.valueOf(error.getMessage())
+                    .contains(".lua:"),
+                    () -> "error leaks Lua path: " + error.getMessage());
+                if (expect.get("error_code") != null) {
+                    assertTrue(String.valueOf(error.getMessage())
+                        .contains((String) expect.get("error_code") + ":"),
+                        () -> "error lacks stable code: "
+                            + error.getMessage());
+                }
                 if (expect.get("tool_calls") != null) {
                     assertEquals(expect.get("tool_calls"), calls);
                 }

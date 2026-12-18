@@ -766,6 +766,22 @@ test("named chat providers are accepted and forwarded to the Runtime", async () 
   await runtime.close();
 });
 
+test("structured runtime codes surface as the error code", async () => {
+  const failure = new Error(
+    "Aither invoke failed: next_chat_stream: max_steps_exceeded: "
+      + "chat reached max_tool_steps = 1");
+  failure.code = "LUA_ERROR";
+  const { adapter } = createAdapter({
+    create: async () => { throw failure; }
+  });
+  await assert.rejects(
+    AitherRuntime.create({}, { adapter }),
+    (error) => error instanceof AitherError
+      && error.code === "max_steps_exceeded"
+      && !error.message.includes(".lua:")
+  );
+});
+
 test("adapter create failures reject as AitherError", async () => {
   const failure = new Error("native create failed");
   failure.code = "LUA_ERROR";

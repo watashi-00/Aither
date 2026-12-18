@@ -139,7 +139,16 @@ for (const scenario of matrix.scenarios) {
       if (scenario.expect.error_contains) {
         await assert.rejects(
           runtime.chat(scenario.messages, scenario.options ?? {}),
-          (error) => String(error.message).includes(scenario.expect.error_contains));
+          (error) => {
+            assert.ok(String(error.message)
+              .includes(scenario.expect.error_contains));
+            assert.ok(!String(error.message).includes(".lua:"),
+              `error leaks Lua path: ${error.message}`);
+            if (scenario.expect.error_code !== undefined) {
+              assert.equal(error.code, scenario.expect.error_code);
+            }
+            return true;
+          });
         checkExpectations(scenario, { calls });
         return;
       }

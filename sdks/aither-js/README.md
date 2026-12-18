@@ -252,7 +252,8 @@ tool executions per chat and `max_tool_result_bytes` (default 65536,
 maximum 16777216) bytes per tool result sent back to the provider. Set
 them in the host configuration for longer loops or larger results;
 longer results are truncated to the byte limit, and a chat that requests
-another tool after the step limit fails with `max_steps_exceeded`.
+another tool after the step limit fails with `max_steps_exceeded` as the
+`AitherError` code.
 Invalid values are rejected by `createRuntime`.
 
 For multi-step tool use, `runtime.runAgent(messages, options)` runs a bounded

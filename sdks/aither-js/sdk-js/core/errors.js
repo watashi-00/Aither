@@ -11,10 +11,20 @@ export function normalizeError(error) {
     return error;
   }
   const message = error instanceof Error ? error.message : String(error);
-  const code = error !== null && typeof error === "object"
+  let code = error !== null && typeof error === "object"
       && typeof error.code === "string" && error.code
     ? error.code
     : "RUNTIME_ERROR";
+  if (code === "LUA_ERROR") {
+    // Structured runtime errors lead the boundary message with their
+    // stable code, after the operation prefix: surface it as the
+    // error code so hosts branch without string matching.
+    const matches = [...message.matchAll(
+      /: ([a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?=: )/g)];
+    if (matches.length > 0) {
+      code = matches[matches.length - 1][1];
+    }
+  }
   return new AitherError(message, code, { cause: error });
 }
 
