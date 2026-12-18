@@ -807,3 +807,145 @@ test("indexDocuments and retrieve forward chunking and filter options", async ()
     ]
   );
 });
+
+test("runAgent dispatches parallel host batches and approvals", async () => {
+  const events = [
+    { type: "step_started", step: 1 },
+    {
+      type: "approval_requested",
+      step: 1,
+      approvals: [{
+        id: "c2",
+        name: "refund_order",
+        arguments: { id: "order-42" },
+        timeout_ms: 1000
+      }]
+    },
+    {
+      type: "tool_calls_requested",
+      step: 1,
+      calls: [
+        { id: "c1", name: "get_order", arguments: { id: "order-42" }, timeout_ms: 1000, attempt: 1 },
+        { id: "c2", name: "refund_order", arguments: { id: "order-42" }, timeout_ms: 1000, attempt: 1 }
+      ]
+    },
+    {
+      type: "tool_call_finished", step: 1, id: "c1", name: "get_order",
+      attempt: 1, ok: true, duration_ms: 3, error_code: null
+    },
+    {
+      type: "tool_call_finished", step: 1, id: "c2", name: "refund_order",
+      attempt: 1, ok: true, duration_ms: 4, error_code: null
+    },
+    { type: "step_completed", step: 1, tool_calls: 2, finish_reason: "tool_calls" },
+    { type: "step_started", step: 2 },
+    {
+      type: "completed",
+      step: 2,
+      response: { model: "fake", message: { role: "assistant", content: "refunded" } },
+      result: {
+        stop_reason: "completed",
+        steps: 2,
+        tool_calls: 2,
+        response: { model: "fake", message: { role: "assistant", content: "refunded" } },
+        last_response: { model: "fake", message: { role: "assistant", content: "refunded" } },
+        tool_messages: [],
+        messages: [],
+        usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+        error: null
+      }
+    }
+  ];
+  let handlerPeak = 0;
+  let handlerActive = 0;
+  const handler = async () => {
+    handlerActive += 1;
+    handlerPeak = Math.max(handlerPeak, handlerActive);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    handlerActive -= 1;
+    return "ok";
+  };
+  const { adapter, calls } = createAdapter({
+    invoke: async (_handle, method, args) => {
+      calls.push({ method, args });
+      if (method === "open_agent_stream") return 31;
+      if (method === "next_chat_stream") return events.shift() ?? null;
+      return null;
+    },
+    createCancellationToken: () => ({ id: 31 }),
+    registerCancellationToken: async () => {},
+    unregisterCancellationToken: async () => {},
+    cancelCancellationToken: () => {},
+    destroyCancellationToken: () => {}
+  });
+  const runtime = await AitherRuntime.create({}, {
+    adapter,
+    tools: [
+      {
+        name: "get_order",
+        inputSchema: { type: "object" },
+        handler
+      },
+      {
+        name: "refund_order",
+        inputSchema: { type: "object" },
+        handler
+      }
+    ]
+  });
+  await runtime.start();
+  const seen = [];
+  const result = await runtime.runAgent(
+    [{ role: "user", content: "refund order-42" }],
+    {
+      maxSteps: 4,
+      approval: {
+        tools: ["refund_order"],
+        handler: async (request) => {
+          assert.equal(request.name, "refund_order");
+          assert.equal(request.step, 1);
+          return true;
+        }
+      },
+      onEvent: (event) => seen.push(event.type)
+    }
+  );
+  await runtime.close();
+
+  assert.equal(result.stopReason, "completed");
+  assert.equal(result.steps, 2);
+  assert.equal(result.toolCalls, 2);
+  assert.equal(result.response.message.content, "refunded");
+  assert.equal(handlerPeak, 2, "host handlers in one batch run in parallel");
+  assert.ok(seen.includes("approval_requested"));
+  assert.ok(calls.some(({ method, args }) =>
+    method === "submit_tool_approval"
+      && args[1] === "c2"
+      && args[2].approved === true));
+  const open = calls.find(({ method }) => method === "open_agent_stream");
+  assert.equal(open.args[1].max_steps, 4);
+  assert.deepEqual(open.args[1].approval.tools, ["refund_order"]);
+});
+
+test("runAgent rejects invalid options before opening a stream", async () => {
+  const { adapter, calls } = createAdapter({
+    createCancellationToken: () => ({ id: 1 }),
+    registerCancellationToken: async () => {},
+    unregisterCancellationToken: async () => {},
+    cancelCancellationToken: () => {},
+    destroyCancellationToken: () => {}
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+  await assert.rejects(
+    runtime.runAgent([], { maxStepz: 2 }),
+    /Unknown agent run option/);
+  await assert.rejects(
+    runtime.runAgent([], { approval: { tools: ["refund_order"] } }),
+    /approval\.handler/);
+  await assert.rejects(
+    runtime.runAgent([], { maxSteps: 0 }),
+    /maxSteps/);
+  assert.ok(!calls.some(({ method }) => method === "open_agent_stream"));
+  await runtime.close();
+});

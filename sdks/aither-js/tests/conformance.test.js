@@ -20,32 +20,37 @@ const matrix = JSON.parse(readFileSync(
   path.join(repositoryRoot, "tests", "conformance", "scenarios.json"), "utf8"));
 
 function hostTools(scenario, calls) {
-  return (scenario.tools ?? []).map((tool) => ({
-    name: tool.name,
-    description: `Conformance tool ${tool.name}`,
-    inputSchema: tool.input_schema ?? { type: "object" },
-    ...(tool.timeout_ms ? { timeoutMs: tool.timeout_ms } : {}),
-    handler: async () => {
-      calls.push(tool.name);
-      if (tool.behavior === "failure") {
-        const error = new Error(tool.message);
-        error.code = tool.code;
-        throw error;
+  return (scenario.tools ?? []).map((tool) => {
+    let failuresLeft = tool.fail_times ?? 0;
+    return {
+      name: tool.name,
+      description: `Conformance tool ${tool.name}`,
+      inputSchema: tool.input_schema ?? { type: "object" },
+      ...(tool.timeout_ms ? { timeoutMs: tool.timeout_ms } : {}),
+      handler: async () => {
+        calls.push(tool.name);
+        if (tool.behavior === "failure"
+            || (tool.behavior === "fail_then_result" && failuresLeft > 0)) {
+          failuresLeft -= 1;
+          const error = new Error(tool.message);
+          error.code = tool.code;
+          throw error;
+        }
+        if (tool.behavior === "sleep") {
+          await new Promise((resolve) => setTimeout(resolve, tool.sleep_ms));
+        }
+        if (tool.behavior === "invalid_result") {
+          const circular = {};
+          circular.self = circular;
+          return circular;
+        }
+        if (tool.behavior === "result_repeat") {
+          return "a".repeat(tool.repeat_count) + (tool.repeat_suffix ?? "");
+        }
+        return tool.result;
       }
-      if (tool.behavior === "sleep") {
-        await new Promise((resolve) => setTimeout(resolve, tool.sleep_ms));
-      }
-      if (tool.behavior === "invalid_result") {
-        const circular = {};
-        circular.self = circular;
-        return circular;
-      }
-      if (tool.behavior === "result_repeat") {
-        return "a".repeat(tool.repeat_count) + (tool.repeat_suffix ?? "");
-      }
-      return tool.result;
-    }
-  }));
+    };
+  });
 }
 
 async function openRuntime(scenario, calls) {
@@ -85,13 +90,34 @@ function checkExpectations(scenario, outcome) {
   }
   if (expect.model !== undefined) assert.equal(outcome.model, expect.model);
   if (expect.deltas !== undefined) assert.deepEqual(outcome.deltas, expect.deltas);
-  if (expect.tool_calls !== undefined) assert.deepEqual(outcome.calls, expect.tool_calls);
+  if (expect.tool_calls !== undefined) {
+    const actual = scenario.parallel
+      ? [...outcome.calls].sort()
+      : outcome.calls;
+    const expected = scenario.parallel
+      ? [...expect.tool_calls].sort()
+      : expect.tool_calls;
+    assert.deepEqual(actual, expected);
+  }
   if (expect.parsed !== undefined) assert.deepEqual(outcome.parsed, expect.parsed);
   if (expect.dimensions !== undefined) {
     assert.equal(outcome.dimensions, expect.dimensions);
   }
   if (expect.prompt_tokens !== undefined) {
     assert.equal(outcome.promptTokens, expect.prompt_tokens);
+  }
+  if (expect.stop_reason !== undefined) {
+    assert.equal(outcome.stopReason, expect.stop_reason);
+  }
+  if (expect.steps !== undefined) assert.equal(outcome.steps, expect.steps);
+  if (expect.tool_call_count !== undefined) {
+    assert.equal(outcome.toolCallCount, expect.tool_call_count);
+  }
+  if (expect.error_code !== undefined) {
+    assert.equal(outcome.errorCode, expect.error_code);
+  }
+  if (expect.finished_tools !== undefined) {
+    assert.deepEqual(outcome.finishedTools, expect.finished_tools);
   }
 }
 
@@ -169,6 +195,76 @@ for (const scenario of matrix.scenarios) {
         await runtime.close();
         await assert.rejects(runtime.chat(scenario.messages));
         return;
+      } else if (scenario.kind === "agent") {
+        const agent = scenario.agent ?? {};
+        const finishedTools = [];
+        const options = {
+          ...(agent.max_steps !== undefined
+            ? { maxSteps: agent.max_steps } : {}),
+          ...(agent.max_tool_calls !== undefined
+            ? { maxToolCalls: agent.max_tool_calls } : {}),
+          ...(agent.max_total_tokens !== undefined
+            ? { maxTotalTokens: agent.max_total_tokens } : {}),
+          ...(agent.max_duration_ms !== undefined
+            ? { maxDurationMs: agent.max_duration_ms } : {}),
+          ...(agent.tool_retries !== undefined
+            ? { toolRetries: agent.tool_retries } : {}),
+          ...(agent.approval_tools !== undefined
+            ? {
+                approval: {
+                  tools: agent.approval_tools,
+                  ...(agent.approval_timeout_ms !== undefined
+                    ? { timeoutMs: agent.approval_timeout_ms } : {}),
+                  handler: async () => {
+                    if (agent.approval_delay_ms) {
+                      await new Promise((resolve) =>
+                        setTimeout(resolve, agent.approval_delay_ms));
+                    }
+                    return agent.approval !== "deny";
+                  }
+                }
+              }
+            : {}),
+          onEvent: (event) => {
+            if (event.type === "tool_call_finished") {
+              finishedTools.push(event.name);
+            }
+          }
+        };
+        let result;
+        let content;
+        if (scenario.aitherons_enabled) {
+          const aitheron = await runtime.createAitheron({
+            name: "conformance",
+            instructions: "Answer briefly.",
+            ...(scenario.aitheron_tools
+              ? { tools: scenario.aitheron_tools } : {})
+          });
+          try {
+            result = await aitheron.run(
+              { role: "user", content: scenario.turns[0] }, options);
+            content = result.response?.message.content;
+            if (scenario.followup) {
+              const followup = await aitheron.chat(
+                { role: "user", content: scenario.followup });
+              content = followup.message.content;
+            }
+          } finally {
+            await aitheron.close();
+          }
+        } else {
+          result = await runtime.runAgent(scenario.messages, options);
+          content = result.response?.message.content;
+        }
+        checkExpectations(scenario, {
+          content,
+          calls,
+          stopReason: result.stopReason,
+          steps: result.steps,
+          toolCallCount: result.toolCalls,
+          errorCode: result.error?.code,
+          finishedTools
+        });
       } else if (scenario.kind === "aitheron") {
         const aitheronOptions = scenario.aitheron ?? {};
         const aitheronConfig = {

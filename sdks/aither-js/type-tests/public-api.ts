@@ -61,6 +61,22 @@ async function verifyPublicTypes() {
     signal: AbortSignal.timeout(1000)
   });
   await stream.cancel();
+  const agentResult = await runtime.runAgent(messages, {
+    maxSteps: 4,
+    maxToolCalls: 6,
+    approval: {
+      tools: ["refund_order"],
+      timeoutMs: 1000,
+      handler: async (request) => request.name === "refund_order"
+    },
+    toolRetries: { get_order: 1 },
+    onEvent: (event) => void event.type
+  });
+  const agentStream = await runtime.agentStream(messages, { maxSteps: 2 });
+  for await (const event of agentStream) {
+    void event.type;
+  }
+  void agentResult.stopReason;
   await runtime.close();
   await explicitCoreRuntime.close();
   return response.model;
