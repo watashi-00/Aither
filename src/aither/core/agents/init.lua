@@ -1,4 +1,5 @@
 local Chat = require("aither.core.chat")
+local Retrieval = require("aither.core.retrieval")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local AgentChatStream = require("aither.core.agents.chat_stream")
 local TokenCounter = require("aither.core.agents.token_counter")
@@ -45,15 +46,27 @@ local function copy_message(message)
     return copy
 end
 
+---@class AitheronCompactionConfig
+---@field enabled boolean? Defaults to true when the compaction table is present.
+---@field summarization "provider"|"deterministic"|"off"? How compacted turns are summarized; defaults to "provider". "off" drops old turns without a summary.
+---@field keep_recent_turns integer? Recent turns kept verbatim when compaction runs; defaults to 4.
+
+---@class AitheronMemoryConfig
+---@field enabled boolean? Defaults to true when the memory table is present.
+---@field write_policy "explicit"|"off"? "explicit" allows runtime:aitheron_remember writes; "off" refuses them. Defaults to "explicit". Nothing is ever remembered silently.
+---@field retrieve_limit integer? Maximum memory facts retrieved per turn; defaults to 5.
+
 ---@class AitheronConfig
 ---@field name string
 ---@field instructions string?
----@field session_id string? Stable host-provided ID required when session_store is configured.
+---@field session_id string? Stable host-provided ID required when session_store is configured, and the long-term memory namespace when memory is enabled.
 ---@field provider string? Name of a chat provider declared in the Runtime chat_providers configuration; defaults to the Runtime-level chat provider.
 ---@field provider_options table? Provider-specific options merged over the Runtime-level options.
 ---@field tools string[]? Allowed subset of Runtime-registered tool names for this Aitheron.
 ---@field context_budget integer? Maximum estimated token budget for this Aitheron's context.
 ---@field token_counter AitherTokenCounterSpec? Counter for this Aitheron; defaults to the Runtime-level counter.
+---@field compaction AitheronCompactionConfig? History compaction; requires context_budget when enabled.
+---@field memory AitheronMemoryConfig? Long-term memory backed by the Runtime VectorStore; requires session_id, a vector_store with metadata filter support, and an embedding provider when enabled.
 
 ---@class AitheronBatchResult
 ---@field id integer? Created aitheron ID when successful.
@@ -80,6 +93,8 @@ end
 ---@field chat_stream fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field chat_stream_deferred fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field append_history_turn fun(self: AitheronManager, id: integer, user_message: AitherChatMessage, assistant_message: AitherChatMessage)
+---@field remember fun(self: AitheronManager, id: integer, text: string): string
+---@field context_usage fun(self: AitheronManager, id: integer): table
 ---@field clear_history fun(self: AitheronManager, id: integer)
 ---@field delete_session fun(self: AitheronManager, session_id: string)
 ---@field destroy fun(self: AitheronManager, id: integer)
@@ -94,6 +109,9 @@ end
 ---@field chat_provider AitherChatModel? Instance resolved from provider at creation.
 ---@field provider_options table?
 ---@field allowed_tools string[]?
+---@field compaction AitheronCompactionConfig? Normalized compaction config, when declared.
+---@field memory AitheronMemoryConfig? Normalized memory config, when declared.
+---@field compacted_summary string? Resident summary of compacted turns.
 
 ---@param max_resident_aitherons integer
 ---@param chat_provider AitherChatModel?
@@ -115,7 +133,8 @@ function Agents.new(
     named_chat_providers,
     has_chat_provider,
     default_token_counter,
-    resolve_token_counter
+    resolve_token_counter,
+    retrieval_config
 )
     return setmetatable({
         max_resident_aitherons = max_resident_aitherons,
@@ -128,6 +147,11 @@ function Agents.new(
         has_chat_provider = has_chat_provider,
         default_token_counter = default_token_counter,
         resolve_token_counter = resolve_token_counter,
+        -- Live Runtime config reference: vector_store and
+        -- embedding_provider may only resolve after the manager exists
+        -- (deferred provider registration), so memory checks read the
+        -- current fields instead of a snapshot taken here.
+        retrieval_config = retrieval_config,
         timeout = timeout,
         total_timeout = total_timeout,
         next_id = 0,
@@ -279,6 +303,160 @@ local function resolve_aitheron_counter(self, config)
     return self.resolve_token_counter(spec)
 end
 
+--- Validates and normalizes the optional compaction config. Returns the
+-- normalized table (nil when compaction was not declared), or nil plus an
+-- error message. Declaring the table enables compaction unless enabled is
+-- explicitly false; an enabled compaction requires a context_budget,
+-- because crossing that budget is what triggers it.
+local function validate_compaction_config(config)
+    local compaction = config.compaction
+    if compaction == nil then
+        return nil
+    end
+    if type(compaction) ~= "table" then
+        return nil, "Aitheron compaction must be a table"
+    end
+    for key in pairs(compaction) do
+        if key ~= "enabled" and key ~= "summarization"
+            and key ~= "keep_recent_turns" then
+            return nil, "Aitheron compaction contains an unsupported option: "
+                .. tostring(key)
+        end
+    end
+    local enabled = compaction.enabled
+    if enabled == nil then
+        enabled = true
+    elseif type(enabled) ~= "boolean" then
+        return nil, "Aitheron compaction.enabled must be a boolean"
+    end
+    local summarization = compaction.summarization or "provider"
+    if summarization ~= "provider" and summarization ~= "deterministic"
+        and summarization ~= "off" then
+        return nil, "Aitheron compaction.summarization must be "
+            .. "\"provider\", \"deterministic\", or \"off\""
+    end
+    local keep_recent_turns = compaction.keep_recent_turns
+    if keep_recent_turns == nil then
+        keep_recent_turns = 4
+    elseif not Validation.is_non_negative_integer(keep_recent_turns) then
+        return nil, "Aitheron compaction.keep_recent_turns must be a "
+            .. "non-negative integer"
+    end
+    if enabled and config.context_budget == nil then
+        return nil, "Aitheron compaction requires context_budget when enabled"
+    end
+    return {
+        enabled = enabled,
+        summarization = summarization,
+        keep_recent_turns = keep_recent_turns
+    }
+end
+
+--- Validates and normalizes the optional long-term memory config. Returns
+-- the normalized table (nil when memory was not declared), or nil plus an
+-- error message. Enabled memory fails at creation when its prerequisites
+-- are missing instead of degrading silently on the first turn: a stable
+-- session_id as the memory namespace, a VectorStore that honors metadata
+-- filters (the isolation boundary between Aitherons), and an embedding
+-- provider to index and query facts.
+local function validate_memory_config(self, config)
+    local memory = config.memory
+    if memory == nil then
+        return nil
+    end
+    if type(memory) ~= "table" then
+        return nil, "Aitheron memory must be a table"
+    end
+    for key in pairs(memory) do
+        if key ~= "enabled" and key ~= "write_policy"
+            and key ~= "retrieve_limit" then
+            return nil, "Aitheron memory contains an unsupported option: "
+                .. tostring(key)
+        end
+    end
+    local enabled = memory.enabled
+    if enabled == nil then
+        enabled = true
+    elseif type(enabled) ~= "boolean" then
+        return nil, "Aitheron memory.enabled must be a boolean"
+    end
+    local write_policy = memory.write_policy or "explicit"
+    if write_policy ~= "explicit" and write_policy ~= "off" then
+        return nil, "Aitheron memory.write_policy must be "
+            .. "\"explicit\" or \"off\""
+    end
+    local retrieve_limit = memory.retrieve_limit
+    if retrieve_limit == nil then
+        retrieve_limit = 5
+    elseif not Validation.is_positive_integer(retrieve_limit) then
+        return nil, "Aitheron memory.retrieve_limit must be a positive integer"
+    end
+    if enabled then
+        if config.session_id == nil then
+            return nil, "Aitheron memory requires a stable session_id "
+                .. "when enabled"
+        end
+        local retrieval_config = self.retrieval_config
+        if not retrieval_config or not retrieval_config.vector_store then
+            return nil, "Aitheron memory requires a configured vector_store"
+        end
+        if not retrieval_config.embedding_provider then
+            return nil, "Aitheron memory requires a configured "
+                .. "embedding_provider"
+        end
+        if retrieval_config.vector_store.supports_metadata_filter ~= true then
+            return nil, "Aitheron memory requires a VectorStore with "
+                .. "metadata filter support (supports_metadata_filter)"
+        end
+    end
+    return {
+        enabled = enabled,
+        write_policy = write_policy,
+        retrieve_limit = retrieve_limit
+    }
+end
+
+-- Single construction site for resident Aitheron state, shared by create
+-- and create_batch so the two paths cannot drift apart.
+local function build_aitheron(
+    config, history, named_provider, token_counter, compaction, memory
+)
+    return {
+        name = config.name,
+        instructions = config.instructions or "",
+        history = history,
+        session_id = config.session_id,
+        provider = config.provider,
+        chat_provider = named_provider,
+        provider_options = config.provider_options,
+        allowed_tools = config.tools,
+        context_budget = config.context_budget,
+        token_counter = token_counter,
+        token_counter_errors = 0,
+        context_usage = 0,
+        context_usage_history = {},
+        compaction = compaction,
+        memory = memory,
+        compacted_summary = nil,
+        compaction_stats = {
+            count = 0,
+            turns_compacted = 0,
+            tokens_before = 0,
+            tokens_after = 0,
+            tokens_saved = 0,
+            summarization_failures = 0
+        },
+        memory_stats = {
+            writes = 0,
+            retrievals = 0,
+            retrieved = 0,
+            retrieval_failures = 0,
+            last_retrieved = 0
+        },
+        context_events = {}
+    }
+end
+
 -- Returns the inclusive end index of the atomic unit beginning at start_index.
 -- A unit is either a single message, or an assistant message that issued tool
 -- calls together with the tool results that immediately follow it.
@@ -391,6 +569,15 @@ function AgentManager:create(config)
         error(token_counter_error, 2)
     end
 
+    local compaction, compaction_error = validate_compaction_config(config)
+    if compaction_error then
+        error(compaction_error, 2)
+    end
+    local memory, memory_error = validate_memory_config(self, config)
+    if memory_error then
+        error(memory_error, 2)
+    end
+
     if config.tools ~= nil then
         if type(config.tools) ~= "table" then
             error("Aitheron tools must be a table", 2)
@@ -458,21 +645,9 @@ function AgentManager:create(config)
 
     self.next_id = self.next_id + 1
     self.active_count = self.active_count + 1
-    self.aitherons[self.next_id] = {
-        name = config.name,
-        instructions = config.instructions or "",
-        history = history,
-        session_id = config.session_id,
-        provider = config.provider,
-        chat_provider = named_provider,
-        provider_options = config.provider_options,
-        allowed_tools = config.tools,
-        context_budget = config.context_budget,
-        token_counter = token_counter,
-        token_counter_errors = 0,
-        context_usage = 0,
-        context_usage_history = {}
-    }
+    self.aitherons[self.next_id] = build_aitheron(
+        config, history, named_provider, token_counter, compaction, memory
+    )
     if self.session_store then
         self.active_session_ids[config.session_id] = self.next_id
     end
@@ -552,6 +727,20 @@ function AgentManager:create_batch(configs)
             goto continue
         end
 
+        local compaction, compaction_error =
+            validate_compaction_config(config)
+        if compaction_error then
+            result.error = compaction_error
+            results[index] = result
+            goto continue
+        end
+        local memory, memory_error = validate_memory_config(self, config)
+        if memory_error then
+            result.error = memory_error
+            results[index] = result
+            goto continue
+        end
+
         if config.tools ~= nil then
             if type(config.tools) ~= "table" then
                 result.error = "Aitheron tools must be a table"
@@ -622,21 +811,9 @@ function AgentManager:create_batch(configs)
 
         self.next_id = self.next_id + 1
         self.active_count = self.active_count + 1
-        self.aitherons[self.next_id] = {
-            name = config.name,
-            instructions = config.instructions or "",
-            history = history,
-            session_id = config.session_id,
-            provider = config.provider,
-            chat_provider = named_provider,
-            provider_options = config.provider_options,
-            allowed_tools = config.tools,
-            context_budget = config.context_budget,
-            token_counter = token_counter,
-            token_counter_errors = 0,
-            context_usage = 0,
-            context_usage_history = {}
-        }
+        self.aitherons[self.next_id] = build_aitheron(
+            config, history, named_provider, token_counter, compaction, memory
+        )
         if self.session_store then
             self.active_session_ids[config.session_id] = self.next_id
             session_ids_seen[config.session_id] = true
@@ -650,26 +827,491 @@ function AgentManager:create_batch(configs)
     return results
 end
 
-local function prepare_messages(agent, message)
+
+--- Bounded recent context events (compaction and memory) kept on the
+-- Aitheron for observability through the context usage snapshot.
+local MAX_CONTEXT_EVENTS = 32
+
+local function record_context_event(aitheron, event)
+    local events = aitheron.context_events
+    events[#events + 1] = event
+    while #events > MAX_CONTEXT_EVENTS do
+        table.remove(events, 1)
+    end
+end
+
+local SUMMARY_BLOCK_HEADER = "Summary of earlier conversation (compacted):\n"
+local MEMORY_BLOCK_HEADER = "Relevant long-term memory:\n"
+
+local function summary_block_message(summary_text)
+    return {
+        role = "system",
+        content = SUMMARY_BLOCK_HEADER .. summary_text
+    }
+end
+
+-- Plain text of a message for transcripts and memory queries: string
+-- content, text blocks of structured content, and tool call names.
+-- Non-text blocks carry no summarizable text and are skipped.
+local function message_text(message)
+    local parts = {}
+    if type(message.content) == "string" then
+        parts[#parts + 1] = message.content
+    elseif type(message.content) == "table" then
+        for _, block in ipairs(message.content) do
+            if type(block) == "table" and type(block.text) == "string" then
+                parts[#parts + 1] = block.text
+            end
+        end
+    end
+    if type(message.tool_calls) == "table" then
+        for _, call in ipairs(message.tool_calls) do
+            if type(call) == "table" and type(call.name) == "string" then
+                parts[#parts + 1] = "[tool call: " .. call.name .. "]"
+            end
+        end
+    end
+    return table.concat(parts, " ")
+end
+
+local function collapse_text(text, max_chars)
+    local collapsed = text:gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
+    if max_chars and #collapsed > max_chars then
+        collapsed = collapsed:sub(1, math.max(0, max_chars - 3)) .. "..."
+    end
+    return collapsed
+end
+
+local function transcript_lines(messages, per_message_chars)
+    local lines = {}
+    for _, message in ipairs(messages) do
+        local text = collapse_text(message_text(message), per_message_chars)
+        if text ~= "" then
+            lines[#lines + 1] = message.role .. ": " .. text
+        end
+    end
+    return lines
+end
+
+-- Truncates block text until its system block fits the token cap.
+-- Proportional cuts keep most of a slightly oversized text instead of
+-- discarding half of it.
+local function bound_block_text(header, text, counter_state, max_tokens)
+    local bounded = text
+    for _ = 1, 16 do
+        local tokens = TokenCounter.message_tokens(counter_state, {
+            role = "system",
+            content = header .. bounded
+        })
+        if tokens <= max_tokens or bounded == "" then
+            return bounded
+        end
+        local ratio = max_tokens / tokens
+        local new_length = math.floor(#bounded * ratio * 0.95)
+        if new_length >= #bounded then
+            new_length = #bounded - 1
+        end
+        if new_length <= 0 then
+            return ""
+        end
+        local cut = bounded:sub(1, new_length)
+        local last_space = cut:match("^.*()%s")
+        if last_space and last_space > new_length / 2 then
+            cut = cut:sub(1, last_space - 1)
+        end
+        bounded = cut
+    end
+    return bounded
+end
+
+local function bound_summary_text(text, counter_state, max_tokens)
+    return bound_block_text(
+        SUMMARY_BLOCK_HEADER, text, counter_state, max_tokens)
+end
+
+-- Deterministic extractive summary: the previous summary followed by
+-- one collapsed line per compacted message, dropping the oldest lines
+-- first until the block fits the token cap. This is both the
+-- "deterministic" summarization mode and the fallback when provider
+-- summarization fails or returns an invalid summary, so compaction
+-- never depends on the provider being reachable.
+local function deterministic_summary(
+    previous_summary, old_messages, counter_state, max_tokens
+)
+    local parts = {}
+    if previous_summary and previous_summary ~= "" then
+        parts[#parts + 1] = previous_summary
+    end
+    local first_line = #parts + 1
+    for _, line in ipairs(transcript_lines(old_messages, 200)) do
+        parts[#parts + 1] = line
+    end
+    local function fits()
+        return TokenCounter.message_tokens(
+            counter_state,
+            summary_block_message(table.concat(parts, "\n"))
+        ) <= max_tokens
+    end
+    while #parts >= first_line and not fits() do
+        table.remove(parts, first_line)
+    end
+    local text = table.concat(parts, "\n")
+    return bound_summary_text(text, counter_state, max_tokens)
+end
+
+local SUMMARIZATION_TRANSCRIPT_MAX_CHARS = 32000
+
+-- Provider-backed summarization through the Aitheron's own chat
+-- provider. Returns the summary text, or nil plus an error message.
+-- This is a direct synchronous provider call: it does not run the tool
+-- loop and does not fire chat hooks; the compaction event records it.
+local function provider_summary(self, aitheron, provider, previous_summary, old_messages)
+    local transcript = table.concat(transcript_lines(old_messages, 500), "\n")
+    if #transcript > SUMMARIZATION_TRANSCRIPT_MAX_CHARS then
+        transcript = transcript:sub(1, SUMMARIZATION_TRANSCRIPT_MAX_CHARS)
+            .. "\n[transcript truncated]"
+    end
+    local prompt = "Summarize these earlier conversation turns compactly, "
+        .. "preserving facts, decisions, names, numbers, and open tasks. "
+        .. "Output only the summary.\n\n"
+    if previous_summary and previous_summary ~= "" then
+        prompt = prompt .. "Previous summary:\n" .. previous_summary .. "\n\n"
+    end
+    prompt = prompt .. "Conversation turns:\n" .. transcript
+
+    local options
+    if aitheron.provider_options then
+        options = {}
+        for key, value in pairs(aitheron.provider_options) do
+            options[key] = value
+        end
+    end
+    local ok, response = pcall(Chat.complete, {
+        chat_provider = provider,
+        timeout = self.timeout,
+        total_timeout = self.total_timeout
+    }, {
+        {
+            role = "system",
+            content = "You summarize earlier conversation turns for an "
+                .. "AI agent so they can be replaced by a compact summary."
+        },
+        { role = "user", content = prompt }
+    }, options)
+    if not ok then
+        return nil, tostring(response)
+    end
+    local content = response.message and response.message.content
+    if type(content) ~= "string"
+        or not Validation.is_non_empty_string(content) then
+        return nil, "summarization provider returned an empty or "
+            .. "non-text summary"
+    end
+    return (content:match("^%s*(.-)%s*$")), nil, response.usage
+end
+
+-- Groups history messages into turns. A turn starts at a user message
+-- and includes the assistant and tool messages that follow it, so
+-- compaction never splits a tool-call/tool-result pair.
+local function split_history_turns(history)
+    local turns = {}
+    for _, message in ipairs(history) do
+        if message.role == "user" or #turns == 0 then
+            turns[#turns + 1] = {}
+        end
+        local turn = turns[#turns]
+        turn[#turn + 1] = message
+    end
+    return turns
+end
+
+-- Compacts history turns older than keep_recent_turns into the resident
+-- summary. Returns an info table for accounting, or nil when there is
+-- nothing old enough to compact. Compacted turns leave the in-memory
+-- history; a configured SessionStore still holds them, so a reloaded
+-- session compacts them again instead of loading a persisted summary.
+local function compact_history(
+    self, aitheron, provider, counter_state, budget, options
+)
+    local turns = split_history_turns(aitheron.history)
+    local keep = aitheron.compaction.keep_recent_turns
+    local old_count = #turns - keep
+    if old_count <= 0 then
+        return nil
+    end
+    local old_messages = {}
+    local recent_messages = {}
+    for index, turn in ipairs(turns) do
+        local target = index <= old_count and old_messages or recent_messages
+        for _, message in ipairs(turn) do
+            target[#target + 1] = message
+        end
+    end
+
+    local previous_summary = aitheron.compacted_summary
+    local summary_cap = math.max(1, math.floor(budget / 2))
+    local requested = aitheron.compaction.summarization
+    local effective = requested
+    local fallback = false
+    local fallback_error
+    local summarization_usage
+    local new_summary
+    if requested == "off" then
+        new_summary = previous_summary
+    elseif requested == "deterministic" then
+        new_summary = deterministic_summary(
+            previous_summary, old_messages, counter_state, summary_cap)
+    elseif options and options._aither_transport then
+        -- Scheduled executions run the provider on a worker transport;
+        -- a synchronous summarization call would block the owner
+        -- thread, so degrade to the deterministic summary and record it.
+        effective = "deterministic"
+        fallback = true
+        fallback_error = "provider summarization is not available in "
+            .. "scheduled executions"
+        new_summary = deterministic_summary(
+            previous_summary, old_messages, counter_state, summary_cap)
+    else
+        local summary, summary_error, summary_usage = provider_summary(
+            self, aitheron, provider, previous_summary, old_messages)
+        summarization_usage = summary_usage
+        if summary then
+            new_summary = bound_summary_text(
+                summary, counter_state, summary_cap)
+        else
+            effective = "deterministic"
+            fallback = true
+            fallback_error = collapse_text(tostring(summary_error), 200)
+            new_summary = deterministic_summary(
+                previous_summary, old_messages, counter_state, summary_cap)
+        end
+    end
+    if new_summary == "" then
+        new_summary = nil
+    end
+
+    aitheron.compacted_summary = new_summary
+    aitheron.history = recent_messages
+    return {
+        turns_compacted = old_count,
+        requested_summarization = requested,
+        summarization = effective,
+        fallback = fallback,
+        fallback_error = fallback_error,
+        summarization_usage = summarization_usage
+    }
+end
+
+
+-- Long-term memory documents live in the Runtime VectorStore under a
+-- metadata namespace equal to the Aitheron session_id. The document ID
+-- is a deterministic content hash inside that namespace, so remembering
+-- the same fact again upserts the same document instead of duplicating
+-- it, in this session or a later one.
+local function memory_document_id(session_id, text)
+    local fnv = 2166136261
+    local djb = 5381
+    for index = 1, #text do
+        local byte = text:byte(index)
+        fnv = ((fnv ~ byte) * 16777619) & 0xffffffff
+        djb = ((djb * 33) ~ byte) & 0xffffffff
+    end
+    return string.format(
+        "aither-memory:%s:%08x%08x", session_id, fnv, djb)
+end
+
+local MEMORY_FACT_MAX_CHARS = 1000
+local MEMORY_BLOCK_MAX_CHARS = 4000
+
+-- Retrieves memory facts relevant to the user message and builds the
+-- bounded system block injected after the instructions and summary.
+-- The metadata filter is always applied, and results are checked
+-- against the namespace again before injection, so a store that
+-- ignores its filter still cannot leak another Aitheron's memory.
+-- Retrieval failure degrades the turn to no memory block, recorded in
+-- stats and an event; it never fails the chat turn and is never silent.
+local function retrieve_memory_block(
+    self, aitheron, user_message, counter_state, budget, options
+)
+    local query = collapse_text(message_text(user_message))
+    if query == "" then
+        return nil
+    end
+    local stats = aitheron.memory_stats
+    stats.retrievals = stats.retrievals + 1
+    if options and options._aither_transport then
+        -- Scheduled executions run providers on a worker transport; a
+        -- synchronous embedding and search would block the owner
+        -- thread, so degrade and record it like a retrieval failure.
+        stats.retrieval_failures = stats.retrieval_failures + 1
+        stats.last_retrieved = 0
+        record_context_event(aitheron, {
+            type = "memory_retrieval_failed",
+            error = "memory retrieval is not available in "
+                .. "scheduled executions"
+        })
+        return nil
+    end
+    local ok, results = pcall(Retrieval.retrieve, self.retrieval_config, query, {
+        limit = aitheron.memory.retrieve_limit,
+        filter = {
+            aither_memory_namespace = aitheron.session_id,
+            aither_memory = true
+        }
+    })
+    if not ok then
+        stats.retrieval_failures = stats.retrieval_failures + 1
+        stats.last_retrieved = 0
+        record_context_event(aitheron, {
+            type = "memory_retrieval_failed",
+            error = collapse_text(tostring(results), 200)
+        })
+        return nil
+    end
+
+    local facts = {}
+    local dropped = 0
+    for _, result in ipairs(results) do
+        local document = result.document
+        local metadata = document.metadata
+        if type(metadata) == "table"
+            and metadata.aither_memory_namespace == aitheron.session_id
+            and metadata.aither_memory == true then
+            facts[#facts + 1] = "- "
+                .. collapse_text(document.text, MEMORY_FACT_MAX_CHARS)
+        else
+            dropped = dropped + 1
+        end
+    end
+
+    -- The block counts against the context budget: cap it at a quarter
+    -- of the budget, dropping the least relevant facts first. Without
+    -- a budget, a fixed character cap still bounds it.
+    local function block_text()
+        return table.concat(facts, "\n")
+    end
+    if budget and budget > 0 then
+        local cap = math.max(1, math.floor(budget / 4))
+        while #facts > 1 and TokenCounter.message_tokens(counter_state, {
+            role = "system",
+            content = MEMORY_BLOCK_HEADER .. block_text()
+        }) > cap do
+            table.remove(facts)
+        end
+        if #facts == 1 then
+            facts[1] = bound_block_text(
+                MEMORY_BLOCK_HEADER, facts[1], counter_state, cap)
+            if facts[1] == "" then
+                facts = {}
+            end
+        end
+    else
+        while #facts > 1 and #block_text() > MEMORY_BLOCK_MAX_CHARS do
+            table.remove(facts)
+        end
+    end
+
+    stats.retrieved = stats.retrieved + #facts
+    stats.last_retrieved = #facts
+    record_context_event(aitheron, {
+        type = "memory_retrieval",
+        retrieved = #facts,
+        dropped = dropped
+    })
+    if #facts == 0 then
+        return nil
+    end
+    return {
+        role = "system",
+        content = MEMORY_BLOCK_HEADER .. block_text()
+    }
+end
+
+-- Assembles the turn messages as a protected prefix (instructions,
+-- compacted summary, memory block) plus the body (history and the new
+-- user message). Returns the flat list and the two parts so the budget
+-- trim can cut the body before touching the prefix.
+local function assemble_turn_messages(aitheron, memory_block, user_message)
+    local prefix = {}
+    if aitheron.instructions ~= "" then
+        prefix[#prefix + 1] = {
+            role = "system",
+            content = aitheron.instructions
+        }
+    end
+    local summary_index
+    if aitheron.compacted_summary then
+        prefix[#prefix + 1] = summary_block_message(aitheron.compacted_summary)
+        summary_index = #prefix
+    end
+    local memory_index
+    if memory_block then
+        prefix[#prefix + 1] = memory_block
+        memory_index = #prefix
+    end
+    local body = {}
+    for _, previous_message in ipairs(aitheron.history) do
+        body[#body + 1] = copy_message(previous_message)
+    end
+    body[#body + 1] = copy_message(user_message)
+    local messages = {}
+    for _, message in ipairs(prefix) do
+        messages[#messages + 1] = message
+    end
+    for _, message in ipairs(body) do
+        messages[#messages + 1] = message
+    end
+    return messages, prefix, body, summary_index, memory_index
+end
+
+-- Hard budget guarantee after compaction and memory injection: removes
+-- the oldest body units first (never the new user message, never
+-- splitting a tool pair), then drops the memory block, then the
+-- summary block. Only instructions plus the user message can remain
+-- over budget, matching the pre-existing trim invariant.
+local function trim_assembled_to_budget(
+    prefix, body, summary_index, memory_index, budget, counter_state
+)
+    local function total_tokens()
+        local total = TokenCounter.messages_tokens(counter_state, prefix)
+        return total + TokenCounter.messages_tokens(counter_state, body)
+    end
+    while total_tokens() > budget and #body > 1 do
+        local end_index = removable_unit_end(body, 1)
+        if end_index >= #body then
+            end_index = #body - 1
+        end
+        for index = end_index, 1, -1 do
+            table.remove(body, index)
+        end
+    end
+    if total_tokens() > budget and memory_index then
+        table.remove(prefix, memory_index)
+        if summary_index and summary_index > memory_index then
+            summary_index = summary_index - 1
+        end
+        memory_index = nil
+    end
+    if total_tokens() > budget and summary_index then
+        table.remove(prefix, summary_index)
+    end
+    local messages = {}
+    for _, message in ipairs(prefix) do
+        messages[#messages + 1] = message
+    end
+    for _, message in ipairs(body) do
+        messages[#messages + 1] = message
+    end
+    return messages
+end
+
+local function validate_user_message(message)
     if type(message) ~= "table"
         or message.role ~= "user"
         or (type(message.content) ~= "string" and type(message.content) ~= "table") then
         error("Aitheron chat requires a user message with string or structured content", 3)
     end
-
-    local messages = {}
-    if agent.instructions ~= "" then
-        messages[#messages + 1] = {
-            role = "system",
-            content = agent.instructions
-        }
-    end
-    for _, previous_message in ipairs(agent.history) do
-        messages[#messages + 1] = copy_message(previous_message)
-    end
-    local user_message = copy_message(message)
-    messages[#messages + 1] = copy_message(user_message)
-    return messages, user_message
+    return copy_message(message)
 end
 
 local function trim_history(history, max_turns)
@@ -743,6 +1385,30 @@ function AgentManager:append_history_turn(
     aitheron.history = next_history
 end
 
+local function record_context_usage(self, id, usage, fallback_tokens)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        return
+    end
+    usage = usage or {}
+    local prompt_tokens = usage.prompt_tokens or 0
+    local completion_tokens = usage.completion_tokens or 0
+    local turn_tokens = prompt_tokens + completion_tokens
+    if turn_tokens == 0 and usage.total_tokens then
+        turn_tokens = usage.total_tokens
+    end
+    if turn_tokens == 0 then
+        turn_tokens = fallback_tokens or 0
+    end
+    aitheron.context_usage = (aitheron.context_usage or 0) + turn_tokens
+    table.insert(aitheron.context_usage_history or {}, {
+        turn_tokens = turn_tokens,
+        prompt_tokens = prompt_tokens,
+        completion_tokens = completion_tokens,
+        total_usage = aitheron.context_usage
+    })
+end
+
 -- Shared turn preparation for chat and agent runs: provider resolution,
 -- provider option merging, tool allowlist, history, and context budget
 -- trimming behave identically on both paths.
@@ -779,12 +1445,87 @@ local function prepare_turn(self, id, message, options)
         end
     end
 
-    local messages, user_message = prepare_messages(aitheron, message)
-
+    local user_message = validate_user_message(message)
     local counter_state = new_counter_state(aitheron)
     local context_budget = aitheron.context_budget
+    local compaction_enabled = aitheron.compaction ~= nil
+        and aitheron.compaction.enabled
+    local memory_block
+    if aitheron.memory and aitheron.memory.enabled then
+        memory_block = retrieve_memory_block(
+            self, aitheron, user_message, counter_state,
+            context_budget, options)
+    end
+
+    local messages, prefix, body, summary_index, memory_index =
+        assemble_turn_messages(aitheron, memory_block, user_message)
+
     if context_budget and context_budget > 0 then
-        messages = trim_context_to_budget(messages, context_budget, counter_state)
+        local tokens_before = TokenCounter.messages_tokens(
+            counter_state, messages)
+        local compaction_info
+        if compaction_enabled and tokens_before > context_budget then
+            compaction_info = compact_history(
+                self, aitheron, provider, counter_state,
+                context_budget, options)
+            if compaction_info then
+                messages, prefix, body, summary_index, memory_index =
+                    assemble_turn_messages(
+                        aitheron, memory_block, user_message)
+            end
+        end
+        if TokenCounter.messages_tokens(counter_state, messages)
+            > context_budget then
+            if compaction_enabled or memory_block
+                or aitheron.compacted_summary then
+                messages = trim_assembled_to_budget(
+                    prefix, body, summary_index, memory_index,
+                    context_budget, counter_state)
+            else
+                -- Without compaction or memory the historical trim
+                -- behavior is unchanged.
+                messages = trim_context_to_budget(
+                    messages, context_budget, counter_state)
+            end
+        end
+        if compaction_info then
+            -- The summarization provider call is real spend; account
+            -- it in context usage instead of hiding it behind the
+            -- compaction savings.
+            if compaction_info.summarization_usage then
+                record_context_usage(
+                    self, id, compaction_info.summarization_usage, 0)
+            end
+            local tokens_after = TokenCounter.messages_tokens(
+                counter_state, messages)
+            local tokens_saved = tokens_before - tokens_after
+            local stats = aitheron.compaction_stats
+            stats.count = stats.count + 1
+            stats.turns_compacted = stats.turns_compacted
+                + compaction_info.turns_compacted
+            stats.tokens_before = stats.tokens_before + tokens_before
+            stats.tokens_after = stats.tokens_after + tokens_after
+            stats.tokens_saved = stats.tokens_saved + tokens_saved
+            stats.last_tokens_before = tokens_before
+            stats.last_tokens_after = tokens_after
+            stats.last_tokens_saved = tokens_saved
+            if compaction_info.fallback then
+                stats.summarization_failures =
+                    stats.summarization_failures + 1
+            end
+            record_context_event(aitheron, {
+                type = "compaction",
+                summarization = compaction_info.summarization,
+                requested_summarization =
+                    compaction_info.requested_summarization,
+                fallback = compaction_info.fallback,
+                fallback_error = compaction_info.fallback_error,
+                turns_compacted = compaction_info.turns_compacted,
+                tokens_before = tokens_before,
+                tokens_after = tokens_after,
+                tokens_saved = tokens_saved
+            })
+        end
     end
 
     return {
@@ -798,29 +1539,6 @@ local function prepare_turn(self, id, message, options)
     }
 end
 
-local function record_context_usage(self, id, usage, fallback_tokens)
-    local aitheron = self.aitherons[id]
-    if not aitheron then
-        return
-    end
-    usage = usage or {}
-    local prompt_tokens = usage.prompt_tokens or 0
-    local completion_tokens = usage.completion_tokens or 0
-    local turn_tokens = prompt_tokens + completion_tokens
-    if turn_tokens == 0 and usage.total_tokens then
-        turn_tokens = usage.total_tokens
-    end
-    if turn_tokens == 0 then
-        turn_tokens = fallback_tokens or 0
-    end
-    aitheron.context_usage = (aitheron.context_usage or 0) + turn_tokens
-    table.insert(aitheron.context_usage_history or {}, {
-        turn_tokens = turn_tokens,
-        prompt_tokens = prompt_tokens,
-        completion_tokens = completion_tokens,
-        total_usage = aitheron.context_usage
-    })
-end
 
 ---@param id integer
 ---@param message AitherChatMessage
@@ -988,10 +1706,21 @@ function AgentManager:context_usage(id)
         error("Aitheron is not active", 2)
     end
     local counter = aitheron.token_counter
+    -- Mark the array fields so an empty history or event list crosses
+    -- the native boundary as an array, not an empty object.
+    local history = copy_value(aitheron.context_usage_history or {})
+    setmetatable(history, { __aither_array = true })
+    local events = copy_value(aitheron.context_events or {})
+    setmetatable(events, { __aither_array = true })
     return {
         context_budget = aitheron.context_budget,
         context_usage = aitheron.context_usage,
-        context_usage_history = copy_value(aitheron.context_usage_history or {}),
+        context_usage_history = history,
+        compaction = copy_value(aitheron.compaction),
+        memory = copy_value(aitheron.memory),
+        compaction_stats = copy_value(aitheron.compaction_stats),
+        memory_stats = copy_value(aitheron.memory_stats),
+        context_events = events,
         token_counter = counter and {
             kind = counter.kind,
             name = counter.name,
@@ -1017,6 +1746,48 @@ function AgentManager:provider_for(id)
     return aitheron.chat_provider or self.chat_provider, aitheron.provider
 end
 
+
+--- Explicitly writes one long-term memory fact for this Aitheron.
+-- This is the only way memory is written: chat turns are never
+-- remembered silently. Returns the deterministic document ID.
+-- Indexing failures propagate as structured retrieval errors.
+---@param id integer
+---@param text string
+---@return string document_id
+function AgentManager:remember(id, text)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        error("Aitheron is not active", 2)
+    end
+    if not aitheron.memory or not aitheron.memory.enabled then
+        error("Aitheron long-term memory is not enabled for this Aitheron", 2)
+    end
+    if aitheron.memory.write_policy ~= "explicit" then
+        error("Aitheron memory write_policy is \"off\"; "
+            .. "explicit memory writes are refused", 2)
+    end
+    if not Validation.is_non_empty_string(text) then
+        error("Aitheron memory text must be a non-empty string", 2)
+    end
+    local document_id = memory_document_id(aitheron.session_id, text)
+    Retrieval.index_documents(self.retrieval_config, {
+        {
+            id = document_id,
+            text = text,
+            metadata = {
+                aither_memory_namespace = aitheron.session_id,
+                aither_memory = true
+            }
+        }
+    })
+    aitheron.memory_stats.writes = aitheron.memory_stats.writes + 1
+    record_context_event(aitheron, {
+        type = "memory_write",
+        document_id = document_id
+    })
+    return document_id
+end
+
 ---@param id integer
 function AgentManager:clear_history(id)
     local aitheron = self.aitherons[id]
@@ -1036,6 +1807,9 @@ function AgentManager:clear_history(id)
         end
     end
     aitheron.history = {}
+    -- The summary is derived from the cleared history; long-term
+    -- memory facts are explicit host writes and are not cleared here.
+    aitheron.compacted_summary = nil
 end
 
 ---@param session_id string

@@ -58,6 +58,22 @@ public final class Aitheron implements AutoCloseable {
     }
 
     /**
+     * Returns the configured history compaction policy for this
+     * Aitheron, or {@code null} when compaction was not declared.
+     */
+    public AitheronCompactionConfig compaction() {
+        return configuration.compaction();
+    }
+
+    /**
+     * Returns the configured long-term memory policy for this
+     * Aitheron, or {@code null} when memory was not declared.
+     */
+    public AitheronMemoryConfig memory() {
+        return configuration.memory();
+    }
+
+    /**
      * Returns the accumulated estimated token usage for this Aitheron, or
      * {@code null} when it cannot be read from the Runtime.
      */
@@ -69,10 +85,13 @@ public final class Aitheron implements AutoCloseable {
 
     /**
      * Returns the full context budget snapshot for this Aitheron: the
-     * budget, accumulated usage and history, the configured token counter,
-     * and any recorded token counter failures. Keys are the Runtime's
-     * snake_case field names, such as {@code context_budget} and
-     * {@code token_counter_errors}.
+     * budget, accumulated usage and history, the compaction and memory
+     * configuration and statistics, recent context events, the
+     * configured token counter, and any recorded token counter
+     * failures. Keys are the Runtime's snake_case field names, such as
+     * {@code context_budget}, {@code compaction_stats}, and
+     * {@code token_counter_errors}; optional keys are absent when the
+     * Runtime has no value for them.
      */
     public Map<String, Object> contextUsageSnapshot() {
         return runtime.contextAitheronUsage(id);
@@ -211,6 +230,25 @@ public final class Aitheron implements AutoCloseable {
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
         return runtime.openAitheronAgentStream(id, message, options);
+    }
+
+    /**
+     * Explicitly writes one long-term memory fact for this Aitheron.
+     * This is the only way memory is written: chat turns are never
+     * remembered silently. Remembering the same fact again upserts the
+     * same document instead of duplicating it.
+     *
+     * @param text the fact to remember; must not be blank
+     * @return the deterministic memory document ID
+     */
+    public synchronized String remember(String text) {
+        ensureOpen();
+        Objects.requireNonNull(text, "text");
+        if (text.isBlank()) {
+            throw new IllegalArgumentException(
+                "memory text must be a non-empty string");
+        }
+        return runtime.rememberAitheron(id, text);
     }
 
     /** Clears this Aitheron's retained conversation history. */

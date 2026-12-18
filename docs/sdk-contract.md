@@ -30,6 +30,7 @@ extension contract is in [extensions.md](extensions.md).
 | Indexing and retrieval | Yes, including chunking, metadata filters, and delete when the store supports it | Generic Runtime dispatch | Index, retrieve, and delete are typed; no chunking or metadata filter yet | Index (with chunking options), retrieve (with metadata filter), and delete | Calls documented Runtime methods | Index (with chunking options), retrieve (with metadata filter), and delete |
 | Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Typed Aitheron lifecycle and session operations | Calls documented Runtime methods | Not exposed |
 | Context budget token counting | Function, registered-name, or fixed-ratio counter, per Runtime or per Aitheron | Generic Runtime dispatch | Named or fixed-ratio `TokenCounter`, per Runtime or per Aitheron | Named or fixed-ratio `tokenCounter`, per Runtime or per Aitheron | Registers named counters before start | Not exposed |
+| History compaction and long-term memory | Yes; per-Aitheron `compaction` and `memory` config, `aitheron_remember`, accounting in the context usage snapshot | Generic Runtime dispatch | Yes; `AitheronCompactionConfig` and `AitheronMemoryConfig` on `AitheronConfig`, `Aitheron.remember`, accounting in `contextUsageSnapshot()` | Yes; `compaction` and `memory` on `AitheronConfiguration`, `remember`, accounting in `contextUsageSnapshot()` | Calls documented Runtime methods | Not exposed |
 | Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Typed status and retry operations | Calls documented Runtime methods | Status route; no retry route |
 | Extensions | Load, inspect capabilities, and invoke operations | Generic Runtime dispatch | Load and invoke operations | Load and invoke operations | Declared operations and capabilities are invocable through the Runtime | No extension invocation route |
 | Testing tooling | Fake provider, record/replay, and eval harness | Generic Runtime dispatch | `io.aither.sdk.testing.FakeProvider` configuration helper | `fakeProvider` / `replayProvider` configuration helpers | Uses documented Lua Runtime methods | Not exposed; the fake provider has no worker transport |
@@ -154,7 +155,15 @@ reports the drop count on the next drain.
   counting is configurable per Runtime and per Aitheron; the Lua Runtime
   accepts a counting function, a registered counter name, or a fixed
   bytes-per-token ratio, and the SDKs expose the named and fixed-ratio
-  forms. See the [context budget guide](context-budget.md).
+  forms. An Aitheron may also declare history compaction (which
+  requires a context budget) and explicit long-term memory backed by
+  the Runtime VectorStore (which requires a stable `sessionId`, a
+  VectorStore with metadata filter support, and an embedding
+  provider); declaring either policy enables it unless explicitly
+  disabled. Memory is written only through the explicit `remember`
+  call, never silently from chat turns, and both policies report
+  configuration, statistics, and recent context events in the context
+  usage snapshot. See the [context budget guide](context-budget.md).
 - **Agent loop:** `Runtime:run_agent(messages, options)` and
   `Runtime:aitheron_run_agent(id, message, options)` run a bounded
   multi-step tool loop owned by the Runtime; `agent_stream` and

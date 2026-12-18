@@ -68,8 +68,20 @@ async function openRuntime(scenario, calls) {
   if (scenario.kind === "embed") {
     config.embedding = { provider: "fake", dimensions: scenario.dimensions };
   }
+  if (scenario.embedding_dimensions !== undefined) {
+    config.embedding = {
+      provider: "fake",
+      dimensions: scenario.embedding_dimensions
+    };
+  }
+  if (scenario.vector_store) {
+    config.vector_store = { provider: scenario.vector_store };
+  }
   if (scenario.session_store) {
     config.session_store = { provider: scenario.session_store };
+  }
+  if (scenario.max_resident_aitherons !== undefined) {
+    config.max_resident_aitherons = scenario.max_resident_aitherons;
   }
   if (scenario.max_tool_steps !== undefined) {
     config.max_tool_steps = scenario.max_tool_steps;
@@ -80,6 +92,22 @@ async function openRuntime(scenario, calls) {
   const runtime = await createRuntime(config, { tools: hostTools(scenario, calls) });
   await runtime.start();
   return runtime;
+}
+
+// The snapshot carries more fields than a scenario pins down; every
+// declared field must match exactly, nested objects included.
+function checkSnapshotSubset(expected, actual, path = "context_snapshot") {
+  for (const [key, value] of Object.entries(expected)) {
+    if (value !== null && typeof value === "object"
+        && !Array.isArray(value)) {
+      assert.ok(actual?.[key] !== null
+        && typeof actual?.[key] === "object",
+      `${path}.${key} should be an object`);
+      checkSnapshotSubset(value, actual[key], `${path}.${key}`);
+    } else {
+      assert.deepEqual(actual?.[key], value, `${path}.${key}`);
+    }
+  }
 }
 
 function checkExpectations(scenario, outcome) {
@@ -118,6 +146,37 @@ function checkExpectations(scenario, outcome) {
   }
   if (expect.finished_tools !== undefined) {
     assert.deepEqual(outcome.finishedTools, expect.finished_tools);
+  }
+  if (expect.remember_id_prefix !== undefined) {
+    assert.ok(outcome.rememberIds?.length > 0,
+      "scenario should remember at least one fact");
+    for (const documentId of outcome.rememberIds) {
+      assert.ok(documentId.startsWith(expect.remember_id_prefix),
+        `document id ${documentId} should start with `
+          + expect.remember_id_prefix);
+    }
+  }
+  if (expect.context_snapshot !== undefined) {
+    checkSnapshotSubset(expect.context_snapshot, outcome.contextSnapshot);
+  }
+  if (expect.context_event_types !== undefined) {
+    assert.deepEqual(
+      outcome.contextSnapshot.context_events.map((event) => event.type),
+      expect.context_event_types);
+  }
+  if (expect.peer_content !== undefined) {
+    assert.equal(outcome.peerContent, expect.peer_content);
+  }
+  if (expect.peer_context_snapshot !== undefined) {
+    checkSnapshotSubset(
+      expect.peer_context_snapshot,
+      outcome.peerContextSnapshot,
+      "peer_context_snapshot");
+  }
+  if (expect.peer_context_event_types !== undefined) {
+    assert.deepEqual(
+      outcome.peerContextSnapshot.context_events.map((event) => event.type),
+      expect.peer_context_event_types);
   }
 }
 
@@ -276,10 +335,10 @@ for (const scenario of matrix.scenarios) {
         });
       } else if (scenario.kind === "aitheron") {
         const aitheronOptions = scenario.aitheron ?? {};
-        const aitheronConfig = {
-          name: "conformance",
+        const buildConfig = (name, sessionId) => ({
+          name,
           instructions: aitheronOptions.instructions ?? "Answer briefly.",
-          ...(scenario.session_id ? { sessionId: scenario.session_id } : {}),
+          ...(sessionId ? { sessionId } : {}),
           ...(scenario.aitheron_tools ? { tools: scenario.aitheron_tools } : {}),
           ...(scenario.aitheron_provider
             ? { provider: scenario.aitheron_provider }
@@ -293,27 +352,103 @@ for (const scenario of matrix.scenarios) {
                   ? aitheronOptions.token_counter
                   : { bytesPerToken: aitheronOptions.token_counter.bytes_per_token }
               }
+            : {}),
+          ...(aitheronOptions.compaction !== undefined
+            ? {
+                compaction: {
+                  ...(aitheronOptions.compaction.enabled !== undefined
+                    ? { enabled: aitheronOptions.compaction.enabled } : {}),
+                  ...(aitheronOptions.compaction.summarization !== undefined
+                    ? {
+                        summarization:
+                          aitheronOptions.compaction.summarization
+                      }
+                    : {}),
+                  ...(aitheronOptions.compaction.keep_recent_turns !== undefined
+                    ? {
+                        keepRecentTurns:
+                          aitheronOptions.compaction.keep_recent_turns
+                      }
+                    : {})
+                }
+              }
+            : {}),
+          ...(aitheronOptions.memory !== undefined
+            ? {
+                memory: {
+                  ...(aitheronOptions.memory.enabled !== undefined
+                    ? { enabled: aitheronOptions.memory.enabled } : {}),
+                  ...(aitheronOptions.memory.write_policy !== undefined
+                    ? { writePolicy: aitheronOptions.memory.write_policy }
+                    : {}),
+                  ...(aitheronOptions.memory.retrieve_limit !== undefined
+                    ? { retrieveLimit: aitheronOptions.memory.retrieve_limit }
+                    : {})
+                }
+              }
             : {})
-        };
-        let aitheron = await runtime.createAitheron(aitheronConfig);
-        let response;
-        for (const [index, turn] of scenario.turns.entries()) {
-          if (index > 0 && scenario.recreate_aitheron) {
-            // Destroying and recreating the resident Aitheron with the
-            // same session id proves the history comes from the
-            // SessionStore, not from resident memory.
-            await aitheron.close();
-            aitheron = await runtime.createAitheron(aitheronConfig);
-          }
-          response = await aitheron.chat({ role: "user", content: turn });
-        }
-        checkExpectations(scenario, {
-          content: response.message.content,
-          model: response.model,
-          promptTokens: response.usage?.prompt_tokens,
-          calls
         });
-        await aitheron.close();
+        const aitheronConfig = buildConfig("conformance", scenario.session_id);
+        let aitheron = await runtime.createAitheron(aitheronConfig);
+        let peer;
+        try {
+          const rememberIds = [];
+          const rememberFacts = async () => {
+            for (const fact of scenario.remember ?? []) {
+              rememberIds.push(await aitheron.remember(fact));
+            }
+          };
+          if (scenario.remember && scenario.remember_after_turn === undefined) {
+            await rememberFacts();
+          }
+          let response;
+          for (const [index, turn] of scenario.turns.entries()) {
+            if (index > 0 && scenario.recreate_aitheron) {
+              // Destroying and recreating the resident Aitheron with the
+              // same session id proves the history comes from the
+              // SessionStore, not from resident memory.
+              await aitheron.close();
+              aitheron = await runtime.createAitheron(aitheronConfig);
+            }
+            response = await aitheron.chat({ role: "user", content: turn });
+            if (scenario.remember_after_turn === index + 1) {
+              await rememberFacts();
+            }
+          }
+          const outcome = {
+            content: response.message.content,
+            model: response.model,
+            promptTokens: response.usage?.prompt_tokens,
+            rememberIds,
+            calls
+          };
+          if (scenario.expect.context_snapshot !== undefined
+              || scenario.expect.context_event_types !== undefined) {
+            outcome.contextSnapshot = await aitheron.contextUsageSnapshot();
+          }
+          if (scenario.peer_aitheron) {
+            // A second resident Aitheron with its own session id proves
+            // memory stays inside its namespace.
+            peer = await runtime.createAitheron(buildConfig(
+              scenario.peer_aitheron.name,
+              scenario.peer_aitheron.session_id));
+            let peerResponse;
+            for (const turn of scenario.peer_aitheron.turns) {
+              peerResponse = await peer.chat(
+                { role: "user", content: turn });
+            }
+            outcome.peerContent = peerResponse.message.content;
+            if (scenario.expect.peer_context_snapshot !== undefined
+                || scenario.expect.peer_context_event_types !== undefined) {
+              outcome.peerContextSnapshot =
+                await peer.contextUsageSnapshot();
+            }
+          }
+          checkExpectations(scenario, outcome);
+        } finally {
+          if (peer) await peer.close();
+          await aitheron.close();
+        }
       } else {
         assert.fail(`unknown scenario kind ${scenario.kind}`);
       }

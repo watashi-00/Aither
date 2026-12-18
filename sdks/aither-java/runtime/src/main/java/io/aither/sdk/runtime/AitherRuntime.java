@@ -193,6 +193,18 @@ public final class AitherRuntime implements AutoCloseable {
                 configuration.tokenCounter().toRuntimeValue()
             );
         }
+        if (configuration.compaction() != null) {
+            aitheronConfiguration.put(
+                "compaction",
+                configuration.compaction().toRuntimeValue()
+            );
+        }
+        if (configuration.memory() != null) {
+            aitheronConfiguration.put(
+                "memory",
+                configuration.memory().toRuntimeValue()
+            );
+        }
         Object result = invokeInternal(
             "create_aitheron",
             new Object[] { aitheronConfiguration },
@@ -1277,6 +1289,17 @@ public final class AitherRuntime implements AutoCloseable {
         return value;
     }
 
+    String rememberAitheron(long id, String text) {
+        ensureStarted();
+        Object result = invokeInternal(
+            "aitheron_remember", new Object[] { id, text }, true);
+        if (!(result instanceof String documentId) || documentId.isBlank()) {
+            throw new IllegalStateException(
+                "Runtime returned an invalid memory document identifier");
+        }
+        return documentId;
+    }
+
     void clearAitheronHistory(long id) {
         ensureStarted();
         invokeInternal("clear_aitheron_history", new Object[] { id }, false);
@@ -1293,8 +1316,11 @@ public final class AitherRuntime implements AutoCloseable {
     /**
      * Returns a read-only snapshot of this Aitheron's context budget and usage.
      * The map keys are {@code context_budget}, {@code context_usage},
-     * {@code context_usage_history}, {@code token_counter},
-     * {@code token_counter_errors}, and {@code token_counter_last_error}.
+     * {@code context_usage_history}, {@code compaction}, {@code memory},
+     * {@code compaction_stats}, {@code memory_stats}, {@code context_events},
+     * {@code token_counter}, {@code token_counter_errors}, and
+     * {@code token_counter_last_error}. Optional keys are absent when the
+     * Runtime has no value for them.
      */
     Map<String, Object> contextAitheronUsage(long id) {
         ensureStarted();

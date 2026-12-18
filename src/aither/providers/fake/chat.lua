@@ -26,8 +26,9 @@ local Validation = require("aither.utils.validation")
 --- A step may also set `finish_reason`, `usage`, `delta_size` (split
 --- `content` into fixed-size streaming deltas), and the match assertions
 --- `match_contains` / `match_not_contains` (the last message contains /
---- does not contain a substring) and `match_history_contains` (some
---- message in the conversation contains a substring), so script drift
+--- does not contain a substring), `match_history_contains` (some
+--- message in the conversation contains a substring), and
+--- `match_history_not_contains` (no message contains it), so script drift
 --- fails loudly instead of silently answering the wrong turn.
 ---
 --- Retry options (`retry_max_attempts`, `retry_base_delay`,
@@ -69,6 +70,7 @@ local STEP_NAMES = {
     match_contains = true,
     match_not_contains = true,
     match_history_contains = true,
+    match_history_not_contains = true,
     error = true
 }
 
@@ -162,6 +164,10 @@ local function validate_step(step, index)
     if step.match_history_contains ~= nil
         and type(step.match_history_contains) ~= "string" then
         step_error(index, "match_history_contains must be a string")
+    end
+    if step.match_history_not_contains ~= nil
+        and type(step.match_history_not_contains) ~= "string" then
+        step_error(index, "match_history_not_contains must be a string")
     end
     if step.error ~= nil then
         if type(step.error) == "string" then
@@ -442,6 +448,25 @@ function FakeChat:_take_step(messages)
                 }),
                 0
             )
+        end
+    end
+
+    if step.match_history_not_contains ~= nil then
+        for _, message in ipairs(messages) do
+            if type(message.content) == "string"
+                and message.content:find(
+                    step.match_history_not_contains, 1, true) then
+                error(
+                    Errors.new("provider", {
+                        provider = "fake",
+                        message = PROVIDER_NAME .. " script step " .. index
+                            .. " expected no message to contain '"
+                            .. step.match_history_not_contains .. "'",
+                        retryable = false
+                    }),
+                    0
+                )
+            end
         end
     end
 

@@ -77,6 +77,29 @@ async function verifyPublicTypes() {
     void event.type;
   }
   void agentResult.stopReason;
+  const resident = await runtime.createAitheron({
+    name: "support",
+    instructions: "Answer briefly.",
+    sessionId: "user-42",
+    contextBudget: 32000,
+    compaction: { summarization: "deterministic", keepRecentTurns: 4 },
+    memory: { writePolicy: "explicit", retrieveLimit: 5 }
+  });
+  const documentId: string = await resident.remember(
+    "The customer deploys on Friday afternoons");
+  void documentId;
+  void resident.compaction?.summarization;
+  void resident.memory?.retrieveLimit;
+  const snapshot = await resident.contextUsageSnapshot();
+  void snapshot.compaction?.keep_recent_turns;
+  void snapshot.memory?.write_policy;
+  void snapshot.compaction_stats.tokens_saved;
+  void snapshot.memory_stats.retrieved;
+  for (const event of snapshot.context_events) {
+    if (event.type === "compaction") void event.tokens_saved;
+    if (event.type === "memory_write") void event.document_id;
+  }
+  await resident.close();
   await runtime.close();
   await explicitCoreRuntime.close();
   return response.model;

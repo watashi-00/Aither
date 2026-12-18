@@ -100,6 +100,8 @@ export interface FakeScriptStep {
   match_not_contains?: string;
   /** Fail unless some message in the conversation contains this substring. */
   match_history_contains?: string;
+  /** Fail if any message in the conversation contains this substring. */
+  match_history_not_contains?: string;
   /** Fail this attempt instead of answering. Retryable errors consume one
    * step per attempt under the shared retry policy. With `deltas`, the
    * failure surfaces mid-stream and is never retried. */
@@ -195,10 +197,97 @@ export interface RetrieveOptions {
  */
 export type TokenCounter = string | { bytesPerToken: number };
 
+/**
+ * History compaction policy for one Aitheron. Declaring it enables
+ * compaction unless `enabled` is explicitly false; enabled compaction
+ * requires `contextBudget`, because crossing that budget is the trigger.
+ */
+export interface AitheronCompactionConfiguration {
+  /** Defaults to true when the policy is declared. */
+  enabled?: boolean;
+  /**
+   * How compacted turns are summarized (default "provider"). "off"
+   * drops older turns without adding to the summary.
+   */
+  summarization?: "provider" | "deterministic" | "off";
+  /** Recent turns kept verbatim when compaction runs (default 4). */
+  keepRecentTurns?: number;
+}
+
+/**
+ * Long-term memory policy for one Aitheron, backed by the Runtime
+ * VectorStore. Declaring it enables memory unless `enabled` is
+ * explicitly false; enabled memory requires a stable `sessionId`, a
+ * VectorStore with metadata filter support, and an embedding provider.
+ * Memory is only ever written explicitly through `remember`; chat turns
+ * are never remembered silently.
+ */
+export interface AitheronMemoryConfiguration {
+  /** Defaults to true when the policy is declared. */
+  enabled?: boolean;
+  /**
+   * "explicit" accepts `remember` writes (the default); "off" refuses
+   * them while retrieval of previously written facts still works.
+   */
+  writePolicy?: "explicit" | "off";
+  /** Maximum memory facts retrieved per turn (default 5). */
+  retrieveLimit?: number;
+}
+
+/** One bounded compaction or memory event in the context usage snapshot. */
+export type ContextEvent =
+  | {
+      type: "compaction";
+      /** Effective summarization mode used for this compaction. */
+      summarization: "provider" | "deterministic" | "off";
+      requested_summarization: "provider" | "deterministic" | "off";
+      fallback: boolean;
+      fallback_error?: string | null;
+      turns_compacted: number;
+      tokens_before: number;
+      tokens_after: number;
+      tokens_saved: number;
+    }
+  | { type: "memory_write"; document_id: string }
+  | { type: "memory_retrieval"; retrieved: number; dropped: number }
+  | { type: "memory_retrieval_failed"; error: string };
+
 export interface ContextUsageSnapshot {
   context_budget?: number | null;
   context_usage: number;
   context_usage_history: Array<Record<string, JsonValue>>;
+  /** Normalized compaction configuration, absent when not declared. */
+  compaction?: {
+    enabled: boolean;
+    summarization: "provider" | "deterministic" | "off";
+    keep_recent_turns: number;
+  } | null;
+  /** Normalized memory configuration, absent when not declared. */
+  memory?: {
+    enabled: boolean;
+    write_policy: "explicit" | "off";
+    retrieve_limit: number;
+  } | null;
+  compaction_stats: {
+    count: number;
+    turns_compacted: number;
+    tokens_before: number;
+    tokens_after: number;
+    tokens_saved: number;
+    last_tokens_before?: number | null;
+    last_tokens_after?: number | null;
+    last_tokens_saved?: number | null;
+    summarization_failures: number;
+  };
+  memory_stats: {
+    writes: number;
+    retrievals: number;
+    retrieved: number;
+    retrieval_failures: number;
+    last_retrieved: number;
+  };
+  /** Most recent compaction and memory events, bounded to 32. */
+  context_events: ContextEvent[];
   token_counter?: {
     kind: "function" | "registered" | "bytes_per_token";
     name?: string | null;
@@ -265,6 +354,8 @@ export interface AitheronConfiguration {
   tools?: string[];
   contextBudget?: number;
   tokenCounter?: TokenCounter;
+  compaction?: AitheronCompactionConfiguration;
+  memory?: AitheronMemoryConfiguration;
 }
 
 export interface PersistenceStatus {
@@ -481,6 +572,8 @@ export class Aitheron {
   readonly sessionId?: string;
   readonly contextBudget?: number;
   readonly tokenCounter?: TokenCounter;
+  readonly compaction?: AitheronCompactionConfiguration;
+  readonly memory?: AitheronMemoryConfiguration;
   chat(message: ChatMessage, options?: Record<string, JsonValue>): Promise<ChatResponse>;
   /** Run a bounded agent loop; history commits only on completion. */
   run(message: ChatMessage, options?: AgentRunOptions): Promise<AgentRunResult>;
@@ -494,6 +587,12 @@ export class Aitheron {
     streamOptions?: { signal?: AbortSignal }
   ): Promise<ChatStream>;
   clearHistory(): Promise<void>;
+  /**
+   * Explicitly write one long-term memory fact and resolve to the
+   * deterministic memory document ID. This is the only memory write
+   * path; remembering the same fact again upserts the same document.
+   */
+  remember(text: string): Promise<string>;
   contextUsage(): Promise<number | null>;
   contextUsageSnapshot(): Promise<ContextUsageSnapshot>;
   close(): Promise<void>;

@@ -14,6 +14,7 @@ const methods = {
   createAitheron: "create_aitheron",
   aitheronChat: "aitheron_chat",
   clearAitheronHistory: "clear_aitheron_history",
+  aitheronRemember: "aitheron_remember",
   deleteAitheronSession: "delete_aitheron_session",
   destroyAitheron: "destroy_aitheron",
   loadExtension: "load_extension",
@@ -346,6 +347,17 @@ export class AitherRuntime {
             this, streamId, token, signal, closeCallback, agent
           )
         );
+      },
+      remember: async (aitheronId, text) => {
+        const result = await this.#call(methods.aitheronRemember, [
+          aitheronId,
+          text
+        ]);
+        if (typeof result !== "string" || !result.trim()) {
+          throw new Error(
+            "Runtime returned an invalid memory document identifier");
+        }
+        return result;
       },
       clearHistory: (aitheronId) => this.#call(
         methods.clearAitheronHistory,
@@ -827,6 +839,14 @@ export class Aitheron {
     return this.#configuration.tokenCounter;
   }
 
+  get compaction() {
+    return this.#configuration.compaction;
+  }
+
+  get memory() {
+    return this.#configuration.memory;
+  }
+
   /**
    * Reads the accumulated estimated token usage for this Aitheron from the
    * Runtime. Resolves to null when usage is not available.
@@ -838,8 +858,10 @@ export class Aitheron {
 
   /**
    * Reads the full context budget snapshot for this Aitheron: the budget,
-   * accumulated usage and history, the configured token counter, and any
-   * recorded token counter failures.
+   * accumulated usage and history, the compaction and memory
+   * configuration and statistics, recent context events, the configured
+   * token counter, and any recorded token counter failures. Optional
+   * fields are absent when the Runtime has no value for them.
    */
   async contextUsageSnapshot() {
     this.#ensureOpen();
@@ -912,6 +934,21 @@ export class Aitheron {
     } finally {
       this.#pendingStreams.delete(opening);
     }
+  }
+
+  /**
+   * Explicitly writes one long-term memory fact for this Aitheron and
+   * resolves to the deterministic memory document ID. This is the only
+   * way memory is written: chat turns are never remembered silently.
+   * Remembering the same fact again upserts the same document instead
+   * of duplicating it.
+   */
+  async remember(text) {
+    this.#ensureOpen();
+    if (typeof text !== "string" || !text.trim()) {
+      throw new TypeError("Aitheron memory text must be a non-empty string");
+    }
+    return this.#dispatch.remember(this.#id, text);
   }
 
   async clearHistory() {
@@ -1011,6 +1048,101 @@ function normalizeTokenCounter(tokenCounter, fieldName) {
   );
 }
 
+const compactionSummarizationModes = new Set([
+  "provider",
+  "deterministic",
+  "off"
+]);
+
+const memoryWritePolicies = new Set(["explicit", "off"]);
+
+/**
+ * Validates a compaction policy and returns the Runtime form. Declaring
+ * the policy enables compaction unless `enabled` is explicitly false;
+ * unknown keys are rejected here instead of reaching the Runtime, which
+ * rejects unsupported options.
+ */
+function normalizeCompaction(compaction) {
+  if (!isRecord(compaction)) {
+    throw new TypeError("Aitheron compaction must be an object");
+  }
+  for (const key of Object.keys(compaction)) {
+    if (key !== "enabled" && key !== "summarization"
+        && key !== "keepRecentTurns") {
+      throw new TypeError(
+        `Aitheron compaction contains an unsupported option: ${key}. `
+          + "Supported options: enabled, summarization, keepRecentTurns");
+    }
+  }
+  const normalized = {};
+  if (compaction.enabled !== undefined) {
+    if (typeof compaction.enabled !== "boolean") {
+      throw new TypeError("Aitheron compaction.enabled must be a boolean");
+    }
+    normalized.enabled = compaction.enabled;
+  }
+  if (compaction.summarization !== undefined) {
+    if (!compactionSummarizationModes.has(compaction.summarization)) {
+      throw new TypeError(
+        'Aitheron compaction.summarization must be "provider", '
+          + '"deterministic", or "off"');
+    }
+    normalized.summarization = compaction.summarization;
+  }
+  if (compaction.keepRecentTurns !== undefined) {
+    if (!Number.isSafeInteger(compaction.keepRecentTurns)
+        || compaction.keepRecentTurns < 0) {
+      throw new TypeError(
+        "Aitheron compaction.keepRecentTurns must be a non-negative integer");
+    }
+    normalized.keep_recent_turns = compaction.keepRecentTurns;
+  }
+  return normalized;
+}
+
+/**
+ * Validates a long-term memory policy and returns the Runtime form.
+ * Declaring the policy enables memory unless `enabled` is explicitly
+ * false; unknown keys are rejected here instead of reaching the
+ * Runtime, which rejects unsupported options.
+ */
+function normalizeMemory(memory) {
+  if (!isRecord(memory)) {
+    throw new TypeError("Aitheron memory must be an object");
+  }
+  for (const key of Object.keys(memory)) {
+    if (key !== "enabled" && key !== "writePolicy"
+        && key !== "retrieveLimit") {
+      throw new TypeError(
+        `Aitheron memory contains an unsupported option: ${key}. `
+          + "Supported options: enabled, writePolicy, retrieveLimit");
+    }
+  }
+  const normalized = {};
+  if (memory.enabled !== undefined) {
+    if (typeof memory.enabled !== "boolean") {
+      throw new TypeError("Aitheron memory.enabled must be a boolean");
+    }
+    normalized.enabled = memory.enabled;
+  }
+  if (memory.writePolicy !== undefined) {
+    if (!memoryWritePolicies.has(memory.writePolicy)) {
+      throw new TypeError(
+        'Aitheron memory.writePolicy must be "explicit" or "off"');
+    }
+    normalized.write_policy = memory.writePolicy;
+  }
+  if (memory.retrieveLimit !== undefined) {
+    if (!Number.isSafeInteger(memory.retrieveLimit)
+        || memory.retrieveLimit <= 0) {
+      throw new TypeError(
+        "Aitheron memory.retrieveLimit must be a positive integer");
+    }
+    normalized.retrieve_limit = memory.retrieveLimit;
+  }
+  return normalized;
+}
+
 function normalizeAitheronConfiguration(configuration) {
   if (!isRecord(configuration)) {
     throw new TypeError("Aitheron configuration must be an object");
@@ -1064,6 +1196,22 @@ function normalizeAitheronConfiguration(configuration) {
       "tokenCounter"
     );
   }
+  if (configuration.compaction !== undefined) {
+    normalized.compaction = normalizeCompaction(configuration.compaction);
+    if (normalized.compaction.enabled !== false
+        && configuration.contextBudget === undefined) {
+      throw new TypeError(
+        "Aitheron compaction requires contextBudget when enabled");
+    }
+  }
+  if (configuration.memory !== undefined) {
+    normalized.memory = normalizeMemory(configuration.memory);
+    if (normalized.memory.enabled !== false
+        && configuration.sessionId === undefined) {
+      throw new TypeError(
+        "Aitheron memory requires a stable sessionId when enabled");
+    }
+  }
   return {
     normalized,
     publicConfiguration: {
@@ -1074,7 +1222,9 @@ function normalizeAitheronConfiguration(configuration) {
       providerOptions: configuration.providerOptions,
       tools: configuration.tools,
       contextBudget: configuration.contextBudget,
-      tokenCounter: configuration.tokenCounter
+      tokenCounter: configuration.tokenCounter,
+      compaction: configuration.compaction,
+      memory: configuration.memory
     }
   };
 }

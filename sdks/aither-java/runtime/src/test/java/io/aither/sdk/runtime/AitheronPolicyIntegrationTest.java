@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatProviderConfig;
 import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -189,6 +190,112 @@ final class AitheronPolicyIntegrationTest {
                     .tokenCounter(TokenCounter.named("nonexistent-counter"))
                     .build())
             );
+        }
+    }
+
+    @Test
+    void remembersFactsAndReportsCompactionAndMemorySnapshot() {
+        try (AitherRuntime runtime = AitherRuntime.builder()
+            .chatProvider(ChatProviderConfig.builder("fake")
+                .option("script", List.of(Map.of(
+                    "content", "Friday deploys.",
+                    "match_history_contains",
+                    "The customer deploys on Friday afternoons")))
+                .build())
+            .embeddingProvider(EmbeddingProviderConfig.builder("fake")
+                .option("dimensions", 8)
+                .build())
+            .vectorStore("memory", Map.of())
+            .enableAitherons()
+            .maxResidentAitherons(3)
+            .build()
+            .start()) {
+
+            Aitheron aitheron = runtime.createAitheron(AitheronConfig.builder()
+                .name("memory-agent")
+                .instructions("instructions")
+                .sessionId("user-42")
+                .contextBudget(32000)
+                .compaction(AitheronCompactionConfig.builder()
+                    .summarization(
+                        AitheronCompactionConfig.Summarization.DETERMINISTIC)
+                    .keepRecentTurns(2)
+                    .build())
+                .memory(AitheronMemoryConfig.builder()
+                    .retrieveLimit(3)
+                    .build())
+                .build());
+            assertEquals(
+                AitheronCompactionConfig.Summarization.DETERMINISTIC,
+                aitheron.compaction().summarization());
+            assertEquals(Integer.valueOf(3), aitheron.memory().retrieveLimit());
+
+            String documentId = aitheron.remember(
+                "The customer deploys on Friday afternoons");
+            assertTrue(documentId.startsWith("aither-memory:user-42:"),
+                documentId);
+            assertEquals(documentId, aitheron.remember(
+                "The customer deploys on Friday afternoons"));
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> aitheron.remember("  "));
+
+            ChatResponse response = aitheron.chat(
+                ChatMessage.user("When does the customer deploy?"));
+            assertEquals("Friday deploys.", response.message().content());
+
+            Map<String, Object> snapshot = aitheron.contextUsageSnapshot();
+            Map<?, ?> compaction = (Map<?, ?>) snapshot.get("compaction");
+            assertEquals(Boolean.TRUE, compaction.get("enabled"));
+            assertEquals("deterministic", compaction.get("summarization"));
+            assertEquals(2, ((Number) compaction.get("keep_recent_turns"))
+                .intValue());
+            Map<?, ?> memory = (Map<?, ?>) snapshot.get("memory");
+            assertEquals(Boolean.TRUE, memory.get("enabled"));
+            assertEquals("explicit", memory.get("write_policy"));
+            assertEquals(3, ((Number) memory.get("retrieve_limit")).intValue());
+            Map<?, ?> compactionStats =
+                (Map<?, ?>) snapshot.get("compaction_stats");
+            assertEquals(0, ((Number) compactionStats.get("count")).intValue());
+            Map<?, ?> memoryStats = (Map<?, ?>) snapshot.get("memory_stats");
+            assertEquals(2, ((Number) memoryStats.get("writes")).intValue());
+            assertEquals(1, ((Number) memoryStats.get("retrievals")).intValue());
+            assertEquals(1, ((Number) memoryStats.get("retrieved")).intValue());
+            List<?> events = (List<?>) snapshot.get("context_events");
+            assertEquals(3, events.size());
+            assertEquals("memory_write",
+                ((Map<?, ?>) events.get(0)).get("type"));
+            assertEquals("memory_retrieval",
+                ((Map<?, ?>) events.get(2)).get("type"));
+
+            // write_policy off refuses writes while memory stays declared.
+            Aitheron readOnly = runtime.createAitheron(AitheronConfig.builder()
+                .name("read-only-memory")
+                .instructions("instructions")
+                .sessionId("user-43")
+                .memory(AitheronMemoryConfig.builder()
+                    .writePolicy(AitheronMemoryConfig.WritePolicy.OFF)
+                    .build())
+                .build());
+            assertThrows(
+                IllegalStateException.class,
+                () -> readOnly.remember("must be refused"));
+
+            // Without memory declared, remember fails and the snapshot
+            // omits the optional compaction and memory configuration.
+            Aitheron plain = runtime.createAitheron(AitheronConfig.builder()
+                .name("plain-agent")
+                .instructions("instructions")
+                .build());
+            assertThrows(
+                IllegalStateException.class,
+                () -> plain.remember("must be refused"));
+            Map<String, Object> plainSnapshot = plain.contextUsageSnapshot();
+            assertTrue(!plainSnapshot.containsKey("compaction"));
+            assertTrue(!plainSnapshot.containsKey("memory"));
+            assertTrue(plainSnapshot.containsKey("compaction_stats"));
+            assertTrue(plainSnapshot.containsKey("memory_stats"));
+            assertEquals(List.of(), plainSnapshot.get("context_events"));
         }
     }
 

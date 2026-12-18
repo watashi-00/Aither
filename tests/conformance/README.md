@@ -29,7 +29,11 @@ allowed and denied tools, invalid schema, arguments, and results,
 result size and tool step limits (at the Runtime defaults of 65536
 bytes and 8 steps, and with configured non-default values),
 unknown and duplicate call ids, callback failure, deadlines,
-cancellation, and runtime close.
+cancellation, and runtime close. History compaction and explicit
+long-term memory are scenarios too: deterministic compaction keeps the
+sent context within budget with the savings in the snapshot, and a
+remembered fact is retrieved on a later turn without leaking into a
+peer Aitheron with a different session id.
 
 Both runners already execute inside the existing SDK CI workflows
 (`sdk-aither-java.yaml` through Maven, `sdk-aither-js.yaml` through
@@ -46,8 +50,9 @@ in sync.
    match assertion. `match_contains` and `match_not_contains` check
    only the last message the provider receives, which for tool results
    is the most recent tool result, not the whole history;
-   `match_history_contains` checks every message, which is how
-   persisted history is proven.
+   `match_history_contains` and `match_history_not_contains` check
+   every message, which is how persisted history, compacted summaries,
+   and memory isolation are proven.
 3. An `aitheron` scenario may declare named chat providers with
    `chat_providers` (name to `{ model, script }`) and select one with
    `aitheron_provider`. Any scenario may set `max_tool_steps` or
@@ -68,7 +73,18 @@ in sync.
    `instructions`, `context_budget`, and `token_counter` (a registered
    name or `{ "bytes_per_token": number }`); `expect.prompt_tokens`
    checks the fake provider's synthetic prompt usage, which reflects
-   the messages left after context trimming.
+   the messages left after context trimming. The `aitheron` object may
+   also declare `compaction` (`enabled`, `summarization`,
+   `keep_recent_turns`) and `memory` (`enabled`, `write_policy`,
+   `retrieve_limit`) in Runtime wire names; each runner maps them to
+   its SDK form. Memory scenarios set `embedding_dimensions` (the fake
+   embedding provider) and `vector_store` (for example `"memory"`),
+   list facts under `remember` with `remember_after_turn` naming how
+   many completed turns precede the writes (omit it to remember before
+   the first turn), and may add a `peer_aitheron` (`name`,
+   `session_id`, `turns`) that runs after the primary turns with the
+   same `aitheron` options; set `max_resident_aitherons` when both
+   stay resident.
 7. An `agent` scenario declares run policy under `agent`
    (`max_steps`, `max_tool_calls`, `max_total_tokens`,
    `max_duration_ms`, `tool_retries`, `approval_tools`,
@@ -83,8 +99,12 @@ in sync.
    `finish_reason`, `model`, `prompt_tokens`, `deltas`, `tool_calls`,
    `parsed`,
    `error_contains` (the chat rejects), `stop_reason`, `steps`,
-   `tool_call_count`, `error_code`, `finished_tools` (agent runs), or
-   `create_error_contains`
+   `tool_call_count`, `error_code`, `finished_tools` (agent runs),
+   `remember_id_prefix`, `context_snapshot` and
+   `peer_context_snapshot` (exact subset match against the context
+   usage snapshot, nested objects included), `context_event_types`
+   and `peer_context_event_types` (the ordered snapshot event types),
+   `peer_content`, or `create_error_contains`
    (Runtime creation rejects, for example on an invalid tool schema).
    Keep it to what both SDKs contractually expose; do not assert
    SDK-specific error classes.

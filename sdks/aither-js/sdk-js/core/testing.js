@@ -26,8 +26,8 @@ function assertScript(script) {
  * `{ content }`, `{ content, tool_calls: [{ name, arguments }] }`,
  * `{ deltas, content }`, `{ error: { message, status, retryable } }`, or
  * `{ content, latency_ms }`. A step may also set `finish_reason`, `usage`,
- * `delta_size`, and the `match_contains`, `match_not_contains`, and
- * `match_history_contains` assertions.
+ * `delta_size`, and the `match_contains`, `match_not_contains`,
+ * `match_history_contains`, and `match_history_not_contains` assertions.
  *
  * @param {object[]} script Scripted steps, consumed in order.
  * @param {object} [options] `model`, `on_exhausted` ("error" default or

@@ -66,19 +66,25 @@ do
     end, "expected the last message to contain 'expected'")
 end
 
--- match_not_contains and match_history_contains cover truncation and
--- persisted-history assertions that the last message alone cannot prove.
+-- match_not_contains, match_history_contains, and
+-- match_history_not_contains cover truncation, persisted-history, and
+-- isolation assertions that the last message alone cannot prove.
 do
     local fake = FakeChat.new({
         script = {
             { content = "ok", match_not_contains = "TAIL" },
-            { content = "ok", match_history_contains = "earlier" }
+            { content = "ok", match_history_contains = "earlier" },
+            { content = "ok", match_history_not_contains = "secret" }
         }
     })
     assert(fake:chat(user("truncated result"), {}).message.content == "ok")
     assert(fake:chat({
         { role = "user", content = "earlier turn" },
         { role = "assistant", content = "noted" },
+        { role = "user", content = "next" }
+    }, {}).message.content == "ok")
+    assert(fake:chat({
+        { role = "user", content = "earlier turn" },
         { role = "user", content = "next" }
     }, {}).message.content == "ok")
 
@@ -95,6 +101,18 @@ do
     assert_error(function()
         missing:chat(user("only turn"), {})
     end, "expected some message to contain 'earlier'")
+
+    local leaked = FakeChat.new({
+        script = {
+            { content = "ok", match_history_not_contains = "secret" }
+        }
+    })
+    assert_error(function()
+        leaked:chat({
+            { role = "system", content = "secret fact" },
+            { role = "user", content = "next" }
+        }, {})
+    end, "expected no message to contain 'secret'")
 end
 
 -- Configuration validation is explicit.
