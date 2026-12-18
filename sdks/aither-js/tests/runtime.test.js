@@ -1166,3 +1166,100 @@ test("runAgent rejects invalid options before opening a stream", async () => {
   assert.ok(!calls.some(({ method }) => method === "open_agent_stream"));
   await runtime.close();
 });
+
+test("observability configuration, handler drain, poll and snapshot", async () => {
+  const calls = [];
+  let pendingEvents = [
+    { type: "provider", operation: "chat", sequence: 1 },
+    { type: "agent_run", operation: "run", sequence: 2 }
+  ];
+  const adapter = {
+    create: async (configuration) => {
+      calls.push({ method: "create", configuration });
+      return { id: "handle" };
+    },
+    invoke: async (_handle, method, args) => {
+      calls.push({ method, args });
+      if (method === "chat") {
+        return { model: "fake", message: { role: "assistant", content: "ok" } };
+      }
+      if (method === "poll_observability_events") {
+        const events = pendingEvents;
+        pendingEvents = [];
+        return { events, dropped: 0 };
+      }
+      if (method === "usage_snapshot") {
+        return {
+          enabled: true,
+          totals: { provider_calls: 1, total_tokens: 15 },
+          by_provider_model: [],
+          by_aitheron: []
+        };
+      }
+      return null;
+    },
+    close: async () => {}
+  };
+  const received = [];
+  const runtime = await CoreRuntime.create({
+    chat: { provider: "fake", model: "fake-model" },
+    observability: {
+      max_events: 64,
+      prices: {
+        currency: "USD",
+        models: [{
+          model: "fake-model",
+          prompt_per_million: 2000,
+          completion_per_million: 4000
+        }]
+      }
+    }
+  }, {
+    adapter,
+    onEvent: (event) => {
+      received.push(event.type);
+      if (event.type === "provider") {
+        throw new Error("handler failure must not fail chat");
+      }
+    }
+  });
+  assert.equal(calls[0].configuration.observability.max_events, 64);
+  await runtime.start();
+  const response = await runtime.chat([{ role: "user", content: "hi" }]);
+  assert.equal(response.message.content, "ok");
+  assert.deepEqual(received, ["provider", "agent_run"]);
+
+  const snapshot = await runtime.usageSnapshot();
+  assert.equal(snapshot.totals.total_tokens, 15);
+  assert.equal(snapshot.totals.cost, undefined);
+
+  pendingEvents = [{ type: "tool", operation: "tool_call", sequence: 3 }];
+  const polled = await runtime.pollObservabilityEvents();
+  assert.equal(polled.events[0].type, "tool");
+  assert.equal(polled.dropped, 0);
+  await runtime.close();
+});
+
+test("observability configuration rejects invalid prices", async () => {
+  const adapter = {
+    create: async () => ({ id: "handle" }),
+    invoke: async () => null,
+    close: async () => {}
+  };
+  await assert.rejects(
+    CoreRuntime.create({
+      chat: { provider: "fake", model: "fake-model" },
+      observability: {
+        prices: {
+          currency: "USD",
+          models: [{
+            model: "fake-model",
+            prompt_per_million: -1,
+            completion_per_million: 0
+          }]
+        }
+      }
+    }, { adapter }),
+    /prompt_per_million must be a finite non-negative number/
+  );
+});

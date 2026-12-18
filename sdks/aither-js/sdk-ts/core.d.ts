@@ -295,6 +295,110 @@ export interface ContextUsageSnapshot {
   } | null;
   token_counter_errors: number;
   token_counter_last_error?: string | null;
+  /** Aggregated provider usage and cost for this Aitheron. */
+  usage?: UsageTotals;
+}
+
+
+/** Host-supplied price for one model, per million tokens. */
+export interface ModelPrice {
+  /** Provider name this price applies to; absent matches any provider. */
+  provider?: string;
+  model: string;
+  prompt_per_million: number;
+  completion_per_million: number;
+}
+
+/**
+ * Structured observability configuration. Events are emitted by default
+ * with payloads redacted; cost is estimated only from the host-supplied
+ * price table and is absent, not zero, without one.
+ */
+export interface ObservabilityConfiguration {
+  enabled?: boolean;
+  /** Include bounded prompt and tool payloads in events (default false). */
+  include_payloads?: boolean;
+  /** Maximum buffered events (default 1024, maximum 65536). */
+  max_events?: number;
+  prices?: {
+    currency: string;
+    models: ModelPrice[];
+  };
+}
+
+/** One completed observability span from the Runtime. */
+export interface ObservabilityEvent {
+  type: string;
+  operation?: string;
+  id?: string;
+  sequence?: number;
+  timestamp?: number;
+  trace_id?: string;
+  span_id?: string;
+  parent_span_id?: string;
+  aitheron_id?: number;
+  step?: number;
+  provider?: string;
+  model?: string;
+  tool_name?: string;
+  duration_ms?: number;
+  outcome?: "success" | "error" | "timeout" | "cancelled";
+  error_code?: string;
+  attempt?: number;
+  finish_reason?: string;
+  stop_reason?: string;
+  steps?: number;
+  tool_calls?: number;
+  input_count?: number;
+  result_count?: number;
+  document_count?: number;
+  dimensions?: number;
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+  };
+  cost?: { amount: number; currency: string };
+  payload?: Record<string, JsonValue>;
+  [field: string]: JsonValue | undefined;
+}
+
+/** Aggregated usage counters; cost appears only when priced. */
+export interface UsageTotals {
+  provider_calls: number;
+  tool_calls: number;
+  retrieval_calls: number;
+  embedding_calls: number;
+  agent_runs: number;
+  agent_steps: number;
+  retries: number;
+  errors: number;
+  duration_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  usage_calls: number;
+  unreported_usage_calls: number;
+  priced_calls: number;
+  unpriced_calls: number;
+  cost?: { amount: number; currency: string };
+  provider?: string;
+  model?: string;
+  aitheron_id?: number;
+  overflow?: boolean;
+}
+
+export interface UsageSnapshot {
+  enabled: boolean;
+  include_payloads: boolean;
+  pricing_configured: boolean;
+  currency?: string;
+  totals: UsageTotals;
+  by_provider_model: UsageTotals[];
+  by_aitheron: UsageTotals[];
+  buffered_events: number;
+  dropped_events: number;
+  callback_errors: number;
 }
 
 export interface RuntimeHostConfiguration {
@@ -328,6 +432,7 @@ export interface RuntimeHostConfiguration {
    */
   max_tool_result_bytes?: number;
   token_counter?: string | { bytes_per_token: number };
+  observability?: ObservabilityConfiguration;
   debug?: boolean;
   timeout?: number;
   total_timeout?: number;
@@ -601,7 +706,11 @@ export class Aitheron {
 export class AitherRuntime<Handle = unknown, Token = unknown> {
   static create<Handle, Token>(
     hostConfiguration: RuntimeHostConfiguration,
-    options: { adapter: RuntimeAdapter<Handle, Token>; tools?: AitherTool[] }
+    options: {
+      adapter: RuntimeAdapter<Handle, Token>;
+      tools?: AitherTool[];
+      onEvent?: (event: ObservabilityEvent) => void | Promise<void>;
+    }
   ): Promise<AitherRuntime<Handle, Token>>;
 
   readonly status: "created" | "starting" | "running" | "stopping" | "stopped" | "closed";
@@ -609,6 +718,19 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   stop(options?: { mode?: "drain" | "cancel"; timeout?: number }): Promise<void>;
   close(options?: { mode?: "drain" | "cancel"; timeout?: number }): Promise<void>;
   invoke(method: string, args?: unknown[]): Promise<unknown>;
+  /**
+   * Register an observability handler; returns an unsubscribe function.
+   * Handlers receive drained events after each operation and their
+   * failures never fail the operation.
+   */
+  onEvent(
+    handler: (event: ObservabilityEvent) => void | Promise<void>
+  ): () => void;
+  pollObservabilityEvents(): Promise<{
+    events: ObservabilityEvent[];
+    dropped: number;
+  }>;
+  usageSnapshot(): Promise<UsageSnapshot>;
   chat(messages: ChatMessage[], options?: Record<string, JsonValue>): Promise<ChatResponse>;
   /** Run a bounded agent loop to its typed stop reason. */
   runAgent(

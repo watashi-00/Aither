@@ -557,6 +557,39 @@ The context usage snapshot also carries the normalized `compaction` and
 `memory_stats`, and the bounded `context_events` list. See the
 [context budget guide](../../docs/context-budget.md).
 
+## Observability, usage, and cost
+
+Every completed provider call, tool call, retrieval, embedding, agent step,
+and agent run produces a structured `ObservabilityEvent` with trace and
+span correlation, duration, outcome, and provider-reported token usage.
+Payloads are redacted by default; prompt and tool content is never exported
+unless the host opts in. Register a listener or poll the bounded buffer:
+
+```java
+try (AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider("ollama", Map.of("model", "llama3.2:latest"))
+    .observability(ObservabilityConfig.builder()
+        .prices("USD", List.of(ObservabilityConfig.ModelPrice.of(
+            "ollama", "llama3.2:latest", 0, 0)))
+        .build())
+    .build()
+    .start()) {
+    Runnable unsubscribe = runtime.onEvent(exporter::send);
+    runtime.chat(List.of(ChatMessage.user("Hello")));
+    Map<String, Object> usage = runtime.usageSnapshot();
+    System.out.println(usage.get("totals"));
+}
+```
+
+The SDK drains the Runtime buffer after each synchronous operation and
+delivers events in emission order on the calling thread; a throwing listener
+never fails the operation. Without a listener,
+`pollObservabilityEvents()` returns the drained events and the
+bounded-buffer drop count. Cost is estimated only from the host price table
+and is absent, not zero, when no table priced the call. See the
+[observability guide](../../docs/observability.md) for the event schema and
+an OpenTelemetry exporter example.
+
 ## Testing with the fake provider
 
 `io.aither.sdk.testing.FakeProvider` builds a deterministic, zero-network

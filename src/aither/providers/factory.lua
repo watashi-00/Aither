@@ -191,6 +191,11 @@ local function instantiate_one(spec, entry, capability, created)
 
     local provider = provider_module.new(spec.options)
     created[#created + 1] = provider
+    -- Stamp the configured provider name so observability events report
+    -- the provider identity instead of guessing it from the model.
+    if type(provider) == "table" and provider.provider_name == nil then
+        provider.provider_name = spec.name
+    end
     local valid, contract_error = ProviderContracts.validate(capability, provider)
     if not valid then
         local message = "Provider factory '" .. spec.name .. "' returned an invalid "

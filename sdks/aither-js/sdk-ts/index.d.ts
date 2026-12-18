@@ -1,6 +1,7 @@
 import type {
   AitherTool,
   AitherRuntime as CoreRuntime,
+  ObservabilityEvent,
   RuntimeAdapter,
   RuntimeHostConfiguration
 } from "./core.js";
@@ -13,6 +14,7 @@ export interface CreateRuntimeOptions<Handle = object, Token = object>
   extends NapiAdapterOptions {
   adapter?: RuntimeAdapter<Handle, Token>;
   tools?: AitherTool[];
+  onEvent?: (event: ObservabilityEvent) => void | Promise<void>;
 }
 
 export function createRuntime<Handle = object, Token = object>(

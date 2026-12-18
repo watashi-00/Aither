@@ -1,6 +1,8 @@
 package io.aither.sdk.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -108,6 +110,30 @@ final class ConformanceMatrixTest {
         for (Object entry : list(scenario.get("tools"))) {
             builder.tool(hostTool(map(entry), calls));
         }
+        if (scenario.get("observability") != null) {
+            Map<String, Object> observability =
+                map(scenario.get("observability"));
+            ObservabilityConfig.Builder observabilityBuilder =
+                ObservabilityConfig.builder();
+            if (observability.get("prices") != null) {
+                Map<String, Object> prices = map(observability.get("prices"));
+                List<ObservabilityConfig.ModelPrice> models =
+                    new ArrayList<>();
+                for (Object entry : list(prices.get("models"))) {
+                    Map<String, Object> model = map(entry);
+                    models.add(new ObservabilityConfig.ModelPrice(
+                        (String) model.get("provider"),
+                        (String) model.get("model"),
+                        ((Number) model.get("prompt_per_million"))
+                            .doubleValue(),
+                        ((Number) model.get("completion_per_million"))
+                            .doubleValue()));
+                }
+                observabilityBuilder.prices(
+                    (String) prices.get("currency"), models);
+            }
+            builder.observability(observabilityBuilder.build());
+        }
         if (expect.get("create_error_contains") != null) {
             RuntimeException error = assertThrows(RuntimeException.class,
                 () -> builder.build().start().close());
@@ -196,6 +222,8 @@ final class ConformanceMatrixTest {
                         () -> runtime.chat(messages(scenario)));
                 }
                 case "agent" -> runAgentScenario(scenario, runtime, expect, calls);
+                case "observability" ->
+                    runObservabilityScenario(scenario, runtime, expect);
                 case "aitheron" -> {
                     ChatResponse response = null;
                     List<String> rememberIds = new ArrayList<>();
@@ -428,6 +456,118 @@ final class ConformanceMatrixTest {
                 expected.sort(null);
             }
             assertEquals(expected, actual);
+        }
+    }
+
+
+    private void runObservabilityScenario(
+            Map<String, Object> scenario,
+            AitherRuntime runtime,
+            Map<String, Object> expect) {
+        boolean callback = "callback".equals(scenario.get("collect"));
+        List<ObservabilityEvent> received = new CopyOnWriteArrayList<>();
+        if (callback) {
+            runtime.onEvent(received::add);
+        }
+        Aitheron aitheron = runtime.createAitheron(aitheronConfig(scenario));
+        try {
+            for (Object fact : list(scenario.get("remember"))) {
+                aitheron.remember((String) fact);
+            }
+            // The remember write has its own trace; the assertions below
+            // cover the agent run trace only.
+            if (callback) {
+                received.clear();
+            } else {
+                runtime.pollObservabilityEvents();
+            }
+            AgentRunResult result = aitheron.run(
+                ChatMessage.user((String) scenario.get("message")),
+                AgentRunOptions.builder().maxSteps(4).build());
+            assertEquals(expect.get("content"),
+                result.response().message().content());
+            List<ObservabilityEvent> events = callback
+                ? new ArrayList<>(received)
+                : runtime.pollObservabilityEvents().events();
+            List<String> types = new ArrayList<>();
+            for (ObservabilityEvent event : events) {
+                types.add(event.type());
+            }
+            assertEquals(expect.get("event_types"), types);
+            String traceId = events.get(0).traceId();
+            Long aitheronId = events.get(0).aitheronId();
+            for (ObservabilityEvent event : events) {
+                assertEquals(traceId, event.traceId());
+                assertEquals(aitheronId, event.aitheronId());
+            }
+            assertTrue(aitheronId != null, "events carry the aitheron id");
+            List<ObservabilityEvent> providers = events.stream()
+                .filter(event -> event.type().equals("provider")).toList();
+            List<ObservabilityEvent> steps = events.stream()
+                .filter(event -> event.type().equals("agent_step")).toList();
+            ObservabilityEvent embedding = events.stream()
+                .filter(event -> event.type().equals("embedding"))
+                .findFirst().orElseThrow();
+            ObservabilityEvent retrieval = events.stream()
+                .filter(event -> event.type().equals("retrieval"))
+                .findFirst().orElseThrow();
+            ObservabilityEvent tool = events.stream()
+                .filter(event -> event.type().equals("tool"))
+                .findFirst().orElseThrow();
+            ObservabilityEvent run = events.stream()
+                .filter(event -> event.type().equals("agent_run"))
+                .findFirst().orElseThrow();
+            assertEquals(retrieval.spanId(), embedding.parentSpanId());
+            assertEquals(steps.get(0).spanId(),
+                providers.get(0).parentSpanId());
+            assertEquals(steps.get(0).spanId(), tool.parentSpanId());
+            assertEquals(run.spanId(), steps.get(0).parentSpanId());
+            assertEquals("fake", providers.get(0).provider());
+            assertEquals("fake-model", providers.get(0).model());
+            assertEquals(
+                ((Number) expect.get("total_tokens")).longValue(),
+                run.usage().totalTokens().longValue());
+            String serialized = events.toString();
+            for (Object marker : list(expect.get("redacted"))) {
+                assertFalse(serialized.contains((String) marker),
+                    "event payload leaked " + marker);
+            }
+            Map<String, Object> snapshot = runtime.usageSnapshot();
+            Map<?, ?> totals = (Map<?, ?>) snapshot.get("totals");
+            assertEquals(
+                ((Number) expect.get("total_tokens")).longValue(),
+                ((Number) totals.get("total_tokens")).longValue());
+            assertEquals(
+                ((Number) expect.get("provider_calls")).longValue(),
+                ((Number) totals.get("provider_calls")).longValue());
+            assertEquals(
+                ((Number) expect.get("tool_calls")).longValue(),
+                ((Number) totals.get("tool_calls")).longValue());
+            if (expect.get("cost_amount") == null) {
+                assertFalse(totals.containsKey("cost"),
+                    "cost must be absent without a price table");
+                for (ObservabilityEvent provider : providers) {
+                    assertNull(provider.cost());
+                }
+            } else {
+                Map<?, ?> cost = (Map<?, ?>) totals.get("cost");
+                assertEquals(
+                    ((Number) expect.get("cost_amount")).doubleValue(),
+                    ((Number) cost.get("amount")).doubleValue());
+                assertEquals(expect.get("cost_currency"),
+                    cost.get("currency"));
+                assertEquals(
+                    ((Number) expect.get("cost_amount")).doubleValue() / 2,
+                    providers.get(0).cost().amount());
+            }
+            List<?> byAitheron = (List<?>) snapshot.get("by_aitheron");
+            assertEquals(1, byAitheron.size());
+            Map<?, ?> aitheronTotals = (Map<?, ?>) byAitheron.get(0);
+            assertEquals(
+                ((Number) expect.get("total_tokens")).longValue(),
+                ((Number) aitheronTotals.get("total_tokens")).longValue());
+        } finally {
+            aitheron.close();
         }
     }
 

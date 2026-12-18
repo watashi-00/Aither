@@ -1,6 +1,7 @@
 local Embeddings = require("aither.core.embeddings")
 local Errors = require("aither.errors")
 local Validation = require("aither.utils.validation")
+local Observability = require("aither.core.observability")
 
 local Retrieval = {}
 
@@ -374,7 +375,77 @@ local function cleanup_stale_chunks(config, source_documents, indexed_documents)
     end
 end
 
-local function index_documents_impl(config, documents, options, generate_many)
+-- One retrieval span per top-level operation; the embedding call inside
+-- it becomes a child span through the context handed to the operation.
+local function observed(config, context, operation, payload, fn, describe)
+    local tracker = config._observability
+    if not tracker then
+        return fn(context)
+    end
+    context = context or {}
+    if not context.trace_id then
+        context.trace_id = tracker:new_trace(context.aitheron_id).trace_id
+    end
+    local span_id = tracker:new_span_id()
+    local started = tracker:now_ms()
+    local child_context = {}
+    for key, value in pairs(context) do
+        child_context[key] = value
+    end
+    child_context.parent_span_id = span_id
+    local ok, result = pcall(fn, child_context)
+    local duration_ms = math.max(0, tracker:now_ms() - started)
+    local store_name = Observability.provider_identity(config.vector_store)
+    local fields = {}
+    if ok and describe then
+        local described_ok, described = pcall(describe, result)
+        if described_ok and type(described) == "table" then
+            fields = described
+        end
+    end
+    if not ok then
+        local code = Observability.error_code(result, "retrieval_error")
+        tracker:emit({
+            type = "retrieval",
+            operation = operation,
+            trace_id = context.trace_id,
+            span_id = span_id,
+            parent_span_id = context.parent_span_id,
+            aitheron_id = context.aitheron_id,
+            provider = store_name,
+            duration_ms = duration_ms,
+            outcome = code == "cancelled" and "cancelled"
+                or (code == "timeout" or code == "deadline_exceeded")
+                    and "timeout" or "error",
+            error_code = code,
+            payload = tracker.include_payloads and {
+                input = Observability.bounded_payload(payload)
+            } or nil
+        })
+        error(result, 0)
+    end
+    tracker:emit({
+        type = "retrieval",
+        operation = operation,
+        trace_id = context.trace_id,
+        span_id = span_id,
+        parent_span_id = context.parent_span_id,
+        aitheron_id = context.aitheron_id,
+        provider = store_name,
+        model = fields.model,
+        duration_ms = duration_ms,
+        outcome = "success",
+        result_count = fields.result_count,
+        document_count = fields.document_count,
+        payload = tracker.include_payloads and {
+            input = Observability.bounded_payload(payload),
+            results = Observability.bounded_payload(fields.payload_results)
+        } or nil
+    })
+    return result
+end
+
+local function index_documents_impl(config, documents, options, generate_many, context)
     local normalized_documents = validate_documents(documents)
     if #normalized_documents == 0 then
         return 0
@@ -400,7 +471,7 @@ local function index_documents_impl(config, documents, options, generate_many)
             batch_documents[#batch_documents + 1] = expanded[index]
             inputs[#inputs + 1] = expanded[index].text
         end
-        local embeddings = generate_many(inputs)
+        local embeddings = generate_many(inputs, context)
         upsert_embeddings(config, batch_documents, embeddings)
     end
     cleanup_stale_chunks(config, normalized_documents, expanded)
@@ -411,10 +482,18 @@ end
 ---@param documents AitherDocument[]
 ---@param options AitherIndexOptions?
 ---@return integer
-function Retrieval.index_documents(config, documents, options)
-    return index_documents_impl(config, documents, options, function(inputs)
-        return Embeddings.generate_many(config, inputs)
-    end)
+function Retrieval.index_documents(config, documents, options, context)
+    return observed(
+        config, context, "index_documents", documents,
+        function(child_context)
+            return index_documents_impl(
+                config, documents, options, function(inputs, ctx)
+                    return Embeddings.generate_many(config, inputs, ctx)
+                end, child_context)
+        end,
+        function(indexed)
+            return { document_count = indexed }
+        end)
 end
 
 ---@param config AitherConfig
@@ -422,16 +501,27 @@ end
 ---@param transport AitherTransport
 ---@param options AitherIndexOptions?
 ---@return integer
-function Retrieval.index_documents_async(config, documents, transport, options)
-    return index_documents_impl(config, documents, options, function(inputs)
-        return Embeddings.generate_many_async(config, inputs, transport)
-    end)
+function Retrieval.index_documents_async(
+    config, documents, transport, options, context
+)
+    return observed(
+        config, context, "index_documents", documents,
+        function(child_context)
+            return index_documents_impl(
+                config, documents, options, function(inputs, ctx)
+                    return Embeddings.generate_many_async(
+                        config, inputs, transport, ctx)
+                end, child_context)
+        end,
+        function(indexed)
+            return { document_count = indexed }
+        end)
 end
 
 ---@param config AitherConfig
 ---@param document_ids string[]
 ---@return integer
-function Retrieval.delete_documents(config, document_ids)
+local function delete_documents_impl(config, document_ids)
     local normalized_ids = validate_document_ids(document_ids)
     if #normalized_ids == 0 then
         return 0
@@ -466,19 +556,43 @@ function Retrieval.delete_documents(config, document_ids)
     return deleted
 end
 
+function Retrieval.delete_documents(config, document_ids, context)
+    return observed(
+        config, context, "delete_documents", document_ids,
+        function()
+            return delete_documents_impl(config, document_ids)
+        end,
+        function(deleted)
+            return { document_count = deleted }
+        end)
+end
+
 ---@param config AitherConfig
 ---@param query string
 ---@param options AitherVectorStoreSearchOptions
 ---@return AitherVectorSearchResult[]
-function Retrieval.retrieve(config, query, options)
+function Retrieval.retrieve(config, query, options, context)
     if type(options) ~= "table"
         or not Validation.is_positive_integer(options.limit) then
         error("Retrieval options.limit must be a positive integer", 2)
     end
-
-    require_vector_store(config)
-    local embedding = Embeddings.generate(config, query)
-    return retrieve_with_embedding(config, embedding, options)
+    return observed(
+        config, context, "retrieve", query,
+        function(child_context)
+            require_vector_store(config)
+            local embedding =
+                Embeddings.generate(config, query, child_context)
+            local results =
+                retrieve_with_embedding(config, embedding, options)
+            return { results = results, model = embedding.model }
+        end,
+        function(outcome)
+            return {
+                result_count = #outcome.results,
+                model = outcome.model,
+                payload_results = outcome.results
+            }
+        end).results
 end
 
 ---@param config AitherConfig
@@ -486,15 +600,28 @@ end
 ---@param options AitherVectorStoreSearchOptions
 ---@param transport AitherTransport
 ---@return AitherVectorSearchResult[]
-function Retrieval.retrieve_async(config, query, options, transport)
+function Retrieval.retrieve_async(config, query, options, transport, context)
     if type(options) ~= "table"
         or not Validation.is_positive_integer(options.limit) then
         error("Retrieval options.limit must be a positive integer", 3)
     end
-
-    require_vector_store(config)
-    local embedding = Embeddings.generate_async(config, query, transport)
-    return retrieve_with_embedding(config, embedding, options)
+    return observed(
+        config, context, "retrieve", query,
+        function(child_context)
+            require_vector_store(config)
+            local embedding = Embeddings.generate_async(
+                config, query, transport, child_context)
+            local results =
+                retrieve_with_embedding(config, embedding, options)
+            return { results = results, model = embedding.model }
+        end,
+        function(outcome)
+            return {
+                result_count = #outcome.results,
+                model = outcome.model,
+                payload_results = outcome.results
+            }
+        end).results
 end
 
 return Retrieval

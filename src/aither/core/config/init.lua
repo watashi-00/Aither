@@ -84,6 +84,140 @@ local function validate_concurrency(config)
     return true
 end
 
+
+local MAX_PRICE_MODELS = 128
+
+local function validate_observability(config)
+    local observability = config.observability
+    if observability == nil then
+        return true
+    end
+    if type(observability) ~= "table" then
+        return false, "observability must be a table"
+    end
+    for key in pairs(observability) do
+        if key ~= "enabled" and key ~= "include_payloads"
+            and key ~= "max_events" and key ~= "prices" then
+            return false, "observability contains an unsupported option: "
+                .. tostring(key)
+        end
+    end
+    for _, key in ipairs({ "enabled", "include_payloads" }) do
+        if observability[key] ~= nil
+            and type(observability[key]) ~= "boolean" then
+            return false, "observability." .. key .. " must be a boolean"
+        end
+    end
+    if observability.max_events ~= nil
+        and (not Validation.is_positive_integer(observability.max_events)
+            or observability.max_events > 65536) then
+        return false, "observability.max_events must be a positive integer "
+            .. "no greater than 65536"
+    end
+    if observability.max_events ~= nil
+        and type(config.events) == "table"
+        and config.events.max_events ~= nil
+        and config.events.max_events ~= observability.max_events then
+        return false, "observability.max_events and events.max_events "
+            .. "must agree when both are configured"
+    end
+    local prices = observability.prices
+    if prices == nil then
+        return true
+    end
+    if type(prices) ~= "table" then
+        return false, "observability.prices must be a table"
+    end
+    for key in pairs(prices) do
+        if key ~= "currency" and key ~= "models" then
+            return false, "observability.prices contains an unsupported "
+                .. "option: " .. tostring(key)
+        end
+    end
+    if not Validation.is_non_empty_string(prices.currency)
+        or #prices.currency > 16 then
+        return false, "observability.prices.currency must be a non-empty "
+            .. "string of at most 16 bytes"
+    end
+    local is_dense, count = Validation.is_dense_array(prices.models)
+    if not is_dense or count == 0 or count > MAX_PRICE_MODELS then
+        return false, "observability.prices.models must be a dense array "
+            .. "of 1 to " .. MAX_PRICE_MODELS .. " price entries"
+    end
+    local seen = {}
+    for index = 1, count do
+        local entry = prices.models[index]
+        local label = "observability.prices.models[" .. index .. "]"
+        if type(entry) ~= "table" then
+            return false, label .. " must be a table"
+        end
+        for key in pairs(entry) do
+            if key ~= "provider" and key ~= "model"
+                and key ~= "prompt_per_million"
+                and key ~= "completion_per_million" then
+                return false, label .. " contains an unsupported option: "
+                    .. tostring(key)
+            end
+        end
+        if entry.provider ~= nil
+            and (not Validation.is_non_empty_string(entry.provider)
+                or #entry.provider > 128) then
+            return false, label .. ".provider must be a non-empty string "
+                .. "of at most 128 bytes"
+        end
+        if not Validation.is_non_empty_string(entry.model)
+            or #entry.model > 256 then
+            return false, label .. ".model must be a non-empty string "
+                .. "of at most 256 bytes"
+        end
+        for _, key in ipairs({
+            "prompt_per_million", "completion_per_million"
+        }) do
+            if not Validation.is_finite_number(entry[key])
+                or entry[key] < 0 then
+                return false, label .. "." .. key
+                    .. " must be a finite non-negative number"
+            end
+        end
+        local identity = (entry.provider or "") .. "\0" .. entry.model
+        if seen[identity] then
+            return false, label .. " duplicates an earlier price entry "
+                .. "for the same provider and model"
+        end
+        seen[identity] = true
+    end
+    return true
+end
+
+-- Copy the validated observability configuration so later host mutation
+-- of the original table cannot change Runtime behavior or pricing.
+local function normalize_observability(observability)
+    if observability == nil then
+        return nil
+    end
+    local normalized = {
+        enabled = observability.enabled,
+        include_payloads = observability.include_payloads,
+        max_events = observability.max_events
+    }
+    if observability.prices then
+        local models = {}
+        for index, entry in ipairs(observability.prices.models) do
+            models[index] = {
+                provider = entry.provider,
+                model = entry.model,
+                prompt_per_million = entry.prompt_per_million,
+                completion_per_million = entry.completion_per_million
+            }
+        end
+        normalized.prices = {
+            currency = observability.prices.currency,
+            models = models
+        }
+    end
+    return normalized
+end
+
 ---@param config AitherConfig
 ---@return Config
 function Config.new(config)
@@ -122,6 +256,7 @@ function Config.new(config)
     self.max_tool_result_bytes = config.max_tool_result_bytes
         or DEFAULT_MAX_TOOL_RESULT_BYTES
     self.events = config.events
+    self.observability = normalize_observability(config.observability)
     self.token_counter = config.token_counter
 
     return self
@@ -266,6 +401,12 @@ function Config.validate(config)
         end
     end
 
+    local observability_valid, observability_error =
+        validate_observability(config)
+    if not observability_valid then
+        return false, observability_error
+    end
+
     if config.tools ~= nil then
         if type(config.tools) ~= "table" then
             return false, "tools must be a table"
@@ -391,6 +532,8 @@ end
 ---@field provider_configs table<string, table>?
 ---@field chat_providers table<string, AitherModelProviderConfig|AitherChatModel>? Named chat providers an Aitheron can select by name.
 ---@field tools AitherToolConfiguration?
+---@field events AitherEventsConfig?
+---@field observability AitherObservabilityConfig?
 
 ---@class AitherToolConfiguration
 ---@field allow string[]? Names of registered tools that providers may call.
@@ -415,6 +558,22 @@ end
 
 ---@class AitherEventsConfig
 ---@field max_events integer? Maximum buffered events; defaults to 1024.
+
+---@class AitherObservabilityConfig
+---@field enabled boolean? Emit structured events and aggregate usage; defaults to true.
+---@field include_payloads boolean? Include bounded prompt and tool payloads in events; defaults to false (redacted).
+---@field max_events integer? Maximum buffered events; defaults to 1024, at most 65536.
+---@field prices AitherPriceTable? Host-supplied prices for cost estimation; absent means no cost is reported.
+
+---@class AitherPriceTable
+---@field currency string Currency code the prices are denominated in.
+---@field models AitherModelPrice[] At most 128 entries.
+
+---@class AitherModelPrice
+---@field provider string? Provider name this price applies to; absent matches any provider.
+---@field model string Model name this price applies to.
+---@field prompt_per_million number Price per million prompt tokens.
+---@field completion_per_million number Price per million completion tokens.
 
 ---@alias AitherChatMessageRole "system"|"user"|"assistant"|"tool"
 

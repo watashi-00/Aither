@@ -27,9 +27,21 @@ async function verifyPublicTypes() {
         api_key: "test-key"
       },
       embedding: { provider: "test", model: "fake" },
-      vector_store: { provider: "memory" }
+      vector_store: { provider: "memory" },
+      observability: {
+        max_events: 256,
+        prices: {
+          currency: "USD",
+          models: [{
+            provider: "openai_compatible",
+            model: "fake",
+            prompt_per_million: 2000,
+            completion_per_million: 4000
+          }]
+        }
+      }
     },
-    { adapter }
+    { adapter, onEvent: (event) => void event.trace_id }
   );
   await runtime.indexDocuments(
     [{ id: "doc-1", text: "hello", metadata: { tenant: "acme" } }],
@@ -99,6 +111,14 @@ async function verifyPublicTypes() {
     if (event.type === "compaction") void event.tokens_saved;
     if (event.type === "memory_write") void event.document_id;
   }
+  void snapshot.usage?.total_tokens;
+  const unsubscribe = runtime.onEvent((event) => void event.cost?.amount);
+  unsubscribe();
+  const drained = await runtime.pollObservabilityEvents();
+  void drained.dropped;
+  const usage = await runtime.usageSnapshot();
+  void usage.totals.cost?.currency;
+  void usage.by_provider_model[0]?.provider;
   await resident.close();
   await runtime.close();
   await explicitCoreRuntime.close();

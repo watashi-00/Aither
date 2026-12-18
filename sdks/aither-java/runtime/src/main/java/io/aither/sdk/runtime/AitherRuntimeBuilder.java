@@ -214,6 +214,21 @@ public final class AitherRuntimeBuilder {
         return this;
     }
 
+    /**
+     * Configures structured observability events, token usage
+     * aggregation, and host-priced cost estimation.
+     *
+     * @param observability observability configuration
+     * @return this builder
+     */
+    public AitherRuntimeBuilder observability(
+        ObservabilityConfig observability
+    ) {
+        Objects.requireNonNull(observability, "observability");
+        hostConfiguration.put("observability", observability.toRuntimeValue());
+        return this;
+    }
+
     /** Registers an application-owned tool implemented by this Java process. */
     public AitherRuntimeBuilder tool(AitherTool tool) {
         Objects.requireNonNull(tool, "tool");

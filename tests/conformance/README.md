@@ -33,7 +33,13 @@ cancellation, and runtime close. History compaction and explicit
 long-term memory are scenarios too: deterministic compaction keeps the
 sent context within budget with the savings in the snapshot, and a
 remembered fact is retrieved on a later turn without leaking into a
-peer Aitheron with a different session id.
+peer Aitheron with a different session id. Observability scenarios run
+an Aitheron agent turn with memory retrieval and a host tool and assert
+the same event trace in both SDKs: event order, one trace id, span
+parentage, token totals, host-priced cost through the callback path,
+cost absent (not zero) without a price table through the poll path,
+and payload redaction of prompt, tool arguments, tool results, and
+remembered facts.
 
 Both runners already execute inside the existing SDK CI workflows
 (`sdk-aither-java.yaml` through Maven, `sdk-aither-js.yaml` through
@@ -43,8 +49,8 @@ in sync.
 ## Adding a scenario
 
 1. Append an entry to `scenarios.json` with a unique `id` and a `kind`:
-   `chat`, `stream`, `embed`, `cancel`, `lifecycle`, `aitheron`, or
-   `agent`.
+   `chat`, `stream`, `embed`, `cancel`, `lifecycle`, `aitheron`,
+   `agent`, or `observability`.
 2. Script the fake provider with `script` steps. A step carries
    `content`, `deltas`, `tool_calls`, `error`, `finish_reason`, or a
    match assertion. `match_contains` and `match_not_contains` check
@@ -101,7 +107,14 @@ in sync.
    `parallel` when handler invocation order is nondeterministic; tool
    result and finished-event order stay deterministic and are asserted
    through `finished_tools`.
-8. State the normalized expectation in `expect`: `content`,
+8. An `observability` scenario sets `collect` to `callback` or `poll`,
+   optionally declares a host price table under `observability.prices`,
+   remembers facts, and runs one Aitheron agent turn with `message`;
+   `expect` pins `event_types` for the run trace, `total_tokens`,
+   `provider_calls`, `tool_calls`, `cost_amount` (null when cost must
+   be absent), and `redacted` markers that must not appear in any
+   serialized event.
+9. State the normalized expectation in `expect`: `content`,
    `finish_reason`, `model`, `prompt_tokens`, `deltas`, `tool_calls`,
    `parsed`,
    `error_contains` (the chat rejects), `stop_reason`, `steps`,
@@ -114,7 +127,7 @@ in sync.
    (Runtime creation rejects, for example on an invalid tool schema).
    Keep it to what both SDKs contractually expose; do not assert
    SDK-specific error classes.
-9. If the runners disagree, that is the matrix working. Fix the SDK that
+10. If the runners disagree, that is the matrix working. Fix the SDK that
    diverges in the same change when the fix is small and safe. When it is
    not, open an issue and record the exception in the scenario with an
    `exceptions` entry naming the SDK, the observed behavior, and the

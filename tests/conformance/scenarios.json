@@ -1762,6 +1762,172 @@
           "memory_retrieval"
         ]
       }
+    },
+    {
+      "id": "observability-callback-trace-cost",
+      "kind": "observability",
+      "aitherons_enabled": true,
+      "embedding_dimensions": 8,
+      "vector_store": "memory",
+      "session_id": "conformance-observability-callback",
+      "collect": "callback",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "get_time",
+              "arguments": {
+                "zone": "SECRET_ZONE"
+              }
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 500,
+            "total_tokens": 1500
+          }
+        },
+        {
+          "content": "the time is 12:00",
+          "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 500,
+            "total_tokens": 1500
+          }
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_time",
+          "behavior": "result",
+          "result": "SECRET_RESULT"
+        }
+      ],
+      "remember": [
+        "SECRET_FACT deploys on Friday"
+      ],
+      "message": "SECRET_PROMPT what time is it?",
+      "aitheron": {
+        "instructions": "Answer briefly.",
+        "memory": {
+          "write_policy": "explicit",
+          "retrieve_limit": 3
+        }
+      },
+      "expect": {
+        "content": "the time is 12:00",
+        "event_types": [
+          "embedding",
+          "retrieval",
+          "provider",
+          "tool",
+          "agent_step",
+          "provider",
+          "agent_step",
+          "agent_run"
+        ],
+        "total_tokens": 3000,
+        "provider_calls": 2,
+        "tool_calls": 1,
+        "redacted": [
+          "SECRET_PROMPT",
+          "SECRET_ZONE",
+          "SECRET_RESULT",
+          "SECRET_FACT"
+        ],
+        "cost_amount": 8,
+        "cost_currency": "USD"
+      },
+      "observability": {
+        "prices": {
+          "currency": "USD",
+          "models": [
+            {
+              "provider": "fake",
+              "model": "fake-model",
+              "prompt_per_million": 2000,
+              "completion_per_million": 4000
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "observability-poll-no-prices",
+      "kind": "observability",
+      "aitherons_enabled": true,
+      "embedding_dimensions": 8,
+      "vector_store": "memory",
+      "session_id": "conformance-observability-poll",
+      "collect": "poll",
+      "script": [
+        {
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "get_time",
+              "arguments": {
+                "zone": "SECRET_ZONE"
+              }
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 500,
+            "total_tokens": 1500
+          }
+        },
+        {
+          "content": "the time is 12:00",
+          "usage": {
+            "prompt_tokens": 1000,
+            "completion_tokens": 500,
+            "total_tokens": 1500
+          }
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_time",
+          "behavior": "result",
+          "result": "SECRET_RESULT"
+        }
+      ],
+      "remember": [
+        "SECRET_FACT deploys on Friday"
+      ],
+      "message": "SECRET_PROMPT what time is it?",
+      "aitheron": {
+        "instructions": "Answer briefly.",
+        "memory": {
+          "write_policy": "explicit",
+          "retrieve_limit": 3
+        }
+      },
+      "expect": {
+        "content": "the time is 12:00",
+        "event_types": [
+          "embedding",
+          "retrieval",
+          "provider",
+          "tool",
+          "agent_step",
+          "provider",
+          "agent_step",
+          "agent_run"
+        ],
+        "total_tokens": 3000,
+        "provider_calls": 2,
+        "tool_calls": 1,
+        "redacted": [
+          "SECRET_PROMPT",
+          "SECRET_ZONE",
+          "SECRET_RESULT",
+          "SECRET_FACT"
+        ],
+        "cost_amount": null
+      }
     }
   ]
 }

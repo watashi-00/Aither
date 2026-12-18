@@ -27,7 +27,9 @@ const methods = {
   cancelAsyncTool: "cancel_async_tool",
   completeAsyncTool: "complete_async_tool",
   pollAsyncTools: "poll_async_tools",
-  aitheronContextUsage: "aitheron_context_usage"
+  aitheronContextUsage: "aitheron_context_usage",
+  pollObservabilityEvents: "poll_observability_events",
+  usageSnapshot: "usage_snapshot"
 };
 
 const hostConfigurationKeys = new Set([
@@ -46,7 +48,8 @@ const hostConfigurationKeys = new Set([
   "limits",
   "max_tool_steps",
   "max_tool_result_bytes",
-  "token_counter"
+  "token_counter",
+  "observability"
 ]);
 
 export class AitherRuntime {
@@ -58,6 +61,8 @@ export class AitherRuntime {
   #streams = new Set();
   #retainedTokens = new Set();
   #closing = false;
+  #eventHandlers = new Set();
+  #drainingEvents = false;
   #closePromise;
   #startPromise;
   #stopPromise;
@@ -68,7 +73,7 @@ export class AitherRuntime {
     this.#hostTools = hostTools;
   }
 
-  static async create(hostConfiguration, { adapter, tools } = {}) {
+  static async create(hostConfiguration, { adapter, tools, onEvent } = {}) {
     if (!isRecord(hostConfiguration)) {
       throw new TypeError("hostConfiguration must be an object");
     }
@@ -103,6 +108,11 @@ export class AitherRuntime {
     );
     const hostTools = normalizeHostTools(tools);
     const normalizedConfiguration = { ...hostConfiguration };
+    if (hostConfiguration.observability !== undefined) {
+      normalizedConfiguration.observability = normalizeObservability(
+        hostConfiguration.observability
+      );
+    }
     if (hostConfiguration.token_counter !== undefined) {
       normalizedConfiguration.token_counter = normalizeTokenCounter(
         hostConfiguration.token_counter,
@@ -121,7 +131,11 @@ export class AitherRuntime {
     } catch (error) {
       throw normalizeError(error);
     }
-    return new AitherRuntime(adapter, handle, hostTools);
+    const runtime = new AitherRuntime(adapter, handle, hostTools);
+    if (onEvent !== undefined) {
+      runtime.onEvent(onEvent);
+    }
+    return runtime;
   }
 
   get status() {
@@ -193,6 +207,7 @@ export class AitherRuntime {
         } finally {
           this.#state = "stopped";
         }
+        await this.#drainEvents();
         throwCollectedErrors(
           [stopError, ...cleanupErrors],
           "Runtime shutdown failed"
@@ -227,6 +242,7 @@ export class AitherRuntime {
           errors.push(normalizeError(error));
         }
       }
+      await this.#drainEvents();
       this.#state = "closed";
       let handleClosed = false;
       try {
@@ -256,6 +272,58 @@ export class AitherRuntime {
       throw new TypeError("invoke requires a method name and argument array");
     }
     return this.#invoke(method, args);
+  }
+
+  /**
+   * Register an observability event handler. The SDK drains the
+   * Runtime's bounded event buffer after each operation and delivers
+   * events in emission order; a throwing or rejecting handler never
+   * fails the operation that produced the event. Returns an
+   * unsubscribe function. Registering a handler consumes the buffer,
+   * so pollObservabilityEvents then only sees events no handler took.
+   */
+  onEvent(handler) {
+    if (typeof handler !== "function") {
+      throw new TypeError("onEvent requires a handler function");
+    }
+    if (this.#eventHandlers.size >= 64) {
+      throw new Error("observability handler limit exceeded: at most 64");
+    }
+    this.#eventHandlers.add(handler);
+    return () => {
+      this.#eventHandlers.delete(handler);
+    };
+  }
+
+  /**
+   * Drain pending observability events: provider, tool, retrieval,
+   * embedding, agent step and run spans with trace correlation, usage,
+   * and cost when a host price table priced the call. The dropped count
+   * reports bounded-buffer overflow since the last drain.
+   */
+  async pollObservabilityEvents() {
+    const result = await this.#call(methods.pollObservabilityEvents, []);
+    if (!result || typeof result !== "object"
+        || !Array.isArray(result.events)) {
+      throw new Error("Runtime returned invalid observability events");
+    }
+    return {
+      events: result.events,
+      dropped: result.dropped ?? 0
+    };
+  }
+
+  /**
+   * Aggregated token usage and cost for this Runtime: totals, a bounded
+   * provider/model breakdown, and a bounded per-Aitheron breakdown.
+   * Cost is absent, not zero, when no host price table priced a call.
+   */
+  async usageSnapshot() {
+    const result = await this.#call(methods.usageSnapshot, []);
+    if (!result || typeof result !== "object" || !result.totals) {
+      throw new Error("Runtime returned an invalid usage snapshot");
+    }
+    return result;
   }
 
   async chat(messages, options = {}) {
@@ -765,14 +833,60 @@ export class AitherRuntime {
   }
 
   async #invoke(method, args) {
+    let result;
+    let failure;
     try {
-      return await this.#enqueue(() => this.#adapter.invoke(
+      result = await this.#enqueue(() => this.#adapter.invoke(
         this.#handle,
         method,
         args
       ));
     } catch (error) {
-      throw normalizeError(error);
+      failure = normalizeError(error);
+    }
+    if (method !== methods.pollObservabilityEvents
+        && method !== methods.usageSnapshot) {
+      await this.#drainEvents();
+    }
+    if (failure) {
+      throw failure;
+    }
+    return result;
+  }
+
+  async #drainEvents() {
+    if (this.#eventHandlers.size === 0 || this.#drainingEvents) {
+      return;
+    }
+    this.#drainingEvents = true;
+    try {
+      while (this.#eventHandlers.size > 0) {
+        let batch;
+        try {
+          batch = await this.#enqueue(() => this.#adapter.invoke(
+            this.#handle,
+            methods.pollObservabilityEvents,
+            []
+          ));
+        } catch {
+          return;
+        }
+        const events = Array.isArray(batch?.events) ? batch.events : [];
+        if (events.length === 0) {
+          return;
+        }
+        for (const event of events) {
+          for (const handler of [...this.#eventHandlers]) {
+            try {
+              await handler(event);
+            } catch {
+              // Observability handlers never fail the operation.
+            }
+          }
+        }
+      }
+    } finally {
+      this.#drainingEvents = false;
     }
   }
 
@@ -805,6 +919,8 @@ export class Aitheron {
   #pendingStreams = new Set();
   #closed = false;
   #closing = false;
+  #eventHandlers = new Set();
+  #drainingEvents = false;
   #closePromise;
   #startPromise;
   #stopPromise;
@@ -996,6 +1112,109 @@ export class Aitheron {
       throw new Error("Aitheron has been closed");
     }
   }
+}
+
+/**
+ * Validates the observability host configuration and returns the Runtime
+ * form. Prices are host-supplied only; the Runtime ships no provider
+ * pricing, and cost stays absent when no table is configured.
+ */
+function normalizeObservability(observability) {
+  if (!isRecord(observability)) {
+    throw new TypeError("observability must be an object");
+  }
+  for (const key of Object.keys(observability)) {
+    if (!["enabled", "include_payloads", "max_events", "prices"]
+        .includes(key)) {
+      throw new TypeError(
+        `observability contains an unsupported option: ${key}. `
+          + "Supported options: enabled, include_payloads, max_events, "
+          + "prices");
+    }
+  }
+  const normalized = {};
+  for (const key of ["enabled", "include_payloads"]) {
+    if (observability[key] !== undefined) {
+      if (typeof observability[key] !== "boolean") {
+        throw new TypeError(`observability.${key} must be a boolean`);
+      }
+      normalized[key] = observability[key];
+    }
+  }
+  if (observability.max_events !== undefined) {
+    validateToolLimit(observability.max_events, "observability.max_events", 65536);
+    normalized.max_events = observability.max_events;
+  }
+  if (observability.prices !== undefined) {
+    normalized.prices = normalizePriceTable(observability.prices);
+  }
+  return normalized;
+}
+
+function normalizePriceTable(prices) {
+  if (!isRecord(prices)) {
+    throw new TypeError("observability.prices must be an object");
+  }
+  for (const key of Object.keys(prices)) {
+    if (key !== "currency" && key !== "models") {
+      throw new TypeError(
+        `observability.prices contains an unsupported option: ${key}`);
+    }
+  }
+  if (typeof prices.currency !== "string" || !prices.currency.trim()
+      || prices.currency.length > 16) {
+    throw new TypeError(
+      "observability.prices.currency must be a non-empty string "
+        + "of at most 16 characters");
+  }
+  if (!Array.isArray(prices.models) || prices.models.length === 0
+      || prices.models.length > 128) {
+    throw new TypeError(
+      "observability.prices.models must be an array of 1 to 128 entries");
+  }
+  const seen = new Set();
+  const models = prices.models.map((entry, index) => {
+    const label = `observability.prices.models[${index}]`;
+    if (!isRecord(entry)) {
+      throw new TypeError(`${label} must be an object`);
+    }
+    for (const key of Object.keys(entry)) {
+      if (!["provider", "model", "prompt_per_million",
+        "completion_per_million"].includes(key)) {
+        throw new TypeError(`${label} contains an unsupported option: ${key}`);
+      }
+    }
+    if (entry.provider !== undefined
+        && (typeof entry.provider !== "string" || !entry.provider.trim()
+          || entry.provider.length > 128)) {
+      throw new TypeError(`${label}.provider must be a non-empty string`);
+    }
+    if (typeof entry.model !== "string" || !entry.model.trim()
+        || entry.model.length > 256) {
+      throw new TypeError(`${label}.model must be a non-empty string`);
+    }
+    for (const key of ["prompt_per_million", "completion_per_million"]) {
+      if (typeof entry[key] !== "number" || !Number.isFinite(entry[key])
+          || entry[key] < 0) {
+        throw new TypeError(
+          `${label}.${key} must be a finite non-negative number`);
+      }
+    }
+    const identity = `${entry.provider ?? ""}\0${entry.model}`;
+    if (seen.has(identity)) {
+      throw new TypeError(
+        `${label} duplicates an earlier price entry for the same `
+          + "provider and model");
+    }
+    seen.add(identity);
+    return {
+      ...(entry.provider !== undefined ? { provider: entry.provider } : {}),
+      model: entry.model,
+      prompt_per_million: entry.prompt_per_million,
+      completion_per_million: entry.completion_per_million
+    };
+  });
+  return { currency: prices.currency, models };
 }
 
 // Mirrors the Runtime configuration validation so an invalid tool limit

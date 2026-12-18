@@ -13,9 +13,12 @@ import io.aither.sdk.runtime.AgentRunError;
 import io.aither.sdk.runtime.AgentRunResult;
 import io.aither.sdk.runtime.AgentStopReason;
 import io.aither.sdk.runtime.AsyncToolResult;
+import io.aither.sdk.runtime.ObservabilityEvent;
+import io.aither.sdk.runtime.ObservabilityEventBatch;
 import io.aither.sdk.runtime.PersistenceStatus;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Internal conversions between native Runtime values and SDK result types. */
@@ -369,6 +372,88 @@ public final class RuntimeValueMapper {
                 "Unsupported async tool result state: " + state
             );
         };
+    }
+
+    /**
+     * Converts a native observability event batch to its public SDK
+     * representation. Unknown fields are ignored so newer Runtime events
+     * never break older SDKs.
+     *
+     * @param value native poll_observability_events result
+     * @return converted event batch
+     */
+    public static ObservabilityEventBatch readObservabilityEvents(Object value) {
+        Map<?, ?> raw = requireMap(value, "observability events");
+        Object eventsRaw = raw.get("events");
+        List<ObservabilityEvent> events = new ArrayList<>();
+        if (eventsRaw instanceof List<?> list) {
+            for (Object item : list) {
+                events.add(readObservabilityEvent(
+                    requireMap(item, "observability event")));
+            }
+        }
+        long dropped = raw.get("dropped") == null ? 0
+            : requireNonNegativeLong(raw.get("dropped"), "dropped events");
+        return new ObservabilityEventBatch(events, dropped);
+    }
+
+    private static ObservabilityEvent readObservabilityEvent(Map<?, ?> event) {
+        ObservabilityEvent.Usage usage = null;
+        if (event.get("usage") instanceof Map<?, ?> rawUsage) {
+            usage = new ObservabilityEvent.Usage(
+                optionalLong(rawUsage.get("prompt_tokens"), "prompt tokens"),
+                optionalLong(rawUsage.get("completion_tokens"),
+                    "completion tokens"),
+                optionalLong(rawUsage.get("total_tokens"), "total tokens"));
+        }
+        ObservabilityEvent.Cost cost = null;
+        if (event.get("cost") instanceof Map<?, ?> rawCost
+            && rawCost.get("amount") instanceof Number amount) {
+            cost = new ObservabilityEvent.Cost(
+                amount.doubleValue(),
+                optionalString(rawCost.get("currency"), "cost currency"));
+        }
+        Map<String, Object> payload = null;
+        if (event.get("payload") instanceof Map<?, ?> rawPayload) {
+            payload = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : rawPayload.entrySet()) {
+                if (entry.getKey() instanceof String key) {
+                    payload.put(key, entry.getValue());
+                }
+            }
+            payload = Map.copyOf(payload);
+        }
+        Double durationMs = event.get("duration_ms") instanceof Number number
+            ? number.doubleValue() : null;
+        return new ObservabilityEvent(
+            optionalString(event.get("type"), "event type"),
+            optionalString(event.get("operation"), "event operation"),
+            optionalString(event.get("id"), "event id"),
+            optionalLong(event.get("sequence"), "event sequence"),
+            optionalLong(event.get("timestamp"), "event timestamp"),
+            optionalString(event.get("trace_id"), "event trace id"),
+            optionalString(event.get("span_id"), "event span id"),
+            optionalString(event.get("parent_span_id"), "event parent span id"),
+            optionalLong(event.get("aitheron_id"), "event aitheron id"),
+            optionalLong(event.get("step"), "event step"),
+            optionalString(event.get("provider"), "event provider"),
+            optionalString(event.get("model"), "event model"),
+            optionalString(event.get("tool_name"), "event tool name"),
+            durationMs,
+            optionalString(event.get("outcome"), "event outcome"),
+            optionalString(event.get("error_code"), "event error code"),
+            optionalLong(event.get("attempt"), "event attempt"),
+            optionalString(event.get("finish_reason"), "event finish reason"),
+            optionalString(event.get("stop_reason"), "event stop reason"),
+            optionalLong(event.get("steps"), "event steps"),
+            optionalLong(event.get("tool_calls"), "event tool calls"),
+            optionalLong(event.get("input_count"), "event input count"),
+            optionalLong(event.get("result_count"), "event result count"),
+            optionalLong(event.get("document_count"), "event document count"),
+            optionalLong(event.get("dimensions"), "event dimensions"),
+            usage,
+            cost,
+            payload);
     }
 
     /**

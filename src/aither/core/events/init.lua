@@ -30,6 +30,14 @@ function Events.provider_event(id, operation, provider, model, duration_ms, outc
         error_code = opts.error_code,
         attempt = opts.attempt,
         timestamp = opts.timestamp,
+        trace_id = opts.trace_id,
+        span_id = opts.span_id,
+        parent_span_id = opts.parent_span_id,
+        aitheron_id = opts.aitheron_id,
+        step = opts.step,
+        tool_name = opts.tool_name,
+        usage = opts.usage,
+        cost = opts.cost,
     }
 end
 
@@ -55,6 +63,14 @@ function Events.tool_event(id, operation, provider, model, duration_ms, outcome,
         error_code = opts.error_code,
         attempt = opts.attempt,
         timestamp = opts.timestamp,
+        trace_id = opts.trace_id,
+        span_id = opts.span_id,
+        parent_span_id = opts.parent_span_id,
+        aitheron_id = opts.aitheron_id,
+        step = opts.step,
+        tool_name = opts.tool_name,
+        usage = opts.usage,
+        cost = opts.cost,
     }
 end
 
@@ -77,6 +93,14 @@ function Events.lifecycle_event(id, operation, outcome, opts)
         error_code = opts.error_code,
         attempt = nil,
         timestamp = opts.timestamp,
+        trace_id = opts.trace_id,
+        span_id = opts.span_id,
+        parent_span_id = opts.parent_span_id,
+        aitheron_id = opts.aitheron_id,
+        step = opts.step,
+        tool_name = opts.tool_name,
+        usage = opts.usage,
+        cost = opts.cost,
     }
 end
 
@@ -103,6 +127,14 @@ function Events.retry_event(id, operation, provider, model, attempt, delay_ms, o
         error_code = opts.error_code,
         attempt = attempt,
         timestamp = opts.timestamp,
+        trace_id = opts.trace_id,
+        span_id = opts.span_id,
+        parent_span_id = opts.parent_span_id,
+        aitheron_id = opts.aitheron_id,
+        step = opts.step,
+        tool_name = opts.tool_name,
+        usage = opts.usage,
+        cost = opts.cost,
     }
 end
 
@@ -125,6 +157,14 @@ function Events.persistence_event(id, operation, outcome, opts)
         error_code = opts.error_code,
         attempt = nil,
         timestamp = opts.timestamp,
+        trace_id = opts.trace_id,
+        span_id = opts.span_id,
+        parent_span_id = opts.parent_span_id,
+        aitheron_id = opts.aitheron_id,
+        step = opts.step,
+        tool_name = opts.tool_name,
+        usage = opts.usage,
+        cost = opts.cost,
     }
 end
 

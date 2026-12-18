@@ -5,6 +5,7 @@ local JSON = require("aither.codecs.json")
 local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
 local Errors = require("aither.errors")
+local Observability = require("aither.core.observability")
 
 local ToolLoop = {}
 local ToolStream = {}
@@ -85,6 +86,98 @@ local function monotonic_ms(runtime)
     return require("aither.transport.native").monotonic_ms()
 end
 
+-- Observability context for one top-level operation. Callers that already
+-- started a trace (an Aitheron turn, so memory retrieval, compaction, and
+-- the chat itself correlate) pass it in; otherwise a fresh trace starts
+-- here. Emission goes through the tracker, which never raises, so a
+-- failing event consumer cannot fail the turn.
+local function trace_context(runtime, context)
+    context = context or {}
+    if not context.trace_id then
+        local trace = runtime.observability:new_trace(context.aitheron_id)
+        context.trace_id = trace.trace_id
+    end
+    return context
+end
+
+local function outcome_for_code(code)
+    if code == "deadline_exceeded" or code == "timeout"
+        or code == "tool_timeout" then
+        return "timeout"
+    end
+    if code == "cancelled" then
+        return "cancelled"
+    end
+    return "error"
+end
+
+local function emit_provider(runtime, context, fields)
+    local provider_name, model = Observability.provider_identity(
+        fields.provider_instance, context.provider_name)
+    runtime.observability:emit({
+        type = "provider",
+        operation = fields.operation,
+        trace_id = context.trace_id,
+        span_id = fields.span_id,
+        parent_span_id = fields.parent_span_id,
+        aitheron_id = context.aitheron_id,
+        step = fields.step,
+        provider = provider_name,
+        model = fields.model or model,
+        duration_ms = fields.duration_ms,
+        outcome = fields.outcome,
+        error_code = fields.error_code,
+        finish_reason = fields.finish_reason,
+        usage = fields.usage and copy_value(fields.usage) or nil,
+        payload = fields.payload
+    })
+end
+
+local function provider_payload(runtime, messages, response)
+    if not runtime.observability.include_payloads then
+        return nil
+    end
+    local payload = {
+        messages = Observability.bounded_payload(messages)
+    }
+    if response and type(response.message) == "table" then
+        payload.response_content = Observability.bounded_payload(
+            response.message.content)
+        if response.message.tool_calls then
+            payload.tool_calls = Observability.bounded_payload(
+                response.message.tool_calls)
+        end
+    end
+    return payload
+end
+
+local function emit_tool(runtime, context, fields)
+    local payload
+    if runtime.observability.include_payloads then
+        payload = {
+            arguments = Observability.bounded_payload(fields.arguments),
+            result = Observability.bounded_payload(fields.result)
+        }
+    end
+    runtime.observability:emit({
+        type = "tool",
+        operation = "tool_call",
+        id = fields.call_id,
+        trace_id = context.trace_id,
+        parent_span_id = fields.parent_span_id,
+        aitheron_id = context.aitheron_id,
+        step = fields.step,
+        provider = "runtime",
+        tool_name = fields.name,
+        duration_ms = fields.duration_ms,
+        outcome = fields.ok and "success"
+            or outcome_for_code(fields.error_code),
+        error_code = fields.error_code,
+        attempt = fields.attempt,
+        payload = payload
+    })
+end
+
 -- provider_override carries the instance an Aitheron resolved from its
 -- declared named provider; nil means the Runtime-level chat provider.
 -- agent carries the normalized agent-loop policy (see
@@ -97,8 +190,10 @@ local function start_state(
     streaming,
     allowed_tool_names,
     provider_override,
-    agent
+    agent,
+    context
 )
+    context = trace_context(runtime, context)
     Contract.validate_messages(messages)
     local provider = provider_override or runtime.config.chat_provider
     if not provider then
@@ -193,20 +288,27 @@ local function start_state(
         provider_options.tools = nil
     end
     -- Configure retry event callback so retry attempts are observable.
+    -- The state table is assigned below; the closure reads the current
+    -- provider span from it so retries correlate with their call.
+    local state_ref = {}
     provider_options.on_retry = function(attempt, delay_ms, last_error)
-        local err_kind = "unknown"
-        if Errors.is(last_error) then
-            err_kind = last_error.kind or "unknown"
-        end
-        runtime.events:push({
+        local provider_name, model = Observability.provider_identity(
+            provider, context.provider_name)
+        runtime.observability:emit({
             type = "retry",
-            operation = "chat",
-            provider = provider.model or "unknown",
-            model = provider.model or "unknown",
+            operation = streaming and "chat_stream" or "chat",
+            trace_id = context.trace_id,
+            parent_span_id = state_ref.state
+                and state_ref.state.current_provider_span_id or nil,
+            aitheron_id = context.aitheron_id,
+            step = state_ref.state and state_ref.state.agent_step or nil,
+            provider = provider_name,
+            model = model,
             duration_ms = delay_ms,
             outcome = "error",
-            error_code = err_kind,
-            attempt = attempt,
+            error_code = Observability.error_code(
+                last_error, "provider_error"),
+            attempt = attempt
         })
     end
     local total_timeout = provider_options.total_timeout
@@ -236,9 +338,11 @@ local function start_state(
         repairs = 0,
         steps = 0,
         agent = agent,
+        context = context,
         deadline_ms = monotonic_ms(runtime) + math.ceil(total_timeout * 1000),
         timeout = provider_options.timeout or runtime.config.timeout
     }
+    state_ref.state = state
     runtime.tool_call_events = state.tool_events
     return state
 end
@@ -299,41 +403,51 @@ end
 
 local function request_chat(state)
     local runtime = state.runtime
-    local id = state.provider and tostring(state.provider.model) or "unknown"
+    local span_id = runtime.observability:new_span_id()
+    state.current_provider_span_id = span_id
     local started = monotonic_ms(runtime)
+    local messages
     local ok, response_or_err = pcall(function()
+        messages = provider_messages(state)
         return Contract.validate_response(
-            state.provider:chat(provider_messages(state), provider_options(state))
+            state.provider:chat(messages, provider_options(state))
         )
     end)
     local duration_ms = math.max(0, monotonic_ms(runtime) - started)
+    state.current_provider_span_id = nil
     if not ok then
-        runtime.events:push({
-            type = "provider",
-            id = id,
+        local code = Observability.error_code(
+            response_or_err, "provider_error")
+        emit_provider(runtime, state.context, {
             operation = "chat",
-            provider = state.provider.model or "unknown",
-            model = state.provider.model or "unknown",
+            span_id = span_id,
+            parent_span_id = state.step_span_id
+                or state.context.parent_span_id,
+            step = state.agent_step,
+            provider_instance = state.provider,
             duration_ms = duration_ms,
-            outcome = "error",
-            error_code = Errors.is(response_or_err) and response_or_err.kind or "unknown",
-            attempt = nil,
-            timestamp = nil,
+            outcome = outcome_for_code(code),
+            error_code = code,
+            payload = provider_payload(runtime, messages)
         })
         error(response_or_err, 0)
     end
     local response = response_or_err
+    state.last_provider_span_id = span_id
     observe_provider_response(state, response)
-    runtime.events:push({
-        type = "provider",
-        id = id,
+    emit_provider(runtime, state.context, {
         operation = "chat",
-        provider = state.provider.model or "unknown",
-        model = state.provider.model or "unknown",
+        span_id = span_id,
+        parent_span_id = state.step_span_id
+            or state.context.parent_span_id,
+        step = state.agent_step,
+        provider_instance = state.provider,
+        model = response.model,
         duration_ms = duration_ms,
         outcome = "success",
-        attempt = nil,
-        timestamp = nil,
+        finish_reason = response.finish_reason,
+        usage = response.usage,
+        payload = provider_payload(runtime, messages, response)
     })
     return response
 end
@@ -474,6 +588,7 @@ local function execute_tool(
     local tool = runtime.tool_registry:find(call.name)
     local result
     local tool_error
+    local tool_arguments = call.arguments
     local total_timeout = false
     if not tool_permitted(state, tool) then
         tool_error = "tool_not_available"
@@ -492,6 +607,7 @@ local function execute_tool(
         if type(arguments) ~= "table" then
             raise_coded("hook_failed", "hook_failed: before_tool")
         end
+        tool_arguments = arguments
         local arguments_valid = Schema.matches(arguments, tool.input_schema)
         if not arguments_valid then
             tool_error = "invalid_arguments"
@@ -536,6 +652,19 @@ local function execute_tool(
         ok = tool_error == nil,
         duration_ms = math.max(0, finished - started)
     })
+    emit_tool(runtime, state.context, {
+        call_id = call.id,
+        name = call.name,
+        parent_span_id = state.step_span_id
+            or state.last_provider_span_id
+            or state.context.parent_span_id,
+        step = state.agent_step,
+        duration_ms = math.max(0, finished - started),
+        ok = tool_error == nil,
+        error_code = tool_error,
+        arguments = tool_arguments,
+        result = result
+    })
     append_tool_message(state, {
         role = "tool",
         content = tool_error or result,
@@ -572,6 +701,18 @@ local function host_tool_request(self, call)
             name = call.name,
             ok = false,
             duration_ms = math.max(0, finished - started)
+        })
+        emit_tool(state.runtime, state.context, {
+            call_id = call.id,
+            name = call.name,
+            parent_span_id = state.step_span_id
+                or state.last_provider_span_id
+                or state.context.parent_span_id,
+            step = state.agent_step,
+            duration_ms = math.max(0, finished - started),
+            ok = false,
+            error_code = "invalid_arguments",
+            arguments = arguments
         })
         append_tool_message(state, {
             role = "tool",
@@ -707,6 +848,19 @@ function ToolStream:submit_tool_result(call_id, envelope)
         ok = ok,
         duration_ms = math.max(0, finished - pending.started)
     })
+    emit_tool(self.state.runtime, self.state.context, {
+        call_id = pending.call.id,
+        name = pending.tool.name,
+        parent_span_id = self.state.step_span_id
+            or self.state.last_provider_span_id
+            or self.state.context.parent_span_id,
+        step = self.state.agent_step,
+        duration_ms = math.max(0, finished - pending.started),
+        ok = ok,
+        error_code = tool_error,
+        arguments = pending.arguments,
+        result = ok and result or nil
+    })
     append_tool_message(self.state, {
         role = "tool",
         content = result,
@@ -772,33 +926,288 @@ local function chat_config(runtime, provider)
     }
 end
 
+
+-- Plain chat (no tools, hooks, or structured output) bypasses the tool
+-- loop state, but it is still a provider call: wrap it so usage and
+-- duration are observed exactly like a tool-loop call.
+local function plain_chat_options(runtime, context, provider, options, operation)
+    local copied = {}
+    for key, value in pairs(options or {}) do
+        copied[key] = value
+    end
+    local host_on_retry = copied.on_retry
+    copied.on_retry = function(attempt, delay_ms, last_error)
+        local provider_name, model = Observability.provider_identity(
+            provider, context.provider_name)
+        runtime.observability:emit({
+            type = "retry",
+            operation = operation or "chat",
+            trace_id = context.trace_id,
+            parent_span_id = context.current_provider_span_id,
+            aitheron_id = context.aitheron_id,
+            provider = provider_name,
+            model = model,
+            duration_ms = delay_ms,
+            outcome = "error",
+            error_code = Observability.error_code(
+                last_error, "provider_error"),
+            attempt = attempt
+        })
+        if type(host_on_retry) == "function" then
+            pcall(host_on_retry, attempt, delay_ms, last_error)
+        end
+    end
+    return copied
+end
+
+local function complete_plain(runtime, messages, options, provider, context)
+    context = trace_context(runtime, context)
+    local effective_provider = provider or runtime.config.chat_provider
+    local span_id = runtime.observability:new_span_id()
+    context.current_provider_span_id = span_id
+    local started = runtime.observability:now_ms()
+    local ok, response_or_err = pcall(
+        Chat.complete,
+        chat_config(runtime, provider),
+        messages,
+        plain_chat_options(runtime, context, effective_provider, options, "chat")
+    )
+    local duration_ms = math.max(0, runtime.observability:now_ms() - started)
+    context.current_provider_span_id = nil
+    if not ok then
+        local code = Observability.error_code(
+            response_or_err, "provider_error")
+        emit_provider(runtime, context, {
+            operation = "chat",
+            span_id = span_id,
+            parent_span_id = context.parent_span_id,
+            provider_instance = effective_provider,
+            duration_ms = duration_ms,
+            outcome = outcome_for_code(code),
+            error_code = code,
+            payload = provider_payload(runtime, messages)
+        })
+        error(response_or_err, 0)
+    end
+    local response = response_or_err
+    emit_provider(runtime, context, {
+        operation = "chat",
+        span_id = span_id,
+        parent_span_id = context.parent_span_id,
+        provider_instance = effective_provider,
+        model = response.model,
+        duration_ms = duration_ms,
+        outcome = "success",
+        finish_reason = response.finish_reason,
+        usage = response.usage,
+        payload = provider_payload(runtime, messages, response)
+    })
+    return response
+end
+
+local ObservedStream = {}
+ObservedStream.__index = ObservedStream
+
+function ObservedStream:_emit(outcome, error_code, response)
+    if self.emitted then
+        return
+    end
+    self.emitted = true
+    emit_provider(self.runtime, self.context, {
+        operation = "chat_stream",
+        span_id = self.span_id,
+        parent_span_id = self.context.parent_span_id,
+        provider_instance = self.provider,
+        model = response and response.model or nil,
+        duration_ms = math.max(
+            0, self.runtime.observability:now_ms() - self.started_ms),
+        outcome = outcome,
+        error_code = error_code,
+        finish_reason = response and response.finish_reason or nil,
+        usage = response and response.usage or nil,
+        payload = provider_payload(self.runtime, self.messages, response)
+    })
+end
+
+function ObservedStream:next()
+    if self.closed then
+        return nil
+    end
+    local ok, event = pcall(function()
+        return self.source:next()
+    end)
+    if not ok then
+        local code = Observability.error_code(event, "provider_error")
+        self:_emit(outcome_for_code(code), code)
+        error(event, 0)
+    end
+    if event == nil then
+        self:_emit("error", "stream_ended")
+        return nil
+    end
+    if event.type == "completed" then
+        self:_emit("success", nil, event.response)
+    end
+    return event
+end
+
+function ObservedStream:close()
+    if self.closed then
+        return
+    end
+    self.closed = true
+    self:_emit("cancelled", "cancelled")
+    self.source:close()
+end
+
+function ObservedStream:submit_tool_result(call_id, result)
+    if type(self.source.submit_tool_result) ~= "function" then
+        error("Chat stream does not have a pending host tool call", 2)
+    end
+    return self.source:submit_tool_result(call_id, result)
+end
+
+function ObservedStream:submit_tool_approval(call_id, decision)
+    if type(self.source.submit_tool_approval) ~= "function" then
+        error("Chat stream does not have a pending tool approval", 2)
+    end
+    return self.source:submit_tool_approval(call_id, decision)
+end
+
+function ObservedStream:tool_messages()
+    if type(self.source.tool_messages) == "function" then
+        return self.source:tool_messages()
+    end
+    return {}
+end
+
+local function open_plain_stream(runtime, messages, options, provider, context)
+    context = trace_context(runtime, context)
+    local effective_provider = provider or runtime.config.chat_provider
+    local span_id = runtime.observability:new_span_id()
+    context.current_provider_span_id = span_id
+    local started = runtime.observability:now_ms()
+    local ok, source_or_err = pcall(
+        Chat.open_stream,
+        chat_config(runtime, provider),
+        messages,
+        plain_chat_options(
+            runtime, context, effective_provider, options, "chat_stream")
+    )
+    context.current_provider_span_id = nil
+    if not ok then
+        local code = Observability.error_code(
+            source_or_err, "provider_error")
+        emit_provider(runtime, context, {
+            operation = "chat_stream",
+            span_id = span_id,
+            parent_span_id = context.parent_span_id,
+            provider_instance = effective_provider,
+            duration_ms = math.max(0, runtime.observability:now_ms() - started),
+            outcome = outcome_for_code(code),
+            error_code = code,
+            payload = provider_payload(runtime, messages)
+        })
+        error(source_or_err, 0)
+    end
+    return setmetatable({
+        runtime = runtime,
+        context = context,
+        provider = effective_provider,
+        source = source_or_err,
+        messages = messages,
+        span_id = span_id,
+        started_ms = started,
+        emitted = false,
+        closed = false
+    }, ObservedStream)
+end
+
 function ToolLoop.complete_turn(
     runtime,
     messages,
     options,
     allowed_tool_names,
-    provider
+    provider,
+    context
 )
+    context = trace_context(runtime, context)
     local state = start_state(
-        runtime, messages, options, false, allowed_tool_names, provider)
+        runtime, messages, options, false, allowed_tool_names, provider,
+        nil, context)
     if not state then
-        return Chat.complete(chat_config(runtime, provider), messages, options), {}
+        return complete_plain(runtime, messages, options, provider, context),
+            {}
     end
     return complete_with_state(state)
 end
 
-function ToolLoop.complete(runtime, messages, options)
-    local response = ToolLoop.complete_turn(runtime, messages, options)
+function ToolLoop.complete(runtime, messages, options, context)
+    local response = ToolLoop.complete_turn(
+        runtime, messages, options, nil, nil, context)
     return response
 end
 
 local function open_provider_stream(state)
     local messages = provider_messages(state)
-    return Chat.open_stream(
+    state.stream_span_id = state.runtime.observability:new_span_id()
+    state.current_provider_span_id = state.stream_span_id
+    state.stream_started_ms = monotonic_ms(state.runtime)
+    state.stream_messages = messages
+    state.stream_emitted = false
+    local ok, stream_or_err = pcall(
+        Chat.open_stream,
         chat_config(state.runtime, state.provider),
         messages,
         provider_options(state)
     )
+    if not ok then
+        state.stream_emitted = true
+        state.current_provider_span_id = nil
+        local code = Observability.error_code(
+            stream_or_err, "provider_error")
+        emit_provider(state.runtime, state.context, {
+            operation = "chat_stream",
+            span_id = state.stream_span_id,
+            parent_span_id = state.step_span_id
+                or state.context.parent_span_id,
+            step = state.agent_step,
+            provider_instance = state.provider,
+            duration_ms = math.max(
+                0, monotonic_ms(state.runtime) - state.stream_started_ms),
+            outcome = outcome_for_code(code),
+            error_code = code,
+            payload = provider_payload(state.runtime, messages)
+        })
+        error(stream_or_err, 0)
+    end
+    return stream_or_err
+end
+
+local function emit_stream_segment(state, outcome, error_code, response)
+    if state.stream_emitted or not state.stream_span_id then
+        return
+    end
+    state.stream_emitted = true
+    state.current_provider_span_id = nil
+    state.last_provider_span_id = state.stream_span_id
+    emit_provider(state.runtime, state.context, {
+        operation = "chat_stream",
+        span_id = state.stream_span_id,
+        parent_span_id = state.step_span_id
+            or state.context.parent_span_id,
+        step = state.agent_step,
+        provider_instance = state.provider,
+        model = response and response.model or nil,
+        duration_ms = math.max(
+            0, monotonic_ms(state.runtime) - (state.stream_started_ms or 0)),
+        outcome = outcome,
+        error_code = error_code,
+        finish_reason = response and response.finish_reason or nil,
+        usage = response and response.usage or nil,
+        payload = provider_payload(
+            state.runtime, state.stream_messages, response)
+    })
 end
 
 function ToolStream:tool_messages()
@@ -811,6 +1220,7 @@ local function close_provider_stream(self)
     end
     local provider_stream = self.provider_stream
     self.provider_stream = nil
+    emit_stream_segment(self.state, "cancelled", "cancelled")
     provider_stream:close()
 end
 
@@ -819,6 +1229,23 @@ function ToolStream:close()
         return
     end
     self.closed = true
+    if self.pending_host_call then
+        local pending = self.pending_host_call
+        self.pending_host_call = nil
+        emit_tool(self.state.runtime, self.state.context, {
+            call_id = pending.call.id,
+            name = pending.tool.name,
+            parent_span_id = self.state.step_span_id
+                or self.state.last_provider_span_id
+                or self.state.context.parent_span_id,
+            step = self.state.agent_step,
+            duration_ms = math.max(
+                0, monotonic_ms(self.state.runtime) - pending.started),
+            ok = false,
+            error_code = "cancelled",
+            arguments = pending.arguments
+        })
+    end
     close_provider_stream(self)
 end
 
@@ -880,22 +1307,39 @@ function ToolStream:next()
             self.provider_stream = open_provider_stream(self.state)
         end
 
-        local event = self.provider_stream:next()
+        local stream_ok, event = pcall(function()
+            return self.provider_stream:next()
+        end)
+        if not stream_ok then
+            local code = Observability.error_code(event, "provider_error")
+            emit_stream_segment(
+                self.state, outcome_for_code(code), code)
+            error(event, 0)
+        end
         if not event then
+            emit_stream_segment(self.state, "error", "stream_ended")
             error("Chat provider stream ended before completion", 2)
         end
         if event.type == "delta" then
             if type(event.content) ~= "string" then
+                emit_stream_segment(self.state, "error", "provider_error")
                 error("Chat provider returned an invalid stream event", 2)
             end
             return event
         end
 
         if event.type ~= "completed" then
+            emit_stream_segment(self.state, "error", "provider_error")
             error("Chat provider returned an invalid stream event", 2)
         end
+        local valid_response, response = pcall(
+            Contract.validate_response, event.response)
+        if not valid_response then
+            emit_stream_segment(self.state, "error", "provider_error")
+            error(response, 0)
+        end
+        emit_stream_segment(self.state, "success", nil, response)
         close_provider_stream(self)
-        local response = Contract.validate_response(event.response)
         observe_provider_response(self.state, response)
         event.response = response
         if response_has_tool_calls(response) then
@@ -927,12 +1371,16 @@ function ToolLoop.open_stream(
     messages,
     options,
     allowed_tool_names,
-    provider
+    provider,
+    context
 )
+    context = trace_context(runtime, context)
     local state = start_state(
-        runtime, messages, options, true, allowed_tool_names, provider)
+        runtime, messages, options, true, allowed_tool_names, provider,
+        nil, context)
     if not state then
-        return Chat.open_stream(chat_config(runtime, provider), messages, options)
+        return open_plain_stream(
+            runtime, messages, options, provider, context)
     end
     if state.response_format and state.max_repairs ~= 0 then
         error("Streaming structured output does not support repairs; set max_repairs = 0", 2)
@@ -1185,6 +1633,59 @@ function AgentStream:_queue(event)
     self.queue[#self.queue + 1] = event
 end
 
+function AgentStream:_end_step(outcome, error_code, tool_calls, finish_reason)
+    if not self.step_span_id or self.step_emitted then
+        return
+    end
+    self.step_emitted = true
+    local runtime = self.state.runtime
+    runtime.observability:emit({
+        type = "agent_step",
+        operation = "step",
+        trace_id = self.state.context.trace_id,
+        span_id = self.step_span_id,
+        parent_span_id = self.run_span_id,
+        aitheron_id = self.state.context.aitheron_id,
+        step = self.steps,
+        provider = "runtime",
+        duration_ms = math.max(
+            0, monotonic_ms(runtime) - (self.step_started_ms or 0)),
+        outcome = outcome,
+        error_code = error_code,
+        finish_reason = finish_reason,
+        tool_calls = tool_calls,
+        usage = self.step_usage and copy_value(self.step_usage) or nil
+    })
+    self.state.step_span_id = nil
+    self.state.agent_step = nil
+end
+
+function AgentStream:_emit_run(stop_reason, error_code)
+    if self.run_emitted or self.suppress_run_event then
+        return
+    end
+    self.run_emitted = true
+    local runtime = self.state.runtime
+    runtime.observability:emit({
+        type = "agent_run",
+        operation = "run",
+        trace_id = self.state.context.trace_id,
+        span_id = self.run_span_id,
+        parent_span_id = self.state.context.parent_span_id,
+        aitheron_id = self.state.context.aitheron_id,
+        provider = "runtime",
+        duration_ms = math.max(
+            0, monotonic_ms(runtime) - (self.run_started_ms or 0)),
+        outcome = stop_reason == "completed" and "success"
+            or outcome_for_code(error_code or stop_reason),
+        error_code = error_code,
+        stop_reason = stop_reason,
+        steps = self.steps,
+        tool_calls = self.tool_executions,
+        usage = self.usage and copy_value(self.usage) or nil
+    })
+end
+
 function AgentStream:_finish(stop_reason, error_value, response)
     if self.completed then
         return
@@ -1210,6 +1711,16 @@ function AgentStream:_finish(stop_reason, error_value, response)
         error = error_value
     }
     self.result = result
+    self:_end_step(
+        stop_reason == "completed" and "success"
+            or outcome_for_code(
+                error_value and error_value.code or stop_reason),
+        error_value and error_value.code or nil,
+        self.batch and #self.batch or 0,
+        self.last_response and self.last_response.finish_reason or nil
+    )
+    self:_emit_run(
+        stop_reason, error_value and error_value.code or nil)
     if stop_reason == "completed" then
         self:_queue({
             type = "completed",
@@ -1243,7 +1754,30 @@ function AgentStream:tool_messages()
 end
 
 function AgentStream:close()
+    if self.closed then
+        return
+    end
     self.closed = true
+    if not self.completed then
+        if self.pending_host then
+            for _, entry in pairs(self.pending_host) do
+                emit_tool(self.state.runtime, self.state.context, {
+                    call_id = entry.call.id,
+                    name = entry.tool.name,
+                    parent_span_id = self.step_span_id,
+                    step = self.steps,
+                    duration_ms = math.max(0, monotonic_ms(
+                        self.state.runtime) - (entry.started_ms or 0)),
+                    ok = false,
+                    error_code = "cancelled",
+                    attempt = entry.attempt,
+                    arguments = entry.arguments
+                })
+            end
+        end
+        self:_end_step("cancelled", "cancelled", 0, nil)
+        self:_emit_run("cancelled", "cancelled")
+    end
     self.pending_approvals = nil
     self.pending_host = nil
 end
@@ -1309,6 +1843,12 @@ function AgentStream:_step()
     end
 
     self.steps = self.steps + 1
+    self.step_span_id = state.runtime.observability:new_span_id()
+    self.step_started_ms = monotonic_ms(state.runtime)
+    self.step_emitted = false
+    self.step_usage = nil
+    state.step_span_id = self.step_span_id
+    state.agent_step = self.steps
     self:_queue({ type = "step_started", step = self.steps })
     local ok, response = pcall(request_chat, state)
     if not ok then
@@ -1316,6 +1856,7 @@ function AgentStream:_step()
         return
     end
     self.last_response = response
+    self.step_usage = response.usage
 
     if response.usage then
         self.usage = self.usage or {
@@ -1373,6 +1914,8 @@ function AgentStream:_step()
         local valid, validation_error =
             parse_structured_response(state, response)
         if valid then
+            self:_end_step(
+                "success", nil, 0, response.finish_reason)
             self:_queue({
                 type = "step_completed",
                 step = self.steps,
@@ -1391,6 +1934,7 @@ function AgentStream:_step()
         end
         state.repairs = state.repairs + 1
         append_repair_message(state, validation_error)
+        self:_end_step("success", nil, 0, response.finish_reason)
         self:_queue({
             type = "step_completed",
             step = self.steps,
@@ -1770,6 +2314,18 @@ function AgentStream:_execute_lua_round()
             duration_ms = entry.duration_ms or 0,
             error_code = entry.error_code
         })
+        emit_tool(self.state.runtime, self.state.context, {
+            call_id = entry.call.id,
+            name = entry.call.name,
+            parent_span_id = self.step_span_id,
+            step = self.steps,
+            duration_ms = entry.duration_ms or 0,
+            ok = entry.ok == true,
+            error_code = entry.error_code,
+            attempt = entry.attempt,
+            arguments = entry.arguments or entry.call.arguments,
+            result = entry.ok and entry.content or nil
+        })
     end
     self.phase = "after_round"
 end
@@ -1809,6 +2365,9 @@ function AgentStream:_after_round()
             tool_call_id = entry.call.id
         })
     end
+    self:_end_step(
+        "success", nil, #self.batch,
+        self.last_response and self.last_response.finish_reason or nil)
     self:_queue({
         type = "step_completed",
         step = self.steps,
@@ -1875,13 +2434,15 @@ local function open_agent_stream(
     messages,
     options,
     allowed_tool_names,
-    provider
+    provider,
+    context
 )
+    context = trace_context(runtime, context)
     local agent, chat_options =
         normalize_agent_options(runtime, options, allowed_tool_names)
     local state = start_state(
         runtime, messages, chat_options, false, allowed_tool_names,
-        provider, agent
+        provider, agent, context
     )
     return setmetatable({
         state = state,
@@ -1891,6 +2452,8 @@ local function open_agent_stream(
         steps = 0,
         tool_executions = 0,
         usage_total = 0,
+        run_span_id = runtime.observability:new_span_id(),
+        run_started_ms = monotonic_ms(runtime),
         completed = false,
         closed = false
     }, AgentStream), agent
@@ -1906,12 +2469,14 @@ function ToolLoop.open_agent_stream(
     messages,
     options,
     allowed_tool_names,
-    provider
+    provider,
+    context
 )
     local stream, agent = open_agent_stream(
-        runtime, messages, options, allowed_tool_names, provider
+        runtime, messages, options, allowed_tool_names, provider, context
     )
     if agent.approval_handler then
+        stream.suppress_run_event = true
         stream:close()
         error(
             "invalid_agent_options: approval.handler is only supported "
@@ -1920,6 +2485,7 @@ function ToolLoop.open_agent_stream(
         )
     end
     if agent.on_event then
+        stream.suppress_run_event = true
         stream:close()
         error(
             "invalid_agent_options: on_event is only supported by "
@@ -1938,12 +2504,14 @@ function ToolLoop.run_agent(
     messages,
     options,
     allowed_tool_names,
-    provider
+    provider,
+    context
 )
     local stream, agent = open_agent_stream(
-        runtime, messages, options, allowed_tool_names, provider
+        runtime, messages, options, allowed_tool_names, provider, context
     )
     if next(agent.approval_tools) ~= nil and not agent.approval_handler then
+        stream.suppress_run_event = true
         stream:close()
         error(
             "invalid_agent_options: approval.tools requires "

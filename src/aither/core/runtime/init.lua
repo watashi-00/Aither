@@ -14,6 +14,7 @@ local Hooks = require("aither.core.chat.hooks")
 local Validation = require("aither.utils.validation")
 local AsyncTools = require("aither.core.runtime.async_tools")
 local Events = require("aither.core.events")
+local Observability = require("aither.core.observability")
 local Providers = require("aither.core.runtime.providers")
 local Tools = require("aither.core.runtime.tools")
 local TokenCounter = require("aither.core.agents.token_counter")
@@ -49,6 +50,8 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field hook_errors fun(self: AitherRuntime): table[]
 ---@field use_event fun(self: AitherRuntime, callback: function): AitherRuntime
 ---@field poll_events fun(self: AitherRuntime): table, integer
+---@field poll_observability_events fun(self: AitherRuntime): table
+---@field usage_snapshot fun(self: AitherRuntime): table
 ---@field event_count fun(self: AitherRuntime): integer
 ---@field register_stream_cancel_token fun(self: AitherRuntime, token_id: integer, token: userdata)
 ---@field unregister_stream_cancel_token fun(self: AitherRuntime, token_id: integer)
@@ -186,7 +189,31 @@ function Runtime.new(config)
         after_tool = {}
     }
     self.hook_error_records = {}
-    self.events = Events.EventDrain.new(self.config.events)
+    local observability_config = self.config.observability or {}
+    self.events = Events.EventDrain.new({
+        max_events = observability_config.max_events
+            or (self.config.events and self.config.events.max_events)
+    })
+    self.observability = Observability.new(
+        observability_config,
+        self.events,
+        function()
+            if self.transport_monotonic_ms then
+                return self.transport_monotonic_ms()
+            end
+            if self.scheduler then
+                return self.scheduler.clock()
+            end
+            local ok, transport = pcall(require, "aither.transport.native")
+            if ok and type(transport.monotonic_ms) == "function" then
+                return transport.monotonic_ms()
+            end
+            return math.floor(os.clock() * 1000)
+        end
+    )
+    -- Internal handle so retrieval and embedding operations, which only
+    -- receive the Runtime config, emit into the same tracker.
+    self.config._observability = self.observability
     self.aitherons = nil
     Providers.register_builtins(self.provider_registries)
     self.provider_specs = {}
@@ -447,6 +474,26 @@ end
 ---@return integer
 function Runtime:event_count()
     return self.events:size()
+end
+
+--- Drain pending observability events as one table, the form host SDKs
+--- consume across the native boundary. Events are in emission order and
+--- the dropped count reports buffer overflow since the last drain, by
+--- either this method or poll_events.
+---@return table batch { events = table[], dropped = integer }
+function Runtime:poll_observability_events()
+    local events, dropped = self.events:poll()
+    setmetatable(events, { __aither_array = true })
+    return { events = events, dropped = dropped }
+end
+
+--- Aggregated token usage and cost snapshot for this Runtime: totals, a
+--- bounded provider/model breakdown, and a bounded per-Aitheron
+--- breakdown. Cost objects are present only where a host-supplied price
+--- table priced at least one call.
+---@return table snapshot
+function Runtime:usage_snapshot()
+    return self.observability:snapshot()
 end
 
 function Runtime:register_tool(tool)
