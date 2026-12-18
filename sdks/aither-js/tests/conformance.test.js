@@ -284,6 +284,12 @@ for (const scenario of matrix.scenarios) {
                   ...(agent.approval_timeout_ms !== undefined
                     ? { timeoutMs: agent.approval_timeout_ms } : {}),
                   handler: async () => {
+                    if (agent.approval_never_resolves) {
+                      // Never resolves: the approval timeout is the
+                      // only possible outcome, however loaded the
+                      // runner is, so no timer race decides the result.
+                      await new Promise(() => {});
+                    }
                     if (agent.approval_delay_ms) {
                       await new Promise((resolve) =>
                         setTimeout(resolve, agent.approval_delay_ms));
