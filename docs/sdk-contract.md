@@ -25,6 +25,7 @@ extension contract is in [extensions.md](extensions.md).
 | Capability | Lua Runtime | Native C Shim | Java typed API | JavaScript typed API | Extension access | Standalone HTTP |
 | --- | --- | --- | --- | --- | --- | --- |
 | Chat and streaming | Yes; pull-based | Generic Runtime dispatch | Yes; pull-based | Yes; async iterable | Uses documented Lua Runtime methods when the Runtime is running; no automatic event broadcast | Stateless text chat; JSON and SSE |
+| Agent loop | Yes; `run_agent` and pull-based `agent_stream`, per Aitheron or stateless | Generic Runtime dispatch | Not in the typed API yet | Not in the typed API yet | Uses documented Lua Runtime methods when the Runtime is running | Not exposed |
 | Embeddings and batches | Yes | Generic Runtime dispatch | Yes | Yes | Calls documented Runtime methods | Yes |
 | Indexing and retrieval | Yes, including chunking, metadata filters, and delete when the store supports it | Generic Runtime dispatch | Index, retrieve, and delete are typed; no chunking or metadata filter yet | Index (with chunking options), retrieve (with metadata filter), and delete | Calls documented Runtime methods | Index (with chunking options), retrieve (with metadata filter), and delete |
 | Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Typed Aitheron lifecycle and session operations | Calls documented Runtime methods | Not exposed |
@@ -56,6 +57,7 @@ These are separate mechanisms, and availability differs by surface:
 | Extension lifecycle | Not applicable | Not applicable | Not applicable | `initialize`, `start`, and `shutdown` callbacks | Not exposed |
 | Provider/tool hooks | `before_provider`, `after_provider`, `before_tool`, `after_tool` | Not in the typed API | Not in the typed API | Register hooks before Runtime start | Not exposed |
 | Chat stream | `delta`, optional tool-call events, and `completed` | `delta` and `completed` | `delta` and `completed` | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | `delta` and `completed`; internal tool events are not forwarded |
+| Agent stream | `step_started`, `step_completed`, tool-call events, `approval_requested`, `tool_calls_requested`, and terminal `completed` or `stopped` | Not in the typed API yet | Not in the typed API yet | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | Not exposed |
 | Tool-call event inspection | `Runtime:tool_events()` and Lua stream/scheduled execution events | Not in the typed API | Not in the typed API | Available through the Runtime method and applicable Lua stream APIs | Not exposed |
 | Bounded lifecycle & operation events | `Runtime:use_event(callback)`, `Runtime:poll_events()`, `Runtime:event_count()` | Not in the typed API | Not in the typed API | Not exposed | Not exposed |
 
@@ -153,6 +155,42 @@ reports the drop count on the next drain.
   accepts a counting function, a registered counter name, or a fixed
   bytes-per-token ratio, and the SDKs expose the named and fixed-ratio
   forms. See the [context budget guide](context-budget.md).
+- **Agent loop:** `Runtime:run_agent(messages, options)` and
+  `Runtime:aitheron_run_agent(id, message, options)` run a bounded
+  multi-step tool loop owned by the Runtime; `agent_stream` and
+  `aitheron_agent_stream` expose the same run as pull-based step
+  events. One step is one provider call (`max_steps`, default 8).
+  `max_tool_calls` bounds tool executions including retries and
+  defaults to the Runtime `max_tool_steps`; `max_duration_ms` caps the
+  run deadline without extending `total_timeout`; `max_total_tokens`
+  bounds summed provider-reported usage and fails explicitly when a
+  provider does not report usage. Every run ends in a typed stop
+  reason (`completed`, `max_steps`, `approval_denied`,
+  `tool_budget_exhausted`, `token_budget_exhausted`,
+  `deadline_exceeded`, or `provider_error`) with a structured result
+  carrying step and tool counts, the transcript, summed usage, and an
+  error code and message when the run did not complete; invalid policy
+  still raises before the first provider call. All tool calls in one
+  assistant message form one batch: approval (`approval.tools`, with
+  `approval.timeout_ms`) is decided for the whole batch before
+  anything executes, a denied or late approval executes nothing in
+  the batch, host tools are dispatched together as one
+  `tool_calls_requested` event so the host can run them in parallel,
+  and tool result messages append in the original call order
+  regardless of completion order. A batch that does not fit the
+  remaining tool budget executes nothing. Tool execution failures
+  return to the model as structured errors and may retry within the
+  per-tool `tool_retries` budget (default 0; enable only for
+  idempotent tools); invalid arguments and unavailable tools are never
+  retried. The synchronous form executes Lua tools and takes an
+  `approval.handler` callback; host tools require the stream form and
+  `submit_tool_result`, approvals use `submit_tool_approval`, matching
+  chat. An Aitheron run commits its history turn only when it
+  completes; a stopped run leaves resident history untouched, records
+  context usage, and returns the partial transcript in the result.
+  The standalone HTTP service and scheduled executions do not expose
+  agent runs. See the [concurrency guide](concurrency.md) for batch,
+  deadline, cancellation, and overhead semantics.
 - **Extensions:** manifests declare an `aither_api` range. The Runtime can
   load one or more trusted Lua extensions, report declared capabilities, and
   invoke named operations or capability operations. The extension contract

@@ -75,6 +75,8 @@ end
 ---@field create fun(self: AitheronManager, config: AitheronConfig): integer
 ---@field create_batch fun(self: AitheronManager, configs: AitheronConfig[]): AitheronBatchResult[]
 ---@field chat fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatResponse
+---@field run_agent fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherAgentRunResult
+---@field agent_stream fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field chat_stream fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field chat_stream_deferred fun(self: AitheronManager, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field append_history_turn fun(self: AitheronManager, id: integer, user_message: AitherChatMessage, assistant_message: AitherChatMessage)
@@ -741,22 +743,21 @@ function AgentManager:append_history_turn(
     aitheron.history = next_history
 end
 
----@param id integer
----@param message AitherChatMessage
----@param options table?
----@return AitherChatResponse
-function AgentManager:chat(id, message, options)
+-- Shared turn preparation for chat and agent runs: provider resolution,
+-- provider option merging, tool allowlist, history, and context budget
+-- trimming behave identically on both paths.
+local function prepare_turn(self, id, message, options)
     local aitheron = self.aitherons[id]
     if not aitheron then
-        error("Aitheron is not active", 2)
+        error("Aitheron is not active", 3)
     end
     if self.active_streams[id] then
-        error("Aitheron already has an active chat stream", 2)
+        error("Aitheron already has an active chat stream", 3)
     end
 
     local provider = aitheron.chat_provider or self.chat_provider
     if not provider then
-        error("No chat provider is configured", 2)
+        error("No chat provider is configured", 3)
     end
 
     local merged_options = options
@@ -786,35 +787,32 @@ function AgentManager:chat(id, message, options)
         messages = trim_context_to_budget(messages, context_budget, counter_state)
     end
 
-    local response
-    local tool_messages
-    if self.tool_runtime then
-        response, tool_messages = ToolLoop.complete_turn(
-            self.tool_runtime,
-            messages,
-            merged_options,
-            allowed_tool_names,
-            provider
-        )
-    else
-        response = Chat.complete({
-            chat_provider = provider,
-            timeout = self.timeout,
-            total_timeout = self.total_timeout
-        }, messages, merged_options)
-        tool_messages = {}
-    end
+    return {
+        aitheron = aitheron,
+        provider = provider,
+        options = merged_options,
+        allowed_tool_names = allowed_tool_names,
+        messages = messages,
+        user_message = user_message,
+        counter_state = counter_state
+    }
+end
 
-    local usage = response.usage or {}
+local function record_context_usage(self, id, usage, fallback_tokens)
+    local aitheron = self.aitherons[id]
+    if not aitheron then
+        return
+    end
+    usage = usage or {}
     local prompt_tokens = usage.prompt_tokens or 0
     local completion_tokens = usage.completion_tokens or 0
     local turn_tokens = prompt_tokens + completion_tokens
-    if turn_tokens == 0 then
-        turn_tokens = TokenCounter.messages_tokens(counter_state, messages)
-            + TokenCounter.messages_tokens(counter_state, { response.message })
+    if turn_tokens == 0 and usage.total_tokens then
+        turn_tokens = usage.total_tokens
     end
-
-    local aitheron = self.aitherons[id]
+    if turn_tokens == 0 then
+        turn_tokens = fallback_tokens or 0
+    end
     aitheron.context_usage = (aitheron.context_usage or 0) + turn_tokens
     table.insert(aitheron.context_usage_history or {}, {
         turn_tokens = turn_tokens,
@@ -822,74 +820,143 @@ function AgentManager:chat(id, message, options)
         completion_tokens = completion_tokens,
         total_usage = aitheron.context_usage
     })
+end
 
-    self:append_history_turn(id, user_message, response.message, tool_messages)
+---@param id integer
+---@param message AitherChatMessage
+---@param options table?
+---@return AitherChatResponse
+function AgentManager:chat(id, message, options)
+    local turn = prepare_turn(self, id, message, options)
+
+    local response
+    local tool_messages
+    if self.tool_runtime then
+        response, tool_messages = ToolLoop.complete_turn(
+            self.tool_runtime,
+            turn.messages,
+            turn.options,
+            turn.allowed_tool_names,
+            turn.provider
+        )
+    else
+        response = Chat.complete({
+            chat_provider = turn.provider,
+            timeout = self.timeout,
+            total_timeout = self.total_timeout
+        }, turn.messages, turn.options)
+        tool_messages = {}
+    end
+
+    local usage = response.usage or {}
+    local fallback_tokens = 0
+    if (usage.prompt_tokens or 0) + (usage.completion_tokens or 0) == 0
+        and not usage.total_tokens then
+        fallback_tokens = TokenCounter.messages_tokens(
+                turn.counter_state, turn.messages)
+            + TokenCounter.messages_tokens(
+                turn.counter_state, { response.message })
+    end
+    record_context_usage(self, id, usage, fallback_tokens)
+
+    self:append_history_turn(id, turn.user_message, response.message, tool_messages)
     return response
 end
 
+---@param id integer
+---@param message AitherChatMessage
+---@param options table? Agent-loop policy plus chat options.
+---@return AitherAgentRunResult
+function AgentManager:run_agent(id, message, options)
+    local turn = prepare_turn(self, id, message, options)
+    if not self.tool_runtime then
+        error("Agent runs require the Runtime tool loop", 2)
+    end
+    local result = ToolLoop.run_agent(
+        self.tool_runtime,
+        turn.messages,
+        turn.options,
+        turn.allowed_tool_names,
+        turn.provider
+    )
+    local fallback_tokens = 0
+    if not result.usage then
+        fallback_tokens = TokenCounter.messages_tokens(
+            turn.counter_state, result.messages)
+    end
+    record_context_usage(self, id, result.usage, fallback_tokens)
+    if result.stop_reason == "completed" then
+        self:append_history_turn(
+            id,
+            turn.user_message,
+            result.response.message,
+            result.tool_messages
+        )
+    end
+    return result
+end
+
 local function create_chat_stream(self, id, message, options, defer_history_commit)
-    local aitheron = self.aitherons[id]
-    if not aitheron then
-        error("Aitheron is not active", 2)
-    end
-    if self.active_streams[id] then
-        error("Aitheron already has an active chat stream", 2)
-    end
-
-    local provider = aitheron.chat_provider or self.chat_provider
-    if not provider then
-        error("No chat provider is configured", 2)
-    end
-
-    local merged_options = options
-    if aitheron.provider_options then
-        merged_options = {}
-        for key, value in pairs(options or {}) do
-            merged_options[key] = value
-        end
-        for key, value in pairs(aitheron.provider_options) do
-            merged_options[key] = value
-        end
-    end
-
-    local allowed_tool_names
-    if aitheron.allowed_tools then
-        allowed_tool_names = {}
-        for _, name in ipairs(aitheron.allowed_tools) do
-            allowed_tool_names[name] = true
-        end
-    end
-
-    local messages, user_message = prepare_messages(aitheron, message)
-
-    local counter_state = new_counter_state(aitheron)
-    local context_budget = aitheron.context_budget
-    if context_budget and context_budget > 0 then
-        messages = trim_context_to_budget(messages, context_budget, counter_state)
-    end
+    local turn = prepare_turn(self, id, message, options)
 
     local source
     if self.tool_runtime then
         source = ToolLoop.open_stream(
             self.tool_runtime,
-            messages,
-            merged_options,
-            allowed_tool_names,
-            provider
+            turn.messages,
+            turn.options,
+            turn.allowed_tool_names,
+            turn.provider
         )
     else
         source = Chat.open_stream({
-            chat_provider = provider,
+            chat_provider = turn.provider,
             timeout = self.timeout,
             total_timeout = self.total_timeout
-        }, messages, merged_options)
+        }, turn.messages, turn.options)
     end
     local stream = AgentChatStream.new(
         self,
         id,
-        user_message,
+        turn.user_message,
         source,
         defer_history_commit
+    )
+    self.active_streams[id] = stream
+    return stream
+end
+
+---@param id integer
+---@param message AitherChatMessage
+---@param options table? Agent-loop policy plus chat options.
+---@return AitherChatStream
+function AgentManager:agent_stream(id, message, options)
+    local turn = prepare_turn(self, id, message, options)
+    if not self.tool_runtime then
+        error("Agent runs require the Runtime tool loop", 2)
+    end
+    local source = ToolLoop.open_agent_stream(
+        self.tool_runtime,
+        turn.messages,
+        turn.options,
+        turn.allowed_tool_names,
+        turn.provider
+    )
+    local stream = AgentChatStream.new(
+        self,
+        id,
+        turn.user_message,
+        source,
+        false,
+        function(event)
+            local result = event.result or {}
+            local fallback_tokens = 0
+            if not result.usage and result.messages then
+                fallback_tokens = TokenCounter.messages_tokens(
+                    turn.counter_state, result.messages)
+            end
+            record_context_usage(self, id, result.usage, fallback_tokens)
+        end
     )
     self.active_streams[id] = stream
     return stream

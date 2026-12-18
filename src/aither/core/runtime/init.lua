@@ -40,6 +40,10 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field retrieve fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
 ---@field retrieve_async fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions, transport: AitherTransport): AitherVectorSearchResult[]
 ---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
+---@field run_agent fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherAgentRunResult
+---@field agent_stream fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatStream
+---@field aitheron_run_agent fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherAgentRunResult
+---@field aitheron_agent_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): AitherChatStream
 ---@field chat_stream fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatStream
 ---@field use_hook fun(self: AitherRuntime, point: string, callback: function): AitherRuntime
 ---@field hook_errors fun(self: AitherRuntime): table[]
@@ -889,6 +893,76 @@ function Runtime:tool_events()
 end
 
 ---@param messages AitherChatMessage[]
+---@param options table? Agent-loop policy plus chat options.
+---@return AitherAgentRunResult
+function Runtime:run_agent(messages, options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to run an agent", 2)
+    end
+    return ToolLoop.run_agent(self, messages, options)
+end
+
+---@param messages AitherChatMessage[]
+---@param options table? Agent-loop policy plus chat options.
+---@return integer stream_id
+function Runtime:open_agent_stream(messages, options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to open an agent stream", 2)
+    end
+    return self.chat_streams:add(
+        ToolLoop.open_agent_stream(self, messages, options)
+    )
+end
+
+---@param messages AitherChatMessage[]
+---@param options table? Agent-loop policy plus chat options.
+---@return AitherChatStream
+function Runtime:agent_stream(messages, options)
+    return self.chat_streams:reader(
+        self:open_agent_stream(messages, options)
+    )
+end
+
+---@param id integer
+---@param message AitherChatMessage
+---@param options table? Agent-loop policy plus chat options.
+---@return AitherAgentRunResult
+function Runtime:aitheron_run_agent(id, message, options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to run an Aitheron agent", 2)
+    end
+    local aitherons = require_aitherons(self, 2)
+    ensure_aitheron_has_no_execution(self, id)
+    return aitherons:run_agent(id, message, options)
+end
+
+---@param id integer
+---@param message AitherChatMessage
+---@param options table? Agent-loop policy plus chat options.
+---@return integer stream_id
+function Runtime:open_aitheron_agent_stream(id, message, options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to open an Aitheron agent stream", 2)
+    end
+    local aitherons = require_aitherons(self, 2)
+    ensure_aitheron_has_no_execution(self, id)
+    return self.chat_streams:add(
+        aitherons:agent_stream(id, message, options),
+        id
+    )
+end
+
+---@param id integer
+---@param message AitherChatMessage
+---@param options table? Agent-loop policy plus chat options.
+---@return AitherChatStream
+function Runtime:aitheron_agent_stream(id, message, options)
+    return self.chat_streams:reader(
+        self:open_aitheron_agent_stream(id, message, options)
+    )
+end
+
+---@param messages AitherChatMessage[]
 ---@param options table?
 ---@return integer stream_id
 function Runtime:open_chat_stream(messages, options)
@@ -951,6 +1025,20 @@ function Runtime:submit_tool_result(stream_id, call_id, result)
         error("Runtime must be RUNNING to submit a host tool result", 2)
     end
     return self.chat_streams:submit_tool_result(stream_id, call_id, result)
+end
+
+---@param stream_id integer
+---@param call_id string
+---@param decision boolean|table Approval decision: a boolean, or
+--- { approved = boolean, reason = string?, code = string? }.
+---@return boolean
+function Runtime:submit_tool_approval(stream_id, call_id, decision)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to submit a tool approval", 2)
+    end
+    return self.chat_streams:submit_tool_approval(
+        stream_id, call_id, decision
+    )
 end
 
 ---@param id integer

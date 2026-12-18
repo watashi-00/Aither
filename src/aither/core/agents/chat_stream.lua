@@ -5,13 +5,16 @@ local AgentChatStream = {}
 ---@param user_message AitherChatMessage
 ---@param source AitherChatStream
 ---@param defer_history_commit boolean?
+---@param on_terminal fun(event: table)? Called once with the terminal
+--- event (completed or stopped) of an agent run stream.
 ---@return AitherChatStream
 function AgentChatStream.new(
     manager,
     id,
     user_message,
     source,
-    defer_history_commit
+    defer_history_commit,
+    on_terminal
 )
     local stream = {
         manager = manager,
@@ -21,10 +24,18 @@ function AgentChatStream.new(
         closed = false,
         completed = false,
         defer_history_commit = defer_history_commit == true,
-        history_committed = false
+        history_committed = false,
+        stopped = false,
+        on_terminal = on_terminal
     }
 
     function stream:commit_history()
+        if self.stopped then
+            error(
+                "Cannot commit Aitheron history for a stopped agent run",
+                2
+            )
+        end
         if not self.completed then
             error("Cannot commit Aitheron history before stream completion", 2)
         end
@@ -77,6 +88,23 @@ function AgentChatStream.new(
         return self.source:submit_tool_result(call_id, result)
     end
 
+    function stream:submit_tool_approval(call_id, decision)
+        if self.closed or self.completed then
+            error("Aitheron chat stream is not active", 2)
+        end
+        if type(self.source.submit_tool_approval) ~= "function" then
+            error("Aitheron chat stream does not have a pending tool approval", 2)
+        end
+        return self.source:submit_tool_approval(call_id, decision)
+    end
+
+    function stream:tool_messages()
+        if type(self.source.tool_messages) == "function" then
+            return self.source:tool_messages()
+        end
+        return self.tool_messages or {}
+    end
+
     function stream:next()
         if self.closed then
             return nil
@@ -114,9 +142,27 @@ function AgentChatStream.new(
             else
                 self.tool_messages = {}
             end
+            if self.on_terminal then
+                self.on_terminal(event)
+            end
             if not self.defer_history_commit then
                 self:commit_history()
             end
+        elseif event.type == "stopped" and not self.completed then
+            -- A stopped agent run commits no history turn: the partial
+            -- transcript stays available in the run result, and the
+            -- Aitheron is free for the next turn.
+            self.completed = true
+            self.stopped = true
+            if type(self.source.tool_messages) == "function" then
+                self.tool_messages = self.source:tool_messages()
+            else
+                self.tool_messages = {}
+            end
+            if self.on_terminal then
+                self.on_terminal(event)
+            end
+            self.manager.active_streams[self.agent_id] = nil
         end
         return event
     end
