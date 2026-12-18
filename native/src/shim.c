@@ -420,6 +420,61 @@ static int stringify_lua_error(lua_State *state)
     return 1;
 }
 
+/* Lua prefixes errors raised above level 0 with "path:line: ". That
+   internal source location must not cross the SDK boundary. */
+static void strip_lua_location(const char **message, size_t *length)
+{
+    const char *text = *message;
+    size_t size = *length;
+    size_t index = 0;
+    while (index + 1 < size) {
+        if (text[index] == ':' && text[index + 1] == ' ') {
+            size_t digit = index;
+            while (digit > 0 && text[digit - 1] >= '0'
+                && text[digit - 1] <= '9') {
+                digit -= 1;
+            }
+            if (digit < index && digit > 0 && text[digit - 1] == ':') {
+                *message = text + index + 2;
+                *length = size - index - 2;
+                return;
+            }
+        }
+        index += 1;
+    }
+}
+
+/* Structured runtime errors carry a stable kind. Copy it out before
+   the error value is stringified so the boundary message can lead
+   with the code hosts branch on. Returns malloc'd text or NULL. */
+static char *structured_error_kind(lua_State *state)
+{
+    if (lua_type(state, -1) != LUA_TTABLE || !lua_checkstack(state, 2)) {
+        return NULL;
+    }
+    lua_getfield(state, -1, "_aither_error");
+    int structured = lua_toboolean(state, -1);
+    lua_pop(state, 1);
+    if (!structured) {
+        return NULL;
+    }
+    lua_getfield(state, -1, "kind");
+    size_t kind_length = 0;
+    const char *kind = lua_type(state, -1) == LUA_TSTRING
+        ? lua_tolstring(state, -1, &kind_length)
+        : NULL;
+    char *copy = NULL;
+    if (kind != NULL && kind_length > 0) {
+        copy = (char *)malloc(kind_length + 1);
+        if (copy != NULL) {
+            memcpy(copy, kind, kind_length);
+            copy[kind_length] = '\0';
+        }
+    }
+    lua_pop(state, 1);
+    return copy;
+}
+
 static aither_shim_status set_lua_error(
     lua_State *state,
     aither_shim_error *error,
@@ -439,6 +494,7 @@ static aither_shim_status set_lua_error(
         return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, "Lua ran out of memory");
     }
 
+    char *error_kind = structured_error_kind(state);
     size_t message_length = 0;
     const char *message = lua_type(state, -1) == LUA_TSTRING
         ? lua_tolstring(state, -1, &message_length)
@@ -459,25 +515,41 @@ static aither_shim_status set_lua_error(
         }
     }
 
+    strip_lua_location(&message, &message_length);
+    size_t kind_length = error_kind != NULL ? strlen(error_kind) : 0;
+    int prefix_kind = error_kind != NULL
+        && !(message_length > kind_length
+            && memcmp(message, error_kind, kind_length) == 0
+            && message[kind_length] == ':');
     size_t operation_length = strlen(operation);
-    if (message_length > SIZE_MAX - 3
-        || operation_length > SIZE_MAX - message_length - 3) {
+    size_t prefix_length = prefix_kind ? kind_length + 2 : 0;
+    if (message_length > SIZE_MAX - prefix_length - 3
+        || operation_length > SIZE_MAX - message_length - prefix_length - 3) {
+        free(error_kind);
         return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
     }
-
-    size_t length = operation_length + message_length + 2;
+    size_t length = operation_length + prefix_length + message_length + 2;
     char *full_message = (char *)malloc(length + 1);
     if (full_message == NULL) {
+        free(error_kind);
         return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
     }
     memcpy(full_message, operation, operation_length);
     full_message[operation_length] = ':';
     full_message[operation_length + 1] = ' ';
-    memcpy(full_message + operation_length + 2, message, message_length);
+    size_t offset = operation_length + 2;
+    if (prefix_kind) {
+        memcpy(full_message + offset, error_kind, kind_length);
+        full_message[offset + kind_length] = ':';
+        full_message[offset + kind_length + 1] = ' ';
+        offset += prefix_length;
+    }
+    memcpy(full_message + offset, message, message_length);
     full_message[length] = '\0';
 
     aither_shim_status status = set_error(error, AITHER_SHIM_LUA_ERROR, full_message, length);
     free(full_message);
+    free(error_kind);
     return status;
 }
 

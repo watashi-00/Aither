@@ -10,6 +10,16 @@ local ToolLoop = {}
 local ToolStream = {}
 ToolStream.__index = ToolStream
 
+-- Runtime failures hosts branch on carry a stable code. Raising a
+-- structured error at level 0 keeps the internal Lua source path out
+-- of the message that crosses the SDK boundary.
+local function raise_coded(kind, message)
+    error(Errors.new(kind, {
+        message = message,
+        retryable = false
+    }), 0)
+end
+
 local HOOK_INTERVAL = 1000
 local copy_value = Hooks.copy
 
@@ -236,7 +246,7 @@ end
 local function remaining_seconds(state)
     local remaining_ms = state.deadline_ms - monotonic_ms(state.runtime)
     if remaining_ms <= 0 then
-        error("total_timeout exceeded", 3)
+        raise_coded("deadline_exceeded", "total_timeout exceeded")
     end
     return remaining_ms / 1000
 end
@@ -259,7 +269,7 @@ local function provider_messages(state)
     )
     local valid = pcall(Contract.validate_messages, messages)
     if not valid then
-        error("hook_failed: before_provider", 3)
+        raise_coded("hook_failed", "hook_failed: before_provider")
     end
     return messages
 end
@@ -376,7 +386,7 @@ local function invoke_handler(state, tool, arguments)
     local started = monotonic_ms(runtime)
     local remaining_ms = state.deadline_ms - started
     if remaining_ms <= 0 then
-        error("total_timeout exceeded", 3)
+        raise_coded("deadline_exceeded", "total_timeout exceeded")
     end
     local handler_timeout_ms = math.min(tool.timeout, remaining_ms)
     local tool_deadline = started + handler_timeout_ms
@@ -398,7 +408,7 @@ local function invoke_handler(state, tool, arguments)
         local now = monotonic_ms(runtime)
         if now >= state.deadline_ms then
             expiration = "total_timeout"
-            error("total_timeout exceeded", 0)
+            raise_coded("deadline_exceeded", "total_timeout exceeded")
         end
         if now >= tool_deadline then
             expiration = "tool_timeout"
@@ -414,13 +424,13 @@ local function invoke_handler(state, tool, arguments)
     debug.sethook(thread)
 
     if expiration == "total_timeout" then
-        error("total_timeout exceeded", 3)
+        raise_coded("deadline_exceeded", "total_timeout exceeded")
     end
     if not ok or coroutine.status(thread) ~= "dead" then
         return false, nil
     end
     if monotonic_ms(runtime) >= state.deadline_ms then
-        error("total_timeout exceeded", 3)
+        raise_coded("deadline_exceeded", "total_timeout exceeded")
     end
     if expiration == "tool_timeout" or monotonic_ms(runtime) >= tool_deadline then
         return false, nil
@@ -434,7 +444,9 @@ end
 
 local function reserve_tool_step(state)
     if state.steps >= state.runtime.config.max_tool_steps then
-        error("max_steps_exceeded", 3)
+        raise_coded("max_steps_exceeded",
+            "max_steps_exceeded: chat reached max_tool_steps = "
+                .. state.runtime.config.max_tool_steps)
     end
     state.steps = state.steps + 1
 end
@@ -478,7 +490,7 @@ local function execute_tool(
             tool.name
         )
         if type(arguments) ~= "table" then
-            error("hook_failed: before_tool", 3)
+            raise_coded("hook_failed", "hook_failed: before_tool")
         end
         local arguments_valid = Schema.matches(arguments, tool.input_schema)
         if not arguments_valid then
@@ -549,7 +561,7 @@ local function host_tool_request(self, call)
 
     local arguments = Hooks.before_tool(state.runtime, call.arguments, tool.name)
     if type(arguments) ~= "table" then
-        error("hook_failed: before_tool", 3)
+        raise_coded("hook_failed", "hook_failed: before_tool")
     end
     local arguments_valid = Schema.matches(arguments, tool.input_schema)
     if not arguments_valid then
@@ -577,7 +589,7 @@ local function host_tool_request(self, call)
 
     local remaining_ms = state.deadline_ms - started
     if remaining_ms <= 0 then
-        error("total_timeout exceeded", 3)
+        raise_coded("deadline_exceeded", "total_timeout exceeded")
     end
     local timeout_ms = math.min(tool.timeout, remaining_ms)
     self.pending_host_call = {
@@ -725,7 +737,8 @@ local function complete_with_state(state)
                 return response, state.tool_messages
             end
             if state.repairs >= state.max_repairs then
-                error("invalid_structured_output: " .. validation_error, 3)
+                raise_coded("invalid_structured_output",
+                    "invalid_structured_output: " .. validation_error)
             end
             state.repairs = state.repairs + 1
             append_repair_message(state, validation_error)
@@ -740,7 +753,7 @@ local function complete_with_state(state)
                 remaining_seconds(state)
                 local _, total_timeout = execute_tool(state, call)
                 if total_timeout then
-                    error("total_timeout exceeded", 3)
+                    raise_coded("deadline_exceeded", "total_timeout exceeded")
                 end
                 remaining_seconds(state)
             end
@@ -899,7 +912,8 @@ function ToolStream:next()
                 response
             )
             if not valid then
-                error("invalid_structured_output: " .. validation_error, 2)
+                raise_coded("invalid_structured_output",
+                    "invalid_structured_output: " .. validation_error)
             end
             event.response = response
             self.completed = true

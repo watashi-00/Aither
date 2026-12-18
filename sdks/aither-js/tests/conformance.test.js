@@ -113,7 +113,7 @@ function checkExpectations(scenario, outcome) {
   if (expect.tool_call_count !== undefined) {
     assert.equal(outcome.toolCallCount, expect.tool_call_count);
   }
-  if (expect.error_code !== undefined) {
+  if (expect.error_code !== undefined && scenario.kind === "agent") {
     assert.equal(outcome.errorCode, expect.error_code);
   }
   if (expect.finished_tools !== undefined) {
@@ -139,7 +139,16 @@ for (const scenario of matrix.scenarios) {
       if (scenario.expect.error_contains) {
         await assert.rejects(
           runtime.chat(scenario.messages, scenario.options ?? {}),
-          (error) => String(error.message).includes(scenario.expect.error_contains));
+          (error) => {
+            assert.ok(String(error.message)
+              .includes(scenario.expect.error_contains));
+            assert.ok(!String(error.message).includes(".lua:"),
+              `error leaks Lua path: ${error.message}`);
+            if (scenario.expect.error_code !== undefined) {
+              assert.equal(error.code, scenario.expect.error_code);
+            }
+            return true;
+          });
         checkExpectations(scenario, { calls });
         return;
       }
