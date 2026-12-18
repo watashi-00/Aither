@@ -140,6 +140,7 @@ final class ConformanceMatrixTest {
             assertTrue(String.valueOf(error.getMessage())
                 .contains((String) expect.get("create_error_contains")),
                 () -> "unexpected error: " + error.getMessage());
+            assertNoDuplicatedErrorPrefix(error.getMessage());
             return;
         }
         try (AitherRuntime runtime = builder.build().start()) {
@@ -152,6 +153,7 @@ final class ConformanceMatrixTest {
                 assertTrue(!String.valueOf(error.getMessage())
                     .contains(".lua:"),
                     () -> "error leaks Lua path: " + error.getMessage());
+                assertNoDuplicatedErrorPrefix(error.getMessage());
                 if (expect.get("error_code") != null) {
                     assertTrue(String.valueOf(error.getMessage())
                         .contains((String) expect.get("error_code") + ":"),
@@ -795,6 +797,14 @@ final class ConformanceMatrixTest {
     private Map<String, Object> options(Map<String, Object> scenario) {
         Object options = scenario.get("options");
         return options == null ? Map.of() : (Map<String, Object>) options;
+    }
+
+    // The internal method name must appear at most once in an error
+    // message, matching the JavaScript error surface.
+    private static void assertNoDuplicatedErrorPrefix(String message) {
+        assertFalse(String.valueOf(message)
+                .matches("(?s).*\\b([a-z][a-z0-9_]*): \\1:.*"),
+            () -> "error duplicates its prefix: " + message);
     }
 
     @SuppressWarnings("unchecked")

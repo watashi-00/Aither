@@ -19,6 +19,13 @@ const hasNativeRuntime = existsSync(addonPath) || existsSync(bundledAddonPath);
 const matrix = JSON.parse(readFileSync(
   path.join(repositoryRoot, "tests", "conformance", "scenarios.json"), "utf8"));
 
+// The internal method name must appear at most once in an error
+// message, matching the Java error surface.
+function assertNoDuplicatedErrorPrefix(message) {
+  assert.ok(!/\b([a-z][a-z0-9_]*): \1:/.test(String(message)),
+    `error duplicates its prefix: ${message}`);
+}
+
 function hostTools(scenario, calls) {
   return (scenario.tools ?? []).map((tool) => {
     let failuresLeft = tool.fail_times ?? 0;
@@ -200,8 +207,12 @@ for (const scenario of matrix.scenarios) {
     if (scenario.expect.create_error_contains) {
       await assert.rejects(
         openRuntime(scenario, calls),
-        (error) => String(error.message)
-          .includes(scenario.expect.create_error_contains));
+        (error) => {
+          assert.ok(String(error.message)
+            .includes(scenario.expect.create_error_contains));
+          assertNoDuplicatedErrorPrefix(error.message);
+          return true;
+        });
       return;
     }
     const observedEvents = [];
@@ -215,6 +226,7 @@ for (const scenario of matrix.scenarios) {
               .includes(scenario.expect.error_contains));
             assert.ok(!String(error.message).includes(".lua:"),
               `error leaks Lua path: ${error.message}`);
+            assertNoDuplicatedErrorPrefix(error.message);
             if (scenario.expect.error_code !== undefined) {
               assert.equal(error.code, scenario.expect.error_code);
             }

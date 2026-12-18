@@ -963,7 +963,8 @@ static int invoke_cancel_method(
     }
     status = aither_shim_invoke(handle->shim, method, &arguments, NULL, &error);
     if (status != AITHER_SHIM_OK) {
-        throw_shim_error(env, method, &error);
+        /* The Shim message already leads with the method name. */
+        throw_shim_error(env, "invoke", &error);
     }
     aither_shim_error_clear(&error);
     return status == AITHER_SHIM_OK;

@@ -210,6 +210,10 @@ void aither_jni_throw_conversion_error(
     );
 }
 
+/* The Shim already prefixes Lua errors with the internal method name,
+   so the operation here is the boundary operation ("create" or
+   "invoke"), never the method name. The shape matches the JavaScript
+   SDK: "Aither invoke failed: <method>: <detail>". */
 void aither_jni_throw_shim_error(
     JNIEnv *env,
     const char *operation,
@@ -221,21 +225,21 @@ void aither_jni_throw_shim_error(
         : error->message;
     size_t operation_length = strlen(operation);
     size_t message_length = strlen(message);
-    if (operation_length > SIZE_MAX - message_length - 3) {
+    if (operation_length > SIZE_MAX - message_length - 17) {
         aither_jni_throw_exception(env, "java/lang/OutOfMemoryError", "Could not format Shim error");
         return;
     }
 
-    size_t length = operation_length + message_length + 2;
+    size_t length = operation_length + message_length + 16;
     char *full_message = (char *)malloc(length + 1);
     if (full_message == NULL) {
         aither_jni_throw_exception(env, "java/lang/OutOfMemoryError", "Could not allocate Shim error");
         return;
     }
-    memcpy(full_message, operation, operation_length);
-    full_message[operation_length] = ':';
-    full_message[operation_length + 1] = ' ';
-    memcpy(full_message + operation_length + 2, message, message_length);
+    memcpy(full_message, "Aither ", 7);
+    memcpy(full_message + 7, operation, operation_length);
+    memcpy(full_message + 7 + operation_length, " failed: ", 9);
+    memcpy(full_message + 16 + operation_length, message, message_length);
     full_message[length] = '\0';
     aither_jni_throw_exception(env, "java/lang/IllegalStateException", full_message);
     free(full_message);
