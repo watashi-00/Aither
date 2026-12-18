@@ -404,6 +404,52 @@
       "aitherons_enabled": true
     },
     {
+      "id": "aitheron-stream-context-usage",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "stream_turns": true,
+      "script": [
+        {
+          "deltas": [
+            "reply ",
+            "one"
+          ],
+          "content": "reply one"
+        },
+        {
+          "deltas": [
+            "reply ",
+            "two"
+          ],
+          "content": "reply two"
+        }
+      ],
+      "turns": [
+        "first turn here",
+        "second turn"
+      ],
+      "expect": {
+        "content": "reply two",
+        "context_snapshot": {
+          "context_usage": 98,
+          "context_usage_history": [
+            {
+              "turn_tokens": 39,
+              "prompt_tokens": 30,
+              "completion_tokens": 9,
+              "total_usage": 39
+            },
+            {
+              "turn_tokens": 59,
+              "prompt_tokens": 50,
+              "completion_tokens": 9,
+              "total_usage": 98
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "aitheron-host-tool-allowed",
       "kind": "aitheron",
       "aitherons_enabled": true,

@@ -67,7 +67,9 @@ in sync.
    (with `repeat_count` and `repeat_suffix`, for the result size
    limit). A tool may set `input_schema`; the default accepts any
    object.
-5. For `aitheron` scenarios, `aitheron_tools` sets the Aitheron tool
+5. For `aitheron` scenarios, `stream_turns` consumes each turn through
+   the Aitheron chat stream instead of the synchronous chat call, and
+   `aitheron_tools` sets the Aitheron tool
    policy, and `session_store`, `session_id`, and `recreate_aitheron`
    exercise persisted history: the resident Aitheron is destroyed and
    recreated between turns with the same session id.

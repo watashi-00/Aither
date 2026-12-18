@@ -163,4 +163,96 @@ do
     runtime:stop()
 end
 
+------------------------------------------------------------------------
+-- Test 4: streamed turns record context usage exactly once, with the
+-- provider usage when present and the counter fallback otherwise,
+-- including the deferred-commit path
+------------------------------------------------------------------------
+do
+    local turn = 0
+    local provider = {
+        chat = function()
+            return {
+                model = "test",
+                message = { role = "assistant", content = "reply" }
+            }
+        end,
+        chat_stream = function()
+            turn = turn + 1
+            local response = {
+                model = "test",
+                message = { role = "assistant", content = "reply" },
+                finish_reason = "stop"
+            }
+            if turn == 1 then
+                response.usage = { prompt_tokens = 4, completion_tokens = 6 }
+            end
+            local events = {
+                { type = "delta", content = "reply" },
+                { type = "completed", response = response }
+            }
+            local position = 0
+            return {
+                next = function()
+                    position = position + 1
+                    return events[position]
+                end,
+                close = function() end
+            }
+        end
+    }
+    local runtime = Aither.new({
+        aitherons_enabled = true,
+        max_resident_aitherons = 4,
+        debug = false,
+        timeout = 3,
+        total_timeout = 1,
+        chat_provider = provider
+    })
+    runtime:start()
+    local id = runtime:create_aitheron({
+        name = "streamed",
+        instructions = "system instructions",
+        context_budget = 100
+    })
+
+    local stream = runtime:aitheron_chat_stream(id, {
+        role = "user", content = "first"
+    })
+    while stream:next() ~= nil do end
+    -- Repeated terminal reads must not record the turn again.
+    assert(stream:next() == nil)
+    local snapshot = runtime:aitheron_context_usage(id)
+    assert(snapshot.context_usage == 10,
+        "streamed usage: " .. tostring(snapshot.context_usage))
+    assert(#snapshot.context_usage_history == 1)
+    assert(snapshot.context_usage_history[1].turn_tokens == 10)
+    assert(snapshot.context_usage_history[1].prompt_tokens == 4)
+    assert(snapshot.context_usage_history[1].completion_tokens == 6)
+
+    -- Deferred commit: usage is recorded on the terminal event, once,
+    -- even though history commits afterwards and commit is retried.
+    -- No provider usage, so the fallback counts the sent messages
+    -- (system 7 + user 3 + assistant 5 + user 3 = 18) plus the reply
+    -- (5) with the default estimator.
+    local deferred = runtime.aitherons:chat_stream_deferred(id, {
+        role = "user", content = "second"
+    })
+    local event
+    repeat
+        event = deferred:next()
+    until event == nil or event.type == "completed"
+    assert(event ~= nil and event.type == "completed")
+    assert(deferred:commit_history() == true)
+    assert(deferred:commit_history() == false)
+    snapshot = runtime:aitheron_context_usage(id)
+    assert(snapshot.context_usage == 33,
+        "deferred streamed usage: " .. tostring(snapshot.context_usage))
+    assert(#snapshot.context_usage_history == 2)
+    assert(snapshot.context_usage_history[2].turn_tokens == 23)
+    assert(snapshot.context_usage_history[2].total_usage == 33)
+
+    runtime:stop()
+end
+
 print("context budget tests passed")
