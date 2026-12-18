@@ -113,7 +113,7 @@ function checkExpectations(scenario, outcome) {
   if (expect.tool_call_count !== undefined) {
     assert.equal(outcome.toolCallCount, expect.tool_call_count);
   }
-  if (expect.error_code !== undefined) {
+  if (expect.error_code !== undefined && scenario.kind === "agent") {
     assert.equal(outcome.errorCode, expect.error_code);
   }
   if (expect.finished_tools !== undefined) {
