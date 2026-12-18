@@ -1324,8 +1324,8 @@
           "danger_tool"
         ],
         "approval": "approve",
-        "approval_timeout_ms": 50,
-        "approval_delay_ms": 250
+        "approval_timeout_ms": 250,
+        "approval_never_resolves": true
       },
       "expect": {
         "stop_reason": "approval_denied",

@@ -91,7 +91,9 @@ in sync.
    (`max_steps`, `max_tool_calls`, `max_total_tokens`,
    `max_duration_ms`, `tool_retries`, `approval_tools`,
    `approval_timeout_ms`, `approval` as `approve` or `deny`, and
-   `approval_delay_ms` for the timeout path). With
+   `approval_never_resolves` for the timeout path, where the handler
+   never answers so the timeout is the only possible outcome instead
+   of a race between two real timers). With
    `aitherons_enabled` the run targets a resident Aitheron and an
    optional `followup` chat turn proves history commit. Set
    `parallel` when handler invocation order is nondeterministic; tool

@@ -336,6 +336,18 @@ final class ConformanceMatrixTest {
                     ((Number) agent.get("approval_timeout_ms")).longValue());
             }
             options.approvalHandler(request -> {
+                if (Boolean.TRUE.equals(agent.get("approval_never_resolves"))) {
+                    // Never resolves within the test: the approval
+                    // timeout is the only possible outcome, however
+                    // loaded the runner is, so no timer race decides
+                    // the result. The SDK cancels this handler when
+                    // the timeout fires, interrupting the sleep.
+                    try {
+                        Thread.sleep(60_000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 if (agent.get("approval_delay_ms") != null) {
                     try {
                         Thread.sleep(
