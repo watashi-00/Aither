@@ -715,6 +715,36 @@ test("unknown host configuration options fail explicitly", async () => {
   );
 });
 
+test("tool limits are validated and forwarded to the Runtime", async () => {
+  const createConfigurations = [];
+  const { adapter } = createAdapter({
+    create: async (configuration) => {
+      createConfigurations.push(configuration);
+      return { id: "handle" };
+    }
+  });
+  const runtime = await AitherRuntime.create({
+    max_tool_steps: 65536,
+    max_tool_result_bytes: 16777216
+  }, { adapter });
+  assert.equal(createConfigurations[0].max_tool_steps, 65536);
+  assert.equal(createConfigurations[0].max_tool_result_bytes, 16777216);
+  await runtime.close();
+
+  for (const invalid of [0, -1, 1.5, "16", null, 65537]) {
+    await assert.rejects(
+      AitherRuntime.create({ max_tool_steps: invalid }, { adapter }),
+      /max_tool_steps must be a positive integer no greater than 65536/
+    );
+  }
+  for (const invalid of [0, -1, 1.5, "65536", null, 16777217]) {
+    await assert.rejects(
+      AitherRuntime.create({ max_tool_result_bytes: invalid }, { adapter }),
+      /max_tool_result_bytes must be a positive integer no greater than 16777216/
+    );
+  }
+});
+
 test("named chat providers are accepted and forwarded to the Runtime", async () => {
   const createConfigurations = [];
   const { adapter } = createAdapter({

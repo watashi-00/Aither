@@ -79,6 +79,12 @@ final class ConformanceMatrixTest {
         if (scenario.get("session_store") != null) {
             builder.sessionStore((String) scenario.get("session_store"), Map.of());
         }
+        if (scenario.get("max_tool_steps") instanceof Number maxToolSteps) {
+            builder.maxToolSteps(maxToolSteps.intValue());
+        }
+        if (scenario.get("max_tool_result_bytes") instanceof Number maxBytes) {
+            builder.maxToolResultBytes(maxBytes.intValue());
+        }
         for (Object entry : list(scenario.get("tools"))) {
             builder.tool(hostTool(map(entry), calls));
         }

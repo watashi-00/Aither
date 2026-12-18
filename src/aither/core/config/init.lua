@@ -383,6 +383,8 @@ end
 ---@field debug boolean
 ---@field concurrency AitherConcurrencyOptions?
 ---@field limits AitherRuntimeLimits?
+---@field max_tool_steps integer? Maximum tool executions per chat; defaults to 8, at most 65536.
+---@field max_tool_result_bytes integer? Tool result truncation limit in bytes; defaults to 65536, at most 16777216.
 ---@field embedding_provider AitherEmbeddingModel?
 ---@field vector_store AitherVectorStore?
 ---@field session_store AitheronSessionStore?

@@ -139,8 +139,9 @@ The `AitherRuntime` methods are grouped by capability:
 
 `RuntimeHostConfiguration` accepts independent `chat`, `embedding`,
 `vector_store`, and `session_store` provider configurations, plus Runtime
-options such as `timeout`, `total_timeout`, `concurrency`, and
-`limits.max_memory_bytes` and `limits.max_instructions_per_call`. The host
+options such as `timeout`, `total_timeout`, `concurrency`,
+`limits.max_memory_bytes`, `limits.max_instructions_per_call`,
+`max_tool_steps`, and `max_tool_result_bytes`. The host
 selects the provider and model; the SDK does not bundle model weights or start
 a model server. See the
 [public API and SDK contract](https://github.com/watashi-00/Aither/blob/main/docs/sdk-contract.md)
@@ -245,6 +246,14 @@ structured tool failure to the model. A result that is not JSON-serializable
 structured `invalid_tool_result` failure instead of aborting the chat.
 `runtime.chatStream(...)` dispatches the same registered handlers while keeping
 the public stream events as `delta` and `completed`.
+
+The tool loop is bounded by `max_tool_steps` (default 8, maximum 65536)
+tool executions per chat and `max_tool_result_bytes` (default 65536,
+maximum 16777216) bytes per tool result sent back to the provider. Set
+them in the host configuration for longer loops or larger results;
+longer results are truncated to the byte limit, and a chat that requests
+another tool after the step limit fails with `max_steps_exceeded`.
+Invalid values are rejected by `createRuntime`.
 
 Enable `aitherons_enabled` to create resident conversations. When a
 `session_store` is configured, supply a stable `sessionId`; closing the

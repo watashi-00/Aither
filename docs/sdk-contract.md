@@ -80,9 +80,13 @@ reports the drop count on the next drain.
   their providers; a `SessionStore` and `VectorStore` are independent
   capabilities. Java requires a stable `sessionId` when its `SessionStore` is
   configured. Java's upcoming 0.5.1 builder adds `maxInstructionsPerCall` for
-  configuring the per-call Lua instruction budget. Option keys beginning with
-  `_aither_` are reserved for Runtime internals and rejected by the typed Java
-  option APIs.
+  configuring the per-call Lua instruction budget. Both SDKs expose the
+  tool-loop limits with the Runtime defaults and bounds: Java through
+  `maxToolSteps(...)` (default 8, maximum 65536) and
+  `maxToolResultBytes(...)` (default 65536, maximum 16777216), JavaScript
+  through the `max_tool_steps` and `max_tool_result_bytes` host
+  configuration keys. Option keys beginning with `_aither_` are reserved
+  for Runtime internals and rejected by the typed Java option APIs.
 - **Chat:** messages use `system`, `user`, `assistant`, or `tool` roles.
   Content may be text or provider-supported structured content; provider
   fields can pass through. The normalized response contains an assistant

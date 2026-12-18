@@ -66,6 +66,12 @@ async function openRuntime(scenario, calls) {
   if (scenario.session_store) {
     config.session_store = { provider: scenario.session_store };
   }
+  if (scenario.max_tool_steps !== undefined) {
+    config.max_tool_steps = scenario.max_tool_steps;
+  }
+  if (scenario.max_tool_result_bytes !== undefined) {
+    config.max_tool_result_bytes = scenario.max_tool_result_bytes;
+  }
   const runtime = await createRuntime(config, { tools: hostTools(scenario, calls) });
   await runtime.start();
   return runtime;
