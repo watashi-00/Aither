@@ -380,10 +380,12 @@ int main(void)
         create_self_signed_certificate(&certificate, &key),
         "self-signed test certificate should be created"
     );
-    FILE *ca_file = fopen(CA_FILE_PATH, "wb");
+    /* BIO file output avoids passing a CRT FILE pointer into OpenSSL,
+       which requires OPENSSL_Applink on Windows. */
+    BIO *ca_file = BIO_new_file(CA_FILE_PATH, "wb");
     CHECK(ca_file != NULL, "CA file should open for writing");
-    int wrote_ca = PEM_write_X509(ca_file, certificate) == 1;
-    fclose(ca_file);
+    int wrote_ca = PEM_write_bio_X509(ca_file, certificate) == 1;
+    BIO_free(ca_file);
     CHECK(wrote_ca, "CA file should contain the test certificate");
 
     server.tls_context = SSL_CTX_new(TLS_server_method());
