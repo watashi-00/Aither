@@ -603,7 +603,9 @@ jobs:
           # skipUpload stages and zips the exact deployment bundle, then
           # stops before any upload. No release profile here, so the
           # bundle carries no GPG signatures: 12 files per component
-          # instead of the 16 a signed release publishes.
+          # instead of the 16 a signed release publishes. The 16 MiB
+          # budget covers four native platforms in the SDK jar
+          # (measured 13.4 MB unsigned on the first four-platform build).
           mvn -B -f sdks/aither-java/build/pom.xml deploy -DskipUpload=true
           bundle="$(find sdks/aither-java -path '*/target/central-publishing/central-bundle.zip' | head -n 1)"
           test -n "$bundle" || {
@@ -613,7 +615,7 @@ jobs:
           python3 scripts/check-maven-bundle.py "$bundle" \
             --components aither-sdk,aither-service-client,aither-spring-boot-starter,aither-spring-ai \
             --max-files 48 \
-            --max-bytes 12582912
+            --max-bytes 16777216
           cp "$bundle" "$RUNNER_TEMP/central-bundle.zip"
 
       - uses: actions/upload-artifact@v7
