@@ -204,6 +204,30 @@ jobs:
       - name: Build native Lua modules
         run: cmake --build build/native --target aither_transport_native aither_fs_native
 
+      - name: Rewrite macOS native references to @rpath
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          openssl_root="$RUNNER_TEMP/aither-vcpkg/installed/arm64-osx-dynamic"
+          cp "$openssl_root/lib/libssl.3.dylib" build/native/
+          cp "$openssl_root/lib/libcrypto.3.dylib" build/native/
+          for lib in libssl.3.dylib libcrypto.3.dylib; do
+            install_name_tool -id "@rpath/$lib" "build/native/$lib"
+          done
+          for binary in \
+            build/native/aither_napi.node \
+            build/native/libssl.3.dylib \
+            build/native/lua/aither/transport/_native.so \
+            build/native/lua/aither/fs/_native.so; do
+            for lib in libssl.3.dylib libcrypto.3.dylib; do
+              install_name_tool -change "$openssl_root/lib/$lib" "@rpath/$lib" "$binary" || true
+            done
+            codesign --force --sign - "$binary"
+          done
+          codesign --force --sign - build/native/libcrypto.3.dylib
+          otool -L build/native/aither_napi.node
+
       - name: Upload Linux native test build
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
@@ -226,6 +250,8 @@ jobs:
           path: |
             build/native/aither_napi.node
             build/native/libaither_shim.dylib
+            build/native/libssl.3.dylib
+            build/native/libcrypto.3.dylib
             build/native/lua/aither/transport/_native.so
             build/native/lua/aither/fs/_native.so
             native/.deps/lua-5.5.1/liblua5.5.dylib
