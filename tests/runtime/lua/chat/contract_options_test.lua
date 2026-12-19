@@ -109,6 +109,51 @@ do
     assert(ok, "provider without supported_chat_options should not error: " .. tostring(err))
 end
 
+
+-- Test provider_call_options placement: declared top-level provider options
+-- (think/thinking/reasoning) survive at the top level, generation options go
+-- under `options`, and nested caller values are hoisted when declared.
+do
+    local provider = {
+        model = "test-model",
+        top_level_options = { think = true, keep_alive = true }
+    }
+    local call = Contract.provider_call_options(provider, {
+        temperature = 0,
+        think = true,
+        num_ctx = 4096,
+        timeout = 5,
+        options = { top_k = 40, keep_alive = "5m" }
+    })
+    assert(call.temperature == 0, "neutral option stays top level")
+    assert(call.think == true, "declared think stays top level")
+    assert(call.keep_alive == "5m", "nested declared option is hoisted")
+    assert(call.timeout == 5, "runtime key stays top level")
+    assert(call.options.num_ctx == 4096, "generation option is nested")
+    assert(call.options.top_k == 40, "nested generation option stays nested")
+    assert(call.options.think == nil, "think is not duplicated nested")
+    assert(call.options.keep_alive == nil, "keep_alive is not duplicated")
+
+    local explicit = Contract.provider_call_options(provider, {
+        think = false,
+        options = { think = true }
+    })
+    assert(explicit.think == false, "explicit top level wins over nested")
+
+    local undeclared = Contract.provider_call_options({}, {
+        think = true,
+        options = { temperature = 0.2 }
+    })
+    assert(undeclared.options.think == true,
+        "undeclared provider option goes to generation options")
+    assert(undeclared.options.temperature == 0.2,
+        "nested generation option stays nested")
+
+    assert_error(function()
+        Contract.provider_call_options(provider, { options = "nope" })
+    end, "non-table generation options should error")
+end
+
 print(string.format("Results: %d passed, %d failed", passed, failed))
 if failed > 0 then
     os.exit(1)

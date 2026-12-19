@@ -710,7 +710,9 @@ end
 ---@field supports_worker_transport? boolean
 ---@field supports_tools? boolean
 ---@field supports_structured_output? boolean
+---@field supported_content_types? table<string, true> Typed content part types the provider can represent (text, image, audio, reasoning); undeclared custom providers validate for themselves.
 ---@field service_option_allowlist? table<string, true>
+---@field top_level_options? table<string, true> Provider-specific chat options that stay at the top level of the provider call instead of the generation `options` sub-table (think, thinking, reasoning, ...).
 ---@field ready_async? fun(self: AitherChatModel, options: table): boolean
 ---@field chat fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelResponse
 ---@field chat_stream? fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelStream
@@ -725,9 +727,11 @@ end
 
 ---@alias AitherChatProviderResponse AitherChatModelResponse
 
+---@alias AitherContentPart table Typed part: { type = "text", text } | { type = "image", media_type, data } | { type = "image", url } | { type = "audio", media_type, data } | { type = "reasoning", text?, provider?, provider_state? }
+
 ---@class AitherChatMessage
 ---@field role AitherChatMessageRole
----@field content string|table
+---@field content string|AitherContentPart[]|table Plain text, typed parts, or structured tool-result JSON (tool role only).
 ---@field tool_calls? AitherChatToolCall[]
 ---@field tool_call_id? string
 
@@ -745,7 +749,7 @@ end
 ---@field parsed any?
 
 ---@class AitherChatStreamEvent
----@field type "delta"|"completed"|"tool_call_started"|"tool_call_finished"|"step_started"|"step_completed"|"approval_requested"|"tool_calls_requested"|"stopped"
+---@field type "delta"|"reasoning_delta"|"completed"|"tool_call_started"|"tool_call_finished"|"step_started"|"step_completed"|"approval_requested"|"tool_calls_requested"|"stopped"
 ---@field content string?
 ---@field response AitherChatResponse?
 ---@field result AitherAgentRunResult? Terminal agent run result.

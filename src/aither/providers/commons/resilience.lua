@@ -308,10 +308,10 @@ local function table_intersection(entries, field, empty_when_missing)
     return intersection
 end
 
-local function supported_options_intersection(entries)
+local function supported_set_intersection(entries, field)
     local intersection = nil
     for _, entry in ipairs(entries) do
-        local value = entry.provider.supported_chat_options
+        local value = entry.provider[field]
         if type(value) == "table" then
             if intersection == nil then
                 intersection = {}
@@ -330,6 +330,27 @@ local function supported_options_intersection(entries)
         end
     end
     return intersection
+end
+
+-- Top-level options union across the chain: each attempt must receive its
+-- own provider's declared options at the top level, so placement cannot be
+-- the intersection. A key one provider wants nested and another wants at
+-- the top level resolves to the top level, where bundled providers read
+-- their declared options and ignore foreign ones.
+local function top_level_union(entries)
+    local union = nil
+    for _, entry in ipairs(entries) do
+        local value = entry.provider.top_level_options
+        if type(value) == "table" then
+            union = union or {}
+            for key, enabled in pairs(value) do
+                if enabled == true then
+                    union[key] = true
+                end
+            end
+        end
+    end
+    return union
 end
 
 local function default_clock(entries)
@@ -402,7 +423,11 @@ function Resilience.wrap(entries, capability, dependencies)
             entries,
             "supports_structured_output"
         ),
-        supported_chat_options = supported_options_intersection(entries),
+        supported_chat_options = supported_set_intersection(
+            entries, "supported_chat_options"),
+        supported_content_types = supported_set_intersection(
+            entries, "supported_content_types"),
+        top_level_options = top_level_union(entries),
         service_option_allowlist = table_intersection(
             entries,
             "service_option_allowlist",

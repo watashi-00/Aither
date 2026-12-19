@@ -76,6 +76,34 @@ local function copy_totals(totals, currency)
     return copy
 end
 
+-- Sensitive content never enters an event payload, even when the host
+-- opted in to bounded payloads: inline media data, reasoning text, and
+-- opaque provider state (signatures, encrypted reasoning) are replaced
+-- with a marker while part type and media type stay visible.
+local SENSITIVE_KEYS = {
+    provider_state = true,
+    signature = true,
+    encrypted_content = true,
+    redacted_data = true
+}
+
+local function is_sensitive_entry(table_value, key)
+    if SENSITIVE_KEYS[key] then
+        return true
+    end
+    if type(table_value) == "table" then
+        if key == "data"
+            and (table_value.type == "image"
+                or table_value.type == "audio") then
+            return true
+        end
+        if key == "text" and table_value.type == "reasoning" then
+            return true
+        end
+    end
+    return false
+end
+
 --- Bounded deep copy for opt-in payload capture. Strings are truncated,
 --- arrays and objects keep a fixed maximum number of entries, nesting is
 --- depth-capped, and cycles or non-JSON values become marker strings, so
@@ -123,8 +151,12 @@ local function bounded_payload(value, depth, seen)
                 copy[key] = bounded_payload(item, depth + 1, seen)
             end
         elseif type(key) == "string" then
-            copy[key:sub(1, 128)] =
-                bounded_payload(item, depth + 1, seen)
+            if is_sensitive_entry(value, key) then
+                copy[key:sub(1, 128)] = "<redacted>"
+            else
+                copy[key:sub(1, 128)] =
+                    bounded_payload(item, depth + 1, seen)
+            end
         end
     end
     seen[value] = nil

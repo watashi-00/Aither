@@ -31,6 +31,17 @@ local function read_event(self)
                 if decoded.delta ~= "" then
                     return { type = "delta", content = decoded.delta }
                 end
+            elseif event_type == "response.reasoning_summary_text.delta"
+                or event_type == "response.reasoning_text.delta" then
+                if type(decoded.delta) ~= "string" then
+                    error("OpenAI API returned an invalid reasoning delta", 2)
+                end
+                if decoded.delta ~= "" then
+                    return {
+                        type = "reasoning_delta",
+                        content = decoded.delta
+                    }
+                end
             elseif event_type == "response.completed" then
                 if type(decoded.response) ~= "table" then
                     error("OpenAI API returned an invalid completed response", 2)

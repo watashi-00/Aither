@@ -68,6 +68,28 @@ local function read_event(self)
                 if decoded.delta.text ~= "" then
                     return { type = "delta", content = decoded.delta.text }
                 end
+            elseif decoded.delta.type == "thinking_delta" then
+                if type(decoded.delta.thinking) ~= "string" then
+                    error(
+                        "Anthropic API returned an invalid thinking delta",
+                        2)
+                end
+                block.thinking = (block.thinking or "")
+                    .. decoded.delta.thinking
+                if decoded.delta.thinking ~= "" then
+                    return {
+                        type = "reasoning_delta",
+                        content = decoded.delta.thinking
+                    }
+                end
+            elseif decoded.delta.type == "signature_delta" then
+                if type(decoded.delta.signature) ~= "string" then
+                    error(
+                        "Anthropic API returned an invalid signature delta",
+                        2)
+                end
+                block.signature = (block.signature or "")
+                    .. decoded.delta.signature
             elseif decoded.delta.type == "input_json_delta" then
                 if type(decoded.delta.partial_json) ~= "string" then
                     error("Anthropic API returned an invalid tool input delta", 2)

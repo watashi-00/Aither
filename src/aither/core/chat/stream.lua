@@ -34,12 +34,15 @@ function Stream:next()
         if type(next_event) ~= "table" then
             error("Chat provider returned an invalid stream event", 2)
         end
-        if next_event.type == "delta" then
+        if next_event.type == "delta"
+            or next_event.type == "reasoning_delta" then
+            -- Reasoning streams as its own event type so hosts never
+            -- render it as user-visible assistant text.
             if type(next_event.content) ~= "string" or next_event.content == "" then
                 error("Chat provider returned an invalid content delta", 2)
             end
             return {
-                type = "delta",
+                type = next_event.type,
                 content = next_event.content
             }
         end

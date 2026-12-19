@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local JSON = require("aither.codecs.json")
 local Errors = require("aither.errors")
 local Utils = require("aither.service.utils")
@@ -114,6 +115,28 @@ function ChatCommon.validate_request(request, allowlist)
     return messages, options
 end
 
+--- The standalone service is a text-only surface: reasoning parts and
+--- provider state never leave through it, even when the configured
+--- provider produced them.
+function ChatCommon.public_response(response)
+    if type(response) ~= "table" or type(response.message) ~= "table"
+        or not Content.has_non_text(response.message.content) then
+        return response
+    end
+    local copy = {}
+    for key, value in pairs(response) do
+        copy[key] = value
+    end
+    local message = {}
+    for key, value in pairs(response.message) do
+        message[key] = value
+    end
+    message.content = Content.text_of(response.message.content)
+    message.tool_calls = nil
+    copy.message = message
+    return copy
+end
+
 function ChatCommon.open_stream(runtime, messages, options, transport)
     local config = runtime.config
     return runtime:chat_stream(messages, {
@@ -228,7 +251,8 @@ function ChatCommon.sse_stream(stream, metrics, route)
                         .. "\n\n"
                 end
                 if event.type == "tool_call_started"
-                    or event.type == "tool_call_finished" then
+                    or event.type == "tool_call_finished"
+                    or event.type == "reasoning_delta" then
                     -- The stateless service keeps its documented delta/completed SSE format.
                 elseif event.type == "delta" then
                     return "event: delta\ndata: "
@@ -238,7 +262,8 @@ function ChatCommon.sse_stream(stream, metrics, route)
                     record("success")
                     terminal = true
                     return "event: completed\ndata: "
-                        .. JSON.encode(event.response)
+                        .. JSON.encode(
+                            ChatCommon.public_response(event.response))
                         .. "\n\n"
                 else
                     record("error")

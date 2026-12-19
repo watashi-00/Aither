@@ -246,7 +246,7 @@ structured tool failure to the model. A result that is not JSON-serializable
 (for example a `BigInt`, a function, or a circular object) also becomes a
 structured `invalid_tool_result` failure instead of aborting the chat.
 `runtime.chatStream(...)` dispatches the same registered handlers while keeping
-the public stream events as `delta` and `completed`.
+the public stream events as `delta`, `reasoning_delta`, and `completed`.
 
 The tool loop is bounded by `max_tool_steps` (default 8, maximum 65536)
 tool executions per chat and `max_tool_result_bytes` (default 65536,
@@ -491,8 +491,11 @@ ordering rather than comparing score values across providers.
 ## Streaming chat
 
 `chatStream(messages, options, { signal })` returns an async iterator. It
-produces `delta` events and then a `completed` event containing the normalized
-response. An `AbortSignal`, stream cancellation, early iterator exit, or
+produces `delta` events (and distinct `reasoning_delta` events when the
+provider streams reasoning, never rendered as visible text) and then a
+`completed` event containing the normalized response. Message content may
+be a plain string or typed `ContentPart[]` (text, image, audio, reasoning);
+`contentParts(message)` and `textContent(message)` read either form. An `AbortSignal`, stream cancellation, early iterator exit, or
 Runtime shutdown requests cancellation and releases stream resources:
 
 Use this inside the `try` block of a started Runtime, before closing it:
@@ -508,7 +511,7 @@ const stream = await runtime.chatStream(
 for await (const event of stream) {
   if (event.type === "delta") {
     process.stdout.write(event.content);
-  } else {
+  } else if (event.type === "completed") {
     console.log(`\nModel: ${event.response.model}`);
   }
 }

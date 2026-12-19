@@ -123,6 +123,11 @@ public final class AitherChatModel implements ChatModel {
             if (event == null || event.type() == null) {
                 throw new IllegalStateException("Aither stream returned an invalid event");
             }
+            if (event.type().equals("reasoning_delta")) {
+                // Reasoning is not user-visible text; Spring AI has no
+                // distinct channel for it here, so it is not emitted.
+                return false;
+            }
             if (event.type().equals("delta")) {
                 if (event.content() == null) {
                     throw new IllegalStateException("Aither stream returned an empty delta");
@@ -172,9 +177,10 @@ public final class AitherChatModel implements ChatModel {
 
     private ChatResponse toSpringResponse(io.aither.sdk.chat.ChatResponse response) {
         Objects.requireNonNull(response, "Aither returned no chat response");
-        if (response.message() == null || !(response.message().content() instanceof String content)) {
+        if (response.message() == null) {
             throw new IllegalStateException("Aither returned a non-text assistant message");
         }
+        String content = response.message().textContent();
         ChatGenerationMetadata generationMetadata =
             ChatGenerationMetadata.builder().finishReason(response.finishReason()).build();
         Generation generation = new Generation(

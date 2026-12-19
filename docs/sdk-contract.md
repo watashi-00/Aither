@@ -57,12 +57,12 @@ These are separate mechanisms, and availability differs by surface:
 | --- | --- | --- | --- | --- | --- |
 | Extension lifecycle | Not applicable | Not applicable | Not applicable | `initialize`, `start`, and `shutdown` callbacks | Not exposed |
 | Provider/tool hooks | `before_provider`, `after_provider`, `before_tool`, `after_tool` | Not in the typed API | Not in the typed API | Register hooks before Runtime start | Not exposed |
-| Chat stream | `delta`, optional tool-call events, and `completed` | `delta` and `completed` | `delta` and `completed` | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | `delta` and `completed`; internal tool events are not forwarded |
+| Chat stream | `delta`, `reasoning_delta`, optional tool-call events, and `completed` | `delta`, `reasoning_delta`, and `completed` | `delta`, `reasoning_delta`, and `completed` | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | `delta` and `completed`; reasoning and internal tool events are not forwarded |
 | Agent stream | `step_started`, `step_completed`, tool-call events, `approval_requested`, `tool_calls_requested`, and terminal `completed` or `stopped` | Step, tool lifecycle, approval, and terminal events; host dispatch is internal | Step, tool lifecycle, approval, and terminal events; host dispatch is internal | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | Not exposed |
 | Tool-call event inspection | `Runtime:tool_events()` and Lua stream/scheduled execution events | Through observability `tool` events | Through observability `tool` events | Available through the Runtime method and applicable Lua stream APIs | Not exposed |
 | Bounded observability events | `Runtime:use_event(callback)`, `Runtime:poll_events()`, `Runtime:usage_snapshot()` | `onEvent(handler)`, `pollObservabilityEvents()`, `usageSnapshot()` | `onEvent(handler)`, `pollObservabilityEvents()`, `usageSnapshot()` | Register `runtime:use_event` before start, or poll | Not exposed |
 
-Java and JavaScript type only `delta` and `completed` chat stream events;
+Java and JavaScript type `delta`, `reasoning_delta`, and `completed` chat stream events;
 observability events are a separate typed surface in both SDKs. A Runtime
 event is not automatically a callback to extensions: extensions receive
 lifecycle callbacks, register hook callbacks, register an observability
@@ -99,10 +99,18 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   configuration keys. Option keys beginning with `_aither_` are reserved
   for Runtime internals and rejected by the typed Java option APIs.
 - **Chat:** messages use `system`, `user`, `assistant`, or `tool` roles.
-  Content may be text or provider-supported structured content; provider
-  fields can pass through. The normalized response contains an assistant
-  message and model, with finish reason and usage when available. Stateless
-  chat uses only the history supplied for that request.
+  Content is a plain string or an array of provider-neutral typed parts
+  (`text`, `image`, `audio`, `reasoning`); structured JSON content is
+  only valid for tool results. Inline media is bounded at 5 MiB decoded
+  per part. Malformed, oversize, and provider-unsupported parts fail
+  with the structured codes `invalid_content`, `content_too_large`, and
+  `unsupported_content`. The normalized response contains an assistant
+  message and model, with finish reason and usage when available;
+  text-only responses keep plain string content, while reasoning
+  responses keep typed parts so provider state can round-trip tool
+  flows. Stateless chat uses only the history supplied for that request.
+  See the [provider guide](providers.md#multimodal-and-reasoning-content)
+  for the per-provider mapping.
 - **Structured output:** a chat request may set `response_format` with
   `type = "json_schema"` and a `schema`. The provider must declare
   `supports_structured_output`; otherwise the call fails before contacting
@@ -118,7 +126,10 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   (`temperature`, `top_p`, `max_output_tokens`, `seed`, `stop`) is validated
   against each provider's declared support (`supported_chat_options`).
   Unsupported neutral options fail explicitly rather than being silently
-  ignored. Provider-specific options live under the `options` sub-table.
+  ignored. Provider-specific generation options live under the `options`
+  sub-table; options a provider declares in `top_level_options` (`think`,
+  `thinking`, `reasoning`, ...) stay at the top level of the call, in plain
+  chat and in the tool loop alike.
 - **Provider resilience:** chat and embedding configurations may declare
   ordered `fallbacks`, a per-provider `timeout` budget, and a `resilience`
   policy with bounded retry/jitter, a per-provider circuit breaker, and a
@@ -231,8 +242,10 @@ See the [Java SDK guide](../sdks/aither-java/README.md),
   separately from deleting a persistent session. With a SessionStore, the
   host supplies a stable `session_id`; destroying the resident Aitheron does
   not delete that session, and deleting an active session is rejected.
-- A chat stream produces `delta` events followed by a `completed` event with
-  the normalized response. Lua and Java expose pull-based streams; Java's
+- A chat stream produces `delta` events (and distinct `reasoning_delta`
+  events when the provider streams reasoning) followed by a `completed`
+  event with the normalized response. Reasoning deltas are never
+  user-visible text. Lua and Java expose pull-based streams; Java's
   `ChatStream` implements the `ChatEventStream` abstraction. Reads can block.
   Closing a stream requests cancellation and discards an incomplete
   Aitheron turn. Prompt cancellation depends on the active provider transport

@@ -1,4 +1,5 @@
 local Chat = require("aither.core.chat")
+local Content = require("aither.core.chat.content")
 local Retrieval = require("aither.core.retrieval")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local AgentChatStream = require("aither.core.agents.chat_stream")
@@ -852,15 +853,18 @@ local function summary_block_message(summary_text)
 end
 
 -- Plain text of a message for transcripts and memory queries: string
--- content, text blocks of structured content, and tool call names.
--- Non-text blocks carry no summarizable text and are skipped.
+-- content, text parts of typed content, and tool call names. Reasoning
+-- parts are sensitive provider state, never summarizable text, and
+-- media parts carry no text; both are skipped.
 local function message_text(message)
     local parts = {}
     if type(message.content) == "string" then
         parts[#parts + 1] = message.content
     elseif type(message.content) == "table" then
         for _, block in ipairs(message.content) do
-            if type(block) == "table" and type(block.text) == "string" then
+            if type(block) == "table"
+                and block.type == "text"
+                and type(block.text) == "string" then
                 parts[#parts + 1] = block.text
             end
         end
@@ -1046,9 +1050,10 @@ local function provider_summary(self, aitheron, provider, previous_summary, old_
     if not ok then
         return nil, tostring(response)
     end
-    local content = response.message and response.message.content
-    if type(content) ~= "string"
-        or not Validation.is_non_empty_string(content) then
+    local raw_content = response.message and response.message.content
+    local content = type(raw_content) == "string" and raw_content
+        or Content.text_of(raw_content)
+    if not Validation.is_non_empty_string(content) then
         return nil, "summarization provider returned an empty or "
             .. "non-text summary"
     end

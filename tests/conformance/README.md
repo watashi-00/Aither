@@ -50,10 +50,16 @@ in sync.
 
 1. Append an entry to `scenarios.json` with a unique `id` and a `kind`:
    `chat`, `stream`, `embed`, `cancel`, `lifecycle`, `aitheron`,
-   `agent`, or `observability`.
+   `agent`, or `observability`. Multimodal and reasoning scenarios use
+   typed content parts in `messages` (or an `aitheron` turn object),
+   fake `reasoning` / `reasoning_deltas` / `provider_state` steps, and
+   `content_parts`, `text_content`, and `reasoning_deltas` expectations.
 2. Script the fake provider with `script` steps. A step carries
    `content`, `deltas`, `tool_calls`, `error`, `finish_reason`, or a
-   match assertion. `match_contains` and `match_not_contains` check
+   match assertion, including `match_top_level_options` for provider
+   options that must reach the provider at the top level of the call
+   (the reasoning-option tool-loop scenario pins `think`).
+   `match_contains` and `match_not_contains` check
    only the last message the provider receives, which for tool results
    is the most recent tool result, not the whole history;
    `match_history_contains` and `match_history_not_contains` check

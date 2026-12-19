@@ -76,6 +76,14 @@ export interface ProviderConfiguration {
 export interface FakeScriptStep {
   /** Assistant content (default ""). */
   content?: string;
+  /** Reasoning text returned as a reasoning part before the content. */
+  reasoning?: string;
+  /** Streaming reasoning deltas; derived from `reasoning` when omitted. */
+  reasoning_deltas?: string[];
+  /** Opaque provider state attached to the reasoning part. */
+  provider_state?: Record<string, JsonValue>;
+  /** Fail unless some reasoning part carries this provider-state text. */
+  match_history_provider_state?: string;
   /** Tool calls for the Runtime tool loop to execute. */
   tool_calls?: Array<{
     id?: string;
@@ -143,6 +151,8 @@ export interface RecordedConversation {
     };
     stream?: {
       deltas: string[];
+      /** Reasoning delta placeholders; recorded text is redacted. */
+      reasoning_deltas?: string[];
       response?: ChatResponse;
       error?: { kind: string; message: string; [field: string]: JsonValue | undefined };
     };
@@ -487,11 +497,57 @@ export interface AitherTool {
   handler(arguments: Record<string, JsonValue>): JsonValue | Promise<JsonValue>;
 }
 
+/**
+ * Provider-neutral typed content parts. Plain string content remains the
+ * text-only form; an array of parts carries media or reasoning. Image
+ * and audio parts are user-only, reasoning parts assistant-only.
+ * Inline `data` is base64, at most 5 MiB decoded per part. Reasoning
+ * `provider_state` is opaque state issued by `provider` and replays
+ * only to that provider; unsupported parts fail with a structured
+ * `unsupported_content` error instead of being dropped.
+ */
+export type ContentPart =
+  | { type: "text"; text: string }
+  | {
+      type: "image";
+      media_type: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+      data: string;
+    }
+  | { type: "image"; url: string }
+  | {
+      type: "audio";
+      media_type:
+        | "audio/wav"
+        | "audio/x-wav"
+        | "audio/mpeg"
+        | "audio/mp3"
+        | "audio/ogg"
+        | "audio/flac";
+      data: string;
+    }
+  | {
+      type: "reasoning";
+      text?: string;
+      provider?: string;
+      provider_state?: Record<string, JsonValue>;
+    };
+
+export type ChatContent =
+  | string
+  | ContentPart[]
+  | { [key: string]: JsonValue };
+
 export interface ChatMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content: JsonValue;
-  [field: string]: JsonValue;
+  content: ChatContent;
+  [field: string]: JsonValue | ContentPart[] | undefined;
 }
+
+/** Typed parts of a message; plain text becomes one text part. */
+export function contentParts(message: ChatMessage): ContentPart[];
+
+/** User-visible text, excluding reasoning and media parts. */
+export function textContent(message: ChatMessage): string;
 
 export interface ChatResponse {
   message: ChatMessage;
@@ -533,6 +589,7 @@ export interface VectorSearchResult {
 
 export type ChatStreamEvent =
   | { type: "delta"; content: string }
+  | { type: "reasoning_delta"; content: string }
   | { type: "completed"; response: ChatResponse };
 
 export type AgentStopReason =

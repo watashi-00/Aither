@@ -99,6 +99,8 @@ local function completed_event(self)
         response = ChatResponse.from_parts({
             model = self.stream_model,
             content = table.concat(self.content_parts),
+            reasoning = #self.reasoning_parts > 0
+                and table.concat(self.reasoning_parts) or nil,
             tool_calls = assembled_tool_calls(self),
             finish_reason = self.finish_reason,
             usage = self.usage
@@ -107,6 +109,11 @@ local function completed_event(self)
 end
 
 local function read_event(self)
+    if self.pending_event then
+        local pending = self.pending_event
+        self.pending_event = nil
+        return pending
+    end
     while true do
         local event = self.events:next()
         if event == nil then
@@ -164,14 +171,43 @@ local function read_event(self)
                         apply_tool_call_delta(self, delta_call)
                     end
                 end
+                -- One chunk may carry reasoning and visible text;
+                -- reasoning is emitted first and the text delta is
+                -- queued, never dropped.
+                local events = {}
+                local reasoning_delta = delta.reasoning_content
+                if not present(reasoning_delta) then
+                    reasoning_delta = delta.reasoning
+                end
+                if present(reasoning_delta) then
+                    if type(reasoning_delta) ~= "string" then
+                        error(
+                            PROVIDER
+                                .. " API returned invalid reasoning content",
+                            2)
+                    end
+                    if reasoning_delta ~= "" then
+                        self.reasoning_parts[#self.reasoning_parts + 1] =
+                            reasoning_delta
+                        events[#events + 1] = {
+                            type = "reasoning_delta",
+                            content = reasoning_delta
+                        }
+                    end
+                end
                 if present(delta.content) then
                     if type(delta.content) ~= "string" then
                         error(PROVIDER .. " API returned non-text streaming content", 2)
                     end
                     if delta.content ~= "" then
                         self.content_parts[#self.content_parts + 1] = delta.content
-                        return { type = "delta", content = delta.content }
+                        events[#events + 1] =
+                            { type = "delta", content = delta.content }
                     end
+                end
+                if #events > 0 then
+                    self.pending_event = events[2]
+                    return events[1]
                 end
             end
         end
@@ -185,6 +221,7 @@ function ChatStream.new(response, model)
         read_event,
         {
             content_parts = {},
+            reasoning_parts = {},
             tool_slots = {},
             tool_order = {}
         },

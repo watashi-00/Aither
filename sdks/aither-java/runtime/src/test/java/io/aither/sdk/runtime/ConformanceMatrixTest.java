@@ -173,18 +173,25 @@ final class ConformanceMatrixTest {
                 }
                 case "stream" -> {
                     List<String> deltas = new ArrayList<>();
+                    List<String> reasoningDeltas = new ArrayList<>();
                     ChatResponse completed = null;
                     try (ChatStream stream = runtime.chatStream(messages(scenario))) {
                         while (stream.hasNext()) {
                             ChatStreamEvent event = stream.next();
                             if (event.type().equals("delta")) {
                                 deltas.add(event.content());
+                            } else if (event.type().equals("reasoning_delta")) {
+                                reasoningDeltas.add(event.content());
                             } else {
                                 completed = event.response();
                             }
                         }
                     }
                     check(expect, completed, deltas, calls);
+                    if (expect.get("reasoning_deltas") != null) {
+                        assertEquals(
+                            expect.get("reasoning_deltas"), reasoningDeltas);
+                    }
                 }
                 case "embed" -> {
                     Embedding embedding = runtime.embed((String) scenario.get("input"));
@@ -250,11 +257,12 @@ final class ConformanceMatrixTest {
                                 aitheron = runtime.createAitheron(
                                     aitheronConfig(scenario));
                             }
+                            ChatMessage turnMessage =
+                                turnMessage(turns.get(index));
                             if (Boolean.TRUE.equals(
                                     scenario.get("stream_turns"))) {
                                 try (ChatStream stream = aitheron.chatStream(
-                                        ChatMessage.user(
-                                            (String) turns.get(index)))) {
+                                        turnMessage)) {
                                     while (stream.hasNext()) {
                                         ChatStreamEvent event = stream.next();
                                         if (event.type().equals("completed")) {
@@ -263,8 +271,7 @@ final class ConformanceMatrixTest {
                                     }
                                 }
                             } else {
-                                response = aitheron.chat(
-                                    ChatMessage.user((String) turns.get(index)));
+                                response = aitheron.chat(turnMessage);
                             }
                             if (scenario.get("remember_after_turn")
                                     instanceof Number afterTurn
@@ -621,6 +628,16 @@ final class ConformanceMatrixTest {
         if (expect.get("content") != null) {
             assertEquals(expect.get("content"), response.message().content());
         }
+        if (expect.get("content_parts") != null) {
+            assertEquals(
+                normalize(expect.get("content_parts")),
+                normalize(response.message().content()));
+        }
+        if (expect.get("text_content") != null) {
+            assertEquals(
+                expect.get("text_content"),
+                response.message().textContent());
+        }
         if (expect.get("finish_reason") != null) {
             assertEquals(expect.get("finish_reason"), response.finishReason());
         }
@@ -783,12 +800,21 @@ final class ConformanceMatrixTest {
         return builder.build();
     }
 
+    private ChatMessage turnMessage(Object turn) {
+        if (turn instanceof String text) {
+            return ChatMessage.user(text);
+        }
+        Map<String, Object> message = map(turn);
+        return new ChatMessage(
+            (String) message.get("role"), message.get("content"));
+    }
+
     private List<ChatMessage> messages(Map<String, Object> scenario) {
         List<ChatMessage> messages = new ArrayList<>();
         for (Object entry : list(scenario.get("messages"))) {
             Map<String, Object> message = map(entry);
             messages.add(new ChatMessage(
-                (String) message.get("role"), (String) message.get("content")));
+                (String) message.get("role"), message.get("content")));
         }
         return messages;
     }

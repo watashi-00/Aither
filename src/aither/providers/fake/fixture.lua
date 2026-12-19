@@ -68,9 +68,36 @@ function Fixture.deep_copy(value)
     return copy
 end
 
---- Structural equality for JSON-compatible values.
----@param left any
----@param right any
+local SENSITIVE_KEYS = {
+    provider_state = true,
+    signature = true,
+    encrypted_content = true,
+    redacted_data = true
+}
+
+local function is_sensitive_entry(table_value, key)
+    if SENSITIVE_KEYS[key] then
+        return true
+    end
+    if type(table_value) == "table" then
+        if key == "data"
+            and (table_value.type == "image"
+                or table_value.type == "audio") then
+            return true
+        end
+        if key == "text" and table_value.type == "reasoning" then
+            return true
+        end
+    end
+    return false
+end
+
+--- Structural equality for JSON-compatible values. A recorded
+--- `[redacted]` sensitive field (inline media data, reasoning text,
+--- provider state) matches any actual value, because fixtures never
+--- store those payloads; every other field must match exactly.
+---@param left any Actual value.
+---@param right any Recorded value.
 ---@return boolean
 function Fixture.deep_equal(left, right)
     if left == right then
@@ -81,7 +108,10 @@ function Fixture.deep_equal(left, right)
         return false
     end
     for key, entry in pairs(left) do
-        if not Fixture.deep_equal(entry, right[key]) then
+        if right[key] == Fixture.REDACTED
+            and is_sensitive_entry(left, key) then
+            -- Redacted at record time; the payload is not comparable.
+        elseif not Fixture.deep_equal(entry, right[key]) then
             return false
         end
     end
@@ -176,7 +206,9 @@ function Fixture.redact(value, literal_secrets)
     end
 
     for key, entry in pairs(value) do
-        if is_secret_key(key) then
+        if is_secret_key(key) or is_sensitive_entry(value, key) then
+            -- Inline media, reasoning text, and provider state are
+            -- never stored in a fixture, exactly like credentials.
             result[key] = Fixture.REDACTED
         else
             local redacted = Fixture.redact(entry, literal_secrets)
@@ -222,6 +254,17 @@ local function validate_exchange(exchange, index)
             if type(delta) ~= "string" then
                 return label .. ".stream.deltas[" .. delta_index
                     .. "] must be a string"
+            end
+        end
+        if stream.reasoning_deltas ~= nil then
+            if type(stream.reasoning_deltas) ~= "table" then
+                return label .. ".stream.reasoning_deltas must be an array"
+            end
+            for delta_index, delta in ipairs(stream.reasoning_deltas) do
+                if type(delta) ~= "string" then
+                    return label .. ".stream.reasoning_deltas["
+                        .. delta_index .. "] must be a string"
+                end
             end
         end
         local stream_outcomes = 0

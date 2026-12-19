@@ -57,6 +57,10 @@ AitherRuntime runtime = AitherRuntime.builder()
 | Field | Meaning |
 | --- | --- |
 | `content` | Assistant content (default `""`) |
+| `reasoning` | Reasoning text returned as a reasoning part before the content |
+| `reasoning_deltas` | Streaming reasoning deltas; derived from `reasoning` when omitted |
+| `provider_state` | Opaque state attached to the reasoning part, for round-trip scenarios |
+| `match_history_provider_state` | Fail unless some reasoning part in the history carries this provider-state text |
 | `tool_calls` | `{ { id?, name, arguments } }` for the Runtime tool loop; ids default to `fake-call-<step>-<index>` |
 | `deltas` | Streaming deltas; derived from `content` when omitted |
 | `delta_size` | Split `content` into fixed-size streaming deltas |
@@ -67,6 +71,7 @@ AitherRuntime runtime = AitherRuntime.builder()
 | `match_not_contains` | Fail if the last message contains the substring, for example to prove a tool result was truncated |
 | `match_history_contains` | Fail unless some message in the conversation contains the substring, for example to prove persisted history was loaded |
 | `match_history_not_contains` | Fail if any message in the conversation contains the substring, for example to prove one Aitheron's memory did not leak into another |
+| `match_top_level_options` | Fail unless the provider call carries these options at the top level, not inside the generation `options` sub-table |
 | `error` | Fail the attempt: a message string, or `{ message, kind, status, retryable, retry_after, provider }`. With `deltas`, the failure surfaces mid-stream |
 
 Provider options: `model` (default `fake-model`), `latency_ms` (default
@@ -131,9 +136,12 @@ appended to the fixture file immediately. Before storage, requests and
 responses are redacted: credential-shaped keys (`api_key`,
 `authorization`, `token`, `secret`, `password`, `credential`, ...),
 bearer tokens, `sk-...` style keys, and literal strings listed in
-`record.redact_strings` never reach the file. Message content is
-otherwise stored verbatim — review a fixture before committing it,
-exactly like any other test data.
+`record.redact_strings` never reach the file. Inline media data,
+reasoning text and deltas, and provider state are likewise replaced
+with `[redacted]`; replay verification treats those fields as wildcards
+and replayed reasoning deltas are redacted placeholders. Message text
+content is otherwise stored verbatim — review a fixture before
+committing it, exactly like any other test data.
 
 Replay with the fake provider:
 

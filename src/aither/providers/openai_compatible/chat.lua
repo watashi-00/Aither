@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local JSON = require("aither.codecs.json")
 local Compatible = require("aither.providers.openai_compatible.common")
 local ChatResponse = require("aither.providers.openai_compatible.chat_response")
@@ -22,8 +23,89 @@ local GENERATION_OPTIONS = {
     seed = true,
     stop = true,
     parallel_tool_calls = true,
-    tool_choice = true
+    tool_choice = true,
+    reasoning_effort = true
 }
+
+local AUDIO_FORMATS = {
+    ["audio/wav"] = "wav",
+    ["audio/x-wav"] = "wav",
+    ["audio/mpeg"] = "mp3",
+    ["audio/mp3"] = "mp3"
+}
+
+local function user_parts(message)
+    local parts = {}
+    for _, part in ipairs(Content.parts(message.content) or {}) do
+        if part.type == "text" then
+            parts[#parts + 1] = { type = "text", text = part.text }
+        elseif part.type == "image" then
+            local url = part.url
+                or ("data:" .. part.media_type .. ";base64," .. part.data)
+            parts[#parts + 1] = {
+                type = "image_url",
+                image_url = { url = url }
+            }
+        elseif part.type == "audio" then
+            local format = AUDIO_FORMATS[part.media_type]
+            if not format then
+                Content.unsupported(
+                    "openai_compatible", "audio",
+                    "only wav and mp3 audio are representable")
+            end
+            parts[#parts + 1] = {
+                type = "input_audio",
+                input_audio = { data = part.data, format = format }
+            }
+        else
+            Content.unsupported("openai_compatible", part.type)
+        end
+    end
+    return parts
+end
+
+local function assistant_message(message)
+    local texts = {}
+    local reasoning = {}
+    for _, part in ipairs(Content.parts(message.content) or {}) do
+        if part.type == "text" then
+            texts[#texts + 1] = part.text
+        elseif part.type == "reasoning" then
+            Content.validate_reasoning_target(part, "openai_compatible")
+            if part.provider_state ~= nil then
+                Content.unsupported(
+                    "openai_compatible", "reasoning",
+                    "provider state cannot be represented")
+            end
+            reasoning[#reasoning + 1] = part.text or ""
+        else
+            Content.unsupported("openai_compatible", part.type)
+        end
+    end
+    local result = {
+        role = "assistant",
+        content = table.concat(texts)
+    }
+    if #reasoning > 0 then
+        result.reasoning_content = table.concat(reasoning)
+    end
+    if type(message.tool_calls) == "table" then
+        local tool_calls = {}
+        for index, call in ipairs(message.tool_calls) do
+            ProviderTools.validate_call(call, PROVIDER)
+            tool_calls[index] = {
+                id = call.id,
+                type = "function",
+                ["function"] = {
+                    name = call.name,
+                    arguments = JSON.encode(call.arguments)
+                }
+            }
+        end
+        result.tool_calls = tool_calls
+    end
+    return result
+end
 
 local function input_messages(messages)
     local result = {}
@@ -42,39 +124,31 @@ local function input_messages(messages)
                     "tool messages"
                 )
             }
-        elseif message.role == "assistant"
-            and type(message.tool_calls) == "table" then
-            if type(message.content) ~= "string" then
-                error(PROVIDER .. " chat currently supports text message content only", 3)
-            end
-            local tool_calls = {}
-            for index, call in ipairs(message.tool_calls) do
-                ProviderTools.validate_call(call, PROVIDER)
-                tool_calls[index] = {
-                    id = call.id,
-                    type = "function",
-                    ["function"] = {
-                        name = call.name,
-                        arguments = JSON.encode(call.arguments)
-                    }
-                }
-            end
-            result[#result + 1] = {
-                role = "assistant",
-                content = message.content,
-                tool_calls = tool_calls
-            }
+        elseif message.role == "assistant" then
+            result[#result + 1] = assistant_message(message)
         elseif message.role == "system"
             or message.role == "developer"
-            or message.role == "user"
-            or message.role == "assistant" then
-            if type(message.content) ~= "string" then
-                error(PROVIDER .. " chat currently supports text message content only", 3)
+            or message.role == "user" then
+            if type(message.content) == "string" then
+                result[#result + 1] = {
+                    role = message.role,
+                    content = message.content
+                }
+            elseif message.role == "user" then
+                result[#result + 1] = {
+                    role = "user",
+                    content = user_parts(message)
+                }
+            elseif Content.has_non_text(message.content) then
+                Content.unsupported(
+                    "openai_compatible", "image",
+                    message.role .. " messages are text-only")
+            else
+                result[#result + 1] = {
+                    role = message.role,
+                    content = Content.text_of(message.content)
+                }
             end
-            result[#result + 1] = {
-                role = message.role,
-                content = message.content
-            }
         else
             error(PROVIDER .. " chat does not support message role: "
                 .. tostring(message.role), 3)
@@ -162,6 +236,17 @@ local function build_payload(self, messages, options, stream)
             end
         end
     end
+    -- Canonical placement is the top level (declared in
+    -- top_level_options); nested values above stay accepted for direct
+    -- provider calls, and an explicit top-level value wins.
+    for _, name in ipairs({
+        "max_tokens", "reasoning_effort", "parallel_tool_calls",
+        "tool_choice"
+    }) do
+        if options[name] ~= nil then
+            payload[name] = options[name]
+        end
+    end
     return payload
 end
 
@@ -170,7 +255,19 @@ function CompatibleChat.new(options)
     config.supports_worker_transport = true
     config.supports_tools = true
     config.supports_structured_output = true
+    config.supported_content_types = {
+        text = true,
+        image = true,
+        audio = true,
+        reasoning = true
+    }
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
+    config.top_level_options = {
+        max_tokens = true,
+        reasoning_effort = true,
+        parallel_tool_calls = true,
+        tool_choice = true
+    }
     config.supported_chat_options = {
         temperature = true,
         top_p = true,

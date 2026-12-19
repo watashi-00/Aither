@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local JSON = require("aither.codecs.json")
 local ChatResponse = require("aither.providers.ollama.chat_response")
 local ProviderChatStream = require("aither.providers.commons.chat_stream")
@@ -27,11 +28,16 @@ local function read_event(self)
                 or decoded.message.role ~= "assistant" then
                 error("Ollama API returned an invalid streaming message", 2)
             end
-            if decoded.message.thinking ~= nil then
-                error("Ollama chat streaming does not support thinking content", 2)
+            local thinking = decoded.message.thinking
+            if thinking ~= nil and thinking ~= JSON.null
+                and type(thinking) ~= "string" then
+                error("Ollama API returned invalid thinking content", 2)
             end
-            if decoded.message.images ~= nil then
-                error("Ollama chat streaming does not support image content", 2)
+            if decoded.message.images ~= nil
+                and decoded.message.images ~= JSON.null then
+                Content.unsupported(
+                    "ollama", "image",
+                    "assistant image output is not representable")
             end
 
             local content = decoded.message.content or ""
@@ -42,6 +48,9 @@ local function read_event(self)
                 error("Ollama API returned an invalid streaming completion flag", 2)
             end
 
+            if type(thinking) == "string" and thinking ~= "" then
+                self.thinking[#self.thinking + 1] = thinking
+            end
             if content ~= "" then
                 self.content[#self.content + 1] = content
             end
@@ -61,6 +70,8 @@ local function read_event(self)
                     message = {
                         role = "assistant",
                         content = table.concat(self.content),
+                        thinking = #self.thinking > 0
+                            and table.concat(self.thinking) or nil,
                         tool_calls = #self.tool_calls > 0 and self.tool_calls or nil
                     },
                     done_reason = decoded.done_reason,
@@ -68,25 +79,48 @@ local function read_event(self)
                     eval_count = decoded.eval_count
                 }, self.model)
                 local event = { type = "completed", response = response }
-                if content ~= "" then
-                    self.pending = event
-                    return { type = "delta", content = content }
+                local events = {}
+                if type(thinking) == "string" and thinking ~= "" then
+                    events[#events + 1] = {
+                        type = "reasoning_delta",
+                        content = thinking
+                    }
                 end
-                return event
+                if content ~= "" then
+                    events[#events + 1] =
+                        { type = "delta", content = content }
+                end
+                events[#events + 1] = event
+                for index = 2, #events do
+                    self.pending[#self.pending + 1] = events[index]
+                end
+                return events[1]
             end
 
+            local events = {}
+            if type(thinking) == "string" and thinking ~= "" then
+                events[#events + 1] = {
+                    type = "reasoning_delta",
+                    content = thinking
+                }
+            end
             if content ~= "" then
-                return { type = "delta", content = content }
+                events[#events + 1] =
+                    { type = "delta", content = content }
+            end
+            if #events > 0 then
+                for index = 2, #events do
+                    self.pending[#self.pending + 1] = events[index]
+                end
+                return events[1]
             end
         end
     end
 end
 
 local function next_event(self)
-    if self.pending then
-        local event = self.pending
-        self.pending = nil
-        return event
+    if #self.pending > 0 then
+        return table.remove(self.pending, 1)
     end
     if self.completed then
         return nil
@@ -101,8 +135,9 @@ function ChatStream.new(response, model)
         next_event,
         {
             content = {},
+            thinking = {},
             tool_calls = {},
-            pending = nil,
+            pending = {},
             completed = false
         },
         "Ollama"

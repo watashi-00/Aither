@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
 local ProviderError = require("aither.providers.commons.provider_error")
@@ -97,9 +98,20 @@ function ChatResponse.from_parts(parts, configured_model)
     if not Validation.is_non_empty_string(model) then
         error(PROVIDER .. " API returned an invalid model name", 2)
     end
+    local content = parts.content or ""
+    if parts.reasoning ~= nil and parts.reasoning ~= "" then
+        content = Content.collapse({
+            {
+                type = "reasoning",
+                text = parts.reasoning,
+                provider = "openai_compatible"
+            },
+            { type = "text", text = content }
+        })
+    end
     local message = {
         role = "assistant",
-        content = parts.content or ""
+        content = content
     }
     if parts.tool_calls ~= nil then
         message.tool_calls = parts.tool_calls
@@ -132,16 +144,42 @@ function ChatResponse.normalize(response, configured_model)
         error(PROVIDER .. " API returned an invalid message", 2)
     end
     local content = raw_message.content
-    if content == nil then
+    if content == nil or content == JSON.null then
         content = ""
+    end
+    if type(content) == "table" then
+        -- Some compatible servers answer with content parts.
+        local texts = {}
+        for _, part in ipairs(content) do
+            if type(part) == "table" and part.type == "text"
+                and type(part.text) == "string" then
+                texts[#texts + 1] = part.text
+            else
+                Content.unsupported(
+                    "openai_compatible",
+                    type(part) == "table" and tostring(part.type)
+                        or "unknown",
+                    "returned content part is not representable")
+            end
+        end
+        content = table.concat(texts)
     end
     if type(content) ~= "string" then
         error(PROVIDER .. " API returned non-text message content", 2)
+    end
+    local reasoning = raw_message.reasoning_content
+    if reasoning == nil or reasoning == JSON.null then
+        reasoning = raw_message.reasoning
+    end
+    if reasoning ~= nil and reasoning ~= JSON.null
+        and type(reasoning) ~= "string" then
+        error(PROVIDER .. " API returned invalid reasoning content", 2)
     end
     local tool_calls = normalize_tool_calls(raw_message.tool_calls)
     return ChatResponse.from_parts({
         model = response.model,
         content = content,
+        reasoning = reasoning ~= JSON.null and reasoning or nil,
         tool_calls = tool_calls,
         finish_reason = choice.finish_reason,
         usage = response.usage

@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local Contract = require("aither.core.chat.contract")
 local Errors = require("aither.errors")
 local Fixture = require("aither.providers.fake.fixture")
@@ -19,6 +20,8 @@ local Validation = require("aither.utils.validation")
 ---     { content = "", tool_calls = {
 ---         { name = "get_time", arguments = { zone = "UTC" } } } }
 ---     { deltas = { "Hel", "lo" }, content = "Hello" }
+---     { reasoning = "thinking", content = "answer" }
+---     { reasoning_deltas = { "thi", "nking" }, content = "answer" }
 ---     { error = { message = "rate limited", status = 429,
 ---                 retryable = true, retry_after = 1 } }
 ---     { content = "slow", latency_ms = 250 }
@@ -28,8 +31,10 @@ local Validation = require("aither.utils.validation")
 --- `match_contains` / `match_not_contains` (the last message contains /
 --- does not contain a substring), `match_history_contains` (some
 --- message in the conversation contains a substring), and
---- `match_history_not_contains` (no message contains it), so script drift
---- fails loudly instead of silently answering the wrong turn.
+--- `match_history_not_contains` (no message contains it), and
+--- `match_top_level_options` (the provider call carries these options at
+--- the top level, not inside the generation `options` sub-table), so
+--- script drift fails loudly instead of silently answering the wrong turn.
 ---
 --- Retry options (`retry_max_attempts`, `retry_base_delay`,
 --- `retry_max_delay`) behave exactly as in the bundled HTTP providers: a
@@ -61,6 +66,10 @@ local OPTION_NAMES = {
 
 local STEP_NAMES = {
     content = true,
+    reasoning = true,
+    reasoning_deltas = true,
+    provider_state = true,
+    match_history_provider_state = true,
     tool_calls = true,
     finish_reason = true,
     usage = true,
@@ -71,6 +80,7 @@ local STEP_NAMES = {
     match_not_contains = true,
     match_history_contains = true,
     match_history_not_contains = true,
+    match_top_level_options = true,
     error = true
 }
 
@@ -121,6 +131,37 @@ local function validate_step(step, index)
     if step.content ~= nil and type(step.content) ~= "string" then
         step_error(index, "content must be a string")
     end
+    if step.reasoning ~= nil and type(step.reasoning) ~= "string" then
+        step_error(index, "reasoning must be a string")
+    end
+    if step.reasoning_deltas ~= nil then
+        if type(step.reasoning_deltas) ~= "table" then
+            step_error(index, "reasoning_deltas must be an array of strings")
+        end
+        local is_dense, count =
+            Validation.is_dense_array(step.reasoning_deltas)
+        if not is_dense then
+            step_error(
+                index, "reasoning_deltas must be a dense array of strings")
+        end
+        for delta_index = 1, count do
+            local delta = step.reasoning_deltas[delta_index]
+            if type(delta) ~= "string" or delta == "" then
+                step_error(
+                    index,
+                    "reasoning_deltas[" .. delta_index
+                        .. "] must be a non-empty string")
+            end
+        end
+    end
+    if step.provider_state ~= nil
+        and type(step.provider_state) ~= "table" then
+        step_error(index, "provider_state must be a table")
+    end
+    if step.match_history_provider_state ~= nil
+        and type(step.match_history_provider_state) ~= "string" then
+        step_error(index, "match_history_provider_state must be a string")
+    end
     if step.finish_reason ~= nil
         and not Validation.is_non_empty_string(step.finish_reason) then
         step_error(index, "finish_reason must be a non-empty string")
@@ -169,6 +210,10 @@ local function validate_step(step, index)
         and type(step.match_history_not_contains) ~= "string" then
         step_error(index, "match_history_not_contains must be a string")
     end
+    if step.match_top_level_options ~= nil
+        and type(step.match_top_level_options) ~= "table" then
+        step_error(index, "match_top_level_options must be a table")
+    end
     if step.error ~= nil then
         if type(step.error) == "string" then
             if step.error == "" then
@@ -181,8 +226,12 @@ local function validate_step(step, index)
         else
             step_error(index, "error must be a string or a table")
         end
-        if step.content ~= nil or step.tool_calls ~= nil then
-            step_error(index, "error steps cannot also carry content or tool_calls")
+        if step.content ~= nil or step.tool_calls ~= nil
+            or step.reasoning ~= nil then
+            step_error(
+                index,
+                "error steps cannot also carry content, reasoning, "
+                    .. "or tool_calls")
         end
     end
     validate_tool_calls(step, index)
@@ -196,6 +245,7 @@ local function exchange_to_step(exchange)
         step.error = exchange.error
     elseif exchange.stream ~= nil then
         step.deltas = exchange.stream.deltas
+        step.reasoning_deltas = exchange.stream.reasoning_deltas
         if exchange.stream.response ~= nil then
             step.recorded_response = exchange.stream.response
         else
@@ -326,12 +376,28 @@ function FakeChat.new(options)
         supports_worker_transport = false,
         supports_tools = true,
         supports_structured_output = true,
+        supported_content_types = {
+            text = true,
+            image = true,
+            audio = true,
+            reasoning = true
+        },
         supported_chat_options = {
             temperature = true,
             top_p = true,
             max_output_tokens = true,
             seed = true,
             stop = true
+        },
+        -- Mirror the bundled providers' reasoning switches so scenarios
+        -- can pin top-level placement through the tool loop.
+        top_level_options = {
+            think = true,
+            thinking = true,
+            reasoning = true,
+            reasoning_effort = true,
+            keep_alive = true,
+            format = true
         },
         steps = steps,
         replaying = replaying,
@@ -364,7 +430,7 @@ function FakeChat:_sleep(milliseconds)
     end
 end
 
-function FakeChat:_take_step(messages)
+function FakeChat:_take_step(messages, call_options)
     local index = self.next_step
     local step = self.steps[index]
     if step == nil then
@@ -393,9 +459,8 @@ function FakeChat:_take_step(messages)
 
     if step.match_contains ~= nil then
         local last = messages[#messages]
-        local content = last and last.content
-        if type(content) ~= "string"
-            or not content:find(step.match_contains, 1, true) then
+        local content = last and Content.text_of(last.content) or ""
+        if not content:find(step.match_contains, 1, true) then
             error(
                 Errors.new("provider", {
                     provider = "fake",
@@ -411,9 +476,8 @@ function FakeChat:_take_step(messages)
 
     if step.match_not_contains ~= nil then
         local last = messages[#messages]
-        local content = last and last.content
-        if type(content) == "string"
-            and content:find(step.match_not_contains, 1, true) then
+        local content = last and Content.text_of(last.content) or ""
+        if content:find(step.match_not_contains, 1, true) then
             error(
                 Errors.new("provider", {
                     provider = "fake",
@@ -430,8 +494,7 @@ function FakeChat:_take_step(messages)
     if step.match_history_contains ~= nil then
         local found = false
         for _, message in ipairs(messages) do
-            if type(message.content) == "string"
-                and message.content:find(
+            if Content.text_of(message.content):find(
                     step.match_history_contains, 1, true) then
                 found = true
                 break
@@ -453,8 +516,7 @@ function FakeChat:_take_step(messages)
 
     if step.match_history_not_contains ~= nil then
         for _, message in ipairs(messages) do
-            if type(message.content) == "string"
-                and message.content:find(
+            if Content.text_of(message.content):find(
                     step.match_history_not_contains, 1, true) then
                 error(
                     Errors.new("provider", {
@@ -462,6 +524,65 @@ function FakeChat:_take_step(messages)
                         message = PROVIDER_NAME .. " script step " .. index
                             .. " expected no message to contain '"
                             .. step.match_history_not_contains .. "'",
+                        retryable = false
+                    }),
+                    0
+                )
+            end
+        end
+    end
+
+    if step.match_history_provider_state ~= nil then
+        local found = false
+        local function search(value)
+            if found then
+                return
+            end
+            if type(value) == "string" then
+                if value:find(
+                        step.match_history_provider_state, 1, true) then
+                    found = true
+                end
+            elseif type(value) == "table" then
+                for _, entry in pairs(value) do
+                    search(entry)
+                end
+            end
+        end
+        for _, message in ipairs(messages) do
+            for _, part in ipairs(Content.parts(message.content) or {}) do
+                if part.type == "reasoning" then
+                    search(part.provider_state)
+                end
+            end
+        end
+        if not found then
+            error(
+                Errors.new("provider", {
+                    provider = "fake",
+                    message = PROVIDER_NAME .. " script step " .. index
+                        .. " expected reasoning provider state containing '"
+                        .. step.match_history_provider_state .. "'",
+                    retryable = false
+                }),
+                0
+            )
+        end
+    end
+
+    if step.match_top_level_options ~= nil then
+        call_options = call_options or {}
+        for name, expected in pairs(step.match_top_level_options) do
+            local nested = type(call_options.options) == "table"
+                and call_options.options[name] or nil
+            if nested ~= nil
+                or not Fixture.deep_equal(call_options[name], expected) then
+                error(
+                    Errors.new("provider", {
+                        provider = "fake",
+                        message = PROVIDER_NAME .. " script step " .. index
+                            .. " expected top-level option '" .. name
+                            .. "' on the provider call",
                         retryable = false
                     }),
                     0
@@ -514,9 +635,7 @@ end
 local function synthetic_usage(messages, content)
     local prompt_bytes = 0
     for _, message in ipairs(messages) do
-        if type(message.content) == "string" then
-            prompt_bytes = prompt_bytes + #message.content
-        end
+        prompt_bytes = prompt_bytes + #Content.text_of(message.content)
     end
     return {
         prompt_tokens = prompt_bytes,
@@ -530,10 +649,25 @@ function FakeChat:_response(step, step_index, messages)
         return Fixture.deep_copy(step.recorded_response)
     end
     local content = step.content or ""
-    local message = {
-        role = "assistant",
-        content = content
-    }
+    local reasoning = step.reasoning
+    if reasoning == nil and step.reasoning_deltas ~= nil then
+        reasoning = table.concat(step.reasoning_deltas)
+    end
+    local message = { role = "assistant" }
+    if reasoning ~= nil or step.provider_state ~= nil then
+        message.content = Content.collapse({
+            {
+                type = "reasoning",
+                text = reasoning,
+                provider = "fake",
+                provider_state = step.provider_state
+                    and Fixture.deep_copy(step.provider_state) or nil
+            },
+            { type = "text", text = content }
+        })
+    else
+        message.content = content
+    end
     if step.tool_calls ~= nil then
         message.tool_calls = {}
         for call_index, call in ipairs(step.tool_calls) do
@@ -555,8 +689,8 @@ function FakeChat:_response(step, step_index, messages)
     }
 end
 
-function FakeChat:_attempt(messages)
-    local step, index = self:_take_step(messages)
+function FakeChat:_attempt(messages, call_options)
+    local step, index = self:_take_step(messages, call_options)
     self:_sleep(step.latency_ms or self.latency_ms)
     if step.error ~= nil then
         error(step_failure(step), 0)
@@ -583,7 +717,7 @@ function FakeChat:chat(messages, options)
     Contract.validate_messages(messages)
     local response = ProviderHTTP.execute_with_retry(
         function()
-            return self:_attempt(messages)
+            return self:_attempt(messages, options)
         end,
         self,
         options,
@@ -601,7 +735,7 @@ local function step_deltas(step, response)
         end
         return deltas
     end
-    local content = response.message.content
+    local content = Content.text_of(response.message.content)
     if content == "" then
         return {}
     end
@@ -633,10 +767,12 @@ function FakeChat:chat_stream(messages, options)
     -- after deltas surfaces mid-stream and is never retried.
     local resolved = ProviderHTTP.execute_with_retry(
         function()
-            local step, index = self:_take_step(messages)
+            local step, index = self:_take_step(messages, options)
             self:_sleep(step.latency_ms or self.latency_ms)
             if step.error ~= nil
-                and (step.deltas == nil or #step.deltas == 0) then
+                and (step.deltas == nil or #step.deltas == 0)
+                and (step.reasoning_deltas == nil
+                    or #step.reasoning_deltas == 0) then
                 error(step_failure(step), 0)
             end
             return { step = step, index = index }
@@ -656,6 +792,11 @@ function FakeChat:chat_stream(messages, options)
         deltas = step_deltas(step, response)
     end
 
+    local reasoning_deltas = step.reasoning_deltas or {}
+    if step.reasoning_deltas == nil and step.reasoning ~= nil
+        and step.reasoning ~= "" then
+        reasoning_deltas = { step.reasoning }
+    end
     local position = 0
     local closed = false
     return {
@@ -664,8 +805,15 @@ function FakeChat:chat_stream(messages, options)
                 return nil
             end
             position = position + 1
-            if position <= #deltas then
-                return { type = "delta", content = deltas[position] }
+            if position <= #reasoning_deltas then
+                return {
+                    type = "reasoning_delta",
+                    content = reasoning_deltas[position]
+                }
+            end
+            local delta_index = position - #reasoning_deltas
+            if delta_index <= #deltas then
+                return { type = "delta", content = deltas[delta_index] }
             end
             closed = true
             if step.error ~= nil then

@@ -1,6 +1,7 @@
 package io.aither.sdk.runtime;
 
 import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ContentPart;
 import io.aither.sdk.chat.ChatOptions;
 import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
@@ -1332,7 +1333,16 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     private static Map<String, Object> chatMessageMap(ChatMessage message) {
-        return Map.of("role", message.role(), "content", message.content());
+        Object content = message.content();
+        if (content instanceof List<?> list) {
+            List<Object> converted = new ArrayList<>(list.size());
+            for (Object entry : list) {
+                converted.add(entry instanceof ContentPart part
+                    ? part.toMap() : entry);
+            }
+            content = List.copyOf(converted);
+        }
+        return Map.of("role", message.role(), "content", content);
     }
 
     private static void rejectInternalOptionsForInvoke(String method, Object[] arguments) {
