@@ -28,6 +28,18 @@ local function assert_error(callback, expected_message)
     assert(tostring(err):find(expected_message, 1, true), tostring(err))
 end
 
+-- os.clock is process CPU time on POSIX but wall time on Windows, so the
+-- idle-CPU assertions only apply off Windows; the elapsed-time assertions
+-- prove parking on both. Native pool tests measure CPU on Windows too.
+local cpu_clock_is_cpu_time = package.config:sub(1, 1) ~= "\\"
+
+local function assert_idle_cpu(cpu_elapsed)
+    if cpu_clock_is_cpu_time then
+        assert(cpu_elapsed < 0.1,
+            "parked wait should not burn CPU, used " .. cpu_elapsed .. " s")
+    end
+end
+
 local function assert_empty(events)
     assert(#events.requests == 0)
     assert(#events.cancellations == 0)
@@ -60,8 +72,7 @@ local elapsed = NativeTransport.monotonic_ms() - started
 local cpu_elapsed = os.clock() - cpu_started
 assert(elapsed >= 250 and elapsed < 3000,
     "wait should park until its timeout, took " .. elapsed .. " ms")
-assert(cpu_elapsed < 0.1,
-    "parked wait should not burn CPU, used " .. cpu_elapsed .. " s")
+assert_idle_cpu(cpu_elapsed)
 
 -- Cancellation already pending is returned without parking.
 assert(runtime:cancel_execution(long_id))
@@ -90,8 +101,7 @@ elapsed = NativeTransport.monotonic_ms() - started
 cpu_elapsed = os.clock() - cpu_started
 assert(elapsed >= 300 and elapsed < 3000,
     "wait should wake at the execution deadline, took " .. elapsed .. " ms")
-assert(cpu_elapsed < 0.1,
-    "deadline wait should not burn CPU, used " .. cpu_elapsed .. " s")
+assert_idle_cpu(cpu_elapsed)
 assert(#events.cancellations == 1)
 assert(events.cancellations[1].id == deadline_id)
 assert(events.cancellations[1].reason == "TIMED_OUT")

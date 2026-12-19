@@ -4,6 +4,35 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+/* Process CPU time in milliseconds. clock() is wall time on Windows, so
+ * it cannot prove a parked wait is idle there. */
+static double process_cpu_ms(void)
+{
+#ifdef _WIN32
+    FILETIME creation;
+    FILETIME exit_time;
+    FILETIME kernel;
+    FILETIME user;
+    if (!GetProcessTimes(
+            GetCurrentProcess(), &creation, &exit_time, &kernel, &user)) {
+        return 0.0;
+    }
+    ULARGE_INTEGER kernel_total;
+    ULARGE_INTEGER user_total;
+    kernel_total.LowPart = kernel.dwLowDateTime;
+    kernel_total.HighPart = kernel.dwHighDateTime;
+    user_total.LowPart = user.dwLowDateTime;
+    user_total.HighPart = user.dwHighDateTime;
+    return (double)(kernel_total.QuadPart + user_total.QuadPart) / 10000.0;
+#else
+    return (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
+#endif
+}
 
 #define CHECK(condition, message) \
     do { \
@@ -280,15 +309,14 @@ int main(void)
     );
     {
         uint64_t wait_started = aither_transport_monotonic_ms();
-        clock_t cpu_started = clock();
+        double cpu_started = process_cpu_ms();
         CHECK(
             aither_transport_pool_wait(pool, 300) == 0,
             "wait on an empty pool should time out without events"
         );
         uint64_t wait_elapsed =
             aither_transport_monotonic_ms() - wait_started;
-        double cpu_ms = (double)(clock() - cpu_started) * 1000.0
-            / (double)CLOCKS_PER_SEC;
+        double cpu_ms = process_cpu_ms() - cpu_started;
         CHECK(
             wait_elapsed >= 250 && wait_elapsed < 3000,
             "wait should park until its timeout expires"
