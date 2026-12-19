@@ -33,7 +33,7 @@
       "os": "darwin",
       "arch": "arm64",
       "status": "published",
-      "ciRunner": "macos-14",
+      "ciRunner": "macos-15",
       "jsPrebuildDir": "prebuilds/darwin-arm64",
       "javaNativeDir": "macos-aarch64"
     },
