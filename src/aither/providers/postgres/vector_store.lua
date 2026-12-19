@@ -61,8 +61,8 @@ local function options_for_store(options)
         error("PostgreSQL VectorStore options must be a table", 2)
     end
     Common.validate_connection_options(options)
-    local dimensions = options.dimensions
-    Common.validate_positive_integer(dimensions, "PostgreSQL VectorStore dimensions")
+    local dimensions = Common.normalize_positive_integer(
+        options.dimensions, "PostgreSQL VectorStore dimensions")
     if dimensions > MAX_INDEXED_DIMENSIONS then
         error(
             "PostgreSQL VectorStore dimensions must not exceed "
@@ -236,10 +236,11 @@ function PostgresVectorStore.new(options)
     end
 
     function provider:search(vector, call_options)
-        if type(call_options) ~= "table"
-            or not Validation.is_positive_integer(call_options.limit) then
+        if type(call_options) ~= "table" then
             error("PostgreSQL VectorStore search limit must be a positive integer", 2)
         end
+        local limit = Common.normalize_positive_integer(
+            call_options.limit, "PostgreSQL VectorStore search limit")
         if call_options.dimensions ~= store.dimensions then
             error("PostgreSQL VectorStore query dimension does not match the collection", 2)
         end
@@ -271,7 +272,7 @@ function PostgresVectorStore.new(options)
                     query_vector,
                     call_options.model,
                     store.dimensions,
-                    call_options.limit,
+                    limit,
                     JSON.encode(filter)
                 )
             else
@@ -294,7 +295,7 @@ function PostgresVectorStore.new(options)
                     query_vector,
                     call_options.model,
                     store.dimensions,
-                    call_options.limit
+                    limit
                 )
             end
             local results = {}

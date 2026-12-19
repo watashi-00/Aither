@@ -849,6 +849,103 @@ assert(vector_model_index_query.statement:find(
 assert(fake_state.sockets_closed > 0)
 assert(fake_state.terminates > 0)
 
+-- SDK numbers cross the host boundary as doubles, so integer options
+-- arrive in Lua as floats (3.0, not 3). The stores must normalize them
+-- before they reach SQL text, migration component names, type-name
+-- comparisons, bind parameters, or the transport port. A real
+-- PostgreSQL rejects vector(768.0) with SQLSTATE 22P02.
+local float_queries_before = #fake_state.queries
+local float_vector_store = VectorStore.new({
+    database = "aither_test",
+    user = "aither_test",
+    schema = "custom_schema",
+    table_name = "embeddings_float",
+    port = 5433.0,
+    dimensions = 3.0
+})
+assert(float_vector_store:upsert({
+    {
+        document = {
+            id = "doc-float",
+            text = "stored through float options",
+            metadata = { source = "test" }
+        },
+        vector = { 1, 0, 0 },
+        model = "embedding-model",
+        dimensions = 3.0
+    }
+}, {
+    timeout = 0.25,
+    total_timeout = 4
+}) == true)
+local float_results = float_vector_store:search({ 1, 0, 0 }, {
+    limit = 3.0,
+    model = "embedding-model",
+    dimensions = 3.0,
+    timeout = 0.25,
+    total_timeout = 4
+})
+assert(#float_results == 1)
+local float_ddl
+local float_component
+local float_insert
+local float_search
+for index = float_queries_before + 1, #fake_state.queries do
+    local query = fake_state.queries[index]
+    assert(not query.statement:find("3%.0"),
+        "float dimensions leaked into SQL text: " .. query.statement)
+    for _, parameter in ipairs(query.parameters) do
+        assert(parameter ~= "3.0",
+            "float dimensions leaked into a bind parameter")
+    end
+    if query.statement:find("CREATE TABLE", 1, true)
+        and query.statement:find("embeddings_float", 1, true) then
+        float_ddl = query.statement
+    end
+    if query.parameters[1] == "vectors:embeddings_float:3" then
+        float_component = query.parameters[1]
+    end
+    if query.statement:find("INSERT INTO", 1, true)
+        and query.statement:find("embeddings_float", 1, true) then
+        float_insert = query
+    end
+    if query.statement:find("SELECT document_id, document_text", 1, true) then
+        float_search = query
+    end
+end
+assert(float_ddl ~= nil)
+assert(float_ddl:find("vector(3)", 1, true))
+assert(float_ddl:find("dimensions = 3)", 1, true))
+assert(float_component == "vectors:embeddings_float:3")
+assert(float_insert ~= nil and float_insert.parameters[5] == "3")
+assert(float_search ~= nil and float_search.parameters[3] == "3")
+assert(float_search.parameters[4] == "3")
+local float_open = fake_state.open_calls[#fake_state.open_calls]
+assert(float_open.port == 5433)
+assert(math.type(float_open.port) == "integer")
+
+local float_session_store = SessionStore.new({
+    database = "aither_test",
+    user = "aither_test",
+    schema = "custom_schema",
+    port = 5434.0
+})
+assert(#float_session_store:load("session-123", {
+    max_turns = 2.0,
+    timeout = 0.25,
+    total_timeout = 4
+}) == 2)
+float_open = fake_state.open_calls[#fake_state.open_calls]
+assert(float_open.port == 5434)
+assert(math.type(float_open.port) == "integer")
+local float_load_query
+for _, query in ipairs(fake_state.queries) do
+    if query.statement:find("SELECT user_message::text", 1, true) then
+        float_load_query = query
+    end
+end
+assert(float_load_query ~= nil and float_load_query.parameters[2] == "2")
+
 -- TLS: ssl = true sends SSLRequest and upgrades with verification on by
 -- default; ssl_verify = false and ssl_ca_file pass through to start_tls.
 local tls_store = SessionStore.new({
@@ -981,7 +1078,7 @@ fake_state.auth_mode = "trust"
 Common.with_connection(direct_options, direct_call, function(client)
     local rows = client:query(
         "SELECT $1, $2, $3, $4, $5, $6",
-        "text", 42, 0.1, true, nil, false)
+        "text", 42.0, 0.1, true, nil, false)
     assert(rows[1].value == "ok")
     assert(rows.affected_rows == 1)
     local recorded = fake_state.queries[#fake_state.queries]

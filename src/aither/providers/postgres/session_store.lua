@@ -29,8 +29,8 @@ local function max_turns(options)
     if type(options) ~= "table" then
         error("PostgreSQL SessionStore operation options must be a table", 3)
     end
-    Common.validate_positive_integer(options.max_turns, "SessionStore max_turns")
-    return options.max_turns
+    return Common.normalize_positive_integer(
+        options.max_turns, "SessionStore max_turns")
 end
 
 local function validate_idempotency_key(options)
@@ -180,6 +180,8 @@ function PostgresSessionStore.new(options)
                 )
                 local turn_index = sessions[1]
                     and tonumber(sessions[1].next_turn_index)
+                turn_index = turn_index and math.tointeger
+                    and math.tointeger(turn_index) or turn_index
                 if not turn_index then
                     error("PostgreSQL SessionStore could not allocate a turn index", 0)
                 end

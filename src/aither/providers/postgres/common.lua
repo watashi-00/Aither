@@ -49,6 +49,7 @@ function PostgresCommon.validate_connection_options(options)
     if not Validation.is_integer_in_range(port, 1, 65535) then
         error("PostgreSQL port must be an integer between 1 and 65535", 2)
     end
+    port = PostgresCommon.normalize_positive_integer(port, "PostgreSQL port")
     if options.password ~= nil and type(options.password) ~= "string" then
         error("PostgreSQL password must be a string when provided", 2)
     end
@@ -195,6 +196,8 @@ function PostgresCommon.ensure_migration_table(client, schema)
 end
 
 function PostgresCommon.apply_migration(client, schema, component, version, statements)
+    version = PostgresCommon.normalize_positive_integer(
+        version, "PostgreSQL schema migration version")
     local migration_table = PostgresCommon.qualified_table(schema, "schema_migrations")
     return PostgresCommon.transaction(client, function()
         PostgresCommon.query(
@@ -234,10 +237,21 @@ function PostgresCommon.apply_migration(client, schema, component, version, stat
     end)
 end
 
-function PostgresCommon.validate_positive_integer(value, label)
+-- SDK numbers cross the host boundary as doubles, so an integer option
+-- such as dimensions, port, limit, or max_turns arrives in Lua as a
+-- float (768.0, not 768). Normalizing validated integers back to Lua
+-- integers at this boundary keeps every downstream use safe: bind
+-- parameters, SQL text interpolation such as vector(768), migration
+-- component names, and type-name comparisons. Values too large for a
+-- Lua integer keep their float form and fail at the server as before.
+function PostgresCommon.normalize_positive_integer(value, label)
     if not Validation.is_positive_integer(value) then
         error(label .. " must be a positive integer", 3)
     end
+    if math.tointeger then
+        return math.tointeger(value) or value
+    end
+    return math.floor(value)
 end
 
 function PostgresCommon.validate_dense_array(value, label)
