@@ -53,6 +53,9 @@ struct aither_transport_channel {
     uint64_t deadline_ms;
     aither_transport_cancel_token *cancel_token;
     SSL *tls_session;
+    /* Owned only when a dedicated context was created for this channel
+     * (custom CA file); NULL when the shared context is in use. */
+    SSL_CTX *tls_context;
 };
 
 struct aither_transport_listener {
@@ -64,15 +67,29 @@ struct aither_transport_listener {
 
 static SSL_CTX *aither_shared_tls_context;
 
-static SSL_CTX *aither_create_tls_context(void)
+/*
+ * Creates a client TLS context. With a NULL ca_file the default trust
+ * paths are loaded; with a ca_file that PEM file is the only trust
+ * anchor. Returns NULL when the context cannot be created or the CA
+ * file cannot be loaded.
+ */
+static SSL_CTX *aither_create_tls_context(const char *ca_file)
 {
     SSL_CTX *context = SSL_CTX_new(TLS_client_method());
     if (context == NULL
-        || SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION) != 1
-        || SSL_CTX_set_default_verify_paths(context) != 1) {
+        || SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION) != 1) {
         if (context != NULL) {
             SSL_CTX_free(context);
         }
+        return NULL;
+    }
+    if (ca_file != NULL) {
+        if (SSL_CTX_load_verify_locations(context, ca_file, NULL) != 1) {
+            SSL_CTX_free(context);
+            return NULL;
+        }
+    } else if (SSL_CTX_set_default_verify_paths(context) != 1) {
+        SSL_CTX_free(context);
         return NULL;
     }
 
@@ -93,7 +110,7 @@ static BOOL CALLBACK aither_initialize_tls_context(
     (void)once;
     (void)parameter;
     (void)context;
-    aither_shared_tls_context = aither_create_tls_context();
+    aither_shared_tls_context = aither_create_tls_context(NULL);
     return TRUE;
 }
 
@@ -114,7 +131,7 @@ static pthread_once_t aither_tls_context_once = PTHREAD_ONCE_INIT;
 
 static void aither_initialize_tls_context(void)
 {
-    aither_shared_tls_context = aither_create_tls_context();
+    aither_shared_tls_context = aither_create_tls_context(NULL);
 }
 
 static SSL_CTX *aither_get_tls_context(void)
@@ -245,6 +262,18 @@ static int aither_set_nonblocking(aither_socket socket_handle)
     int flags = fcntl(socket_handle, F_GETFL, 0);
     return flags >= 0
         && fcntl(socket_handle, F_SETFL, flags | O_NONBLOCK) == 0;
+#endif
+}
+
+static int aither_set_blocking(aither_socket socket_handle)
+{
+#ifdef _WIN32
+    u_long nonblocking = 0;
+    return ioctlsocket(socket_handle, FIONBIO, &nonblocking) == 0;
+#else
+    int flags = fcntl(socket_handle, F_GETFL, 0);
+    return flags >= 0
+        && fcntl(socket_handle, F_SETFL, flags & ~O_NONBLOCK) == 0;
 #endif
 }
 
@@ -932,6 +961,7 @@ aither_transport_status aither_transport_listener_accept(
     channel->deadline_ms = 0;
     channel->cancel_token = NULL;
     channel->tls_session = NULL;
+    channel->tls_context = NULL;
 #ifdef _WIN32
     channel->winsock_started = 1;
 #endif
@@ -1134,11 +1164,137 @@ aither_transport_status aither_transport_tcp_open_with_options(
     channel->deadline_ms = deadline_ms;
     channel->cancel_token = cancel_token;
     channel->tls_session = NULL;
+    channel->tls_context = NULL;
 #ifdef _WIN32
     channel->winsock_started = 1;
 #endif
     *out_channel = channel;
     return AITHER_TRANSPORT_OK;
+}
+
+/*
+ * Attaches a TLS session to a connected plain channel and runs the
+ * handshake. Arguments are assumed validated by the caller. On failure
+ * the session and any dedicated context are detached again and the
+ * socket is restored to blocking mode, so the channel is left plain.
+ */
+static aither_transport_status aither_channel_start_tls(
+    aither_transport_channel *channel,
+    const char *host,
+    int verify_peer,
+    const char *ca_file,
+    uint32_t timeout_ms
+)
+{
+    SSL_CTX *tls_context = NULL;
+    SSL_CTX *owned_context = NULL;
+    if (ca_file != NULL) {
+        owned_context = aither_create_tls_context(ca_file);
+        tls_context = owned_context;
+    } else {
+        tls_context = aither_get_tls_context();
+    }
+    if (tls_context == NULL) {
+        return AITHER_TRANSPORT_TLS_ERROR;
+    }
+
+    SSL *tls_session = SSL_new(tls_context);
+    if (tls_session == NULL
+        || SSL_set_fd(tls_session, (int)channel->socket) != 1) {
+        if (tls_session != NULL) {
+            SSL_free(tls_session);
+        }
+        if (owned_context != NULL) {
+            SSL_CTX_free(owned_context);
+        }
+        return AITHER_TRANSPORT_TLS_ERROR;
+    }
+    channel->tls_session = tls_session;
+    channel->tls_context = owned_context;
+
+    SSL_set_verify(
+        tls_session,
+        verify_peer ? SSL_VERIFY_PEER : SSL_VERIFY_NONE,
+        NULL
+    );
+
+    struct in_addr ipv4_address;
+    struct in6_addr ipv6_address;
+    int is_ip_address = inet_pton(AF_INET, host, &ipv4_address) == 1
+        || inet_pton(AF_INET6, host, &ipv6_address) == 1;
+    aither_transport_status status = AITHER_TRANSPORT_OK;
+    if (is_ip_address) {
+        if (verify_peer
+            && X509_VERIFY_PARAM_set1_ip_asc(
+                SSL_get0_param(tls_session),
+                host
+            ) != 1) {
+            status = AITHER_TRANSPORT_TLS_ERROR;
+        }
+    } else {
+        if (verify_peer) {
+            SSL_set_hostflags(
+                tls_session,
+                X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS
+            );
+            if (SSL_set1_host(tls_session, host) != 1) {
+                status = AITHER_TRANSPORT_TLS_ERROR;
+            }
+        }
+        if (status == AITHER_TRANSPORT_OK
+            && SSL_set_tlsext_host_name(tls_session, host) != 1) {
+            status = AITHER_TRANSPORT_TLS_ERROR;
+        }
+    }
+
+    int nonblocking = 0;
+    if (status == AITHER_TRANSPORT_OK) {
+        if (!aither_set_nonblocking(channel->socket)) {
+            status = AITHER_TRANSPORT_IO_ERROR;
+        } else {
+            nonblocking = 1;
+            status = aither_tls_handshake(channel, timeout_ms);
+        }
+    }
+    if (status != AITHER_TRANSPORT_OK) {
+        SSL_free(channel->tls_session);
+        channel->tls_session = NULL;
+        if (channel->tls_context != NULL) {
+            SSL_CTX_free(channel->tls_context);
+            channel->tls_context = NULL;
+        }
+        if (nonblocking) {
+            (void)aither_set_blocking(channel->socket);
+        }
+        return status;
+    }
+    return AITHER_TRANSPORT_OK;
+}
+
+aither_transport_status aither_transport_channel_start_tls(
+    aither_transport_channel *channel,
+    const char *host,
+    int verify_peer,
+    const char *ca_file,
+    uint32_t timeout_ms
+)
+{
+    if (channel == NULL
+        || host == NULL || host[0] == '\0'
+        || channel->tls_session != NULL
+        || (ca_file != NULL && ca_file[0] == '\0')) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    if (timeout_ms == 0) {
+        timeout_ms = channel->timeout_ms;
+    }
+    return aither_channel_start_tls(
+        channel,
+        host,
+        verify_peer,
+        ca_file,
+        timeout_ms
+    );
 }
 
 aither_transport_status aither_transport_tls_open_with_options(
@@ -1168,48 +1324,7 @@ aither_transport_status aither_transport_tls_open_with_options(
         return status;
     }
 
-    SSL_CTX *tls_context = aither_get_tls_context();
-    if (tls_context == NULL) {
-        aither_transport_channel_close(channel);
-        return AITHER_TRANSPORT_TLS_ERROR;
-    }
-
-    channel->tls_session = SSL_new(tls_context);
-    if (channel->tls_session == NULL
-        || SSL_set_fd(channel->tls_session, (int)channel->socket) != 1) {
-        aither_transport_channel_close(channel);
-        return AITHER_TRANSPORT_TLS_ERROR;
-    }
-
-    struct in_addr ipv4_address;
-    struct in6_addr ipv6_address;
-    int is_ip_address = inet_pton(AF_INET, host, &ipv4_address) == 1
-        || inet_pton(AF_INET6, host, &ipv6_address) == 1;
-    if (is_ip_address) {
-        if (X509_VERIFY_PARAM_set1_ip_asc(
-                SSL_get0_param(channel->tls_session),
-                host
-            ) != 1) {
-            aither_transport_channel_close(channel);
-            return AITHER_TRANSPORT_TLS_ERROR;
-        }
-    } else {
-        SSL_set_hostflags(
-            channel->tls_session,
-            X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS
-        );
-        if (SSL_set1_host(channel->tls_session, host) != 1
-            || SSL_set_tlsext_host_name(channel->tls_session, host) != 1) {
-            aither_transport_channel_close(channel);
-            return AITHER_TRANSPORT_TLS_ERROR;
-        }
-    }
-
-    if (!aither_set_nonblocking(channel->socket)) {
-        aither_transport_channel_close(channel);
-        return AITHER_TRANSPORT_IO_ERROR;
-    }
-    status = aither_tls_handshake(channel, timeout_ms);
+    status = aither_channel_start_tls(channel, host, 1, NULL, timeout_ms);
     if (status != AITHER_TRANSPORT_OK) {
         aither_transport_channel_close(channel);
         return status;
@@ -1558,6 +1673,9 @@ void aither_transport_channel_close(aither_transport_channel *channel)
             &ignored_error
         );
         SSL_free(channel->tls_session);
+    }
+    if (channel->tls_context != NULL) {
+        SSL_CTX_free(channel->tls_context);
     }
     aither_close_socket(channel->socket);
 #ifdef _WIN32

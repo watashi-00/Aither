@@ -39,16 +39,10 @@ by recreating the disposable container.
 
 ## Exercise the Lua adapters
 
-The adapters use pgmoon with LuaSocket; LuaSec enables verified TLS and
-luaossl supplies SCRAM-SHA-256 support. Install these into the same Lua
-environment as Aither:
-
-```text
-luarocks install pgmoon 1.18.0-1
-luarocks install luasocket
-luarocks install luasec
-luarocks install luaossl
-```
+The adapters use Aither's own PostgreSQL wire protocol client over the
+native transport, so no Lua packages need to be installed. TLS is verified
+by default when `ssl = true` (`ssl_verify = false` opts out), and
+SCRAM-SHA-256 and MD5 password authentication are supported.
 
 With the disposable database running, set the source and native module paths
 and run the adapter integration checks.
@@ -91,10 +85,11 @@ testing a second native database extension would expand the cross-platform
 runtime dependency surface. The built-in in-memory stores remain the
 zero-service volatile mode; Qdrant remains the purpose-built vector service.
 
-The SQL engine decision does not add a generic SQL abstraction or bundle a
-PostgreSQL client into the Runtime. The adapter will remain a concrete Lua
-provider module, with its client/dependency choice and integration tests
-handled in the SQL-adapter issue.
+The SQL engine decision does not add a generic SQL abstraction. The
+adapter remains a concrete Lua provider module; its client is the
+first-party wire protocol implementation over the native transport,
+chosen over embedding pgmoon, LuaSocket, and LuaSec to avoid a second TLS
+and socket stack and a native Lua dependency per platform.
 
 ## Evidence
 

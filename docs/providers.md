@@ -399,7 +399,12 @@ in the [SDK contract](sdk-contract.md).
 
 The default in-memory VectorStore is volatile. First-party PostgreSQL and
 Qdrant VectorStores are available; PostgreSQL also provides a SessionStore.
-These are separate from the model providers described above.
+These are separate from the model providers described above. The
+PostgreSQL stores use a first-party wire protocol client over the native
+transport and need no external Lua packages; TLS verification is on by
+default with `ssl = true` (`ssl_verify = false` opts out), and
+SCRAM-SHA-256 and MD5 password authentication are supported. The Qdrant
+store keeps its optional `luaossl` dependency for UUIDv5 point IDs.
 
 See [persistence](persistence.md) for configuration and dependencies, and
 [retrieval](retrieval.md) for the VectorStore contract.

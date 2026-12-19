@@ -19,10 +19,9 @@ weights, require a Python sidecar, or replace your model server.
 
 The Java and JavaScript SDKs bundle their native Runtime dependencies for
 Windows and Linux x86_64. App developers do not need to install Lua, OpenSSL,
-CMake, or a compiler. One advanced exception: the first-party PostgreSQL
-store depends on Lua packages (pgmoon, LuaSocket, and LuaSec/luaossl for TLS and
-SCRAM authentication) that are not bundled with the SDKs, so using it today
-requires providing those packages in a Lua environment; see the
+CMake, or a compiler. The first-party PostgreSQL store works from the same
+clean install: it speaks the PostgreSQL wire protocol itself over the
+bundled native transport, with no external Lua packages; see the
 [persistence guide](docs/persistence.md). See the
 [Java and JavaScript quickstarts](examples/quickstart/README.md),
 the [SDK guides](#documentation), and the
@@ -80,20 +79,18 @@ consistent Runtime API while the host chooses models, credentials, and storage.
 | --- | --- |
 | Chat | Ollama, OpenAI, Anthropic, and OpenAI-compatible; streaming where supported |
 | Embeddings | Ollama and OpenAI |
-| Retrieval | In-memory VectorStore and Qdrant store; PostgreSQL store (advanced, see below) |
-| Conversation persistence | In-memory SessionStore; PostgreSQL store (advanced, see below) |
+| Retrieval | In-memory, PostgreSQL, and Qdrant VectorStores |
+| Conversation persistence | In-memory and PostgreSQL SessionStores |
 | Extensions | Trusted Lua extensions, loaded by the Runtime |
 | Host integration | Java and JavaScript/TypeScript SDKs; generic native C ABI |
 
-Memory stores are volatile. The PostgreSQL store is an advanced capability,
-outside the clean-install promise above: it is not usable from a clean
-SDK-only install today, because its Lua dependencies
-(pgmoon, LuaSocket, LuaSec, luaossl) are not bundled with the Java or
-JavaScript SDKs and must be provided in a Lua environment. Making it work
-from a clean install is tracked in
-[#237](https://github.com/watashi-00/Aither/issues/237); until then, treat in-memory and
-Qdrant as the supported retrieval paths. PostgreSQL and
-Qdrant setup, provider contracts,
+Memory stores are volatile. The PostgreSQL store is usable from a clean
+SDK-only install: its wire protocol client runs in Lua over the bundled
+native transport, so no external Lua packages are required. TLS is
+verified by default when `ssl = true`, with `ssl_verify = false` as an
+explicit opt-out, and SCRAM-SHA-256 and MD5 password authentication are
+supported. The Qdrant store still uses the optional `luaossl` package for
+stable UUIDv5 point IDs. PostgreSQL and Qdrant setup, provider contracts,
 and security requirements are in the [persistence guide](docs/persistence.md)
 and [retrieval guide](docs/retrieval.md).
 

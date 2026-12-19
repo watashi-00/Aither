@@ -1,5 +1,11 @@
 local NativeTransport = require("aither.transport.native")
 local Validation = require("aither.utils.validation")
+local Wire = require("aither.providers.postgres.wire")
+
+-- The wire client runs over the native transport. Tests may substitute a
+-- transport double with the same surface; this is internal and not a
+-- public provider option.
+local transport = NativeTransport
 
 local PostgresCommon = {}
 
@@ -43,6 +49,7 @@ function PostgresCommon.validate_connection_options(options)
     if not Validation.is_integer_in_range(port, 1, 65535) then
         error("PostgreSQL port must be an integer between 1 and 65535", 2)
     end
+    port = PostgresCommon.normalize_positive_integer(port, "PostgreSQL port")
     if options.password ~= nil and type(options.password) ~= "string" then
         error("PostgreSQL password must be a string when provided", 2)
     end
@@ -97,51 +104,8 @@ function PostgresCommon.operation_timeouts(call_options, provider_options)
         math.max(1, math.floor(total_timeout * 1000))
 end
 
-local function create_timeout_socket(socket, timeout_ms, deadline)
-    local proxy = {}
-    setmetatable(proxy, {
-        __index = function(_, method_name)
-            local method = socket[method_name]
-            if type(method) ~= "function" then
-                return method
-            end
-
-            if method_name == "settimeout" then
-                return function(_, new_timeout_ms, ...)
-                    timeout_ms = new_timeout_ms
-                    return method(socket, new_timeout_ms, ...)
-                end
-            end
-
-            if method_name == "connect"
-                or method_name == "send"
-                or method_name == "receive"
-                or method_name == "sslhandshake" then
-                return function(_, ...)
-                    local remaining_ms = deadline() - NativeTransport.monotonic_ms()
-                    if remaining_ms <= 0 then
-                        return nil, "PostgreSQL total timeout exceeded"
-                    end
-
-                    local effective_timeout = math.min(timeout_ms, remaining_ms)
-                    local timeout_ok, timeout_error = pcall(
-                        socket.settimeout,
-                        socket,
-                        effective_timeout
-                    )
-                    if not timeout_ok then
-                        return nil, timeout_error
-                    end
-                    return method(socket, ...)
-                end
-            end
-
-            return function(_, ...)
-                return method(socket, ...)
-            end
-        end
-    })
-    return proxy
+function PostgresCommon._set_transport_for_tests(replacement)
+    transport = replacement or NativeTransport
 end
 
 function PostgresCommon.with_connection(options, call_options, callback)
@@ -149,93 +113,25 @@ function PostgresCommon.with_connection(options, call_options, callback)
     local timeout_ms, total_timeout_ms =
         PostgresCommon.operation_timeouts(call_options, options)
 
-    local ok, pgmoon = pcall(require, "pgmoon")
-    if not ok then
-        error(
-            "PostgreSQL stores require pgmoon and its LuaSocket dependencies: "
-                .. tostring(pgmoon),
-            2
-        )
-    end
-    local factory = type(pgmoon) == "table" and pgmoon.new or nil
-    local factory_metatable = type(factory) == "table" and getmetatable(factory) or nil
-    if type(factory) ~= "function"
-        and (type(factory_metatable) ~= "table"
-            or type(factory_metatable.__call) ~= "function") then
-        error("The pgmoon module must expose a callable new(options)", 2)
+    local client, connect_error = Wire.connect(
+        transport, connection_options, timeout_ms, total_timeout_ms)
+    if not client then
+        error("PostgreSQL connection failed: " .. tostring(connect_error), 2)
     end
 
-    local client_options = {
-        host = connection_options.host,
-        port = tostring(connection_options.port),
-        database = connection_options.database,
-        user = connection_options.user,
-        password = connection_options.password,
-        ssl = connection_options.ssl,
-        ssl_required = connection_options.ssl,
-        ssl_verify = connection_options.ssl_verify,
-        socket_type = "luasocket",
-        application_name = connection_options.application_name
-    }
-    if connection_options.ssl then
-        client_options.luasec_opts = {
-            mode = "client",
-            protocol = "any",
-            verify = connection_options.ssl_verify and "peer" or "none",
-            cafile = connection_options.ssl_ca_file,
-            host = connection_options.ssl_verify and connection_options.host or nil,
-            options = { "all", "no_sslv2", "no_sslv3", "no_tlsv1" }
-        }
-    end
-
-    local client_ok, client = pcall(function()
-        return factory(client_options)
-    end)
-    if not client_ok then
-        error("Unable to create PostgreSQL client: " .. tostring(client), 2)
-    end
-    if type(client) ~= "table"
-        or type(client.connect) ~= "function"
-        or type(client.query) ~= "function"
-        or type(client.settimeout) ~= "function"
-        or type(client.sock) ~= "table" then
-        error("pgmoon returned an invalid PostgreSQL client", 2)
-    end
-
-    local deadline_at = NativeTransport.monotonic_ms() + total_timeout_ms
-    local raw_socket = client.sock
-    client.sock = create_timeout_socket(raw_socket, timeout_ms, function()
-        return deadline_at
-    end)
-    client:settimeout(timeout_ms)
-
-    local operation_ok, result = pcall(function()
-        local connected, connect_error = client:connect()
-        if connected ~= true then
-            error("PostgreSQL connection failed: " .. tostring(connect_error), 0)
-        end
-        return callback(client)
-    end)
-
-    local close_ok, close_result, close_error = pcall(function()
-        return client.sock:close()
-    end)
-    local close_failure
-    if not close_ok then
-        close_failure = tostring(close_result)
-    elseif close_result == false or (close_result == nil and close_error ~= nil) then
-        close_failure = tostring(close_error or "socket close returned false")
-    end
+    local operation_ok, result = pcall(callback, client)
+    local close_ok, close_error = client:close()
 
     if not operation_ok then
         local failure = tostring(result)
-        if close_failure then
-            failure = failure .. "; PostgreSQL socket close failed: " .. close_failure
+        if not close_ok then
+            failure = failure .. "; PostgreSQL connection close failed: "
+                .. tostring(close_error)
         end
         error(failure, 2)
     end
-    if close_failure then
-        error("PostgreSQL socket close failed: " .. close_failure, 2)
+    if not close_ok then
+        error("PostgreSQL connection close failed: " .. tostring(close_error), 2)
     end
     return result
 end
@@ -300,6 +196,8 @@ function PostgresCommon.ensure_migration_table(client, schema)
 end
 
 function PostgresCommon.apply_migration(client, schema, component, version, statements)
+    version = PostgresCommon.normalize_positive_integer(
+        version, "PostgreSQL schema migration version")
     local migration_table = PostgresCommon.qualified_table(schema, "schema_migrations")
     return PostgresCommon.transaction(client, function()
         PostgresCommon.query(
@@ -339,10 +237,21 @@ function PostgresCommon.apply_migration(client, schema, component, version, stat
     end)
 end
 
-function PostgresCommon.validate_positive_integer(value, label)
+-- SDK numbers cross the host boundary as doubles, so an integer option
+-- such as dimensions, port, limit, or max_turns arrives in Lua as a
+-- float (768.0, not 768). Normalizing validated integers back to Lua
+-- integers at this boundary keeps every downstream use safe: bind
+-- parameters, SQL text interpolation such as vector(768), migration
+-- component names, and type-name comparisons. Values too large for a
+-- Lua integer keep their float form and fail at the server as before.
+function PostgresCommon.normalize_positive_integer(value, label)
     if not Validation.is_positive_integer(value) then
         error(label .. " must be a positive integer", 3)
     end
+    if math.tointeger then
+        return math.tointeger(value) or value
+    end
+    return math.floor(value)
 end
 
 function PostgresCommon.validate_dense_array(value, label)

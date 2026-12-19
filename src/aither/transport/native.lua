@@ -2,6 +2,7 @@
 ---@field send fun(self: AitherTransportChannel, bytes: string, timeout_ms: integer|nil)
 ---@field receive fun(self: AitherTransportChannel, capacity: integer|nil, timeout_ms: integer|nil): string|nil
 ---@field try_receive fun(self: AitherTransportChannel, capacity: integer|nil): string|nil, "pending"|nil
+---@field start_tls fun(self: AitherTransportChannel, host: string, verify: boolean, ca_file: string|nil, timeout_ms: integer|nil): boolean
 ---@field close fun(self: AitherTransportChannel)
 
 ---@class AitherTransportListener
@@ -44,6 +45,11 @@
 ---@field new_worker_pool fun(worker_count: integer, max_tasks: integer, max_pending_events: integer): AitherNativeWorkerPool
 ---@field install_shutdown_handlers fun(): boolean
 ---@field shutdown_requested fun(): boolean
+---@field sha256 fun(data: string): string
+---@field md5 fun(data: string): string
+---@field hmac_sha256 fun(key: string, data: string): string
+---@field pbkdf2_sha256 fun(password: string, salt: string, iterations: integer, key_length: integer): string
+---@field random_bytes fun(count: integer): string
 
 ---@type AitherTransport
 local NativeTransport = require("aither.transport._native")

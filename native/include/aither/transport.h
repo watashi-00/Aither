@@ -61,6 +61,33 @@ aither_transport_status aither_transport_tls_open_with_options(
     aither_transport_channel **out_channel
 );
 
+/*
+ * Upgrades an already connected plain TCP channel to TLS in place, for
+ * protocols that negotiate TLS after connecting (for example the
+ * PostgreSQL SSLRequest exchange). The caller owns any plain bytes sent
+ * or received before the upgrade; no TLS session may be attached yet.
+ *
+ * When verify_peer is non-zero the peer certificate is verified and the
+ * host name or IP address is checked against it, as in
+ * aither_transport_tls_open_with_options. When verify_peer is zero no
+ * certificate or host name verification is performed. Either way SNI is
+ * sent when host is not an IP address. A non-NULL ca_file loads that PEM
+ * file as the only trust anchor in a dedicated context and fails with
+ * AITHER_TRANSPORT_TLS_ERROR when it cannot be loaded; with a NULL
+ * ca_file the default trust paths are used.
+ *
+ * A zero timeout_ms uses the channel timeout. The handshake also honors
+ * the channel deadline and cancellation token. On failure no TLS
+ * session is left attached to the channel.
+ */
+aither_transport_status aither_transport_channel_start_tls(
+    aither_transport_channel *channel,
+    const char *host,
+    int verify_peer,
+    const char *ca_file,
+    uint32_t timeout_ms
+);
+
 /* Opens a TCP listener on the given host and port. Port zero selects an ephemeral port. */
 aither_transport_status aither_transport_tcp_listen(
     const char *host,

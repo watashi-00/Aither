@@ -108,9 +108,12 @@ local function exercise_postgres()
         skip_or_fail("PostgreSQL", "AITHER_PG_HOST")
         return
     end
+    -- Integer options are floats here on purpose: SDK numbers cross
+    -- the host boundary as doubles, and the store must normalize them
+    -- before they reach SQL text or bind parameters (issue #250).
     local connection = {
         host = host,
-        port = tonumber(os.getenv("AITHER_PG_PORT")) or 5432,
+        port = (tonumber(os.getenv("AITHER_PG_PORT")) or 5432) + 0.0,
         database = os.getenv("AITHER_PG_DATABASE") or "aither",
         user = os.getenv("AITHER_PG_USER") or "aither",
         password = os.getenv("AITHER_PG_PASSWORD"),
@@ -124,7 +127,7 @@ local function exercise_postgres()
         vector_options[key] = value
     end
     vector_options.table_name = "vector_documents_live"
-    vector_options.dimensions = 3
+    vector_options.dimensions = 3.0
     exercise_vector_store(
         "PostgreSQL", PostgresVectorStore.new(vector_options))
 
@@ -134,14 +137,14 @@ local function exercise_postgres()
     local session_id = "live-session-" .. suffix
     assert(sessions:append_turn(session_id,
         { role = "user", content = "stored question" },
-        { role = "assistant", content = "stored answer" }, { max_turns = 10 }) == true)
-    local messages = sessions:load(session_id, { max_turns = 10 })
+        { role = "assistant", content = "stored answer" }, { max_turns = 10.0 }) == true)
+    local messages = sessions:load(session_id, { max_turns = 10.0 })
     assert(#messages == 2, "PostgreSQL session round trip count")
     assert(messages[1].content == "stored question")
     assert(messages[2].content == "stored answer")
-    assert(sessions:clear(session_id, { max_turns = 10 }) == true)
-    assert(#sessions:load(session_id, { max_turns = 10 }) == 0, "PostgreSQL session clear")
-    assert(sessions:delete(session_id, { max_turns = 10 }) == true)
+    assert(sessions:clear(session_id, { max_turns = 10.0 }) == true)
+    assert(#sessions:load(session_id, { max_turns = 10.0 }) == 0, "PostgreSQL session clear")
+    assert(sessions:delete(session_id, { max_turns = 10.0 }) == true)
     print("PostgreSQL live SessionStore integration passed")
 end
 
