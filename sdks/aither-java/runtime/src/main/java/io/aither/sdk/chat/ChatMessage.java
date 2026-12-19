@@ -22,36 +22,85 @@ public record ChatMessage(String role, Object content) {
         Objects.requireNonNull(content, "content");
     }
 
+    /** Conversation role of a chat message. */
+    public enum Role {
+        /** System instructions. */
+        SYSTEM("system"),
+        /** User input. */
+        USER("user"),
+        /** Assistant output. */
+        ASSISTANT("assistant"),
+        /** Tool result. */
+        TOOL("tool");
+
+        private final String wireName;
+
+        Role(String wireName) {
+            this.wireName = wireName;
+        }
+
+        /** Returns the Runtime wire name, for example {@code system}. */
+        public String wireName() {
+            return wireName;
+        }
+
+        /** Resolves a Runtime wire name such as {@code system}. */
+        public static Role fromWireName(String wireName) {
+            for (Role value : values()) {
+                if (value.wireName.equals(wireName)) {
+                    return value;
+                }
+            }
+            throw new IllegalArgumentException(
+                "Unsupported chat message role: " + wireName);
+        }
+    }
+
+    /** Creates a message with a typed role. */
+    public ChatMessage(Role role, Object content) {
+        this(Objects.requireNonNull(role, "role").wireName(), content);
+    }
+
+    /**
+     * The typed role of this value. Throws
+     * {@link IllegalArgumentException} for a value outside the closed
+     * set, which {@link #role()} still returns verbatim.
+     */
+    public Role typedRole() {
+        return Role.fromWireName(role);
+    }
+
     /** Creates a system message. */
     public static ChatMessage system(String content) {
-        return new ChatMessage("system", content);
+        return new ChatMessage(Role.SYSTEM, content);
     }
 
     /** Creates a user message. */
     public static ChatMessage user(String content) {
-        return new ChatMessage("user", content);
+        return new ChatMessage(Role.USER, content);
     }
 
     /** Creates a user message from typed content parts. */
     public static ChatMessage userParts(List<ContentPart> parts) {
         return new ChatMessage(
-            "user", List.copyOf(Objects.requireNonNull(parts, "parts")));
+            Role.USER, List.copyOf(Objects.requireNonNull(parts, "parts")));
     }
 
     /** Creates an assistant message. */
     public static ChatMessage assistant(String content) {
-        return new ChatMessage("assistant", content);
+        return new ChatMessage(Role.ASSISTANT, content);
     }
 
     /** Creates an assistant message from typed content parts. */
     public static ChatMessage assistantParts(List<ContentPart> parts) {
         return new ChatMessage(
-            "assistant", List.copyOf(Objects.requireNonNull(parts, "parts")));
+            Role.ASSISTANT,
+            List.copyOf(Objects.requireNonNull(parts, "parts")));
     }
 
     /** Creates a tool message. */
     public static ChatMessage tool(String content) {
-        return new ChatMessage("tool", content);
+        return new ChatMessage(Role.TOOL, content);
     }
 
     /**
@@ -86,7 +135,8 @@ public record ChatMessage(String role, Object content) {
         }
         StringBuilder builder = new StringBuilder();
         for (ContentPart part : parts()) {
-            if ("text".equals(part.type()) && part.text() != null) {
+            if (ContentPart.Type.TEXT.wireName().equals(part.type())
+                && part.text() != null) {
                 builder.append(part.text());
             }
         }
