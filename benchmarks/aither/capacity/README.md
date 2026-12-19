@@ -1,9 +1,11 @@
 # Capacity characterization benchmark
 
-Operational characterization of the Runtime under load (issue #186):
-process RSS, latency percentiles, throughput, native worker-pool
-saturation, overload backpressure, recovery, and cancellation cost. This
-complements the resident-capacity benchmark in the parent directory, which
+Operational characterization of the Runtime under load (issues #186
+and #105): process RSS, latency percentiles, throughput, native
+worker-pool saturation and scale, long slow streams, owner-thread
+polling CPU, idle/busy worker-pool RSS, overload backpressure,
+recovery, and cancellation cost. This complements the
+resident-capacity benchmark in the parent directory, which
 measures retained Lua heap per resident Aitheron and the resident ceiling.
 Nothing here replaces those numbers, and no number here is a supported
 capacity guarantee.
@@ -18,8 +20,11 @@ repository root:
 python3 benchmarks/aither/capacity/capacity_benchmark.py
 ```
 
-That runs the full matrix: load scenarios repeat three times and the
-report uses the median run; resident RSS runs once. A shorter smoke
+That runs the full matrix: short load scenarios repeat three times and
+the report uses the median run; resident RSS, long-stream, and
+worker-pool RSS scenarios run once (long streams take 10 to 40 s each
+by construction and the provider delay is deterministic, so the
+concurrency is the percentile sample count). A shorter smoke
 matrix:
 
 ```bash
@@ -56,7 +61,9 @@ after a full collection.
 | --- | --- | --- |
 | `resident` | 0 / 1,000 / 10,000 / 20,000 residents with unique instructions, plus 10,000 with one history turn | Fake chat provider, in process |
 | `sync_mixed` | Cycles of 4 chat, 2 streaming, 1 host-tool loop, 1 retrieval against a 1,000-document corpus (64 dimensions) | Fake chat and embedding providers, in-memory vector store, no network |
-| `worker_sweep` | 1 to 64 concurrent Aitheron chat streams at 4 workers; 32 concurrent at 1 / 2 / 8 workers; a 10-chunk streaming shape; 32 concurrent with 10,000 idle residents | Ollama adapter against the controlled loopback server, 50 ms provider delay unless stated |
+| `worker_sweep` | 1 to 64 concurrent Aitheron chat streams at 4 workers; 32 concurrent at 1 / 2 / 8 workers; a 10-chunk streaming shape; 32 concurrent with 10,000 idle residents; worker scale at 16 / 32 / 64 / 128 / 256 workers against 64 to 256 concurrent | Ollama adapter against the controlled loopback server, 50 ms provider delay unless stated |
+| `long_stream` | First chunk at 100 ms, then one chunk every 500 ms for 10 s (21 chunks); concurrency 8 to 64 against 4 to 64 workers; one shape repeated with 1 ms and 5 ms poll intervals instead of busy-polling | Controlled loopback server; aggregate delivered chunks/s, first-delta percentiles, process CPU in cores |
+| `worker_pool_rss` | Pool created and idle after one short stream per worker, at 4 / 16 / 64 / 128 / 256 workers | Controlled loopback server; RSS barriers before the pool exists and with it idle, thread count, VmSize |
 | `overload` | 32 submissions against workers 4, `max_in_flight` 8, `max_queued` 8, 200 ms provider delay, with a latency probe before and after | Controlled loopback server |
 | `cancel` | Cancel queued and in-flight executions (5 rounds), then a normal probe | Controlled loopback server, 5 s provider delay for cancelled work |
 
@@ -87,7 +94,24 @@ inference, provider quotas, TLS, or wide-area network behavior.
   resolution. Values at or below 1 ms are resolution-bound, not exact.
 - The owner thread busy-polls `poll_executions()`, which is how the
   pull-based API is driven. That CPU cost is part of the measured system.
-  A host that polls on a timer trades latency for CPU differently.
+  A host that polls on a timer trades latency for CPU differently. The
+  long-stream rows with a poll interval sleep between polls instead;
+  process CPU is child-process CPU time (`os.clock`) over the collect
+  loop divided by wall time, in cores. During a long stream the workers
+  are blocked on the socket, so the busy-poll rows measure the owner
+  thread's polling loop (poll plus a diagnostics snapshot per
+  iteration, as in the original harness).
+- The loopback server's listen backlog is 1024. With the socketserver
+  default of 5, simultaneous connects past a handful drop SYNs and
+  clients wait out TCP retransmission backoff, which measures the
+  harness instead of the pool; that artifact produced second-scale
+  first-delta latencies at 16+ workers before it was fixed.
+- Idle worker-pool RSS is sampled after one short stream per worker,
+  so every worker's stack and socket buffers have been touched; it is
+  the idle cost a host retains after use, not the untouched-thread
+  floor. Busy-pool RSS is the peak RSS of the long-stream runs. VmSize
+  includes reserved thread stacks and per-thread allocator arenas; it
+  is virtual size, not resident memory.
 - Throughput is submitted concurrency divided by batch makespan. With a
   fixed provider delay, the ceiling is workers divided by delay; the
   sweep shows where queueing, not throughput, absorbs extra concurrency.

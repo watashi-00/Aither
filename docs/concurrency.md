@@ -265,9 +265,18 @@ in the queue-wait samples. Before the first active stream, the diagnostics
 report zero values.
 
 Configure `concurrency.worker_count` to choose the number of native workers; it
-defaults to `min(4, max_in_flight)` and must not exceed 64 or
-`max_in_flight`. `max_in_flight` is also the maximum number of tasks submitted
-to the native pool; `max_queued` remains the scheduler's additional waiting
+defaults to `min(16, max_in_flight)` and must not exceed 256 or
+`max_in_flight`. `worker_count` is the I/O concurrency knob: it is the maximum
+number of provider streams in progress at once, and a long stream holds its
+worker for the whole response, so size it for the number of simultaneous
+streams the host expects, not for resident Aitherons. Raising `max_in_flight`
+alone only deepens the queue in front of the same workers. The 256 cap is a
+sanity bound on thread creation; provider quotas, rate limits, and file
+descriptors bound real deployments earlier, and `provider_limits` can cap a
+single provider below the pool size. The measurements behind these defaults,
+including why multiplexed provider I/O was not adopted, are in
+[performance](performance.md). `max_in_flight` is also the maximum number of
+tasks submitted to the native pool; `max_queued` remains the scheduler's additional waiting
 capacity. The sum of those two limits and `max_pending_events` are each capped
 at 65,536. The pool is created on the first active stream and released by
 `Runtime:stop()`. Active Aitheron chat streams use the scheduler provider key

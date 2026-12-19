@@ -20,6 +20,16 @@ Scenarios:
                  against the deterministic fake providers (no network).
     worker_sweep Concurrent Aitheron chat streams through the native worker
                  pool against the controlled loopback provider.
+    long_stream  Same path with a long, slow stream shape (issue #105):
+                 aggregate delivered chunks per second, first-delta
+                 latency, and owner-thread polling CPU. The optional
+                 --poll-interval-ms sleeps between polls instead of
+                 busy-polling, which separates polling CPU from
+                 transport cost.
+    worker_pool_rss
+                 RSS barriers before the pool exists and with the pool
+                 created and idle at a given worker count (issue #105).
+                 Busy-pool RSS is the peak RSS of the long_stream runs.
     overload     Submit past max_in_flight + max_queued, observe rejections,
                  then probe recovery latency and retained heap.
     cancel       Cancel queued and in-flight worker-pool executions.
@@ -413,10 +423,14 @@ end
 -- worker-pool queue depth observed while polling. Polling is a busy loop
 -- on the owner thread, which is how the pull-based API is driven; that CPU
 -- cost is part of the measured system and is declared in the report.
-local function collect(runtime, submitted_at, timeout_ms)
+local function collect(runtime, submitted_at, timeout_ms, poll_interval_ms)
     local first_delta_at = {}
     local completed_at = {}
     local states = {}
+    local delta_events = 0
+    local poll_iterations = 0
+    local cpu_started = os.clock()
+    local wall_started = monotonic_ms()
     local remaining = 0
     for _ in pairs(submitted_at) do
         remaining = remaining + 1
@@ -426,11 +440,14 @@ local function collect(runtime, submitted_at, timeout_ms)
     local deadline = monotonic_ms() + timeout_ms
     while remaining > 0 do
         local events = runtime:poll_executions()
+        poll_iterations = poll_iterations + 1
         local now = monotonic_ms()
         for _, item in ipairs(events.stream_events) do
-            if item.event and item.event.type == "delta"
-                and first_delta_at[item.id] == nil then
-                first_delta_at[item.id] = now
+            if item.event and item.event.type == "delta" then
+                delta_events = delta_events + 1
+                if first_delta_at[item.id] == nil then
+                    first_delta_at[item.id] = now
+                end
             end
         end
         for _, item in ipairs(events.completions) do
@@ -451,13 +468,24 @@ local function collect(runtime, submitted_at, timeout_ms)
         if remaining > 0 and now > deadline then
             error("timed out waiting for executions to complete", 0)
         end
+        if remaining > 0 and poll_interval_ms and poll_interval_ms > 0 then
+            NativeTransport.sleep_ms(poll_interval_ms)
+        end
     end
     return {
         first_delta_at = first_delta_at,
         completed_at = completed_at,
         states = states,
         peak_workers_busy = peak_workers_busy,
-        peak_pool_queued = peak_pool_queued
+        peak_pool_queued = peak_pool_queued,
+        delta_events = delta_events,
+        poll_iterations = poll_iterations,
+        -- Process CPU time (os.clock) over the collect loop: the owner
+        -- thread polling plus worker-thread transport work. During a
+        -- long stream the workers are blocked on the socket, so this is
+        -- dominated by the owner thread's polling loop.
+        collect_cpu_seconds = os.clock() - cpu_started,
+        collect_wall_ms = monotonic_ms() - wall_started
     }
 end
 
@@ -516,13 +544,15 @@ local function scenario_worker_sweep(config)
     local chunks = number_option(config, "chunks", 4)
     local chunk_interval_ms = number_option(config, "chunk_interval_ms", 0)
     local idle_residents = number_option(config, "idle_residents", 0)
+    local poll_interval_ms = number_option(config, "poll_interval_ms", 0)
 
     -- worker_count must not exceed max_in_flight, so a concurrency
     -- below the worker count still configures the full pool.
     local runtime = make_worker_runtime(config, {
         max_in_flight = math.max(concurrency, workers),
         max_queued = 0,
-        max_pending_events = math.max(1024, concurrency * 8),
+        max_pending_events = math.min(65536,
+            math.max(1024, concurrency * (chunks + 2))),
         worker_count = workers
     }, concurrency + idle_residents)
     if idle_residents > 0 then
@@ -539,13 +569,14 @@ local function scenario_worker_sweep(config)
     local batch_started = monotonic_ms()
     local submitted_at, rejected, submit_ms = submit_batch(
         runtime, agent_ids, content, { timeout = 10, total_timeout = 60 })
-    local collected = collect(runtime, submitted_at, 120000)
+    local collected = collect(
+        runtime, submitted_at, 120000, poll_interval_ms)
     local makespan_ms = monotonic_ms() - batch_started
     local diagnostics = runtime:concurrency_diagnostics()
 
     local result = {
         event = "result",
-        scenario = "worker_sweep",
+        scenario = config.scenario,
         workers = workers,
         concurrency = concurrency,
         max_in_flight = math.max(concurrency, workers),
@@ -553,6 +584,17 @@ local function scenario_worker_sweep(config)
         chunks = chunks,
         chunk_interval_ms = chunk_interval_ms,
         idle_residents = idle_residents,
+        poll_interval_ms = poll_interval_ms,
+        delta_events = collected.delta_events,
+        aggregate_chunks_per_second = collected.delta_events
+            / (makespan_ms / 1000),
+        poll_iterations = collected.poll_iterations,
+        poll_iterations_per_second = collected.poll_iterations
+            / (collected.collect_wall_ms / 1000),
+        collect_cpu_seconds = collected.collect_cpu_seconds,
+        collect_wall_ms = collected.collect_wall_ms,
+        process_cpu_cores = collected.collect_cpu_seconds
+            / (collected.collect_wall_ms / 1000),
         accepted = concurrency - (function()
             local total = 0
             for _, count in pairs(rejected) do
@@ -776,11 +818,56 @@ local function scenario_cancel(config)
 end
 
 ----------------------------------------------------------------------
+-- Idle worker-pool RSS by worker count (issue #105)
+----------------------------------------------------------------------
+-- The pool is created lazily on the first active stream. One short
+-- stream per worker creates it and touches every worker's stack and
+-- socket buffers; the barrier after they complete samples RSS with
+-- every worker thread alive and idle after use, which is the idle
+-- cost a host actually retains. Busy-pool RSS is the peak RSS
+-- sampled during the long_stream scenarios.
+local function scenario_worker_pool_rss(config)
+    local workers = number_option(config, "workers", 4)
+    local runtime = make_worker_runtime(config, {
+        max_in_flight = math.max(workers, 1),
+        max_queued = 0,
+        max_pending_events = 1024,
+        worker_count = workers
+    }, workers)
+    local agent_ids = create_agents(runtime, workers, "pool-rss", false)
+    phase("before_pool", { workers = workers })
+
+    local submitted_at, rejected = submit_batch(
+        runtime, agent_ids, bench_content(10, 1, 0),
+        { timeout = 10, total_timeout = 60 })
+    assert(next(rejected) == nil, "pool warmup streams were rejected")
+    local collected = collect(runtime, submitted_at, 60000)
+    assert(wait_workers_busy(runtime, 0, 10000),
+        "workers did not return to idle")
+    local diagnostics = runtime:concurrency_diagnostics()
+    phase("pool_idle", { workers = workers })
+
+    local result = {
+        event = "result",
+        scenario = "worker_pool_rss",
+        workers = workers,
+        states = state_counts(collected.states),
+        idle_workers_busy = diagnostics.workers_busy,
+        idle_pool_queued = diagnostics.pool_queued,
+        lua_heap_kib = heap_kib()
+    }
+    runtime:stop()
+    emit(result)
+end
+
+----------------------------------------------------------------------
 local config = parse_arguments(arg)
 local scenarios = {
     resident = scenario_resident,
     sync_mixed = scenario_sync_mixed,
     worker_sweep = scenario_worker_sweep,
+    long_stream = scenario_worker_sweep,
+    worker_pool_rss = scenario_worker_pool_rss,
     overload = scenario_overload,
     cancel = scenario_cancel
 }

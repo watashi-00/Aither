@@ -8,7 +8,9 @@ import unittest
 
 from benchmarks.aither.capacity.capacity_benchmark import (
     grouped,
+    is_repeated,
     parse_bench_directive,
+    parse_process_status,
     parse_vmrss_bytes,
     render_report,
     scenario_matrix,
@@ -57,6 +59,16 @@ class RssParsingTests(unittest.TestCase):
     def test_missing_vmrss(self):
         self.assertIsNone(parse_vmrss_bytes("Name:\tlua\n"))
 
+    def test_parses_process_status(self):
+        status = (
+            "Name:\tlua\nVmSize:\t  100000 kB\n"
+            "VmRSS:\t   12345 kB\nThreads:\t65\n"
+        )
+        parsed = parse_process_status(status)
+        self.assertEqual(parsed["vmrss_bytes"], 12345 * 1024)
+        self.assertEqual(parsed["vmsize_bytes"], 100000 * 1024)
+        self.assertEqual(parsed["threads"], 65)
+
 
 class MatrixTests(unittest.TestCase):
     def test_quick_matrix_covers_every_scenario(self):
@@ -66,7 +78,10 @@ class MatrixTests(unittest.TestCase):
         }
         self.assertEqual(
             scenarios,
-            {"resident", "sync_mixed", "worker_sweep", "overload", "cancel"},
+            {
+                "resident", "sync_mixed", "worker_sweep", "long_stream",
+                "worker_pool_rss", "overload", "cancel",
+            },
         )
 
     def test_full_matrix_sweeps_concurrency_and_workers(self):
@@ -77,7 +92,54 @@ class MatrixTests(unittest.TestCase):
         }
         self.assertTrue({"1", "4", "8", "16", "32", "64"} <= concurrencies)
         workers = {a[a.index("--workers") + 1] for a in sweeps}
-        self.assertTrue({"1", "2", "4", "8"} <= workers)
+        self.assertTrue(
+            {"1", "2", "4", "8", "16", "32", "64", "128", "256"} <= workers
+        )
+        self.assertTrue({"128", "256"} <= concurrencies)
+
+    def test_full_matrix_long_streams_and_pool_rss(self):
+        matrix = scenario_matrix("full", 1234)
+        long_streams = [a for a in matrix if a[1] == "long_stream"]
+        shapes = {
+            (
+                a[a.index("--concurrency") + 1],
+                a[a.index("--workers") + 1],
+                a[a.index("--poll-interval-ms") + 1],
+            )
+            for a in long_streams
+        }
+        self.assertTrue(
+            {
+                ("8", "4", "0"), ("16", "16", "0"), ("32", "32", "0"),
+                ("64", "32", "0"), ("64", "64", "0"), ("32", "32", "5"),
+            }
+            <= shapes
+        )
+        for arguments in long_streams:
+            self.assertEqual(
+                arguments[arguments.index("--chunks") + 1], "21"
+            )
+            self.assertEqual(
+                arguments[arguments.index("--chunk-interval-ms") + 1],
+                "500",
+            )
+        pool_rss_workers = {
+            a[a.index("--workers") + 1]
+            for a in matrix
+            if a[1] == "worker_pool_rss"
+        }
+        self.assertEqual(pool_rss_workers, {"4", "16", "64", "128", "256"})
+
+    def test_long_stream_and_pool_rss_run_once(self):
+        self.assertFalse(
+            is_repeated(["--scenario", "long_stream", "--port", "1"])
+        )
+        self.assertFalse(
+            is_repeated(["--scenario", "worker_pool_rss", "--port", "1"])
+        )
+        self.assertTrue(
+            is_repeated(["--scenario", "worker_sweep", "--port", "1"])
+        )
 
 
 class ReportTests(unittest.TestCase):
@@ -130,8 +192,46 @@ class ReportTests(unittest.TestCase):
                 "total_ms": stats(16, 101),
                 "peak_pool_queued": 12,
                 "queue_wait_ms": {"average": 80.0, "maximum": 150, "samples": 16},
+                "process_cpu_cores": 0.9,
                 "peak_rss_bytes": 7 * 1024 * 1024,
                 "phases": [],
+            },
+            {
+                "scenario": "long_stream",
+                "arguments": ["--scenario", "long_stream"],
+                "workers": 32,
+                "concurrency": 32,
+                "poll_interval_ms": 0,
+                "makespan_ms": 10200,
+                "aggregate_chunks_per_second": 65.9,
+                "delta_events": 672,
+                "first_delta_ms": stats(32, 100),
+                "total_ms": stats(32, 10100),
+                "peak_pool_queued": 0,
+                "process_cpu_cores": 1.0,
+                "poll_iterations_per_second": 200000,
+                "peak_rss_bytes": 9 * 1024 * 1024,
+                "phases": [],
+            },
+            {
+                "scenario": "worker_pool_rss",
+                "arguments": ["--scenario", "worker_pool_rss"],
+                "workers": 64,
+                "peak_rss_bytes": 8 * 1024 * 1024,
+                "phases": [
+                    {
+                        "name": "before_pool",
+                        "rss_bytes": 6 * 1024 * 1024,
+                        "vmsize_bytes": 100 * 1024 * 1024,
+                        "threads": 1,
+                    },
+                    {
+                        "name": "pool_idle",
+                        "rss_bytes": 7 * 1024 * 1024,
+                        "vmsize_bytes": 600 * 1024 * 1024,
+                        "threads": 65,
+                    },
+                ],
             },
             {
                 "scenario": "cancel",
@@ -151,6 +251,8 @@ class ReportTests(unittest.TestCase):
         report = render_report(results, environment)
         self.assertIn("Resident Aitherons: process RSS", report)
         self.assertIn("Worker pool: concurrency sweep", report)
+        self.assertIn("Long slow streams", report)
+        self.assertIn("Worker-pool RSS by worker count", report)
         self.assertIn("## Cancellation", report)
         self.assertIn("Test CPU", report)
 

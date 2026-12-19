@@ -9,6 +9,14 @@ extern "C" {
 
 typedef struct aither_transport_pool aither_transport_pool;
 
+/* Maximum native worker threads in one pool. Raised from 64 after the
+ * issue #105 measurements in docs/performance.md: at 256 workers the
+ * pool stays cheap in RSS and CPU on loopback, so the cap is a sanity
+ * bound on thread creation, not the I/O concurrency limit hosts hit
+ * first. Provider quotas and file descriptors bound real deployments
+ * earlier; see docs/concurrency.md. */
+#define AITHER_TRANSPORT_POOL_MAX_WORKERS 256
+
 typedef enum {
     AITHER_POOL_EVENT_DATA = 1,
     AITHER_POOL_EVENT_COMPLETED = 2,

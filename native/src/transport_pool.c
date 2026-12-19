@@ -444,7 +444,7 @@ aither_transport_pool *aither_transport_pool_create(
 )
 {
     if (worker_count == 0 || max_tasks == 0 || max_pending_events == 0
-        || worker_count > 64
+        || worker_count > AITHER_TRANSPORT_POOL_MAX_WORKERS
         || max_pending_events > SIZE_MAX / sizeof(aither_transport_pool_event)) {
         return NULL;
     }

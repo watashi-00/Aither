@@ -55,7 +55,7 @@ local function ensure_worker_pool(self)
     end
     local transport = require("aither.transport.native")
     local worker_count = concurrency.worker_count
-        or math.min(4, concurrency.max_in_flight)
+        or math.min(16, concurrency.max_in_flight)
     local max_pending_events = concurrency.max_pending_events
         or concurrency.max_in_flight + concurrency.max_queued
     self.worker_pool = transport.new_worker_pool(

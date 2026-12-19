@@ -54,27 +54,35 @@ described in [benchmarks/README.md](../benchmarks/README.md); they are not
 cold-start measurements.
 
 Note that the historical heap table above no longer matches the current
-Runtime: the capacity run below measured 18.0 MiB retained Lua heap for
+Runtime: the capacity run below measured 36.2 MiB retained Lua heap for
 20,000 residents with unique instructions, against 11.0 MiB in the
-historical table, and the current resident-capacity runner agrees with the
-new figure on the same machine. Size residents from a fresh run, not from
-the historical table.
+historical table. Resident state grew with the agent-loop, observability,
+and context-budget work after that baseline. Size residents from a fresh
+run, not from the historical table.
 
 ## Capacity characterization: RSS, latency, throughput, saturation
 
-Measured 2026-12-17 (UTC) with the capacity harness in
+Measured 2026-12-19 (UTC) with the capacity harness in
 [benchmarks/aither/capacity](../benchmarks/aither/capacity/README.md),
-which documents the full methodology. Environment: shared Linux VM
-(Ubuntu 24.04.5, kernel 7.0.0-57-generic, glibc 2.39), AMD EPYC 9D64 with
-4 vCPUs visible and 8 GiB RAM, load average about 2.3 from other work on
-the VM at the start of the run, Lua 5.5.1, native transport built in
-Release mode (GCC 13.3, system OpenSSL 3.0.13), Python 3.12.3
-orchestrator, Runtime at commit `33abf0f` plus the harness. Load
-scenarios ran three times; tables report the median run, and latency
-percentiles are within one run. Repeat-to-repeat throughput varied by
-about 5 percent. These are measurements of that shared VM, not a
-supported capacity guarantee and not comparable to bare-metal or Windows
-numbers without re-measuring.
+which documents the full methodology. This run re-measured the issue
+#186 baseline and added the issue #105 scenarios: worker scale to 256,
+long slow streams, owner-thread polling CPU, and idle/busy worker-pool
+RSS. Environment: shared Linux VM (Ubuntu 24.04.5, kernel
+7.0.0-58-generic, glibc 2.39), AMD EPYC 9D25 with 4 vCPUs visible and
+8 GiB RAM, load average about 0.8 at the start of the run, Lua 5.5.1,
+native transport built in Release mode (GCC 13.3, system OpenSSL
+3.0.13), Python 3.12.3 orchestrator, open-file soft limit 4096, Runtime
+at commit `f88078a` plus the harness and worker-cap changes measured
+here. Short load scenarios ran three times; tables report the median
+run, and latency percentiles are within one run. Resident RSS,
+long-stream, and worker-pool RSS scenarios ran once. Repeat-to-repeat
+throughput spread was under about 5 percent up to 64 workers and
+20 to 30 percent in the 128/256-worker short bursts, where the burst
+is over in a few hundred milliseconds and submit/connect work on the
+owner thread and the Python loopback server is part of the measured
+ceiling. These are measurements of that shared VM, not a supported
+capacity guarantee and not comparable to bare-metal or Windows numbers
+without re-measuring.
 
 Reproduce from the repository root, after building the native runtime:
 
@@ -101,24 +109,27 @@ excludes any SDK host process and provider/model memory.
 
 | Residents | Profile | RSS at barrier (MiB) | Peak RSS (MiB) | Retained Lua heap (MiB) |
 | ---: | --- | ---: | ---: | ---: |
-| 0 | Unique instructions | 4.9 | 4.9 | 0.60 |
-| 1,000 | Unique instructions | 5.9 | 5.9 | 1.44 |
-| 10,000 | Unique instructions | 15.6 | 15.6 | 9.42 |
-| 20,000 | Unique instructions | 25.5 | 25.5 | 18.04 |
-| 10,000 | Instructions plus one history turn | 35.3 | 35.4 | 13.32 |
+| 0 | Unique instructions | 5.4 | 5.4 | 0.79 |
+| 1,000 | Unique instructions | 7.1 | 7.1 | 2.55 |
+| 10,000 | Unique instructions | 24.6 | 24.6 | 18.46 |
+| 20,000 | Unique instructions | 45.3 | 45.3 | 36.19 |
+| 10,000 | Instructions plus one history turn | 56.9 | 57.0 | 23.92 |
 
 Between 0 and 20,000 instruction residents, RSS grows by about
-1.0 KiB per resident and retained heap by about 0.87 KiB per resident.
-The history row shows allocator retention: after 10,000 chat turns and a
-full garbage collection, retained heap is 13.3 MiB but RSS stays at
-35.3 MiB, because the process allocator does not return all freed arenas
-to the operating system. Budget process memory from RSS, not from Lua
-heap alone.
+2.0 KiB per resident and retained heap by about 1.8 KiB per resident,
+roughly double the 2026-12-17 run (1.0 and 0.87 KiB). Resident state
+grew with the agent-loop, observability, and context-budget work; the
+shape is unchanged, the constant is not. The history row again shows
+allocator retention: after 10,000 chat turns and a full garbage
+collection, retained heap is 23.9 MiB but RSS stays at 56.9 MiB,
+because the process allocator does not return all freed arenas to the
+operating system. Budget process memory from RSS, not from Lua heap
+alone.
 
 ### Synchronous mixed load (fake providers)
 
 Cycles of 4 chat, 2 streaming, 1 host-tool loop, and 1 retrieval against
-a 1,000-document in-memory corpus (64 dimensions, indexed in 0.48 s CPU),
+a 1,000-document in-memory corpus (64 dimensions, indexed in 0.41 s CPU),
 on one owner thread with zero simulated provider latency. Per-operation
 latency is the median batch mean over 30 batches of 20 cycles, in CPU
 time; percentiles are over batches, because single-operation clock
@@ -126,13 +137,13 @@ overhead is the same order as one fake-provider operation.
 
 | Operation | Operations | p50 (us/op) | p95 (us/op) | p99 (us/op) |
 | --- | ---: | ---: | ---: | ---: |
-| Chat | 2,400 | 69.9 | 99.7 | 116.0 |
-| Streaming first delta | 1,200 | 54.6 | 77.3 | 78.3 |
-| Streaming total | 1,200 | 69.4 | 95.7 | 119.2 |
-| Chat with host-tool loop | 600 | 65.1 | 95.1 | 104.3 |
-| Retrieval, limit 5 | 600 | 2,694 | 3,468 | 3,724 |
+| Chat | 2,400 | 79.8 | 129.4 | 130.4 |
+| Streaming first delta | 1,200 | 72.6 | 105.1 | 105.5 |
+| Streaming total | 1,200 | 98.3 | 134.6 | 151.4 |
+| Chat with host-tool loop | 600 | 68.2 | 110.5 | 137.2 |
+| Retrieval, limit 5 | 600 | 2,509 | 3,044 | 3,264 |
 
-Mixed throughput was 3,022 operations per CPU second at 9.9 MiB peak
+Mixed throughput was 3,109 operations per CPU second at 10.8 MiB peak
 RSS. Retrieval dominates: the in-memory vector store scans every document
 vector, so its cost grows with corpus size times dimensions
 (1,000 x 64 here). An external vector store moves that scan out of the
@@ -145,20 +156,31 @@ Concurrent Aitheron chat streams against the controlled loopback
 provider at a constant 50 ms delay, 4 response chunks. Latency is submit
 to first delta / terminal completion on the native monotonic clock
 (1 ms resolution). The owner thread busy-polls `poll_executions()`, as
-the pull-based API requires; that CPU cost is included.
+the pull-based API requires; that CPU cost is included, and the process
+CPU column shows it: about one full core in every busy-poll row,
+independent of worker count.
 
-| Workers | Concurrency | Throughput (req/s) | First delta p50/p95/p99 (ms) | Total p50/p95/p99 (ms) | Peak pool queued | Queue wait avg/max (ms) | Peak RSS (MiB) |
-| ---: | ---: | ---: | --- | --- | ---: | --- | ---: |
-| 4 | 1 | 18.9 | 53/53/53 | 53/53/53 | 1 | 0/0 | 5.4 |
-| 4 | 4 | 72.7 | 53/54/54 | 54/55/55 | 2 | 0/0 | 5.3 |
-| 4 | 8 | 73.4 | 55/108/108 | 56/108/108 | 4 | 26.7/54 | 6.1 |
-| 4 | 16 | 74.8 | 108/214/214 | 111/214/214 | 12 | 78.8/160 | 5.5 |
-| 4 | 32 | 75.8 | 210/419/420 | 211/420/421 | 28 | 181.4/366 | 5.9 |
-| 4 | 64 | 74.3 | 434/854/860 | 434/855/860 | 60 | 407.9/797 | 8.0 |
-| 1 | 32 | 18.2 | 834/1,696/1,749 | 834/1,697/1,755 | 31 | 822.0/1,692 | 6.3 |
-| 2 | 32 | 38.1 | 419/828/838 | 420/828/838 | 30 | 391.6/782 | 6.2 |
-| 8 | 32 | 145.5 | 113/218/218 | 114/218/218 | 24 | 80.0/162 | 6.3 |
-| 4 | 32, plus 10,000 idle residents | 75.8 | 213/421/422 | 214/421/422 | 28 | 182.2/366 | 31.7 |
+| Workers | Concurrency | Throughput (req/s) | First delta p50/p95/p99 (ms) | Total p50/p95/p99 (ms) | Peak pool queued | Queue wait avg/max (ms) | Process CPU (cores) | Peak RSS (MiB) |
+| ---: | ---: | ---: | --- | --- | ---: | --- | ---: | ---: |
+| 4 | 1 | 18.9 | 53/53/53 | 53/53/53 | 1 | 0.0/0 | 1.04 | 5.8 |
+| 4 | 4 | 72.7 | 53/53/53 | 53/54/54 | 1 | 0.0/0 | 1.03 | 5.6 |
+| 4 | 8 | 74.1 | 54/107/107 | 55/107/107 | 4 | 26.1/54 | 1.03 | 5.7 |
+| 4 | 16 | 74.4 | 108/214/214 | 109/214/214 | 12 | 79.5/160 | 1.01 | 5.9 |
+| 4 | 32 | 76.6 | 209/416/417 | 210/417/417 | 28 | 180.3/360 | 1.02 | 6.3 |
+| 4 | 64 | 77.0 | 416/825/830 | 416/825/830 | 60 | 385.2/770 | 1.02 | 8.9 |
+| 1 | 32 | 19.4 | 826/1,600/1,651 | 827/1,600/1,652 | 31 | 798.7/1,597 | 0.98 | 6.1 |
+| 2 | 32 | 38.6 | 415/826/827 | 416/827/827 | 30 | 386.4/772 | 1.01 | 6.1 |
+| 8 | 32 | 147.5 | 109/215/217 | 110/215/217 | 24 | 78.5/159 | 1.03 | 6.3 |
+| 4 | 32, plus 10,000 idle residents | 76.7 | 208/413/415 | 209/414/416 | 28 | 179.7/359 | 1.02 | 59.7 |
+| 16 | 64 | 288.3 | 113/219/221 | 115/220/221 | 48 | 78.9/163 | 1.04 | 9.1 |
+| 16 | 128 | 300.5 | 220/417/423 | 221/417/424 | 112 | 177.1/357 | 1.05 | 11.3 |
+| 32 | 64 | 496.1 | 65/124/125 | 68/126/127 | 32 | 26.4/57 | 1.08 | 9.5 |
+| 32 | 128 | 450.7 | 127/271/278 | 129/278/279 | 96 | 83.5/174 | 0.89 | 11.5 |
+| 64 | 64 | 800.0 | 64/74/75 | 68/76/77 | 0 | 0.4/1 | 1.21 | 9.8 |
+| 64 | 128 | 831.2 | 74/144/147 | 81/149/151 | 64 | 27.8/65 | 1.11 | 12.0 |
+| 128 | 128 | 1,153.2 | 81/93/98 | 93/107/107 | 0 | 0.2/2 | 1.11 | 12.9 |
+| 128 | 256 | 1,108.2 | 108/204/207 | 121/225/225 | 128 | 30.6/87 | 0.94 | 14.7 |
+| 256 | 256 | 892.0 | 135/271/275 | 171/272/277 | 0 | 0.2/2 | 0.90 | 16.4 |
 
 The saturation point is the worker count, as designed: at 4 workers and
 50 ms provider delay, throughput plateaus at about 75 req/s (the
@@ -169,16 +191,136 @@ the native pool (`pool_queued` peaks at concurrency minus workers) and
 latency grows linearly with queue position. Raising `max_in_flight`
 without raising `worker_count` therefore buys queue depth, not I/O
 capacity. Throughput scales with workers at fixed concurrency
-(18.2 / 38.1 / 75.8 / 145.5 req/s at 1 / 2 / 4 / 8 workers) until CPU or
-the provider becomes the limit, which this loopback setup does not
-reach. Idle residents do not change throughput at this scale; 10,000 of
-them add about 26 MiB peak RSS in the active process.
+(19.4 / 38.6 / 76.6 / 147.5 req/s at 1 / 2 / 4 / 8 workers, 32
+concurrent) and keeps scaling to 128 workers in short bursts
+(800 req/s at 64 workers, about 1,100 req/s at 128). At 256 workers
+the same burst is slower than at 128 (892 against 1,108 req/s at 256
+concurrent, with 20 to 30 percent repeat spread): past roughly 128
+simultaneous short requests, the ceiling in this harness is owner-thread
+submit/delta processing plus the loopback server's accept and thread
+spawn, not worker threads. More workers than simultaneous streams buys
+nothing for short requests. Idle residents do not change throughput at
+this scale; 10,000 of them add about 54 MiB peak RSS in the active
+process at the current resident size.
 
 A streaming shape with the first chunk after 20 ms and nine more chunks
-10 ms apart, at 4 workers and 16 concurrent, measured 34.6 req/s with
-first-delta p50/p95/p99 of 139/368/368 ms and total 232/462/462 ms:
+10 ms apart, at 4 workers and 16 concurrent, measured 35.2 req/s with
+first-delta p50/p95/p99 of 136/363/363 ms and total 229/454/454 ms:
 first-token latency under saturation is queue wait plus time to first
 chunk, not a separate streaming cost.
+
+### Long slow streams: a stream holds its worker
+
+First chunk after 100 ms, then one chunk every 500 ms for 10 s
+(21 chunks, about 10.1 s per stream). This is the shape where a worker
+pool and multiplexed I/O differ: the stream occupies its worker for the
+whole response while receiving two chunks per second. Aggregate
+chunks/s is delivered delta events over the batch makespan. Process CPU
+is child-process CPU time over the collect loop, in cores.
+
+| Workers | Concurrency | Poll interval (ms) | Makespan (s) | Aggregate chunks/s | First delta p50/p95/p99 (ms) | Total p50/p95/p99 (ms) | Peak pool queued | Process CPU (cores) | Poll iterations/s | Peak RSS (MiB) |
+| ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 4 | 8 | 0 | 20.2 | 8.3 | 102/10,213/10,213 | 10,111/20,221/20,221 | 4 | 1.00 | 92,540 | 6.0 |
+| 8 | 8 | 0 | 10.1 | 16.6 | 103/103/103 | 10,110/10,111/10,111 | 4 | 0.98 | 95,699 | 6.0 |
+| 8 | 16 | 0 | 20.2 | 16.6 | 104/10,215/10,215 | 10,113/20,219/20,219 | 8 | 1.00 | 85,166 | 6.3 |
+| 16 | 16 | 0 | 10.1 | 33.2 | 104/106/106 | 10,111/10,113/10,113 | 1 | 1.00 | 84,729 | 6.6 |
+| 8 | 32 | 0 | 40.4 | 16.6 | 10,215/30,432/30,432 | 20,222/40,438/40,438 | 24 | 1.00 | 74,376 | 6.5 |
+| 16 | 32 | 0 | 20.2 | 33.2 | 107/10,216/10,216 | 10,113/20,219/20,219 | 19 | 1.00 | 73,416 | 8.2 |
+| 32 | 32 | 0 | 10.1 | 66.3 | 107/111/111 | 10,136/10,140/10,140 | 4 | 1.00 | 69,703 | 8.5 |
+| 16 | 64 | 0 | 40.5 | 33.2 | 10,223/30,442/30,443 | 20,229/40,448/40,448 | 48 | 1.00 | 59,279 | 9.1 |
+| 32 | 64 | 0 | 20.2 | 66.4 | 112/10,225/10,226 | 10,117/20,229/20,233 | 32 | 1.00 | 54,650 | 9.4 |
+| 64 | 64 | 0 | 10.1 | 132.7 | 112/119/120 | 10,117/10,124/10,124 | 0 | 1.00 | 50,801 | 9.8 |
+| 32 | 32 | 1 | 10.1 | 66.4 | 108/111/111 | 10,120/10,125/10,125 | 3 | 0.05 | 891 | 8.6 |
+| 32 | 32 | 5 | 10.1 | 66.4 | 112/118/118 | 10,125/10,125/10,125 | 2 | 0.02 | 193 | 8.6 |
+
+Aggregate throughput is exactly the worker count times the per-stream
+chunk rate (about 2.07 chunks/s per stream): 8.3 chunks/s at 4 workers,
+33.2 at 16, 66.4 at 32, 132.7 at 64, regardless of how much concurrency
+queues behind them. When concurrency exceeds workers, first-delta p95
+jumps by whole stream durations (10.2 s, 20.2 s, 30.4 s): queued streams
+have not started at all, they are not progressing slowly. When workers
+cover the concurrency, first-delta p95 stays at 103 to 119 ms. There is
+no partial-progress regime to rescue with multiplexing at these counts;
+the only question is how many simultaneous streams one Runtime must
+hold, and that is `worker_count`.
+
+Busy-polling is the dominant CPU cost in every row: 1.00 core and
+51,000 to 96,000 poll iterations per second while workers wait on
+sockets, delivering two chunks per second per stream. Sleeping 1 ms
+between polls drops process CPU to 0.05 cores and 5 ms to 0.02 cores,
+with identical aggregate chunks/s and first-delta p95 within 7 ms.
+That cost is the pull-based polling API, not the transport: a
+multiplexed backend behind the same busy-poll loop would burn the same
+core. A blocking-wait or poll-interval API is a separate decision from
+transport multiplexing and is tracked in
+[#245](https://github.com/watashi-00/Aither/issues/245).
+
+### Worker-pool RSS by worker count
+
+RSS at a barrier before the pool exists and with the pool created and
+idle after one short stream per worker, so every worker's stack and
+socket buffers have been touched. Busy-pool RSS is the peak RSS column
+of the long-stream table (9.8 MiB at 64 workers and 64 concurrent
+streams). VmSize includes reserved thread stacks and per-thread
+allocator arenas; it is virtual size, not resident memory.
+
+| Workers | RSS before pool (MiB) | RSS pool idle (MiB) | Peak RSS (MiB) | Threads idle | VmSize idle (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 5.4 | 6.8 | 6.8 | 5 | 300.3 |
+| 16 | 5.4 | 7.0 | 7.0 | 17 | 1,164.5 |
+| 64 | 5.5 | 8.3 | 8.3 | 65 | 2,509.1 |
+| 128 | 5.3 | 12.7 | 12.7 | 129 | 3,025.2 |
+| 256 | 5.6 | 15.6 | 15.7 | 257 | 4,051.1 |
+
+Idle-after-use RSS grows by about 35 KiB per worker across the range:
+a 256-worker pool idles at 15.6 MiB total process RSS, about 10 MiB
+over the no-pool process. Virtual size is the number to watch in
+constrained address spaces: about 4.0 GiB of VmSize at 256 workers on
+glibc, mostly reserved stacks and allocator arenas that are never
+resident. Hosts with virtual-memory limits should size `worker_count`
+against that, not against RSS.
+
+### Decision: bounded worker pool, larger cap, no multiplexed transport
+
+Issue #105 asked whether provider I/O multiplexing (epoll/IOCP/kqueue
+behind one driver) is justified over the fixed worker pool. The
+decision criteria were set before this run: multiplexing is justified
+only if worker threads show a cost threads cannot fix, such as RSS or
+CPU exploding with worker count, or a need for hundreds of simultaneous
+streams past what a larger cap delivers. Neither appeared:
+
+- Long-stream progress is bounded by `worker_count` exactly, and
+  raising workers raises it linearly to at least 64 simultaneous
+  10 s streams (132.7 chunks/s, first-delta p95 119 ms, 9.8 MiB peak
+  RSS). A 256-worker pool holds 256 simultaneous streams at 15.6 MiB
+  idle RSS. Hundreds of simultaneous streams are available from the
+  pool; they do not require a multiplexed backend.
+- Short-request throughput stops scaling with workers at about 128
+  simultaneous requests in this harness because the owner thread and
+  the loopback server become the ceiling. Multiplexing the transport
+  would not move that ceiling; delta processing and history commits
+  stay serialized on the owner thread by design.
+- The one CPU cost that dominates is busy-polling `poll_executions()`
+  at 1.00 core regardless of worker count, and it collapses to
+  0.02 to 0.05 cores with a 1 to 5 ms poll interval at no measured
+  latency cost. That is a polling-API decision
+  ([#245](https://github.com/watashi-00/Aither/issues/245)), not a
+  transport rewrite.
+
+The adopted changes are the cheap ones the data supports: the
+`worker_count` cap rises from 64 to 256 across the Lua Runtime, native
+pool, Java builder, and service configuration, and the Runtime default
+rises from `min(4, max_in_flight)` to `min(16, max_in_flight)`, because
+the old default silently capped hosts that had already asked for more
+in-flight work at 4 simultaneous streams, while 16 workers cost about
+7 MiB total process RSS idle. `worker_count` is documented as the I/O
+concurrency knob in [concurrency](concurrency.md): size it for
+simultaneous provider streams, and use `provider_limits` for provider
+quotas. The standalone service keeps its explicit default of 4 network
+workers; operators raise `AITHER_SERVICE_WORKER_COUNT` up to the new
+256 cap. Revisit multiplexing only with a measured workload that needs
+more than 256 simultaneous streams in one Runtime, or where thread
+virtual size, not RSS, is the binding constraint.
 
 ### Overload, backpressure, and recovery
 
@@ -187,10 +329,10 @@ With 4 workers, `max_in_flight` 8, `max_queued` 8, and 32 submissions at
 queued in the native pool, plus 8 scheduler-queued) and 16 were rejected
 immediately with `QUEUE_FULL`. No submission was silently dropped or
 held past the configured bounds. Accepted latency p50/p95/p99 was
-409/812/812 ms and the burst drained in 812 ms. A probe of 4 concurrent
-requests at 50 ms delay measured p50 54 ms before the burst and 53 ms
-immediately after it drained; retained Lua heap was 0.61 MiB before and
-0.62 MiB after, and pool diagnostics returned to `workers_busy` 0 and
+406/811/811 ms and the burst drained in 811 ms. A probe of 4 concurrent
+requests at 50 ms delay measured p50 53 ms before the burst and 53 ms
+immediately after it drained; retained Lua heap was 0.84 MiB before and
+0.87 MiB after, and pool diagnostics returned to `workers_busy` 0 and
 `pool_queued` 0. On this run, overload left no leaked executions and no
 measurable latency or heap residue. The standalone HTTP service has its
 own active-request limit and returns `503 service_busy` past it; that
@@ -205,31 +347,37 @@ resolution, so values at or below 1 ms are resolution-bound.
 
 | Target | Samples | p50 (ms) | p95 (ms) | p99 (ms) | Max (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Queued in native pool | 80 | 1 | 1 | 1 | 1 |
+| Queued in native pool | 80 | 0 | 1 | 1 | 1 |
 | In flight on a worker | 20 | 0 | 1 | 1 | 1 |
 
-The `cancel_execution` call itself cost p50 7 us and p95 72 us of CPU
+The `cancel_execution` call itself cost p50 5 us and p95 50 us of CPU
 time. Queued cancellations never open a provider connection. After the
 cancellation rounds, a normal 4-concurrent probe at 50 ms delay completed
-at p50 53 ms with all executions succeeding, and workers returned to
+at p50 52 ms with all executions succeeding, and workers returned to
 idle after every round: cancelled work does not strand workers or queue
 slots in this scenario.
 
 ### Limits of this characterization
 
 - Bursts, not sustained load over minutes; thermal, fragmentation, and
-  long-run GC effects are out of scope.
+  long-run GC effects are out of scope. Long-stream and worker-pool RSS
+  scenarios ran once per shape; their provider delay is deterministic,
+  but a single run does not bound machine noise.
 - Loopback only, no TLS, no hosted provider, no model inference, no
-  rate limits or quotas.
+  rate limits or quotas. TLS state per connection and WAN socket buffers
+  would raise per-worker memory past the loopback figures.
 - Lua child process only; Java/JNI and JavaScript SDK host overhead is
-  not included.
+  not included. The loopback server is a Python threaded server in the
+  orchestrator; at 128+ simultaneous short requests its accept and
+  thread-spawn cost is part of the measured ceiling.
 - Short instructions, one-turn histories, small payloads, and a
   1,000-document corpus; long histories and large payloads scale
   differently.
 - Shared VM with other work running; absolute numbers move with machine
   load. The shapes (saturation at the worker count, linear queue
-  latency, immediate `QUEUE_FULL` past the bounds, recovery to baseline)
-  are the durable result.
+  latency, first-delta latency jumping by whole stream durations past
+  the worker count, immediate `QUEUE_FULL` past the bounds, recovery to
+  baseline, one core of busy-poll CPU) are the durable result.
 
 ## Java/JNI embedded capacity baseline
 
