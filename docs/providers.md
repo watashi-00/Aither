@@ -42,6 +42,65 @@ provider's `GENERATION_OPTIONS`). For example, Ollama generation options such as
 `num_ctx`, `top_k`, and `repeat_penalty` are passed as
 `{ options = { num_ctx = 4096 } }`.
 
+## Multimodal and reasoning content
+
+Chat message `content` is either a plain string (the original text-only
+form, unchanged) or an array of provider-neutral typed parts:
+
+```lua
+{ role = "user", content = {
+    { type = "text", text = "What is in this image?" },
+    { type = "image", media_type = "image/png", data = "<base64>" }
+} }
+```
+
+| Part | Fields | Roles |
+| --- | --- | --- |
+| `text` | `text` | any |
+| `image` | `media_type` + base64 `data`, or https `url` | user |
+| `audio` | `media_type` + base64 `data` | user |
+| `reasoning` | `text?`, `provider?`, `provider_state?` | assistant |
+
+Inline media is at most 5 MiB decoded per part and 32 parts per
+message. Malformed parts fail with `invalid_content`, oversize media
+with `content_too_large`, and a part a provider cannot represent with
+`unsupported_content`; all three are structured errors whose kind is the
+stable code, raised before or instead of silently dropping content.
+Each bundled provider declares `supported_content_types`; a fallback
+chain exposes the intersection, like tools and neutral options. Custom
+Lua providers that declare nothing keep validating for themselves.
+
+| Provider | Image | Audio | Reasoning |
+| --- | --- | --- | --- |
+| OpenAI (Responses) | inline data URL or https URL | no | reasoning items; `provider_state` carries `id` and `encrypted_content`, requested via `include` when `options.reasoning` is set or state is replayed |
+| Anthropic | base64 or https URL source | no | thinking and redacted-thinking blocks; `provider_state` carries `signature` or `redacted_data`; enable with `options.thinking` |
+| Ollama | inline base64 only | no | `thinking` text; enable with the `think` provider option |
+| OpenAI-compatible | `image_url` (data URL or https) | `input_audio` for wav/mp3 | `reasoning_content` text |
+| Fake | yes | yes | scripted `reasoning` / `reasoning_deltas` / `provider_state` |
+
+Reasoning is never user-visible text. A response carrying reasoning
+keeps typed part content (text-only responses stay plain strings),
+streaming reasoning arrives as distinct `reasoning_delta` events, and
+reasoning parts stay in the transcript so tool flows can continue:
+`provider_state` is opaque, bounded, JSON-compatible state issued by one
+provider and replayed only to that same provider. Replaying it to a
+different provider fails with `unsupported_content`. Session history
+persists typed parts as JSON, so persisted reasoning and media survive
+Aitheron recreation; histories written before typed content (plain
+strings) load unchanged.
+
+Reasoning text, provider state, and inline media data are excluded
+from observability event payloads even when payload capture is opted
+in, and from recorded fixtures (see [testing](testing.md)). They are
+also excluded from compaction summaries and memory queries. The
+standalone HTTP service stays text-only: it rejects multimodal input
+and strips reasoning from its responses and SSE stream.
+
+Java hosts build parts with `ContentPart` factories and read them with
+`ChatMessage.parts()` / `textContent()`; JavaScript hosts use the
+`ContentPart` type plus `contentParts()` / `textContent()` helpers.
+Both SDKs expose `reasoning_delta` stream events.
+
 ## Provider resilience
 
 Chat and embedding provider configurations can declare an ordered fallback
@@ -243,17 +302,17 @@ Native HTTPS verifies certificate and hostname against OpenSSL trust paths.
 Set `SSL_CERT_FILE` when the system's default CA paths are unavailable.
 
 The Ollama chat adapter accepts provider-supported options such as generation
-`options`, `format`, `tools`, `keep_alive`, and `think`. The current streaming
-contract returns text deltas; unsupported tool-call, thinking, or image stream
-content is reported as an error.
+`options`, `format`, `tools`, `keep_alive`, and `think`. Image parts map to
+the message `images` array (inline base64 only) and thinking maps to
+reasoning parts and `reasoning_delta` stream events.
 
 ## OpenAI
 
 The OpenAI chat adapter uses the Responses API and supports streaming, Runtime
-function tools, and structured output. The embedding adapter uses the
-Embeddings API and restores batch results to input order. The initial chat
-adapter accepts text messages; multimodal inputs and OpenAI-hosted built-in
-tools are not exposed.
+function tools, structured output, image input, and reasoning items with
+encrypted-content round trips. The embedding adapter uses the Embeddings API
+and restores batch results to input order. OpenAI-hosted built-in tools are
+not exposed.
 
 Supply API credentials from the host:
 
@@ -285,18 +344,20 @@ local provider = CompatibleChat.new({
 })
 ```
 
-Supported subset: text messages, streaming SSE with fragmented tool-call
-deltas, Runtime function tools, token usage (streaming requests ask for
-the final usage chunk via `stream_options.include_usage`), and structured
-output through `response_format` JSON Schema (`strict = false`). Servers
-that do not implement part of this subset fail explicitly at request time.
+Supported subset: text, image, and wav/mp3 audio messages, reasoning
+content, streaming SSE with fragmented tool-call deltas, Runtime function
+tools, token usage (streaming requests ask for the final usage chunk via
+`stream_options.include_usage`), and structured output through
+`response_format` JSON Schema (`strict = false`). Servers that do not
+implement part of this subset fail explicitly at request time.
 Embeddings are not exposed by this provider; use the OpenAI or Ollama
 embedding adapters, or a host provider.
 
 ## Anthropic
 
-The Anthropic adapter uses the versioned Messages API for text chat, streaming,
-Runtime function tools, and JSON Schema output on supported models. It defaults
+The Anthropic adapter uses the versioned Messages API for text and image
+chat, thinking blocks, streaming, Runtime function tools, and JSON Schema
+output on supported models. It defaults
 to `max_tokens = 1024`; pass a larger value when needed. This API version does
 not accept `temperature`, `top_p`, or `top_k`. Anthropic embeddings are not
 supported.
