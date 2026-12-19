@@ -342,13 +342,13 @@ jobs:
         with:
           luaRocksVersion: "3.13.0"
 
+      # The PostgreSQL store runs its own wire protocol client over the
+      # native transport and needs no Lua packages. luaossl remains only
+      # for the Qdrant store, which uses it for UUIDv5 point IDs.
       - name: Install Lua persistence dependencies
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libssl-dev
-          luarocks install pgmoon 1.18.0-1
-          luarocks install luasocket
-          luarocks install luasec
           luarocks install luaossl
 
       - name: Wait for Qdrant

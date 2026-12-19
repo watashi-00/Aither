@@ -5,14 +5,13 @@ documents. Configure each capability independently: `session_store` stores
 conversation history, while `vector_store` stores documents and embeddings.
 Choosing one does not select or enable the other.
 
-> **PostgreSQL dependency exception.** The first-party PostgreSQL store is
-> not usable from a clean Java or JavaScript SDK install alone. It depends
-> on Lua packages (pgmoon, LuaSocket, and LuaSec/luaossl for TLS and SCRAM
-> authentication) that are not bundled with the SDK artifacts; they must be
-> installed into a Lua environment the Runtime can load from. The in-memory
-> and Qdrant stores do not have this requirement. See
-> [First-party SQL decision](#first-party-sql-decision) for the exact
-> packages.
+> The first-party PostgreSQL store works from a clean Java or JavaScript
+> SDK install: it speaks the PostgreSQL wire protocol itself in Lua over
+> the bundled native transport, so it needs no external Lua packages. The
+> Qdrant store is the one with an optional Lua dependency (`luaossl` for
+> UUIDv5 point IDs). See
+> [First-party SQL decision](#first-party-sql-decision) for the client
+> route and its rationale.
 
 ## Aitheron sessions
 
@@ -206,12 +205,22 @@ retention, vector-ranking, and delete PoC is in
 [examples/runtime/persistence/postgres](../examples/runtime/persistence/postgres/README.md).
 
 This decision selects an engine, not a generic SQL compatibility layer. The
-PostgreSQL providers use [pgmoon 1.18.x](https://github.com/leafo/pgmoon).
-Install pgmoon and its socket dependencies into the host's Lua environment;
-LuaSocket is required for TCP, LuaSec for TLS, and luaossl for SCRAM-SHA-256
-authentication. LuaRocks resolves pgmoon's lpeg dependency; Lua 5.1 and 5.2
-also need LuaBitOp (`luabitop`). These optional Lua dependencies are not
-bundled with Aither.
+PostgreSQL providers use a first-party wire protocol client written in Lua
+on top of the native transport. The route decision is to own this client
+instead of embedding pgmoon, LuaSocket, and LuaSec: embedding them would
+add a second TLS and socket stack next to the native transport and a
+native Lua dependency to build and ship per platform, while the protocol
+surface the stores need (startup, authentication, simple and extended
+queries, transactions) is small and fully testable against a fake server.
+TCP and TLS therefore go through the same native transport as provider
+traffic. When `ssl = true`, the client sends an SSLRequest, requires the
+server to accept TLS, and upgrades the channel with certificate-chain and
+server-hostname verification enabled by default; `ssl_verify = false` is
+an explicit opt-out for controlled environments, and `ssl_ca_file` adds a
+custom CA bundle. Cleartext, MD5, and SASL SCRAM-SHA-256 password
+authentication are supported, including verification of the SCRAM server
+signature. No Lua packages need to be installed for PostgreSQL; the
+optional `luaossl` dependency belongs to the Qdrant store only.
 
 Configure the two stores independently:
 
@@ -256,10 +265,8 @@ on first use; the database role needs permission to create the schema objects,
 and the vector provider also needs permission to install pgvector when it is
 not already enabled.
 
-When `ssl = true`, certificate-chain and server-hostname verification are
-enabled by default; `ssl_verify = false` is an explicit opt-out for controlled
-environments. Keep passwords in host-managed secrets such as environment
-variables, not source-controlled configuration.
+Keep passwords in host-managed secrets such as environment variables, not
+source-controlled configuration.
 
 ## Test coverage: unit versus live integration
 
@@ -298,6 +305,5 @@ docker compose -f examples/runtime/persistence/qdrant/compose.yaml down
 Each store is skipped with a clear message when its connection
 environment is absent. CI sets `AITHER_REQUIRE_LIVE_INTEGRATION=1`,
 which turns a missing service into a failure instead of a skip. The
-Lua dependencies (`pgmoon`, `luasocket`, `luasec`, `luaossl`) must be
-installed in the Lua environment running the test, as described
-above.
+PostgreSQL live test runs with no Lua PostgreSQL packages installed; only
+the Qdrant part needs `luaossl`, as described above.
