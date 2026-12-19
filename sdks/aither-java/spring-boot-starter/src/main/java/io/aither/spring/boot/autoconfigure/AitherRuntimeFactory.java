@@ -92,7 +92,7 @@ final class AitherRuntimeFactory {
     static AitherConfigurationException embeddedUnavailable(LinkageError cause) {
         String message = "Aither embedded Runtime could not load native libraries for "
             + System.getProperty("os.name", "unknown") + "/" + System.getProperty("os.arch", "unknown")
-            + ". Supported platforms are Windows x86_64 and Linux x86_64 (glibc 2.17+). "
+            + ". Supported platforms are Windows x86_64, Linux x86_64/aarch64 (glibc 2.17+), and macOS arm64. "
             + "Use aither.transport=service and configure aither.service.uri on other platforms.";
         return AitherConfigurationException.nativeRuntimeUnavailable(message, cause);
     }

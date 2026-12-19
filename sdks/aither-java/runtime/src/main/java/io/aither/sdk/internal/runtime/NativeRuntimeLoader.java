@@ -147,32 +147,40 @@ public final class NativeRuntimeLoader {
         }
         if (operatingSystem.contains("linux")
             && (architecture.equals("aarch64") || architecture.equals("arm64"))) {
-            // Native bundle is built in package artifacts; the published
-            // JAR does not embed linux-aarch64 resources yet.
             return "linux-aarch64";
         }
+        if (operatingSystem.contains("mac")
+            && (architecture.equals("aarch64") || architecture.equals("arm64"))) {
+            return "macos-aarch64";
+        }
         throw new UnsatisfiedLinkError(
-            "This Aither Java artifact supports Windows x86_64 and Linux "
-                + "x86_64/aarch64 with glibc 2.17 or newer"
+            "This Aither Java artifact supports Windows x86_64, Linux "
+                + "x86_64/aarch64 with glibc 2.17 or newer, and macOS arm64"
         );
     }
 
     private static String luaLibraryName(String platform) {
-        return platform.equals("windows-x86_64")
-            ? "lua55.dll"
-            : "liblua5.5.so.0";
+        return switch (platform) {
+            case "windows-x86_64" -> "lua55.dll";
+            case "macos-aarch64" -> "liblua5.5.dylib";
+            default -> "liblua5.5.so.0";
+        };
     }
 
     private static String shimLibraryName(String platform) {
-        return platform.equals("windows-x86_64")
-            ? "aither_shim.dll"
-            : "libaither_shim.so";
+        return switch (platform) {
+            case "windows-x86_64" -> "aither_shim.dll";
+            case "macos-aarch64" -> "libaither_shim.dylib";
+            default -> "libaither_shim.so";
+        };
     }
 
     private static String javaLibraryName(String platform) {
-        return platform.equals("windows-x86_64")
-            ? "aither_java.dll"
-            : "libaither_java.so";
+        return switch (platform) {
+            case "windows-x86_64" -> "aither_java.dll";
+            case "macos-aarch64" -> "libaither_java.dylib";
+            default -> "libaither_java.so";
+        };
     }
 
     private static void extractPrefix(
