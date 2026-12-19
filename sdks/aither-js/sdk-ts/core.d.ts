@@ -356,7 +356,7 @@ export interface ObservabilityEvent {
   error_code?: string;
   attempt?: number;
   finish_reason?: string;
-  stop_reason?: string;
+  stop_reason?: AgentStopReason;
   steps?: number;
   tool_calls?: number;
   input_count?: number;
