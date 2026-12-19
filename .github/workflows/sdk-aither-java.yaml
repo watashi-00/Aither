@@ -8,12 +8,14 @@ on:
         required: false
         type: string
         default: >-
-          [{"os":"ubuntu-22.04","java-version":"17"},
-          {"os":"ubuntu-22.04","java-version":"21"},
-          {"os":"ubuntu-22.04","java-version":"25"},
-          {"os":"windows-2022","java-version":"17"},
-          {"os":"windows-2022","java-version":"21"},
-          {"os":"windows-2022","java-version":"25"}]
+          [{"os":"ubuntu-22.04","java-version":"17","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},
+          {"os":"ubuntu-22.04","java-version":"21","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},
+          {"os":"ubuntu-22.04","java-version":"25","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},
+          {"os":"windows-2022","java-version":"17","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},
+          {"os":"windows-2022","java-version":"21","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},
+          {"os":"windows-2022","java-version":"25","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},
+          {"os":"ubuntu-22.04-arm","java-version":"21","native-artifact":"linux-arm64-native-ci","native-dir":"linux-aarch64"},
+          {"os":"macos-14","java-version":"21","native-artifact":"macos-native-ci","native-dir":"macos-aarch64"}]
 
 permissions:
   contents: read
@@ -29,19 +31,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download Linux native SDK resources
-        if: runner.os == 'Linux'
+      - name: Download native SDK resources
         uses: actions/download-artifact@v8
         with:
-          name: linux-native-ci
-          path: build/native
-
-      - name: Download Windows native SDK resources
-        if: runner.os == 'Windows'
-        uses: actions/download-artifact@v8
-        with:
-          name: windows-native-ci
-          path: build/native
+          name: ${{ matrix.native-artifact }}
+          path: build/native-platforms/${{ matrix.native-dir }}
 
       - uses: actions/setup-java@v6
         with:
@@ -58,8 +52,8 @@ jobs:
       - name: Test Java quickstart against packaged SDK
         run: mvn -B -f examples/quickstart/java/pom.xml test
 
-      - name: Prepare service-client test classpath on Linux
-        if: runner.os == 'Linux'
+      - name: Prepare service-client test classpath on Unix
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           mvn -B -f sdks/aither-java/service-client/pom.xml \
@@ -83,8 +77,8 @@ jobs:
             throw "Could not prepare the service-client test classpath."
           }
 
-      - name: Run Java client smoke test on Linux
-        if: runner.os == 'Linux'
+      - name: Run Java client smoke test on Unix
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           java --enable-native-access=ALL-UNNAMED \
@@ -102,8 +96,8 @@ jobs:
             -cp $classpath `
             io.aither.sdk.client.AitherClientSmokeTest --service-only
 
-      - name: Prepare Spring Boot starter test classpath on Linux
-        if: runner.os == 'Linux'
+      - name: Prepare Spring Boot starter test classpath on Unix
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           mvn -B -f sdks/aither-java/spring-boot-starter/pom.xml \
@@ -127,16 +121,16 @@ jobs:
             throw "Could not prepare the Spring Boot starter test classpath."
           }
 
-      - name: Run Spring Boot starter service smoke test on Linux
-        if: runner.os == 'Linux'
+      - name: Run Spring Boot starter service smoke test on Unix
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           java --enable-native-access=ALL-UNNAMED \
             -cp "sdks/aither-java/spring-boot-starter/target/classes:sdks/aither-java/spring-boot-starter/target/test-classes:$(<sdks/aither-java/spring-boot-starter/target/test-classpath.txt)" \
             io.aither.spring.boot.autoconfigure.AitherSpringBootStarterSmokeTest --service-only
 
-      - name: Run Spring Boot starter embedded smoke test on Linux
-        if: runner.os == 'Linux'
+      - name: Run Spring Boot starter embedded smoke test on Unix
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           java --enable-native-access=ALL-UNNAMED \

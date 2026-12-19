@@ -258,6 +258,143 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  linux-arm64-native:
+    if: inputs.native_changed
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build native libraries against glibc 2.17
+        shell: bash
+        run: |
+          docker run --rm \
+            --volume "${GITHUB_WORKSPACE}:/workspace" \
+            --volume "${JAVA_HOME}:/opt/aither-jdk:ro" \
+            --workdir /workspace \
+            --env JAVA_HOME=/opt/aither-jdk \
+            quay.io/pypa/manylinux2014_aarch64 \
+            bash -lc '
+              set -euo pipefail
+              yum install -y zip kernel-headers perl-IPC-Cmd perl-Time-Piece
+              export PATH="/opt/python/cp311-cp311/bin:$PATH"
+              python -m pip install --disable-pip-version-check cmake ninja
+              export VCPKG_ROOT=/tmp/aither-vcpkg
+              git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+              git -C "$VCPKG_ROOT" fetch --depth 1 origin 0e54c56a29db185d784a3afeb864b8ca822c1866
+              git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
+              "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+              "$VCPKG_ROOT/vcpkg" install openssl:arm64-linux
+              bash native/scripts/setup_lua_linux.sh
+              cmake -S native -B build/native -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_COMPILER=gcc \
+                -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+                -DVCPKG_TARGET_TRIPLET=arm64-linux \
+                -DAITHER_BUILD_JAVA_SDK=ON \
+                -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \
+                -DLUA_LIBRARIES="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
+                -DAITHER_LUA_RUNTIME_LIBRARY="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
+              cmake --build build/native
+              LD_LIBRARY_PATH="$PWD/build/native" \
+                ctest --test-dir build/native --output-on-failure
+              cp "$VCPKG_ROOT/installed/arm64-linux/share/openssl/copyright" \
+                build/native/OPENSSL-LICENSE.txt
+            '
+
+      - name: Strip and check native library outputs
+        shell: bash
+        run: |
+          sudo chown -R "$(id -u)" build/native
+          bash scripts/strip-and-check-linux-native.sh \
+            build/native/libaither_java.so \
+            build/native/libaither_shim.so \
+            build/native/liblua5.5.so.0 \
+            build/native/lua/aither/transport/_native.so \
+            build/native/lua/aither/fs/_native.so
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-arm64-native-ci
+          path: |
+            build/native/libaither_java.so
+            build/native/libaither_shim.so
+            build/native/liblua5.5.so.0
+            build/native/OPENSSL-LICENSE.txt
+            build/native/lua/aither/transport/_native.so
+            build/native/lua/aither/fs/_native.so
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-native:
+    if: inputs.native_changed
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build and test macOS arm64 native libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install cmake ninja openssl@3
+          bash native/scripts/setup_lua_macos.sh
+          cmake -S native -B build/native -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DAITHER_BUILD_JAVA_SDK=ON \
+            -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
+            -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
+            -DLUA_LIBRARIES:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.dylib" \
+            -DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.dylib"
+          cmake --build build/native
+          ctest --test-dir build/native --output-on-failure
+          openssl_root="$(brew --prefix openssl@3)"
+          cp "$openssl_root/lib/libssl.3.dylib" build/native/
+          cp "$openssl_root/lib/libcrypto.3.dylib" build/native/
+          cp "$openssl_root/LICENSE.txt" build/native/OPENSSL-LICENSE.txt \
+            || cp "$openssl_root/share/doc/openssl/LICENSE.txt" build/native/OPENSSL-LICENSE.txt
+          for lib in libssl.3.dylib libcrypto.3.dylib liblua5.5.dylib libaither_shim.dylib libaither_java.dylib; do
+            install_name_tool -id "@rpath/$lib" "build/native/$lib"
+          done
+          for binary in \
+            build/native/libaither_java.dylib \
+            build/native/libaither_shim.dylib \
+            build/native/libssl.3.dylib \
+            build/native/lua/aither/transport/_native.so \
+            build/native/lua/aither/fs/_native.so; do
+            for lib in libssl.3.dylib libcrypto.3.dylib liblua5.5.dylib libaither_shim.dylib; do
+              install_name_tool -change "$openssl_root/lib/$lib" "@rpath/$lib" "$binary" || true
+            done
+            codesign --force --sign - "$binary"
+          done
+          codesign --force --sign - build/native/liblua5.5.dylib build/native/libcrypto.3.dylib
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-native-ci
+          path: |
+            build/native/libaither_java.dylib
+            build/native/libaither_shim.dylib
+            build/native/liblua5.5.dylib
+            build/native/libssl.3.dylib
+            build/native/libcrypto.3.dylib
+            build/native/OPENSSL-LICENSE.txt
+            build/native/lua/aither/transport/_native.so
+            build/native/lua/aither/fs/_native.so
+          if-no-files-found: error
+          retention-days: 1
+
   lua-runtime-tests:
     needs: linux-native
     runs-on: ubuntu-22.04

@@ -87,6 +87,12 @@ jobs:
               aither-runtime-sdk-js-win32-x64)
                 pattern="aither-runtime-sdk-js-win32-x64-*.tgz"
                 ;;
+              aither-runtime-sdk-js-linux-arm64)
+                pattern="aither-runtime-sdk-js-linux-arm64-*.tgz"
+                ;;
+              aither-runtime-sdk-js-darwin-arm64)
+                pattern="aither-runtime-sdk-js-darwin-arm64-*.tgz"
+                ;;
               aither-runtime-sdk-js)
                 pattern="aither-runtime-sdk-js-[0-9]*.tgz"
                 ;;
@@ -111,5 +117,7 @@ jobs:
           }
 
           publish_package "aither-runtime-sdk-js-linux-x64"
+          publish_package "aither-runtime-sdk-js-linux-arm64"
           publish_package "aither-runtime-sdk-js-win32-x64"
+          publish_package "aither-runtime-sdk-js-darwin-arm64"
           publish_package "aither-runtime-sdk-js"
