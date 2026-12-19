@@ -252,7 +252,8 @@ with identical aggregate chunks/s and first-delta p95 within 7 ms.
 That cost is the pull-based polling API, not the transport: a
 multiplexed backend behind the same busy-poll loop would burn the same
 core. A blocking-wait or poll-interval API is a separate decision from
-transport multiplexing and is tracked separately.
+transport multiplexing and is tracked in
+[#245](https://github.com/watashi-00/Aither/issues/245).
 
 ### Worker-pool RSS by worker count
 
@@ -302,8 +303,9 @@ streams past what a larger cap delivers. Neither appeared:
 - The one CPU cost that dominates is busy-polling `poll_executions()`
   at 1.00 core regardless of worker count, and it collapses to
   0.02 to 0.05 cores with a 1 to 5 ms poll interval at no measured
-  latency cost. That is a polling-API decision, tracked separately,
-  not a transport rewrite.
+  latency cost. That is a polling-API decision
+  ([#245](https://github.com/watashi-00/Aither/issues/245)), not a
+  transport rewrite.
 
 The adopted changes are the cheap ones the data supports: the
 `worker_count` cap rises from 64 to 256 across the Lua Runtime, native
