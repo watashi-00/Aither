@@ -4,6 +4,19 @@
 #include <lauxlib.h>
 #include <lua.h>
 
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/opensslv.h>
+#include <openssl/rand.h>
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#include <openssl/core_names.h>
+#include <openssl/kdf.h>
+#include <openssl/params.h>
+#else
+#include <openssl/hmac.h>
+#endif
+
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +42,9 @@ static const char cancellation_tokens_registry_key;
 #define DEFAULT_LISTEN_BACKLOG 128
 #define DEFAULT_RECEIVE_CAPACITY 8192
 #define DEFAULT_POLL_EVENT_LIMIT 256
+#define CRYPTO_MAX_PBKDF2_ITERATIONS 10000000
+#define CRYPTO_MAX_PBKDF2_KEY_LENGTH 1024
+#define CRYPTO_MAX_RANDOM_BYTES 65536
 
 typedef struct {
     aither_transport_channel *channel;
@@ -201,6 +217,70 @@ static int transport_channel_try_receive(lua_State *state)
 
     lua_pushlstring(state, (const char *)buffer, received);
     free(buffer);
+    return 1;
+}
+
+/* Like luaL_checklstring, but numbers are not coerced to strings. */
+static const char *check_string_argument(
+    lua_State *state,
+    int index,
+    size_t *size
+)
+{
+    if (lua_type(state, index) != LUA_TSTRING) {
+        luaL_argerror(state, index, "must be a string");
+    }
+    return lua_tolstring(state, index, size);
+}
+
+static int transport_channel_start_tls(lua_State *state)
+{
+    lua_transport_channel *channel = check_channel(state, 1);
+    size_t host_size = 0;
+    const char *host = check_string_argument(state, 2, &host_size);
+    if (host_size == 0 || memchr(host, '\0', host_size) != NULL) {
+        return luaL_argerror(state, 2,
+            "host must be a non-empty string without null bytes");
+    }
+    if (lua_type(state, 3) != LUA_TBOOLEAN) {
+        return luaL_argerror(state, 3, "verify must be a boolean");
+    }
+    int verify_peer = lua_toboolean(state, 3);
+
+    const char *ca_file = NULL;
+    if (!lua_isnoneornil(state, 4)) {
+        size_t ca_file_size = 0;
+        ca_file = check_string_argument(state, 4, &ca_file_size);
+        if (ca_file_size == 0
+            || memchr(ca_file, '\0', ca_file_size) != NULL) {
+            return luaL_argerror(state, 4,
+                "ca_file must be a non-empty string without null bytes");
+        }
+    }
+
+    lua_Integer timeout_ms = luaL_optinteger(
+        state,
+        5,
+        (lua_Integer)channel->timeout_ms
+    );
+    if (timeout_ms <= 0 || (uintmax_t)timeout_ms > UINT32_MAX) {
+        return luaL_argerror(state, 5,
+            "timeout must be a positive number of milliseconds");
+    }
+
+    aither_transport_status status = aither_transport_channel_start_tls(
+        channel->channel,
+        host,
+        verify_peer,
+        ca_file,
+        (uint32_t)timeout_ms
+    );
+    if (status != AITHER_TRANSPORT_OK) {
+        return luaL_error(state, "transport start_tls failed: %s",
+            aither_transport_status_name(status));
+    }
+
+    lua_pushboolean(state, 1);
     return 1;
 }
 
@@ -845,10 +925,227 @@ static int transport_pool_gc(lua_State *state)
     return 0;
 }
 
+/*
+ * Crypto primitives for protocol authentication (for example PostgreSQL
+ * SCRAM-SHA-256 and MD5 password authentication). Inputs and outputs
+ * are binary strings; empty inputs are valid where the algorithm
+ * allows them.
+ */
+
+static int transport_crypto_digest(
+    lua_State *state,
+    const EVP_MD *digest,
+    const char *name
+)
+{
+    size_t data_size = 0;
+    const char *data = check_string_argument(state, 1, &data_size);
+
+    unsigned char output[EVP_MAX_MD_SIZE];
+    unsigned int output_size = 0;
+    if (EVP_Digest(data, data_size, output, &output_size, digest, NULL)
+        != 1) {
+        return luaL_error(state, "%s digest failed", name);
+    }
+    lua_pushlstring(state, (const char *)output, output_size);
+    return 1;
+}
+
+static int transport_crypto_sha256(lua_State *state)
+{
+    return transport_crypto_digest(state, EVP_sha256(), "SHA-256");
+}
+
+static int transport_crypto_md5(lua_State *state)
+{
+    return transport_crypto_digest(state, EVP_md5(), "MD5");
+}
+
+static int transport_crypto_hmac_sha256(lua_State *state)
+{
+    size_t key_size = 0;
+    const char *key = check_string_argument(state, 1, &key_size);
+    size_t data_size = 0;
+    const char *data = check_string_argument(state, 2, &data_size);
+    if (key_size > (size_t)INT_MAX) {
+        return luaL_argerror(state, 1, "key is too large");
+    }
+
+    unsigned char output[EVP_MAX_MD_SIZE];
+    size_t output_size = 0;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    EVP_MAC *mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
+    EVP_MAC_CTX *context = mac == NULL ? NULL : EVP_MAC_CTX_new(mac);
+    char digest_name[] = "SHA256";
+    OSSL_PARAM parameters[2];
+    parameters[0] = OSSL_PARAM_construct_utf8_string(
+        OSSL_MAC_PARAM_DIGEST,
+        digest_name,
+        0
+    );
+    parameters[1] = OSSL_PARAM_construct_end();
+    int success = context != NULL
+        && EVP_MAC_init(
+            context,
+            (const unsigned char *)key,
+            key_size,
+            parameters
+        ) == 1
+        && EVP_MAC_update(
+            context,
+            (const unsigned char *)data,
+            data_size
+        ) == 1
+        && EVP_MAC_final(
+            context,
+            output,
+            &output_size,
+            sizeof(output)
+        ) == 1;
+    if (context != NULL) {
+        EVP_MAC_CTX_free(context);
+    }
+    if (mac != NULL) {
+        EVP_MAC_free(mac);
+    }
+#else
+    unsigned int hmac_size = 0;
+    int success = HMAC(
+        EVP_sha256(),
+        key,
+        (int)key_size,
+        (const unsigned char *)data,
+        data_size,
+        output,
+        &hmac_size
+    ) != NULL;
+    output_size = hmac_size;
+#endif
+    if (!success) {
+        return luaL_error(state, "HMAC-SHA-256 failed");
+    }
+    lua_pushlstring(state, (const char *)output, output_size);
+    return 1;
+}
+
+static int transport_crypto_pbkdf2_sha256(lua_State *state)
+{
+    size_t password_size = 0;
+    const char *password = check_string_argument(state, 1, &password_size);
+    size_t salt_size = 0;
+    const char *salt = check_string_argument(state, 2, &salt_size);
+    lua_Integer iterations = luaL_checkinteger(state, 3);
+    lua_Integer key_length = luaL_checkinteger(state, 4);
+    if (password_size > (size_t)INT_MAX) {
+        return luaL_argerror(state, 1, "password is too large");
+    }
+    if (salt_size > (size_t)INT_MAX) {
+        return luaL_argerror(state, 2, "salt is too large");
+    }
+    if (iterations <= 0 || iterations > CRYPTO_MAX_PBKDF2_ITERATIONS) {
+        return luaL_argerror(state, 3,
+            "iterations must be between 1 and 10000000");
+    }
+    if (key_length <= 0 || key_length > CRYPTO_MAX_PBKDF2_KEY_LENGTH) {
+        return luaL_argerror(state, 4,
+            "key_length must be between 1 and 1024");
+    }
+
+    unsigned char *output = (unsigned char *)malloc((size_t)key_length);
+    if (output == NULL) {
+        return luaL_error(state, "could not allocate derived key buffer");
+    }
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    EVP_KDF *kdf = EVP_KDF_fetch(NULL, "PBKDF2", NULL);
+    EVP_KDF_CTX *context = kdf == NULL ? NULL : EVP_KDF_CTX_new(kdf);
+    char digest_name[] = "SHA256";
+    unsigned int iteration_count = (unsigned int)iterations;
+    OSSL_PARAM parameters[5];
+    parameters[0] = OSSL_PARAM_construct_utf8_string(
+        OSSL_KDF_PARAM_DIGEST,
+        digest_name,
+        0
+    );
+    parameters[1] = OSSL_PARAM_construct_octet_string(
+        OSSL_KDF_PARAM_PASSWORD,
+        (void *)password,
+        password_size
+    );
+    parameters[2] = OSSL_PARAM_construct_octet_string(
+        OSSL_KDF_PARAM_SALT,
+        (void *)salt,
+        salt_size
+    );
+    parameters[3] = OSSL_PARAM_construct_uint(
+        OSSL_KDF_PARAM_ITER,
+        &iteration_count
+    );
+    parameters[4] = OSSL_PARAM_construct_end();
+    int success = context != NULL
+        && EVP_KDF_derive(
+            context,
+            output,
+            (size_t)key_length,
+            parameters
+        ) == 1;
+    if (context != NULL) {
+        EVP_KDF_CTX_free(context);
+    }
+    if (kdf != NULL) {
+        EVP_KDF_free(kdf);
+    }
+#else
+    int success = PKCS5_PBKDF2_HMAC(
+        password,
+        (int)password_size,
+        (const unsigned char *)salt,
+        (int)salt_size,
+        (int)iterations,
+        EVP_sha256(),
+        (int)key_length,
+        output
+    ) == 1;
+#endif
+    if (!success) {
+        OPENSSL_cleanse(output, (size_t)key_length);
+        free(output);
+        return luaL_error(state, "PBKDF2-HMAC-SHA-256 failed");
+    }
+    lua_pushlstring(state, (const char *)output, (size_t)key_length);
+    OPENSSL_cleanse(output, (size_t)key_length);
+    free(output);
+    return 1;
+}
+
+static int transport_crypto_random_bytes(lua_State *state)
+{
+    lua_Integer count = luaL_checkinteger(state, 1);
+    if (count <= 0 || count > CRYPTO_MAX_RANDOM_BYTES) {
+        return luaL_argerror(state, 1,
+            "count must be between 1 and 65536");
+    }
+
+    unsigned char *output = (unsigned char *)malloc((size_t)count);
+    if (output == NULL) {
+        return luaL_error(state, "could not allocate random bytes buffer");
+    }
+    if (RAND_bytes(output, (int)count) != 1) {
+        OPENSSL_cleanse(output, (size_t)count);
+        free(output);
+        return luaL_error(state, "secure random generation failed");
+    }
+    lua_pushlstring(state, (const char *)output, (size_t)count);
+    OPENSSL_cleanse(output, (size_t)count);
+    free(output);
+    return 1;
+}
+
 static const luaL_Reg channel_methods[] = {
     { "send", transport_channel_send },
     { "receive", transport_channel_receive },
     { "try_receive", transport_channel_try_receive },
+    { "start_tls", transport_channel_start_tls },
     { "close", transport_channel_close },
     { NULL, NULL }
 };
@@ -881,6 +1178,11 @@ static const luaL_Reg native_functions[] = {
     { "sleep_ms", transport_sleep_ms },
     { "install_shutdown_handlers", transport_install_shutdown_handlers },
     { "shutdown_requested", transport_shutdown_requested },
+    { "sha256", transport_crypto_sha256 },
+    { "md5", transport_crypto_md5 },
+    { "hmac_sha256", transport_crypto_hmac_sha256 },
+    { "pbkdf2_sha256", transport_crypto_pbkdf2_sha256 },
+    { "random_bytes", transport_crypto_random_bytes },
     { NULL, NULL }
 };
 

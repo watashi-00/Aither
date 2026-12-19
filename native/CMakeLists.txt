@@ -114,6 +114,11 @@ if(BUILD_TESTING)
     add_test(NAME native_transport_test COMMAND aither_transport_test)
     set_tests_properties(native_transport_test PROPERTIES TIMEOUT 10)
 
+    add_executable(aither_transport_tls_test tests/transport_tls_test.c)
+    target_link_libraries(aither_transport_tls_test PRIVATE aither_transport)
+    add_test(NAME native_transport_tls_test COMMAND aither_transport_tls_test)
+    set_tests_properties(native_transport_tls_test PROPERTIES TIMEOUT 30)
+
     add_executable(aither_transport_pool_test tests/transport_pool_test.c)
     target_link_libraries(aither_transport_pool_test PRIVATE aither_transport)
     add_test(NAME native_transport_pool_test COMMAND aither_transport_pool_test)
