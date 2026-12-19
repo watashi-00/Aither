@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local Contract = require("aither.core.chat.contract")
 local ChatStream = require("aither.core.chat.stream")
 
@@ -14,6 +15,7 @@ function Chat.complete(config, messages, options)
     if not provider then
         error("No chat provider is configured", 2)
     end
+    Content.validate_provider_support(provider, messages)
 
     local response = provider:chat(
         messages,
@@ -36,6 +38,7 @@ function Chat.open_stream(config, messages, options)
     if type(provider.chat_stream) ~= "function" then
         error("Configured chat provider does not support streaming", 2)
     end
+    Content.validate_provider_support(provider, messages)
 
     return ChatStream.new(provider:chat_stream(
         messages,

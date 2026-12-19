@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local JSON = require("aither.codecs.json")
 local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
@@ -292,7 +293,10 @@ local function run_case(runtime, case)
     end
     if ok then
         result.response = response
-        result.content = response.message and response.message.content or ""
+        -- Eval properties match user-visible text only; reasoning parts
+        -- are never the content under test.
+        result.content = response.message
+            and Content.text_of(response.message.content) or ""
     else
         result.error = response
     end

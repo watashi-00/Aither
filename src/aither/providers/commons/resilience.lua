@@ -308,10 +308,10 @@ local function table_intersection(entries, field, empty_when_missing)
     return intersection
 end
 
-local function supported_options_intersection(entries)
+local function supported_set_intersection(entries, field)
     local intersection = nil
     for _, entry in ipairs(entries) do
-        local value = entry.provider.supported_chat_options
+        local value = entry.provider[field]
         if type(value) == "table" then
             if intersection == nil then
                 intersection = {}
@@ -402,7 +402,10 @@ function Resilience.wrap(entries, capability, dependencies)
             entries,
             "supports_structured_output"
         ),
-        supported_chat_options = supported_options_intersection(entries),
+        supported_chat_options = supported_set_intersection(
+            entries, "supported_chat_options"),
+        supported_content_types = supported_set_intersection(
+            entries, "supported_content_types"),
         service_option_allowlist = table_intersection(
             entries,
             "service_option_allowlist",

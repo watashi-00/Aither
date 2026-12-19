@@ -1,4 +1,5 @@
 local Contract = {}
+local Content = require("aither.core.chat.content")
 local Validation = require("aither.utils.validation")
 
 local VALID_ROLES = {
@@ -29,9 +30,10 @@ function Contract.validate_messages(messages)
         if not VALID_ROLES[message.role] then
             error("Chat message at index " .. index .. " has an invalid role", 3)
         end
-        if type(message.content) ~= "string" and type(message.content) ~= "table" then
-            error("Chat message at index " .. index .. " must have string or structured content", 3)
-        end
+        Content.validate(
+            message.content,
+            message.role,
+            "Chat message at index " .. index .. " content")
     end
 end
 
@@ -135,9 +137,19 @@ function Contract.validate_response(response)
     if type(response) ~= "table" or type(response.message) ~= "table" then
         error("Chat provider must return a response with an assistant message", 3)
     end
-    if response.message.role ~= "assistant"
-        or type(response.message.content) ~= "string" then
+    if response.message.role ~= "assistant" then
         error("Chat provider returned an invalid assistant message", 3)
+    end
+    -- Text-only responses keep plain string content; typed parts carry
+    -- reasoning or media. Either way the parts must validate, so a
+    -- provider cannot smuggle untyped structured content to hosts.
+    local content_ok, content_error = pcall(
+        Content.validate,
+        response.message.content,
+        "assistant",
+        "Chat provider response content")
+    if not content_ok then
+        error(content_error, 0)
     end
     if not Validation.is_non_empty_string(response.model) then
         error("Chat provider must return a non-empty model name", 3)

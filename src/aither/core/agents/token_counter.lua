@@ -195,8 +195,18 @@ function TokenCounter.message_tokens(state, message)
         total = total + TokenCounter.count_text(state, message.content)
     elseif type(message.content) == "table" then
         for _, block in ipairs(message.content) do
-            if type(block) == "table" and type(block.text) == "string" then
+            if type(block) == "table"
+                and (block.type == "text" or block.type == "reasoning")
+                and type(block.text) == "string" then
+                -- Reasoning text is resent with the history, so it
+                -- counts against the context budget like visible text.
                 total = total + TokenCounter.count_text(state, block.text)
+            elseif type(block) == "table"
+                and (block.type == "image" or block.type == "audio") then
+                -- Media token cost is provider and model specific; a
+                -- fixed estimate keeps budgets bounded and predictable
+                -- instead of counting base64 bytes as text.
+                total = total + 256
             end
         end
     end

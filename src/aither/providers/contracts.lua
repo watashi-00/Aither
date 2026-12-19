@@ -11,7 +11,10 @@ local CONTRACTS = {
             "supports_tools",
             "supports_structured_output"
         },
-        optional_tables = { "service_option_allowlist" }
+        optional_tables = {
+            "service_option_allowlist",
+            "supported_content_types"
+        }
     },
     embedding = {
         name = "embedding_provider",

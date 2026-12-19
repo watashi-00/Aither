@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local Contract = require("aither.core.chat.contract")
 local Chat = require("aither.core.chat")
 local Hooks = require("aither.core.chat.hooks")
@@ -204,6 +205,7 @@ local function start_state(
     if #tools > 0 and provider.supports_tools == false then
         error("Configured chat provider does not support tools", 3)
     end
+    Content.validate_provider_support(provider, messages)
 
     if options == nil then
         options = {}
@@ -386,7 +388,8 @@ local function parse_structured_response(state, response)
     if not state.response_format then
         return true
     end
-    local ok, parsed = pcall(JSON.decode, response.message.content)
+    local ok, parsed = pcall(
+        JSON.decode, Content.text_of(response.message.content))
     if not ok then
         return false, "invalid JSON"
     end
@@ -1320,7 +1323,7 @@ function ToolStream:next()
             emit_stream_segment(self.state, "error", "stream_ended")
             error("Chat provider stream ended before completion", 2)
         end
-        if event.type == "delta" then
+        if event.type == "delta" or event.type == "reasoning_delta" then
             if type(event.content) ~= "string" then
                 emit_stream_segment(self.state, "error", "provider_error")
                 error("Chat provider returned an invalid stream event", 2)

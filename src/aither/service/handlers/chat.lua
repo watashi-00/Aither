@@ -30,7 +30,7 @@ function Chat.new(runtime, metrics)
                     error("Chat provider stream ended before completion", 2)
                 end
                 if event.type == "completed" then
-                    return event.response
+                    return ChatCommon.public_response(event.response)
                 end
             end
         end, ChatCommon.traceback_error)

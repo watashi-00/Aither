@@ -921,12 +921,10 @@ local mutating_agent_runtime = Aither.new({
         chat = function(_, messages)
             local current_message = messages[#messages]
             if #messages > 2 then
-                observed_previous_content = messages[#messages - 2].content.parts[1]
+                observed_previous_content = messages[#messages - 2].content[1].text
             end
             if type(current_message.content) == "table" then
-                assert(current_message.content.nullable == JSON.null)
-                current_message.content.parts[1] = "provider mutation"
-                current_message.content.metadata.key = "provider mutation"
+                current_message.content[1].text = "provider mutation"
             end
             return {
                 message = {
@@ -943,14 +941,11 @@ local mutating_agent_id = mutating_agent_runtime:create_aitheron({ name = "mutat
 local structured_message = {
     role = "user",
     content = {
-        parts = JSON.array({ "original" }),
-        metadata = { key = "original" },
-        nullable = JSON.null
+        { type = "text", text = "original" }
     }
 }
 mutating_agent_runtime:aitheron_chat(mutating_agent_id, structured_message)
-assert(structured_message.content.parts[1] == "original")
-assert(structured_message.content.metadata.key == "original")
+assert(structured_message.content[1].text == "original")
 mutating_agent_runtime:aitheron_chat(mutating_agent_id, {
     role = "user",
     content = "next turn"

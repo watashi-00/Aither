@@ -18,7 +18,9 @@ local Validation = require("aither.utils.validation")
 --- responses are redacted before storage: credential-shaped keys
 --- (`api_key`, `authorization`, `token`, ...), bearer tokens, `sk-...`
 --- style keys, and any literal strings listed in `redact_strings` never
---- reach the file. Message content is otherwise stored verbatim — review a
+--- reach the file. Inline media data, reasoning text and deltas, and
+--- provider state are likewise replaced with `[redacted]`. Message text
+--- content is otherwise stored verbatim — review a
 --- fixture before committing it, exactly like any other test data.
 ---
 --- SDK hosts record through provider configuration instead:
@@ -177,6 +179,7 @@ function Recorder:chat_stream(messages, options)
 
     local recorder = self
     local deltas = {}
+    local reasoning_deltas = {}
     local recorded = false
     local function record(outcome)
         if recorded then
@@ -184,6 +187,9 @@ function Recorder:chat_stream(messages, options)
         end
         recorded = true
         local stream_record = { deltas = deltas }
+        if #reasoning_deltas > 0 then
+            stream_record.reasoning_deltas = reasoning_deltas
+        end
         for key, value in pairs(outcome) do
             stream_record[key] = value
         end
@@ -211,6 +217,10 @@ function Recorder:chat_stream(messages, options)
             end
             if event.type == "delta" then
                 deltas[#deltas + 1] = event.content
+            elseif event.type == "reasoning_delta" then
+                -- Reasoning is sensitive: the fixture keeps only the
+                -- event count, never the text.
+                reasoning_deltas[#reasoning_deltas + 1] = Fixture.REDACTED
             elseif event.type == "completed" then
                 record({
                     response = Fixture.redact(
