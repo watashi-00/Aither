@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
 local ProviderError = require("aither.providers.commons.provider_error")
@@ -20,9 +21,19 @@ function ChatResponse.normalize(response, configured_model)
     if response.message.role ~= "assistant" then
         error("Ollama API returned a message with an invalid role", 2)
     end
-    if type(response.message.content) ~= "string"
-        and type(response.message.content) ~= "table" then
+    if type(response.message.content) ~= "string" then
         error("Ollama API returned a message with invalid content", 2)
+    end
+    if response.message.thinking ~= nil
+        and response.message.thinking ~= JSON.null
+        and type(response.message.thinking) ~= "string" then
+        error("Ollama API returned invalid thinking content", 2)
+    end
+    if response.message.images ~= nil
+        and response.message.images ~= JSON.null then
+        Content.unsupported(
+            "ollama", "image",
+            "assistant image output is not representable")
     end
 
     local model = response.model or configured_model
@@ -77,11 +88,19 @@ function ChatResponse.normalize(response, configured_model)
         finish_reason = "tool_calls"
     end
 
-    local message = {}
-    for key, value in pairs(response.message) do
-        if key ~= "tool_calls" then
-            message[key] = value
-        end
+    local message = { role = "assistant" }
+    local thinking = response.message.thinking
+    if type(thinking) == "string" and thinking ~= "" then
+        message.content = Content.collapse({
+            {
+                type = "reasoning",
+                text = thinking,
+                provider = "ollama"
+            },
+            { type = "text", text = response.message.content }
+        })
+    else
+        message.content = response.message.content
     end
     if tool_calls ~= nil then
         message.tool_calls = tool_calls

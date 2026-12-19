@@ -1,4 +1,5 @@
 local Anthropic = require("aither.providers.anthropic.common")
+local Content = require("aither.core.chat.content")
 local ChatResponse = require("aither.providers.anthropic.chat_response")
 local ChatStream = require("aither.providers.anthropic.chat_stream")
 local ProviderTools = require("aither.providers.commons.tools")
@@ -12,14 +13,73 @@ local SERVICE_OPTION_ALLOWLIST = {
 }
 
 local GENERATION_OPTIONS = {
-    max_tokens = true
+    max_tokens = true,
+    thinking = true
 }
 
-local function text_content(content, role)
-    if type(content) ~= "string" then
-        error("Anthropic " .. role .. " messages currently support text content only", 3)
+local function user_blocks(message)
+    local blocks = {}
+    for _, part in ipairs(Content.parts(message.content) or {}) do
+        if part.type == "text" then
+            if part.text ~= "" then
+                blocks[#blocks + 1] = { type = "text", text = part.text }
+            end
+        elseif part.type == "image" then
+            if part.data ~= nil then
+                blocks[#blocks + 1] = {
+                    type = "image",
+                    source = {
+                        type = "base64",
+                        media_type = part.media_type,
+                        data = part.data
+                    }
+                }
+            else
+                blocks[#blocks + 1] = {
+                    type = "image",
+                    source = { type = "url", url = part.url }
+                }
+            end
+        else
+            Content.unsupported("anthropic", part.type)
+        end
     end
-    return content
+    return blocks
+end
+
+local function assistant_blocks(message)
+    local blocks = {}
+    for _, part in ipairs(Content.parts(message.content) or {}) do
+        if part.type == "text" then
+            if part.text ~= "" then
+                blocks[#blocks + 1] = { type = "text", text = part.text }
+            end
+        elseif part.type == "reasoning" then
+            -- Thinking blocks must return to Anthropic unmodified,
+            -- signature included, or a tool flow cannot continue.
+            Content.validate_reasoning_target(part, "anthropic")
+            local state = part.provider_state or {}
+            if state.redacted_data ~= nil then
+                blocks[#blocks + 1] = {
+                    type = "redacted_thinking",
+                    data = state.redacted_data
+                }
+            elseif type(state.signature) == "string" then
+                blocks[#blocks + 1] = {
+                    type = "thinking",
+                    thinking = part.text or "",
+                    signature = state.signature
+                }
+            else
+                Content.unsupported(
+                    "anthropic", "reasoning",
+                    "thinking blocks require their provider signature")
+            end
+        else
+            Content.unsupported("anthropic", part.type)
+        end
+    end
+    return blocks
 end
 
 local function build_messages(messages)
@@ -28,7 +88,11 @@ local function build_messages(messages)
 
     for _, message in ipairs(messages) do
         if message.role == "system" then
-            system[#system + 1] = text_content(message.content, "system")
+            if Content.has_non_text(message.content) then
+                Content.unsupported(
+                    "anthropic", "image", "system messages are text-only")
+            end
+            system[#system + 1] = Content.text_of(message.content)
         elseif message.role == "tool" then
             if type(message.tool_call_id) ~= "string" or message.tool_call_id == "" then
                 error("Anthropic tool results require a tool_call_id", 3)
@@ -47,30 +111,46 @@ local function build_messages(messages)
                     }
                 }
             }
-        elseif message.role == "assistant" and type(message.tool_calls) == "table" then
-            local content = {}
-            local text = text_content(message.content, "assistant")
-            if text ~= "" then
-                content[#content + 1] = { type = "text", text = text }
+        elseif message.role == "assistant"
+            and type(message.content) == "string"
+            and type(message.tool_calls) ~= "table" then
+            result[#result + 1] = {
+                role = "assistant",
+                content = message.content
+            }
+        elseif message.role == "assistant" then
+            local content = assistant_blocks(message)
+            if type(message.tool_calls) == "table" then
+                for _, call in ipairs(message.tool_calls) do
+                    ProviderTools.validate_call(call, "Anthropic")
+                    content[#content + 1] = {
+                        type = "tool_use",
+                        id = call.id,
+                        name = call.name,
+                        input = call.arguments
+                    }
+                end
             end
-            for _, call in ipairs(message.tool_calls) do
-                ProviderTools.validate_call(call, "Anthropic")
-                content[#content + 1] = {
-                    type = "tool_use",
-                    id = call.id,
-                    name = call.name,
-                    input = call.arguments
-                }
+            if #content == 0 then
+                content[1] = { type = "text", text = "" }
             end
             result[#result + 1] = {
                 role = "assistant",
                 content = content
             }
-        elseif message.role == "user" or message.role == "assistant" then
-            result[#result + 1] = {
-                role = message.role,
-                content = text_content(message.content, message.role)
-            }
+        elseif message.role == "user" then
+            if type(message.content) == "string" then
+                result[#result + 1] = {
+                    role = "user",
+                    content = message.content
+                }
+            else
+                local blocks = user_blocks(message)
+                result[#result + 1] = {
+                    role = "user",
+                    content = #blocks > 0 and blocks or ""
+                }
+            end
         else
             error("Anthropic chat does not support message role: "
                 .. tostring(message.role), 3)
@@ -145,6 +225,9 @@ local function build_payload(self, messages, options, stream)
     if options.options and options.options.max_tokens ~= nil then
         payload.max_tokens = options.options.max_tokens
     end
+    if options.options and options.options.thinking ~= nil then
+        payload.thinking = options.options.thinking
+    end
     if not Validation.is_positive_integer(payload.max_tokens) then
         error("Anthropic max_tokens must be a positive integer", 3)
     end
@@ -164,6 +247,11 @@ function AnthropicChat.new(options)
     config.supports_worker_transport = true
     config.supports_tools = true
     config.supports_structured_output = true
+    config.supported_content_types = {
+        text = true,
+        image = true,
+        reasoning = true
+    }
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
     config.supported_chat_options = {
         max_tokens = true,

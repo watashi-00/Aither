@@ -1,6 +1,7 @@
 local Ollama = require("aither.providers.ollama.common")
 local ChatResponse = require("aither.providers.ollama.chat_response")
 local ChatStream = require("aither.providers.ollama.chat_stream")
+local Content = require("aither.core.chat.content")
 local Contract = require("aither.core.chat.contract")
 
 local OllamaChat = {}
@@ -57,13 +58,50 @@ local GENERATION_OPTIONS = {
 local function provider_messages(messages)
     local result = {}
     for index, message in ipairs(messages) do
-        if type(message.tool_calls) == "table" then
-            local copied = {}
-            for key, value in pairs(message) do
-                if key ~= "tool_calls" then
-                    copied[key] = value
-                end
+        local copied = {}
+        for key, value in pairs(message) do
+            if key ~= "tool_calls" and key ~= "content" then
+                copied[key] = value
             end
+        end
+        local texts = {}
+        local images = {}
+        local thinking = {}
+        for _, part in ipairs(Content.parts(message.content) or {}) do
+            if part.type == "text" then
+                texts[#texts + 1] = part.text
+            elseif part.type == "image" then
+                if part.data == nil then
+                    Content.unsupported(
+                        "ollama", "image",
+                        "only inline base64 images are representable")
+                end
+                images[#images + 1] = part.data
+            elseif part.type == "reasoning" then
+                Content.validate_reasoning_target(part, "ollama")
+                if part.provider_state ~= nil then
+                    Content.unsupported(
+                        "ollama", "reasoning",
+                        "provider state cannot be represented")
+                end
+                thinking[#thinking + 1] = part.text or ""
+            else
+                Content.unsupported("ollama", part.type)
+            end
+        end
+        if Content.parts(message.content) then
+            copied.content = table.concat(texts)
+        else
+            -- Structured tool-result JSON passes through as before.
+            copied.content = message.content
+        end
+        if #images > 0 then
+            copied.images = images
+        end
+        if #thinking > 0 then
+            copied.thinking = table.concat(thinking)
+        end
+        if type(message.tool_calls) == "table" then
             copied.tool_calls = {}
             for call_index, call in ipairs(message.tool_calls) do
                 copied.tool_calls[call_index] = {
@@ -74,10 +112,8 @@ local function provider_messages(messages)
                     }
                 }
             end
-            result[index] = copied
-        else
-            result[index] = message
         end
+        result[index] = copied
     end
     return result
 end
@@ -139,6 +175,11 @@ function OllamaChat.new(options)
     config.supports_worker_transport = true
     config.supports_tools = true
     config.supports_structured_output = true
+    config.supported_content_types = {
+        text = true,
+        image = true,
+        reasoning = true
+    }
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
     config.supported_chat_options = {
         temperature = true,

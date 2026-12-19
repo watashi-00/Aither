@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
 local ProviderError = require("aither.providers.commons.provider_error")
@@ -27,7 +28,7 @@ function ChatResponse.normalize(response, configured_model)
         error("Anthropic API returned a message with an invalid role", 2)
     end
 
-    local content = {}
+    local parts = {}
     local tool_calls = {}
     local tool_count = 0
     for _, block in ipairs(response.content) do
@@ -38,7 +39,29 @@ function ChatResponse.normalize(response, configured_model)
             if type(block.text) ~= "string" then
                 error("Anthropic API returned an invalid text block", 2)
             end
-            content[#content + 1] = block.text
+            parts[#parts + 1] = { type = "text", text = block.text }
+        elseif block.type == "thinking" then
+            if type(block.thinking) ~= "string"
+                or type(block.signature) ~= "string" then
+                error("Anthropic API returned an invalid thinking block", 2)
+            end
+            parts[#parts + 1] = {
+                type = "reasoning",
+                text = block.thinking,
+                provider = "anthropic",
+                provider_state = { signature = block.signature }
+            }
+        elseif block.type == "redacted_thinking" then
+            if type(block.data) ~= "string" then
+                error(
+                    "Anthropic API returned an invalid redacted "
+                        .. "thinking block", 2)
+            end
+            parts[#parts + 1] = {
+                type = "reasoning",
+                provider = "anthropic",
+                provider_state = { redacted_data = block.data }
+            }
         elseif block.type == "tool_use" then
             if type(block.id) ~= "string"
                 or block.id == ""
@@ -53,6 +76,10 @@ function ChatResponse.normalize(response, configured_model)
                 name = block.name,
                 arguments = block.input
             }
+        else
+            Content.unsupported(
+                "anthropic", tostring(block.type),
+                "returned content block is not representable")
         end
     end
 
@@ -91,7 +118,7 @@ function ChatResponse.normalize(response, configured_model)
 
     local message = {
         role = "assistant",
-        content = table.concat(content)
+        content = Content.collapse(parts)
     }
     if tool_count > 0 then
         message.tool_calls = tool_calls

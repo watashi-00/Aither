@@ -1,3 +1,4 @@
+local Content = require("aither.core.chat.content")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
 local ProviderError = require("aither.providers.commons.provider_error")
@@ -26,7 +27,7 @@ function ChatResponse.normalize(response, configured_model)
         error("OpenAI API returned no response output", 2)
     end
 
-    local content = {}
+    local parts = {}
     local tool_calls = {}
     local count = 0
     for _, item in ipairs(output) do
@@ -42,10 +43,45 @@ function ChatResponse.normalize(response, configured_model)
                     error("OpenAI API returned an invalid message content part", 2)
                 end
                 if part.type == "output_text" and type(part.text) == "string" then
-                    content[#content + 1] = part.text
+                    parts[#parts + 1] = { type = "text", text = part.text }
                 elseif part.type == "refusal" and type(part.refusal) == "string" then
-                    content[#content + 1] = part.refusal
+                    parts[#parts + 1] = { type = "text", text = part.refusal }
+                else
+                    Content.unsupported(
+                        "openai", tostring(part.type),
+                        "returned content part is not representable")
                 end
+            end
+        elseif item.type == "reasoning" then
+            local summary_texts = {}
+            if type(item.summary) == "table" then
+                for _, entry in ipairs(item.summary) do
+                    if type(entry) == "table"
+                        and type(entry.text) == "string" then
+                        summary_texts[#summary_texts + 1] = entry.text
+                    end
+                end
+            end
+            local state = {}
+            if type(item.id) == "string" then
+                state.id = item.id
+            end
+            if type(item.encrypted_content) == "string" then
+                state.encrypted_content = item.encrypted_content
+            end
+            if type(item.summary) == "table" and #item.summary > 0 then
+                state.summary = item.summary
+            end
+            local text = table.concat(summary_texts)
+            parts[#parts + 1] = {
+                type = "reasoning",
+                text = text ~= "" and text or nil,
+                provider = "openai",
+                provider_state = next(state) ~= nil and state or nil
+            }
+            if parts[#parts].text == nil
+                and parts[#parts].provider_state == nil then
+                parts[#parts].text = ""
             end
         elseif item.type == "function_call" then
             if type(item.call_id) ~= "string"
@@ -105,7 +141,7 @@ function ChatResponse.normalize(response, configured_model)
 
     local message = {
         role = "assistant",
-        content = table.concat(content)
+        content = Content.collapse(parts)
     }
     if count > 0 then
         message.tool_calls = tool_calls
