@@ -187,4 +187,31 @@ assert_error(function()
     })
 end, "worker_count")
 
+-- The worker cap is 256 (issue #105): 256 is accepted when
+-- max_in_flight allows it, 257 is rejected even then. The pool itself
+-- is created lazily, so constructing these Runtimes spawns no threads.
+local max_workers_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    debug = false,
+    timeout = 1,
+    concurrency = {
+        max_in_flight = 256,
+        max_queued = 0,
+        worker_count = 256
+    }
+})
+assert(max_workers_runtime.config.concurrency.worker_count == 256)
+assert_error(function()
+    Aither.new({
+        max_resident_aitherons = 1,
+        debug = false,
+        timeout = 1,
+        concurrency = {
+            max_in_flight = 512,
+            max_queued = 0,
+            worker_count = 257
+        }
+    })
+end, "worker_count")
+
 print("runtime concurrency tests passed")

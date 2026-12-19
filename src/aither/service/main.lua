@@ -194,7 +194,7 @@ local function default_config()
             100,
             60000
         ),
-        worker_count = environment_integer("AITHER_SERVICE_WORKER_COUNT", 4, 1, 64),
+        worker_count = environment_integer("AITHER_SERVICE_WORKER_COUNT", 4, 1, 256),
         runtime = {
             debug = false,
             timeout = environment_positive_number(
@@ -432,7 +432,7 @@ local function validate_config(config)
         60000,
         "Service persistence retry interval"
     )
-    validate_integer(config.worker_count, 1, 64, "Service worker count")
+    validate_integer(config.worker_count, 1, 256, "Service worker count")
     if config.worker_count > config.max_concurrent_requests then
         error("Service worker count must not exceed maximum concurrent requests", 3)
     end

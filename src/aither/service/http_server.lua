@@ -474,7 +474,7 @@ function HTTPServer.new(handler, options)
     ) then
         error("HTTP server max_concurrent_requests must be between 1 and 1024", 2)
     end
-    if not Validation.is_integer_in_range(normalized.worker_count, 1, 64)
+    if not Validation.is_integer_in_range(normalized.worker_count, 1, 256)
         or normalized.worker_count > normalized.max_concurrent_requests then
         error("HTTP server worker_count must be between 1 and max_concurrent_requests", 2)
     end

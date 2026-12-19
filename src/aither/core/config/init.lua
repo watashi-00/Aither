@@ -57,9 +57,9 @@ local function validate_concurrency(config)
     end
     if config.worker_count ~= nil
         and (not Validation.is_positive_integer(config.worker_count)
-            or config.worker_count > 64
+            or config.worker_count > 256
             or config.worker_count > config.max_in_flight) then
-        return false, "concurrency.worker_count must be a positive integer no greater than 64 and max_in_flight"
+        return false, "concurrency.worker_count must be a positive integer no greater than 256 and max_in_flight"
     end
     if config.max_pending_events ~= nil
         and not Validation.is_positive_integer(config.max_pending_events) then
@@ -549,7 +549,7 @@ end
 ---@field max_in_flight integer
 ---@field max_queued integer
 ---@field max_pending_events integer?
----@field worker_count integer? Defaults to min(4, max_in_flight).
+---@field worker_count integer? Native I/O workers; the maximum number of concurrent provider streams. Defaults to min(16, max_in_flight), at most 256.
 ---@field provider_limits table<string, integer>?
 
 ---@class AitherRuntimeLimits

@@ -599,8 +599,10 @@ static int transport_pool_new(lua_State *state)
     lua_Integer worker_count = luaL_checkinteger(state, 1);
     lua_Integer max_tasks = luaL_checkinteger(state, 2);
     lua_Integer max_pending_events = luaL_checkinteger(state, 3);
-    if (worker_count <= 0 || worker_count > 64) {
-        return luaL_argerror(state, 1, "worker_count must be between 1 and 64");
+    if (worker_count <= 0
+        || worker_count > AITHER_TRANSPORT_POOL_MAX_WORKERS) {
+        return luaL_argerror(
+            state, 1, "worker_count must be between 1 and 256");
     }
     if (max_tasks <= 0) {
         return luaL_argerror(state, 2, "max_tasks must be positive");

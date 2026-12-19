@@ -433,9 +433,9 @@ public final class AitherRuntimeBuilder {
             );
         }
         if (workerCount != null
-            && (workerCount <= 0 || workerCount > 64 || workerCount > maxInFlight)) {
+            && (workerCount <= 0 || workerCount > 256 || workerCount > maxInFlight)) {
             throw new IllegalArgumentException(
-                "workerCount must be between 1 and 64 and no greater than maxInFlight"
+                "workerCount must be between 1 and 256 and no greater than maxInFlight"
             );
         }
         if (maxPendingEvents != null
