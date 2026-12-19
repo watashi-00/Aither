@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Capacity characterization benchmark for the Aither Runtime (issue #186).
+"""Capacity characterization benchmark for the Aither Runtime.
+
+Issue #186 characterized the worker pool up to 8 workers; issue #105
+adds worker scale to the configured cap, long slow streams, owner-thread
+polling CPU, and idle/busy worker-pool RSS, to decide whether
+multiplexed provider I/O is justified over a larger bounded pool.
 
 Measures what the resident-capacity benchmark does not: process RSS,
 latency percentiles, throughput, native worker-pool saturation, overload
@@ -80,6 +85,33 @@ def parse_vmrss_bytes(status_text: str) -> int | None:
     return None
 
 
+def parse_process_status(status_text: str) -> dict:
+    """VmRSS/VmSize in bytes and thread count from /proc/<pid>/status."""
+    parsed: dict = {}
+    for line in status_text.splitlines():
+        key, _, rest = line.partition(":")
+        parts = rest.split()
+        if not parts:
+            continue
+        if key in ("VmRSS", "VmSize"):
+            parsed[key.lower() + "_bytes"] = int(parts[0]) * 1024
+        elif key == "Threads":
+            parsed["threads"] = int(parts[0])
+    return parsed
+
+
+def process_status(pid: int) -> dict:
+    if sys.platform.startswith("linux"):
+        try:
+            return parse_process_status(
+                Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+            )
+        except OSError:
+            return {}
+    rss = process_rss_bytes(pid)
+    return {"vmrss_bytes": rss} if rss else {}
+
+
 def process_rss_bytes(pid: int) -> int | None:
     """Current resident set size of a process, or None if unavailable."""
     if sys.platform.startswith("linux"):
@@ -141,6 +173,12 @@ class ControlledProviderServer(ThreadingHTTPServer):
 
     daemon_threads = True
     allow_reuse_address = True
+    # socketserver's default listen backlog is 5. Past a handful of
+    # simultaneous connects the kernel drops SYNs and clients wait out
+    # TCP retransmission backoff (1 s, 2 s, ...), which would measure
+    # the harness server instead of the worker pool. The backlog must
+    # cover the largest worker count in the matrix.
+    request_queue_size = 1024
 
     def __init__(self, address):
         super().__init__(address, _ControlledProviderHandler)
@@ -331,14 +369,17 @@ def run_scenario(
             if payload.get("event") == "phase":
                 # The child is blocked at the barrier; sample steady RSS.
                 samples = []
+                status = {}
                 for _ in range(5):
-                    rss = process_rss_bytes(process.pid)
-                    if rss:
-                        samples.append(rss)
+                    status = process_status(process.pid)
+                    if status.get("vmrss_bytes"):
+                        samples.append(status["vmrss_bytes"])
                     time.sleep(0.01)
                 payload["rss_bytes"] = (
                     int(statistics.median(samples)) if samples else None
                 )
+                payload["vmsize_bytes"] = status.get("vmsize_bytes")
+                payload["threads"] = status.get("threads")
                 phases.append(payload)
                 process.stdin.write("\n")
                 process.stdin.flush()
@@ -407,6 +448,14 @@ def collect_environment(lua: str, native_dir: Path) -> dict:
             environment["load_average"] = list(os.getloadavg())
         except OSError:
             pass
+        try:
+            import resource
+
+            environment["open_files_soft_limit"] = resource.getrlimit(
+                resource.RLIMIT_NOFILE
+            )[0]
+        except (ImportError, OSError, ValueError):
+            pass
     try:
         commit = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -441,6 +490,18 @@ def scenario_matrix(profile: str, port: int) -> list[list[str]]:
                 ]
                 for concurrency in (1, 4, 16)
             ),
+            [
+                # Short long-stream shape: first chunk at 50 ms, then
+                # two more 100 ms apart, more streams than workers.
+                "--scenario", "long_stream", "--port", str(port),
+                "--workers", "2", "--concurrency", "4",
+                "--delay-ms", "50", "--chunks", "3",
+                "--chunk-interval-ms", "100",
+            ],
+            [
+                "--scenario", "worker_pool_rss", "--port", str(port),
+                "--workers", "16",
+            ],
             [
                 "--scenario", "overload", "--port", str(port),
                 "--submissions", "24", "--delay-ms", "100",
@@ -490,14 +551,67 @@ def scenario_matrix(profile: str, port: int) -> list[list[str]]:
             "--workers", "4", "--concurrency", "32",
             "--delay-ms", "50", "--idle-residents", "10000",
         ],
+        *(
+            # Worker scale (issue #105): does a thread per in-flight
+            # request stay cheap at and past the old 64-worker cap?
+            [
+                "--scenario", "worker_sweep", "--port", str(port),
+                "--workers", str(workers),
+                "--concurrency", str(concurrency),
+                "--delay-ms", "50",
+            ]
+            for workers, concurrency in (
+                (16, 64), (16, 128), (32, 64), (32, 128),
+                (64, 64), (64, 128), (128, 128), (128, 256),
+                (256, 256),
+            )
+        ),
+        *(
+            # Long slow streams (issue #105): first chunk at 100 ms,
+            # then one chunk every 500 ms for 10 s (21 chunks). A
+            # stream holds its worker for the whole 10 s, so streams
+            # past the worker count queue before their first chunk.
+            # The last two rows repeat one shape with a sleeping poll
+            # interval to separate busy-poll CPU from transport cost.
+            [
+                "--scenario", "long_stream", "--port", str(port),
+                "--workers", str(workers),
+                "--concurrency", str(concurrency),
+                "--delay-ms", "100", "--chunks", "21",
+                "--chunk-interval-ms", "500",
+                "--poll-interval-ms", str(poll_interval_ms),
+            ]
+            for concurrency, workers, poll_interval_ms in (
+                (8, 4, 0), (8, 8, 0),
+                (16, 8, 0), (16, 16, 0),
+                (32, 8, 0), (32, 16, 0), (32, 32, 0),
+                (64, 16, 0), (64, 32, 0), (64, 64, 0),
+                (32, 32, 1), (32, 32, 5),
+            )
+        ),
+        *(
+            # Idle worker-pool RSS by worker count (issue #105).
+            [
+                "--scenario", "worker_pool_rss", "--port", str(port),
+                "--workers", str(workers),
+            ]
+            for workers in (4, 16, 64, 128, 256)
+        ),
         ["--scenario", "overload", "--port", str(port)],
         ["--scenario", "cancel", "--port", str(port)],
     ]
 
 
 def is_repeated(arguments: list[str]) -> bool:
-    """Resident RSS is stable; load scenarios repeat for a median."""
-    return "resident" not in arguments
+    """Resident RSS is stable; load scenarios repeat for a median.
+
+    Long-stream scenarios run once: each takes 10 to 40 s of wall time
+    by construction and the provider delay is deterministic, so the
+    concurrency itself is the sample count for its percentiles.
+    """
+    return not {"resident", "long_stream", "worker_pool_rss"} & set(
+        arguments
+    )
 
 
 def mib(byte_count: float | None) -> str:
@@ -547,8 +661,9 @@ def render_report(results: list[dict], environment: dict) -> str:
         f"- Git commit: {environment.get('git_commit')}"
         f" (dirty: {environment.get('git_worktree_dirty')})",
         "",
-        "Load scenarios repeat and report the median run; resident RSS "
-        "runs once. Latency percentiles are within one run. See "
+        "Load scenarios repeat and report the median run; resident "
+        "RSS, long-stream, and worker-pool RSS scenarios run once. "
+        "Latency percentiles are within one run. See "
         "benchmarks/aither/capacity/README.md for methodology and limits.",
         "",
     ]
@@ -636,9 +751,10 @@ def render_report(results: list[dict], environment: dict) -> str:
             "| Workers | Concurrency | Idle residents | Delay (ms) "
             "| Throughput (req/s) | First delta p50/p95/p99 (ms) "
             "| Total p50/p95/p99 (ms) | Peak pool queued "
-            "| Queue wait avg/max (ms) | Peak RSS (MiB) |",
+            "| Queue wait avg/max (ms) | Process CPU (cores) "
+            "| Peak RSS (MiB) |",
             "| ---: | ---: | ---: | ---: | ---: | --- | --- | ---: "
-            "| --- | ---: |",
+            "| --- | ---: | ---: |",
         ]
         for group in sweeps:
             result = group[0]
@@ -655,7 +771,82 @@ def render_report(results: list[dict], environment: dict) -> str:
                 f"| {fmt(med(group, 'peak_pool_queued'), 0)} "
                 f"| {fmt(med(group, 'queue_wait_ms', 'average'))}/"
                 f"{fmt(med(group, 'queue_wait_ms', 'maximum'), 0)} "
+                f"| {fmt(med(group, 'process_cpu_cores'), 2) if 'process_cpu_cores' in result else 'n/a'} "
                 f"| {mib(median([r['peak_rss_bytes'] or 0 for r in group]))} |"
+            )
+        lines.append("")
+
+    long_streams = grouped(results, "long_stream")
+    if long_streams:
+        lines += [
+            "## Long slow streams: worker held for the whole stream",
+            "",
+            "First chunk after the delay, then one chunk per interval; "
+            "each stream holds its worker until it completes, so "
+            "concurrency past the worker count queues before the first "
+            "chunk. Aggregate chunks/s is delivered delta events over "
+            "the batch makespan. Process CPU is child-process CPU time "
+            "over the collect loop, in cores: with a zero poll interval "
+            "the owner thread busy-polls, so that column is dominated "
+            "by polling while workers wait on the socket. Long-stream "
+            "scenarios run once (deterministic delay, 10 s streams).",
+            "",
+            "| Workers | Concurrency | Poll interval (ms) "
+            "| Makespan (s) | Aggregate chunks/s | Delta events "
+            "| First delta p50/p95/p99 (ms) | Total p50/p95/p99 (ms) "
+            "| Peak pool queued | Process CPU (cores) "
+            "| Poll iterations/s | Peak RSS (MiB) |",
+            "| ---: | ---: | ---: | ---: | ---: | ---: | --- | --- "
+            "| ---: | ---: | ---: | ---: |",
+        ]
+        for group in long_streams:
+            result = group[0]
+            lines.append(
+                f"| {result['workers']} | {result['concurrency']} "
+                f"| {result['poll_interval_ms']} "
+                f"| {fmt(result['makespan_ms'] / 1000)} "
+                f"| {fmt(result['aggregate_chunks_per_second'])} "
+                f"| {result['delta_events']} "
+                f"| {fmt(result['first_delta_ms']['p50'], 0)}/"
+                f"{fmt(result['first_delta_ms']['p95'], 0)}/"
+                f"{fmt(result['first_delta_ms']['p99'], 0)} "
+                f"| {fmt(result['total_ms']['p50'], 0)}/"
+                f"{fmt(result['total_ms']['p95'], 0)}/"
+                f"{fmt(result['total_ms']['p99'], 0)} "
+                f"| {result['peak_pool_queued']} "
+                f"| {fmt(result['process_cpu_cores'], 2)} "
+                f"| {fmt(result['poll_iterations_per_second'], 0)} "
+                f"| {mib(result.get('peak_rss_bytes'))} |"
+            )
+        lines.append("")
+
+    pool_rss = grouped(results, "worker_pool_rss")
+    if pool_rss:
+        lines += [
+            "## Worker-pool RSS by worker count",
+            "",
+            "RSS at a barrier before the pool exists and with the pool "
+            "created and every worker idle, plus peak RSS of that "
+            "process. Busy-pool RSS is the peak RSS column of the "
+            "long-stream table above. VmSize includes reserved thread "
+            "stacks; RSS is what is resident.",
+            "",
+            "| Workers | RSS before pool (MiB) | RSS pool idle (MiB) "
+            "| Peak RSS (MiB) | Threads idle | VmSize idle (MiB) |",
+            "| ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+        for group in pool_rss:
+            result = group[0]
+            phases = {phase["name"]: phase for phase in result["phases"]}
+            before = phases.get("before_pool", {})
+            idle = phases.get("pool_idle", {})
+            lines.append(
+                f"| {result['workers']} "
+                f"| {mib(before.get('rss_bytes'))} "
+                f"| {mib(idle.get('rss_bytes'))} "
+                f"| {mib(result.get('peak_rss_bytes'))} "
+                f"| {idle.get('threads') or 'n/a'} "
+                f"| {mib(idle.get('vmsize_bytes'))} |"
             )
         lines.append("")
 
