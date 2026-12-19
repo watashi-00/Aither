@@ -240,6 +240,31 @@ where the envelope is `{ ok = true, result = ... }` or
 on the next `poll_executions()` call. Cancellation and the total deadline
 still apply while parked.
 
+Driving executions does not require busy-polling. `poll_executions()` is
+non-blocking; `wait_executions(timeout_ms)` parks the owner thread until
+execution events are available, the nearest execution deadline approaches,
+or the timeout expires, and returns the same event table as
+`poll_executions()` (possibly empty on timeout):
+
+```lua
+local events = runtime:wait_executions(1000)
+```
+
+The native worker pool signals the wait when a worker enqueues a data or
+terminal event, so wakeup latency does not depend on a poll interval and an
+idle wait burns no owner-thread CPU. The wait never parks past the nearest
+execution deadline, so total deadlines are enforced while parked, including
+for executions still queued in the scheduler or the native pool. A nil
+`timeout_ms` waits until the next event or deadline and returns immediately
+when no execution is in flight. Cancellation and host tool results are
+owner-thread calls, so a host that must issue them while executions run
+should pass a bounded `timeout_ms`; those calls are delayed by at most that
+bound. The Java SDK async chat coordinator drives executions with this wait
+instead of a fixed polling interval, with the bound kept at the previous
+10 ms interval so queued submissions, cancellations, and shutdown are not
+delayed further than before. The JavaScript SDK has no `poll_executions`
+loop to convert.
+
 For active worker-pool streams, the total deadline starts when the Runtime
 accepts the submission. Time spent in the scheduler queue, setting up the
 provider request, and waiting in the native worker-pool queue all consume that
