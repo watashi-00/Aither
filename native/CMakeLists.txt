@@ -413,6 +413,10 @@ if(AITHER_BUILD_NODE_API_ADDON)
             INSTALL_RPATH "$ORIGIN"
         )
     elseif(APPLE)
+        # Node-API symbols resolve from the host process at load time.
+        target_link_options(aither_napi PRIVATE
+            "LINKER:-undefined,dynamic_lookup"
+        )
         set_target_properties(aither_napi PROPERTIES
             BUILD_WITH_INSTALL_RPATH TRUE
             INSTALL_RPATH "@loader_path"
