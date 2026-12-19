@@ -1,0 +1,117 @@
+name: Attach published packages to GitHub Release
+
+# Downloads the package bytes already published to npm and Maven Central for
+# a release tag and attaches them to the GitHub Release, so the release page
+# lists named assets next to the source archives. Nothing is rebuilt or
+# republished here: the assets are exactly the published registry artifacts.
+# Native bundles already ship inside the platform tarballs and the jars, so
+# they are not duplicated as separate assets.
+#
+# If a registry artifact does not exist yet for the tag (for example while a
+# Maven Central deployment is still being published manually), the job fails
+# naming the missing artifacts and uploads nothing. Re-run it through
+# workflow_dispatch with the same tag once publishing has finished.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach assets to, for example v0.6.0.
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-assets-${{ inputs.tag || github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  attach:
+    name: Attach registry packages to the release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Resolve and validate the release tag
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$EVENT_TAG}"
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid release tag '$tag': expected vMAJOR.MINOR.PATCH, for example v0.6.0."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "Attaching published packages for $tag (version ${tag#v})."
+
+      - name: Download published packages from npm and Maven Central
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          failures=()
+
+          download() {
+            local asset="$1"
+            local url="$2"
+            echo "Downloading $asset from $url"
+            if ! curl --fail --location --silent --show-error \
+                --retry 3 --retry-delay 5 \
+                --output "release-assets/$asset" "$url"; then
+              echo "::error::Could not download $asset from $url"
+              failures+=("$asset ($url)")
+              rm -f "release-assets/$asset"
+              return
+            fi
+            if [[ ! -s "release-assets/$asset" ]]; then
+              echo "::error::Downloaded $asset is empty"
+              failures+=("$asset (empty file from $url)")
+              rm -f "release-assets/$asset"
+            fi
+          }
+
+          for package in sdk-js sdk-js-linux-x64 sdk-js-win32-x64; do
+            download "aither-runtime-${package}-${VERSION}.tgz" \
+              "https://registry.npmjs.org/@aither-runtime/${package}/-/${package}-${VERSION}.tgz"
+          done
+
+          for artifact in aither-sdk aither-service-client aither-spring-boot-starter aither-spring-ai; do
+            download "${artifact}-${VERSION}.jar" \
+              "https://repo1.maven.org/maven2/io/github/watashi-00/${artifact}/${VERSION}/${artifact}-${VERSION}.jar"
+          done
+
+          if (( ${#failures[@]} > 0 )); then
+            echo "::error::Missing published artifacts for version ${VERSION}; nothing was uploaded:"
+            printf '::error::  %s\n' "${failures[@]}"
+            exit 1
+          fi
+
+          ls -lh release-assets
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum *.tgz *.jar > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+
+      - name: Upload assets to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" release-assets/* --clobber
+          echo "Assets now attached to $TAG:"
+          gh release view "$TAG" --json assets \
+            --jq '.assets[] | "\(.name) \(.size) bytes"'
