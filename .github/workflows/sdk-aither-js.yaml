@@ -80,7 +80,7 @@ jobs:
             !${{ runner.temp }}/aither-vcpkg/packages/**
             !${{ runner.temp }}/aither-vcpkg/downloads
             !${{ runner.temp }}/aither-vcpkg/downloads/**
-          key: macos-vcpkg-tree-0e54c56a29db185d784a3afeb864b8ca822c1866-arm64-osx
+          key: macos-vcpkg-tree-0e54c56a29db185d784a3afeb864b8ca822c1866-arm64-osx-dynamic
 
       - name: Install macOS native dependencies
         if: runner.os == 'macOS'
@@ -93,13 +93,13 @@ jobs:
           # Pinned vcpkg OpenSSL built for macOS 11, instead of the
           # Homebrew bottle whose minimum version tracks the runner OS.
           export VCPKG_ROOT="$RUNNER_TEMP/aither-vcpkg"
-          if [ ! -f "$VCPKG_ROOT/installed/arm64-osx/lib/libssl.3.dylib" ]; then
+          if [ ! -f "$VCPKG_ROOT/installed/arm64-osx-dynamic/lib/libssl.3.dylib" ]; then
             git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
             git -C "$VCPKG_ROOT" fetch --depth 1 origin 0e54c56a29db185d784a3afeb864b8ca822c1866
             git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
             "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
             MACOSX_DEPLOYMENT_TARGET=11.0 VCPKG_OSX_DEPLOYMENT_TARGET=11.0 \
-              "$VCPKG_ROOT/vcpkg" install openssl:arm64-osx
+              "$VCPKG_ROOT/vcpkg" install openssl:arm64-osx-dynamic
           fi
           if [ "$LUA_CACHE_HIT" != "true" ]; then
             bash native/scripts/setup_lua_macos.sh
@@ -108,7 +108,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
             -DBUILD_TESTING=OFF \
-            -DOPENSSL_ROOT_DIR="$VCPKG_ROOT/installed/arm64-osx" \
+            -DOPENSSL_ROOT_DIR="$VCPKG_ROOT/installed/arm64-osx-dynamic" \
             -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
             -DLUA_LIBRARIES:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.dylib"
 
@@ -334,7 +334,7 @@ jobs:
           cp native/.deps/lua-5.5.1/liblua5.5.dylib "$platform_root/"
           cp build/native/lua/aither/transport/_native.so "$platform_root/lua/aither/transport/"
           cp build/native/lua/aither/fs/_native.so "$platform_root/lua/aither/fs/"
-          openssl_root="$RUNNER_TEMP/aither-vcpkg/installed/arm64-osx"
+          openssl_root="$RUNNER_TEMP/aither-vcpkg/installed/arm64-osx-dynamic"
           cp "$openssl_root/lib/libssl.3.dylib" "$platform_root/"
           cp "$openssl_root/lib/libcrypto.3.dylib" "$platform_root/"
           cp "$openssl_root/share/openssl/copyright" "$platform_root/OPENSSL-LICENSE.txt"
