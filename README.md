@@ -19,8 +19,8 @@ weights, require a Python sidecar, or replace your model server.
 
 The Java and JavaScript SDKs bundle their native Runtime dependencies for
 Windows and Linux x86_64. App developers do not need to install Lua, OpenSSL,
-CMake, or a compiler. One exception: the first-party PostgreSQL store
-depends on Lua packages (pgmoon, LuaSocket, and LuaSec/luaossl for TLS and
+CMake, or a compiler. One advanced exception: the first-party PostgreSQL
+store depends on Lua packages (pgmoon, LuaSocket, and LuaSec/luaossl for TLS and
 SCRAM authentication) that are not bundled with the SDKs, so using it today
 requires providing those packages in a Lua environment; see the
 [persistence guide](docs/persistence.md). See the
@@ -80,15 +80,19 @@ consistent Runtime API while the host chooses models, credentials, and storage.
 | --- | --- |
 | Chat | Ollama, OpenAI, Anthropic, and OpenAI-compatible; streaming where supported |
 | Embeddings | Ollama and OpenAI |
-| Retrieval | In-memory VectorStore, first-party PostgreSQL and Qdrant stores |
-| Conversation persistence | In-memory SessionStore and first-party PostgreSQL store |
+| Retrieval | In-memory VectorStore and Qdrant store; PostgreSQL store (advanced, see below) |
+| Conversation persistence | In-memory SessionStore; PostgreSQL store (advanced, see below) |
 | Extensions | Trusted Lua extensions, loaded by the Runtime |
 | Host integration | Java and JavaScript/TypeScript SDKs; generic native C ABI |
 
-Memory stores are volatile. The PostgreSQL store is the one capability that
-is not usable from a clean SDK-only install today: its Lua dependencies
+Memory stores are volatile. The PostgreSQL store is an advanced capability,
+outside the clean-install promise above: it is not usable from a clean
+SDK-only install today, because its Lua dependencies
 (pgmoon, LuaSocket, LuaSec, luaossl) are not bundled with the Java or
-JavaScript SDKs and must be provided in a Lua environment. PostgreSQL and
+JavaScript SDKs and must be provided in a Lua environment. Making it work
+from a clean install is tracked in
+[#237](https://github.com/watashi-00/Aither/issues/237); until then, treat in-memory and
+Qdrant as the supported retrieval paths. PostgreSQL and
 Qdrant setup, provider contracts,
 and security requirements are in the [persistence guide](docs/persistence.md)
 and [retrieval guide](docs/retrieval.md).
