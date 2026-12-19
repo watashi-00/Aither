@@ -24,7 +24,8 @@ function assertScript(script) {
  *
  * Each step is consumed by one chat/chat-stream attempt:
  * `{ content }`, `{ content, tool_calls: [{ name, arguments }] }`,
- * `{ deltas, content }`, `{ error: { message, status, retryable } }`, or
+ * `{ deltas, content }`, `{ reasoning, content }`,
+ * `{ error: { message, status, retryable } }`, or
  * `{ content, latency_ms }`. A step may also set `finish_reason`, `usage`,
  * `delta_size`, and the `match_contains`, `match_not_contains`,
  * `match_history_contains`, and `match_history_not_contains` assertions.

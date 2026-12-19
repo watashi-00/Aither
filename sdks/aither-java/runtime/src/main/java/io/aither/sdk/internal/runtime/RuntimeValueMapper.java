@@ -34,7 +34,7 @@ public final class RuntimeValueMapper {
     public static ChatStreamEvent readChatStreamEvent(Object value) {
         Map<?, ?> event = requireMap(value, "chat stream event");
         String type = requireString(event.get("type"), "chat stream event type");
-        if (type.equals("delta")) {
+        if (type.equals("delta") || type.equals("reasoning_delta")) {
             // Deltas may be whitespace-only (for example paragraph breaks),
             // so they must not go through the non-blank requireString check.
             String content = optionalString(event.get("content"), "chat stream delta");

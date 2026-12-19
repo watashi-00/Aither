@@ -1928,6 +1928,222 @@
         ],
         "cost_amount": null
       }
+    },
+    {
+      "id": "multimodal-image-chat",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "a cat",
+          "match_contains": "What is this?"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "What is this?"
+            },
+            {
+              "type": "image",
+              "media_type": "image/png",
+              "data": "aGVsbG8="
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "content": "a cat",
+        "finish_reason": "stop"
+      }
+    },
+    {
+      "id": "reasoning-response-parts",
+      "kind": "chat",
+      "script": [
+        {
+          "reasoning": "looking",
+          "content": "a cat"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is this?"
+        }
+      ],
+      "expect": {
+        "text_content": "a cat",
+        "content_parts": [
+          {
+            "type": "reasoning",
+            "text": "looking",
+            "provider": "fake"
+          },
+          {
+            "type": "text",
+            "text": "a cat"
+          }
+        ]
+      }
+    },
+    {
+      "id": "reasoning-stream-deltas",
+      "kind": "stream",
+      "script": [
+        {
+          "reasoning_deltas": [
+            "look",
+            "ing"
+          ],
+          "deltas": [
+            "a ",
+            "cat"
+          ],
+          "content": "a cat"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is this?"
+        }
+      ],
+      "expect": {
+        "deltas": [
+          "a ",
+          "cat"
+        ],
+        "reasoning_deltas": [
+          "look",
+          "ing"
+        ],
+        "text_content": "a cat",
+        "content_parts": [
+          {
+            "type": "reasoning",
+            "text": "looking",
+            "provider": "fake"
+          },
+          {
+            "type": "text",
+            "text": "a cat"
+          }
+        ]
+      }
+    },
+    {
+      "id": "reasoning-tool-state-roundtrip",
+      "kind": "chat",
+      "script": [
+        {
+          "reasoning": "looking",
+          "provider_state": {
+            "signature": "fake-sig"
+          },
+          "content": "",
+          "tool_calls": [
+            {
+              "name": "lookup",
+              "arguments": {
+                "query": "cat"
+              }
+            }
+          ]
+        },
+        {
+          "content": "a cat",
+          "match_history_provider_state": "fake-sig"
+        }
+      ],
+      "tools": [
+        {
+          "name": "lookup",
+          "behavior": "result",
+          "result": "cat"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is this?"
+        }
+      ],
+      "expect": {
+        "content": "a cat",
+        "tool_calls": [
+          "lookup"
+        ]
+      }
+    },
+    {
+      "id": "invalid-image-content",
+      "kind": "chat",
+      "script": [
+        {
+          "content": "unreachable"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "image",
+              "media_type": "image/png",
+              "data": "!!"
+            }
+          ]
+        }
+      ],
+      "expect": {
+        "error_contains": "invalid_content",
+        "error_code": "invalid_content"
+      }
+    },
+    {
+      "id": "aitheron-persisted-multimodal-reasoning",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "session_store": "memory",
+      "session_id": "multimodal-session",
+      "recreate_aitheron": true,
+      "script": [
+        {
+          "reasoning": "looking",
+          "provider_state": {
+            "signature": "fake-sig"
+          },
+          "content": "a cat"
+        },
+        {
+          "content": "still a cat",
+          "match_history_contains": "What is this?",
+          "match_history_provider_state": "fake-sig"
+        }
+      ],
+      "turns": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "What is this?"
+            },
+            {
+              "type": "image",
+              "media_type": "image/png",
+              "data": "aGVsbG8="
+            }
+          ]
+        },
+        "And now?"
+      ],
+      "expect": {
+        "content": "still a cat"
+      }
     }
   ]
 }

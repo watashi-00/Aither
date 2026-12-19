@@ -14,7 +14,28 @@ const adapter: RuntimeAdapter<{ id: number }> = {
 };
 
 const messages: ChatMessage[] = [
-  { role: "user", content: "Hello" }
+  { role: "user", content: "Hello" },
+  {
+    role: "user",
+    content: [
+      { type: "text", text: "What is this?" },
+      { type: "image", media_type: "image/png", data: "aGVsbG8=" },
+      { type: "image", url: "https://example.com/cat.png" },
+      { type: "audio", media_type: "audio/wav", data: "aGVsbG8=" }
+    ]
+  },
+  {
+    role: "assistant",
+    content: [
+      {
+        type: "reasoning",
+        text: "looking",
+        provider: "anthropic",
+        provider_state: { signature: "sig" }
+      },
+      { type: "text", text: "a cat" }
+    ]
+  }
 ];
 
 async function verifyPublicTypes() {
@@ -57,6 +78,8 @@ async function verifyPublicTypes() {
       chat: fakeProvider([
         { content: "", tool_calls: [{ name: "get_time", arguments: { zone: "UTC" } }] },
         { deltas: ["12:", "00"], content: "12:00" },
+        { reasoning: "checking", content: "12:00" },
+        { reasoning_deltas: ["check", "ing"], content: "12:00" },
         { error: { message: "rate limited", status: 429, retryable: true } }
       ])
     },
@@ -72,6 +95,16 @@ async function verifyPublicTypes() {
   const stream = await runtime.chatStream(messages, {}, {
     signal: AbortSignal.timeout(1000)
   });
+  for await (const event of stream) {
+    if (event.type === "reasoning_delta") {
+      const reasoning: string = event.content;
+      void reasoning;
+    } else if (event.type === "delta") {
+      const text: string = event.content;
+      void text;
+    }
+    break;
+  }
   await stream.cancel();
   const agentResult = await runtime.runAgent(messages, {
     maxSteps: 4,

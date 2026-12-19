@@ -105,6 +105,29 @@ public final class FakeProvider {
             "content", String.join("", deltas));
     }
 
+    /** A step answering with reasoning before the assistant content. */
+    public static Map<String, Object> respondWithReasoning(
+            String reasoning, String content) {
+        Objects.requireNonNull(reasoning, "reasoning");
+        Objects.requireNonNull(content, "content");
+        return Map.of("reasoning", reasoning, "content", content);
+    }
+
+    /** A step streaming reasoning deltas before the content deltas. */
+    public static Map<String, Object> streamWithReasoning(
+            List<String> reasoningDeltas, String... deltas) {
+        Objects.requireNonNull(reasoningDeltas, "reasoningDeltas");
+        Objects.requireNonNull(deltas, "deltas");
+        if (reasoningDeltas.isEmpty() || deltas.length == 0) {
+            throw new IllegalArgumentException(
+                "streamWithReasoning requires reasoning and content deltas");
+        }
+        return Map.of(
+            "reasoning_deltas", List.copyOf(reasoningDeltas),
+            "deltas", List.of(deltas),
+            "content", String.join("", deltas));
+    }
+
     /** A step asking the Runtime tool loop to execute one tool call. */
     public static Map<String, Object> toolCall(
             String name, Map<String, Object> arguments) {

@@ -7,8 +7,10 @@ export {
   AitherRuntime,
   AgentStream,
   ChatStream,
+  contentParts,
   fakeProvider,
-  replayProvider
+  replayProvider,
+  textContent
 } from "./core/index.js";
 export { NapiAdapter } from "../bridge/napi/index.js";
 

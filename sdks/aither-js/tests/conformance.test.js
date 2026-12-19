@@ -4,7 +4,12 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createRuntime, fakeProvider } from "@aither-runtime/sdk-js";
+import {
+  contentParts,
+  createRuntime,
+  fakeProvider,
+  textContent
+} from "@aither-runtime/sdk-js";
 
 // Shared cross-SDK conformance matrix: the scenario definitions live in
 // tests/conformance/scenarios.json and the Java runner executes the same
@@ -131,6 +136,15 @@ function checkSnapshotSubset(expected, actual, path = "context_snapshot") {
 function checkExpectations(scenario, outcome) {
   const expect = scenario.expect;
   if (expect.content !== undefined) assert.equal(outcome.content, expect.content);
+  if (expect.content_parts !== undefined) {
+    assert.deepEqual(outcome.contentParts, expect.content_parts);
+  }
+  if (expect.text_content !== undefined) {
+    assert.equal(outcome.textContent, expect.text_content);
+  }
+  if (expect.reasoning_deltas !== undefined) {
+    assert.deepEqual(outcome.reasoningDeltas, expect.reasoning_deltas);
+  }
   if (expect.finish_reason !== undefined) {
     assert.equal(outcome.finishReason, expect.finish_reason);
   }
@@ -239,6 +253,8 @@ for (const scenario of matrix.scenarios) {
         const response = await runtime.chat(scenario.messages, scenario.options ?? {});
         checkExpectations(scenario, {
           content: response.message.content,
+          contentParts: contentParts(response.message),
+          textContent: textContent(response.message),
           finishReason: response.finish_reason,
           model: response.model,
           parsed: response.parsed,
@@ -246,14 +262,20 @@ for (const scenario of matrix.scenarios) {
         });
       } else if (scenario.kind === "stream") {
         const deltas = [];
+        const reasoningDeltas = [];
         let completed;
         for await (const event of await runtime.chatStream(scenario.messages)) {
           if (event.type === "delta") deltas.push(event.content);
-          else completed = event.response;
+          else if (event.type === "reasoning_delta") {
+            reasoningDeltas.push(event.content);
+          } else completed = event.response;
         }
         checkExpectations(scenario, {
           deltas,
+          reasoningDeltas,
           content: completed.message.content,
+          contentParts: contentParts(completed.message),
+          textContent: textContent(completed.message),
           finishReason: completed.finish_reason,
           calls
         });
@@ -521,13 +543,16 @@ for (const scenario of matrix.scenarios) {
               await aitheron.close();
               aitheron = await runtime.createAitheron(aitheronConfig);
             }
+            const turnMessage = typeof turn === "string"
+              ? { role: "user", content: turn }
+              : turn;
             if (scenario.stream_turns) {
               for await (const event of await aitheron.chatStream(
-                  { role: "user", content: turn })) {
+                  turnMessage)) {
                 if (event.type === "completed") response = event.response;
               }
             } else {
-              response = await aitheron.chat({ role: "user", content: turn });
+              response = await aitheron.chat(turnMessage);
             }
             if (scenario.remember_after_turn === index + 1) {
               await rememberFacts();
