@@ -26,7 +26,7 @@ TARGETS = {
         # Devkit pins must track the release or the helper scripts keep
         # downloading stale artifacts (issue #205). The R2 object keys
         # under "r2" are historical uploads and intentionally not synced.
-        rf'("@aither-runtime/sdk-js-(?:linux|win32)-x64@)({SEMVER})(")',
+        rf'("@aither-runtime/sdk-js-(?:linux-x64|linux-arm64|win32-x64|darwin-arm64)@)({SEMVER})(")',
         rf'("maven": "io\.github\.watashi-00:aither-sdk:)({SEMVER})(")',
     ],
     "scripts/devkit-java.sh": [
@@ -35,12 +35,18 @@ TARGETS = {
     ],
     "sdks/aither-js/package.json": [
         rf'("version": ")({SEMVER})(")',
-        rf'("@aither-runtime/sdk-js-(?:linux|win32)-x64": ")({SEMVER})(")',
+        rf'("@aither-runtime/sdk-js-(?:linux-x64|linux-arm64|win32-x64|darwin-arm64)": ")({SEMVER})(")',
     ],
     "sdks/aither-js/platforms/linux-x64/package.json": [
         rf'("version": ")({SEMVER})(")'
     ],
     "sdks/aither-js/platforms/win32-x64/package.json": [
+        rf'("version": ")({SEMVER})(")'
+    ],
+    "sdks/aither-js/platforms/linux-arm64/package.json": [
+        rf'("version": ")({SEMVER})(")'
+    ],
+    "sdks/aither-js/platforms/darwin-arm64/package.json": [
         rf'("version": ")({SEMVER})(")'
     ],
     "sdks/aither-js/package-lock.json": [
@@ -50,7 +56,7 @@ TARGETS = {
         # rejects the lockfile. The resolved/integrity entries for the
         # platform packages can only refresh after npm publish, so the
         # lockfile needs one regeneration commit after each release.
-        rf'("@aither-runtime/sdk-js-(?:linux|win32)-x64": ")({SEMVER})(")',
+        rf'("@aither-runtime/sdk-js-(?:linux-x64|linux-arm64|win32-x64|darwin-arm64)": ")({SEMVER})(")',
     ],
     "examples/quickstart/javascript/package.json": [
         rf'("@aither-runtime/sdk-js": "[^"]*?)({SEMVER})(")'

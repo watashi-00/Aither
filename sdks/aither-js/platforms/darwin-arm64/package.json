@@ -1,0 +1,22 @@
+{
+  "name": "@aither-runtime/sdk-js-darwin-arm64",
+  "version": "0.6.0",
+  "description": "macOS arm64 native binaries for @aither-runtime/sdk-js.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/watashi-00/Aither.git",
+    "directory": "sdks/aither-js"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "prebuilds/",
+    "README.md",
+    "LICENSE"
+  ]
+}

@@ -34,6 +34,26 @@ const platformFiles = {
     path.join("lua", "aither", "fs", "_native.so"),
     "OPENSSL-LICENSE.txt",
   ],
+  "linux-arm64": [
+    "aither_napi.node",
+    "libaither_shim.so",
+    "liblua5.5.so.0",
+    "libssl.so.3",
+    "libcrypto.so.3",
+    path.join("lua", "aither", "transport", "_native.so"),
+    path.join("lua", "aither", "fs", "_native.so"),
+    "OPENSSL-LICENSE.txt",
+  ],
+  "darwin-arm64": [
+    "aither_napi.node",
+    "libaither_shim.dylib",
+    "liblua5.5.dylib",
+    "libssl.3.dylib",
+    "libcrypto.3.dylib",
+    path.join("lua", "aither", "transport", "_native.so"),
+    path.join("lua", "aither", "fs", "_native.so"),
+    "OPENSSL-LICENSE.txt",
+  ],
 };
 
 // Validate platform runtime assets.
