@@ -12,6 +12,62 @@ local Agents = {}
 local AgentManager = {}
 AgentManager.__index = AgentManager
 
+-- Resident state flags, packed into one integer field (aitheron.flags)
+-- instead of loose boolean and mode fields on every resident. The field
+-- is absent when no flag is set. Compaction summarization is a two-bit
+-- mode starting at SUMMARIZATION_SHIFT; the public snapshot expands the
+-- bitfield back into the normalized compaction and memory tables.
+local FLAG_COMPACTION_ENABLED = 1
+local FLAG_MEMORY_ENABLED = 2
+local FLAG_MEMORY_WRITE_EXPLICIT = 4
+local SUMMARIZATION_SHIFT = 3
+local SUMMARIZATION_CODES = { provider = 0, deterministic = 1, off = 2 }
+local SUMMARIZATION_NAMES = { [0] = "provider", "deterministic", "off" }
+
+local function has_flag(aitheron, flag)
+    return ((aitheron.flags or 0) & flag) ~= 0
+end
+
+local function summarization_mode(aitheron)
+    local code = ((aitheron.flags or 0) >> SUMMARIZATION_SHIFT) & 3
+    return SUMMARIZATION_NAMES[code]
+end
+
+-- Observability state is allocated on first use, not at creation: most
+-- residents never compact, remember, or emit a context event, and each
+-- eager table costs heap for every resident. The context usage snapshot
+-- synthesizes zeroed stats while these are still absent.
+local function compaction_stats(aitheron)
+    local stats = aitheron.compaction_stats
+    if not stats then
+        stats = {
+            count = 0,
+            turns_compacted = 0,
+            tokens_before = 0,
+            tokens_after = 0,
+            tokens_saved = 0,
+            summarization_failures = 0
+        }
+        aitheron.compaction_stats = stats
+    end
+    return stats
+end
+
+local function memory_stats(aitheron)
+    local stats = aitheron.memory_stats
+    if not stats then
+        stats = {
+            writes = 0,
+            retrievals = 0,
+            retrieved = 0,
+            retrieval_failures = 0,
+            last_retrieved = 0
+        }
+        aitheron.memory_stats = stats
+    end
+    return stats
+end
+
 local function copy_value(value, copies)
     if type(value) ~= "table" or value == JSON.null then
         return value
@@ -111,8 +167,9 @@ end
 ---@field chat_provider AitherChatModel? Instance resolved from provider at creation.
 ---@field provider_options table?
 ---@field allowed_tools string[]?
----@field compaction AitheronCompactionConfig? Normalized compaction config, when declared.
----@field memory AitheronMemoryConfig? Normalized memory config, when declared.
+---@field flags integer? Packed resident state flags; absent when zero.
+---@field compaction_keep_recent_turns integer? Present when compaction was declared.
+---@field memory_retrieve_limit integer? Present when memory was declared.
 ---@field compacted_summary string? Resident summary of compacted turns.
 
 ---@param max_resident_aitherons integer
@@ -419,44 +476,64 @@ local function validate_memory_config(self, config)
 end
 
 -- Single construction site for resident Aitheron state, shared by create
--- and create_batch so the two paths cannot drift apart.
+-- and create_batch so the two paths cannot drift apart. Only fields that
+-- carry a value are set: listing absent fields with nil values in the
+-- constructor preallocates a hash part sized for all of them, which costs
+-- several hundred bytes per resident at scale. Normalized compaction and
+-- memory policies are flattened into the flags bitfield plus one integer
+-- each, instead of a sub-table per policy.
 local function build_aitheron(
     config, history, named_provider, token_counter, compaction, memory
 )
-    return {
+    local aitheron = {
         name = config.name,
         instructions = config.instructions or "",
-        history = history,
-        session_id = config.session_id,
-        provider = config.provider,
-        chat_provider = named_provider,
-        provider_options = config.provider_options,
-        allowed_tools = config.tools,
-        context_budget = config.context_budget,
-        token_counter = token_counter,
-        token_counter_errors = 0,
-        context_usage = 0,
-        context_usage_history = {},
-        compaction = compaction,
-        memory = memory,
-        compacted_summary = nil,
-        compaction_stats = {
-            count = 0,
-            turns_compacted = 0,
-            tokens_before = 0,
-            tokens_after = 0,
-            tokens_saved = 0,
-            summarization_failures = 0
-        },
-        memory_stats = {
-            writes = 0,
-            retrievals = 0,
-            retrieved = 0,
-            retrieval_failures = 0,
-            last_retrieved = 0
-        },
-        context_events = {}
+        history = history
     }
+    if config.session_id ~= nil then
+        aitheron.session_id = config.session_id
+    end
+    if config.provider ~= nil then
+        aitheron.provider = config.provider
+    end
+    if named_provider ~= nil then
+        aitheron.chat_provider = named_provider
+    end
+    if config.provider_options ~= nil then
+        aitheron.provider_options = config.provider_options
+    end
+    if config.tools ~= nil then
+        aitheron.allowed_tools = config.tools
+    end
+    if config.context_budget ~= nil then
+        aitheron.context_budget = config.context_budget
+    end
+    if token_counter ~= nil then
+        aitheron.token_counter = token_counter
+    end
+    local flags = 0
+    if compaction then
+        if compaction.enabled then
+            flags = flags | FLAG_COMPACTION_ENABLED
+        end
+        flags = flags
+            | (SUMMARIZATION_CODES[compaction.summarization]
+                << SUMMARIZATION_SHIFT)
+        aitheron.compaction_keep_recent_turns = compaction.keep_recent_turns
+    end
+    if memory then
+        if memory.enabled then
+            flags = flags | FLAG_MEMORY_ENABLED
+        end
+        if memory.write_policy == "explicit" then
+            flags = flags | FLAG_MEMORY_WRITE_EXPLICIT
+        end
+        aitheron.memory_retrieve_limit = memory.retrieve_limit
+    end
+    if flags ~= 0 then
+        aitheron.flags = flags
+    end
+    return aitheron
 end
 
 -- Returns the inclusive end index of the atomic unit beginning at start_index.
@@ -836,6 +913,10 @@ local MAX_CONTEXT_EVENTS = 32
 
 local function record_context_event(aitheron, event)
     local events = aitheron.context_events
+    if not events then
+        events = {}
+        aitheron.context_events = events
+    end
     events[#events + 1] = event
     while #events > MAX_CONTEXT_EVENTS do
         table.remove(events, 1)
@@ -1084,7 +1165,7 @@ local function compact_history(
     self, aitheron, provider, counter_state, budget, options, context
 )
     local turns = split_history_turns(aitheron.history)
-    local keep = aitheron.compaction.keep_recent_turns
+    local keep = aitheron.compaction_keep_recent_turns
     local old_count = #turns - keep
     if old_count <= 0 then
         return nil
@@ -1100,7 +1181,7 @@ local function compact_history(
 
     local previous_summary = aitheron.compacted_summary
     local summary_cap = math.max(1, math.floor(budget / 2))
-    local requested = aitheron.compaction.summarization
+    local requested = summarization_mode(aitheron)
     local effective = requested
     local fallback = false
     local fallback_error
@@ -1187,7 +1268,7 @@ local function retrieve_memory_block(
     if query == "" then
         return nil
     end
-    local stats = aitheron.memory_stats
+    local stats = memory_stats(aitheron)
     stats.retrievals = stats.retrievals + 1
     if options and options._aither_transport then
         -- Scheduled executions run providers on a worker transport; a
@@ -1203,7 +1284,7 @@ local function retrieve_memory_block(
         return nil
     end
     local ok, results = pcall(Retrieval.retrieve, self.retrieval_config, query, {
-        limit = aitheron.memory.retrieve_limit,
+        limit = aitheron.memory_retrieve_limit,
         filter = {
             aither_memory_namespace = aitheron.session_id,
             aither_memory = true
@@ -1515,10 +1596,9 @@ local function prepare_turn(self, id, message, options)
     end
     local counter_state = new_counter_state(aitheron)
     local context_budget = aitheron.context_budget
-    local compaction_enabled = aitheron.compaction ~= nil
-        and aitheron.compaction.enabled
+    local compaction_enabled = has_flag(aitheron, FLAG_COMPACTION_ENABLED)
     local memory_block
-    if aitheron.memory and aitheron.memory.enabled then
+    if has_flag(aitheron, FLAG_MEMORY_ENABLED) then
         memory_block = retrieve_memory_block(
             self, aitheron, user_message, counter_state,
             context_budget, options, context)
@@ -1566,7 +1646,7 @@ local function prepare_turn(self, id, message, options)
             local tokens_after = TokenCounter.messages_tokens(
                 counter_state, messages)
             local tokens_saved = tokens_before - tokens_after
-            local stats = aitheron.compaction_stats
+            local stats = compaction_stats(aitheron)
             stats.count = stats.count + 1
             stats.turns_compacted = stats.turns_compacted
                 + compaction_info.turns_compacted
@@ -1803,14 +1883,51 @@ function AgentManager:context_usage(id)
     setmetatable(history, { __aither_array = true })
     local events = copy_value(aitheron.context_events or {})
     setmetatable(events, { __aither_array = true })
+    -- Expand the flattened internal policy state back into the
+    -- normalized public tables, and synthesize zeroed stats for
+    -- residents that never allocated them.
+    local compaction
+    if aitheron.compaction_keep_recent_turns ~= nil then
+        compaction = {
+            enabled = has_flag(aitheron, FLAG_COMPACTION_ENABLED),
+            summarization = summarization_mode(aitheron),
+            keep_recent_turns = aitheron.compaction_keep_recent_turns
+        }
+    end
+    local memory
+    if aitheron.memory_retrieve_limit ~= nil then
+        memory = {
+            enabled = has_flag(aitheron, FLAG_MEMORY_ENABLED),
+            write_policy = has_flag(aitheron, FLAG_MEMORY_WRITE_EXPLICIT)
+                and "explicit" or "off",
+            retrieve_limit = aitheron.memory_retrieve_limit
+        }
+    end
     return {
         context_budget = aitheron.context_budget,
-        context_usage = aitheron.context_usage,
+        context_usage = aitheron.context_usage or 0,
         context_usage_history = history,
-        compaction = copy_value(aitheron.compaction),
-        memory = copy_value(aitheron.memory),
-        compaction_stats = copy_value(aitheron.compaction_stats),
-        memory_stats = copy_value(aitheron.memory_stats),
+        compaction = compaction,
+        memory = memory,
+        compaction_stats = aitheron.compaction_stats
+            and copy_value(aitheron.compaction_stats)
+            or {
+                count = 0,
+                turns_compacted = 0,
+                tokens_before = 0,
+                tokens_after = 0,
+                tokens_saved = 0,
+                summarization_failures = 0
+            },
+        memory_stats = aitheron.memory_stats
+            and copy_value(aitheron.memory_stats)
+            or {
+                writes = 0,
+                retrievals = 0,
+                retrieved = 0,
+                retrieval_failures = 0,
+                last_retrieved = 0
+            },
         context_events = events,
         usage = self.tool_runtime
             and self.tool_runtime.observability
@@ -1854,10 +1971,10 @@ function AgentManager:remember(id, text)
     if not aitheron then
         error("Aitheron is not active", 2)
     end
-    if not aitheron.memory or not aitheron.memory.enabled then
+    if not has_flag(aitheron, FLAG_MEMORY_ENABLED) then
         error("Aitheron long-term memory is not enabled for this Aitheron", 2)
     end
-    if aitheron.memory.write_policy ~= "explicit" then
+    if not has_flag(aitheron, FLAG_MEMORY_WRITE_EXPLICIT) then
         error("Aitheron memory write_policy is \"off\"; "
             .. "explicit memory writes are refused", 2)
     end
@@ -1880,7 +1997,8 @@ function AgentManager:remember(id, text)
             }
         }
     }, nil, context)
-    aitheron.memory_stats.writes = aitheron.memory_stats.writes + 1
+    local stats = memory_stats(aitheron)
+    stats.writes = stats.writes + 1
     record_context_event(aitheron, {
         type = "memory_write",
         document_id = document_id
