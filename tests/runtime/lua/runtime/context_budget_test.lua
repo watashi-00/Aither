@@ -44,8 +44,12 @@ do
     assert(type(id) == "number" and id > 0, "expected a valid aitheron id")
     local aitheron = runtime.aitherons.aitherons[id]
     assert(aitheron.context_budget == 10)
-    assert(aitheron.context_usage == 0)
-    assert(#aitheron.context_usage_history == 0)
+    -- Usage state is allocated on first use; the snapshot reports zero.
+    assert(aitheron.context_usage == nil)
+    assert(aitheron.context_usage_history == nil)
+    local snapshot = runtime:aitheron_context_usage(id)
+    assert(snapshot.context_usage == 0)
+    assert(#snapshot.context_usage_history == 0)
 
     runtime:stop()
 end

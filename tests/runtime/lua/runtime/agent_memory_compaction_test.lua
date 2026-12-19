@@ -116,10 +116,10 @@ do
         name = "disabled-compaction",
         compaction = { enabled = false }
     })
-    local disabled = runtime.aitherons.aitherons[disabled_id]
-    assert(disabled.compaction.enabled == false)
-    assert(disabled.compaction.summarization == "provider")
-    assert(disabled.compaction.keep_recent_turns == 4)
+    local disabled = runtime:aitheron_context_usage(disabled_id).compaction
+    assert(disabled.enabled == false)
+    assert(disabled.summarization == "provider")
+    assert(disabled.keep_recent_turns == 4)
 
     -- Memory prerequisites fail at creation with a clear error each.
     assert_error(function()
@@ -158,7 +158,7 @@ do
         name = "disabled-memory",
         memory = { enabled = false }
     })
-    assert(runtime.aitherons.aitherons[memory_disabled_id].memory.enabled
+    assert(runtime:aitheron_context_usage(memory_disabled_id).memory.enabled
         == false)
 
     -- The batch path validates the same way, per item.
@@ -176,9 +176,32 @@ do
     assert(results[2].error:find("memory requires a stable session_id", 1, true),
         tostring(results[2].error))
     assert(results[3].id ~= nil, tostring(results[3].error))
-    local batch_ok = runtime.aitherons.aitherons[results[3].id]
-    assert(batch_ok.compaction.enabled == true)
-    assert(batch_ok.compaction.summarization == "deterministic")
+    local batch_ok = runtime:aitheron_context_usage(results[3].id).compaction
+    assert(batch_ok.enabled == true)
+    assert(batch_ok.summarization == "deterministic")
+
+    -- Observability state is allocated on first use: a fresh resident
+    -- carries no stats or event tables, and the snapshot still reports
+    -- zeroed stats that the caller cannot mutate back into the Runtime.
+    local fresh_id = runtime:create_aitheron({ name = "fresh" })
+    local fresh = runtime.aitherons.aitherons[fresh_id]
+    assert(fresh.compaction_stats == nil)
+    assert(fresh.memory_stats == nil)
+    assert(fresh.context_events == nil)
+    assert(fresh.context_usage_history == nil)
+    assert(fresh.flags == nil)
+    local fresh_snapshot = runtime:aitheron_context_usage(fresh_id)
+    assert(fresh_snapshot.context_usage == 0)
+    assert(fresh_snapshot.compaction == nil)
+    assert(fresh_snapshot.memory == nil)
+    assert(fresh_snapshot.compaction_stats.count == 0)
+    assert(fresh_snapshot.memory_stats.writes == 0)
+    assert(#fresh_snapshot.context_events == 0)
+    fresh_snapshot.compaction_stats.count = 999
+    fresh_snapshot.memory_stats.writes = 999
+    local reread = runtime:aitheron_context_usage(fresh_id)
+    assert(reread.compaction_stats.count == 0)
+    assert(reread.memory_stats.writes == 0)
 
     runtime:stop()
 end

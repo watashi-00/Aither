@@ -41,17 +41,60 @@ public record ContentPart(
         }
     }
 
+    /** Kind of a typed content part. */
+    public enum Type {
+        /** Visible text. */
+        TEXT("text"),
+        /** Image data or URL. */
+        IMAGE("image"),
+        /** Audio data. */
+        AUDIO("audio"),
+        /** Reasoning text, never user-visible. */
+        REASONING("reasoning");
+
+        private final String wireName;
+
+        Type(String wireName) {
+            this.wireName = wireName;
+        }
+
+        /** Returns the Runtime wire name, for example {@code text}. */
+        public String wireName() {
+            return wireName;
+        }
+
+        /** Resolves a Runtime wire name such as {@code text}. */
+        public static Type fromWireName(String wireName) {
+            for (Type value : values()) {
+                if (value.wireName.equals(wireName)) {
+                    return value;
+                }
+            }
+            throw new IllegalArgumentException(
+                "Unsupported content part type: " + wireName);
+        }
+    }
+
+    /**
+     * The typed kind of this value. Throws
+     * {@link IllegalArgumentException} for a value outside the closed
+     * set, which {@link #type()} still returns verbatim.
+     */
+    public Type typedType() {
+        return Type.fromWireName(type);
+    }
+
     /** Creates a text part. */
     public static ContentPart text(String text) {
         return new ContentPart(
-            "text", Objects.requireNonNull(text, "text"),
+            Type.TEXT.wireName(), Objects.requireNonNull(text, "text"),
             null, null, null, null, null);
     }
 
     /** Creates an inline base64 image part. */
     public static ContentPart imageData(String mediaType, String data) {
         return new ContentPart(
-            "image", null,
+            Type.IMAGE.wireName(), null,
             Objects.requireNonNull(mediaType, "mediaType"),
             Objects.requireNonNull(data, "data"),
             null, null, null);
@@ -60,14 +103,14 @@ public record ContentPart(
     /** Creates an https image URL part. */
     public static ContentPart imageUrl(String url) {
         return new ContentPart(
-            "image", null, null, null,
+            Type.IMAGE.wireName(), null, null, null,
             Objects.requireNonNull(url, "url"), null, null);
     }
 
     /** Creates an inline base64 audio part. */
     public static ContentPart audioData(String mediaType, String data) {
         return new ContentPart(
-            "audio", null,
+            Type.AUDIO.wireName(), null,
             Objects.requireNonNull(mediaType, "mediaType"),
             Objects.requireNonNull(data, "data"),
             null, null, null);
@@ -77,7 +120,7 @@ public record ContentPart(
     public static ContentPart reasoning(
             String text, String provider, Map<String, Object> providerState) {
         return new ContentPart(
-            "reasoning", text, null, null, null, provider, providerState);
+            Type.REASONING.wireName(), text, null, null, null, provider, providerState);
     }
 
     /** Converts this part to its Runtime wire map. */
