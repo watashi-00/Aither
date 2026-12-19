@@ -804,6 +804,21 @@ static int transport_pool_poll(lua_State *state)
     return 1;
 }
 
+static int transport_pool_wait(lua_State *state)
+{
+    lua_transport_pool *pool = check_pool(state, 1);
+    lua_Integer timeout_ms = luaL_checkinteger(state, 2);
+    if (timeout_ms < 0 || (uintmax_t)timeout_ms > UINT32_MAX) {
+        return luaL_argerror(state, 2,
+            "timeout must be a non-negative 32-bit integer");
+    }
+    lua_pushboolean(
+        state,
+        aither_transport_pool_wait(pool->pool, (uint32_t)timeout_ms)
+    );
+    return 1;
+}
+
 static int transport_pool_close(lua_State *state)
 {
     lua_transport_pool *pool = (lua_transport_pool *)luaL_checkudata(
@@ -847,6 +862,7 @@ static const luaL_Reg pool_methods[] = {
     { "submit", transport_pool_submit },
     { "cancel", transport_pool_cancel },
     { "poll", transport_pool_poll },
+    { "wait", transport_pool_wait },
     { "stats", transport_pool_stats },
     { "close", transport_pool_close },
     { NULL, NULL }

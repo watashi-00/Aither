@@ -85,6 +85,19 @@ int aither_transport_pool_poll(
     aither_transport_pool_event *out_event
 );
 
+/*
+ * Parks the calling thread until an event is pending for
+ * aither_transport_pool_poll, a queued task reaches its deadline, the pool
+ * starts closing, or timeout_ms expires. A timeout_ms of 0 only checks.
+ * Returns 1 when an event is pending (or the pool is closing), otherwise 0.
+ * Worker threads signal the wait when they enqueue an event; they never
+ * access caller state. Only the pool owner thread should wait and poll.
+ */
+int aither_transport_pool_wait(
+    aither_transport_pool *pool,
+    uint32_t timeout_ms
+);
+
 int aither_transport_pool_get_stats(
     aither_transport_pool *pool,
     aither_transport_pool_stats *out_stats
