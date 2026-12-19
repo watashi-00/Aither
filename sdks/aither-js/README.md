@@ -9,14 +9,18 @@ runtime implementation. The public npm package is
 
 ## Package layout
 
-The npm distribution consists of three packages:
+The npm distribution consists of five packages:
 
 - `@aither-runtime/sdk-js`: shared JavaScript API, TypeScript declarations,
   Node-API bridge, and Lua Runtime sources.
 - `@aither-runtime/sdk-js-linux-x64`: Linux x64 native binaries, Lua native
   modules, and required OpenSSL runtime libraries.
+- `@aither-runtime/sdk-js-linux-arm64`: Linux ARM64 native binaries, Lua
+  native modules, and required OpenSSL runtime libraries.
 - `@aither-runtime/sdk-js-win32-x64`: Windows x64 native binaries, Lua native
   modules, and required OpenSSL runtime libraries.
+- `@aither-runtime/sdk-js-darwin-arm64`: macOS arm64 native binaries, Lua
+  native modules, and required OpenSSL runtime libraries.
 
 The main package declares the platform packages as optional dependencies.
 npm automatically selects the package matching the current operating system
@@ -44,18 +48,23 @@ Install the main package from npm:
 npm install @aither-runtime/sdk-js
 ```
 
-The main package declares the Linux x64 and Windows x64 native packages as
-optional dependencies. npm automatically installs the matching package for
-the current operating system and architecture. Applications do not need to
+The main package declares the four platform native packages as optional
+dependencies. npm automatically installs the matching package for the
+current operating system and architecture. Applications do not need to
 install the platform package manually.
 
-The Linux x64 prebuild is built and tested on Ubuntu 22.04. Linux ARM64 native
-bundles are built by the Package artifacts workflow as downloadable artifacts,
-but are not yet included in the published npm packages. The loader can resolve
-`prebuilds/linux-arm64` when that bundle is present. Other platforms,
-including macOS, are not supported yet and fail at load time with an explicit
-error naming the platform. See `native/platforms.json` for the platform
-registry.
+Supported platforms:
+
+| Platform | Package | Notes |
+| --- | --- | --- |
+| Linux x64 | `sdk-js-linux-x64` | Built and tested on Ubuntu 22.04 |
+| Linux ARM64 | `sdk-js-linux-arm64` | Built and tested on Ubuntu 22.04 ARM |
+| Windows x64 | `sdk-js-win32-x64` | Built and tested on Windows 2022 |
+| macOS arm64 | `sdk-js-darwin-arm64` | Apple Silicon, macOS 11 or newer |
+
+macOS Intel is not built. Other platforms fail at load time with an
+explicit error naming the platform. See `native/platforms.json` for the
+platform registry.
 
 The package is ESM-only; CommonJS `require()` is not supported. Consumers need
 Node.js 22 or newer (or Bun / Deno 2.x), but do not need to install Lua,
@@ -67,7 +76,7 @@ provider available to the host.
 
 ## Quickstart
 
-Prerequisites: Node.js 22+, Windows or Linux x86_64, and a model provider.
+Prerequisites: Node.js 22+, a supported platform from the table above, and a model provider.
 For a fully local first run, install [Ollama](https://ollama.com), then:
 
 ```bash
@@ -754,11 +763,15 @@ x86_64, using the same Node-API addon. On Windows, the addon delay-loads
 newer is required to build the addon; CI validates Node.js 22/24, Bun, and
 Deno 2.x.
 
-The npm distribution consists of three packages:
+The npm distribution consists of five packages:
 
 - `@aither-runtime/sdk-js`: shared JavaScript and TypeScript API, bridge,
   and Lua runtime sources.
 - `@aither-runtime/sdk-js-linux-x64`: Linux x64 native binaries and Lua
+  native modules.
+- `@aither-runtime/sdk-js-linux-arm64`: Linux ARM64 native binaries and Lua
+  native modules.
+- `@aither-runtime/sdk-js-darwin-arm64`: macOS arm64 native binaries and Lua
   native modules.
 - `@aither-runtime/sdk-js-win32-x64`: Windows x64 native binaries and Lua
   native modules.

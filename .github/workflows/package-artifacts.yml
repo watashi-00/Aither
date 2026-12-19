@@ -34,121 +34,12 @@ jobs:
       publish_release: false
       artifact_retention_days: 90
 
-  linux-arm64-native:
-    # Native bundle for linux-arm64, downloadable package artifact only:
-    # nothing is published to npm or Maven Central from this job.
-    # Platform registry: native/platforms.json
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: sdks/aither-js/package-lock.json
-
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Install Linux ARM64 native dependencies
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libssl-dev cmake ninja-build
-          bash native/scripts/setup_lua_linux.sh
-          cmake -S native -B build/native -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=OFF \
-            -DAITHER_BUILD_JAVA_SDK=ON \
-            -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
-            -DLUA_LIBRARIES:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0" \
-            -DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
-
-      - name: Install JavaScript SDK dependencies
-        working-directory: sdks/aither-js
-        run: npm ci
-
-      - name: Build shared Node-API addon
-        working-directory: sdks/aither-js
-        run: npm run build:native
-
-      - name: Build native Lua modules and Java library
-        run: cmake --build build/native --target aither_transport_native aither_fs_native aither_java
-
-      - name: Stage linux-arm64 native bundle
-        shell: bash
-        run: |
-          set -euo pipefail
-          bundle="$RUNNER_TEMP/aither-native-linux-arm64"
-          mkdir -p "$bundle/prebuilds/linux-arm64/lua/aither/transport" \
-            "$bundle/prebuilds/linux-arm64/lua/aither/fs" \
-            "$bundle/java/linux-aarch64/lua/aither/transport" \
-            "$bundle/java/linux-aarch64/lua/aither/fs"
-          # JavaScript SDK layout (prebuilds/linux-arm64)
-          cp build/native/aither_napi.node "$bundle/prebuilds/linux-arm64/"
-          cp build/native/libaither_shim.so "$bundle/prebuilds/linux-arm64/"
-          cp native/.deps/lua-5.5.1/liblua5.5.so.0 "$bundle/prebuilds/linux-arm64/"
-          cp build/native/lua/aither/transport/_native.so \
-            "$bundle/prebuilds/linux-arm64/lua/aither/transport/"
-          cp build/native/lua/aither/fs/_native.so \
-            "$bundle/prebuilds/linux-arm64/lua/aither/fs/"
-          cp /usr/lib/aarch64-linux-gnu/libssl.so.3 "$bundle/prebuilds/linux-arm64/"
-          cp /usr/lib/aarch64-linux-gnu/libcrypto.so.3 "$bundle/prebuilds/linux-arm64/"
-          # Ubuntu 24.04 renamed the package to libssl3t64; resolve the
-          # copyright file instead of pinning the package name.
-          openssl_license="$(ls /usr/share/doc/libssl3*/copyright | head -n 1)"
-          cp "$openssl_license" \
-            "$bundle/prebuilds/linux-arm64/OPENSSL-LICENSE.txt"
-          # Java SDK layout (META-INF/aither/native/linux-aarch64 in a JAR)
-          cp build/native/libaither_java.so "$bundle/java/linux-aarch64/"
-          cp build/native/libaither_shim.so "$bundle/java/linux-aarch64/"
-          cp native/.deps/lua-5.5.1/liblua5.5.so.0 "$bundle/java/linux-aarch64/"
-          cp build/native/lua/aither/transport/_native.so \
-            "$bundle/java/linux-aarch64/lua/aither/transport/"
-          cp build/native/lua/aither/fs/_native.so \
-            "$bundle/java/linux-aarch64/lua/aither/fs/"
-          cp "$openssl_license" \
-            "$bundle/java/linux-aarch64/OPENSSL-LICENSE.txt"
-          cp native/platforms.json "$bundle/"
-          bash scripts/strip-and-check-linux-native.sh \
-            "$bundle/java/linux-aarch64/libaither_java.so" \
-            "$bundle/java/linux-aarch64/libaither_shim.so" \
-            "$bundle/java/linux-aarch64/liblua5.5.so.0" \
-            "$bundle/java/linux-aarch64/lua/aither/transport/_native.so" \
-            "$bundle/java/linux-aarch64/lua/aither/fs/_native.so"
-          find "$bundle" -type f | sort
-
-      - name: Smoke-test the linux-arm64 addon
-        shell: bash
-        env:
-          LD_LIBRARY_PATH: ${{ runner.temp }}/aither-native-linux-arm64/prebuilds/linux-arm64
-        run: |
-          node --input-type=module -e '
-            import { NapiAdapter } from "./sdks/aither-js/bridge/napi/index.js";
-            process.env.AITHER_NODE_ADDON =
-              process.env.RUNNER_TEMP +
-              "/aither-native-linux-arm64/prebuilds/linux-arm64/aither_napi.node";
-            new NapiAdapter();
-            console.log("Aither N-API loaded on linux-arm64");
-          '
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: aither-native-linux-arm64
-          path: ${{ runner.temp }}/aither-native-linux-arm64
-          if-no-files-found: error
-          retention-days: 90
-
   publish-r2:
     # Mirror package artifacts to the public R2 bucket
     # (https://packages.studiosync.com.br, layout aither/<version>/<kind>/<file>).
     # Skips explicitly when R2 secrets are not configured; see
     # docs/packages-r2.md. Nothing is published to npm or Maven Central here.
-    needs: [npm-package, java-jars, linux-arm64-native]
+    needs: [npm-package, java-jars]
     if: ${{ inputs.publish_r2 && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -200,9 +91,4 @@ jobs:
             < <(find "$src" -name '*.tgz' -type f)
           while IFS= read -r f; do upload "$f" java; done \
             < <(find "$src" \( -name '*.jar' -o -name '*.pom' \) -type f)
-          if [ -d "$src/aither-native-linux-arm64" ]; then
-            tar -czf "$RUNNER_TEMP/aither-native-linux-arm64.tgz" \
-              -C "$src" aither-native-linux-arm64
-            upload "$RUNNER_TEMP/aither-native-linux-arm64.tgz" native/linux-arm64
-          fi
           echo "Pin the SHA-256 values above in devkit.json via a reviewed PR."

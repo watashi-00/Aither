@@ -1,5 +1,5 @@
 {
-  "$comment": "Single source of truth for native platform builds. status: published = shipped in registry packages (npm/Maven); packages = built by the Package artifacts workflow as downloadable artifacts only; planned = no build yet. npm packaging scripts intentionally do not consume this file yet (see issue #166).",
+  "$comment": "Single source of truth for native platform builds. status: published = shipped in registry packages (npm/Maven) from the next release; packages = downloadable artifacts only; planned = no build yet; unsupported = deliberately not built.",
   "platforms": [
     {
       "id": "linux-x64",
@@ -11,6 +11,15 @@
       "javaNativeDir": "linux-x86_64"
     },
     {
+      "id": "linux-arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "status": "published",
+      "ciRunner": "ubuntu-22.04-arm",
+      "jsPrebuildDir": "prebuilds/linux-arm64",
+      "javaNativeDir": "linux-aarch64"
+    },
+    {
       "id": "win32-x64",
       "os": "win32",
       "arch": "x64",
@@ -20,26 +29,20 @@
       "javaNativeDir": "windows-x86_64"
     },
     {
-      "id": "linux-arm64",
-      "os": "linux",
-      "arch": "arm64",
-      "status": "packages",
-      "ciRunner": "ubuntu-24.04-arm",
-      "jsPrebuildDir": "prebuilds/linux-arm64",
-      "javaNativeDir": "linux-aarch64",
-      "artifact": "aither-native-linux-arm64"
-    },
-    {
       "id": "darwin-arm64",
       "os": "darwin",
       "arch": "arm64",
-      "status": "planned"
+      "status": "published",
+      "ciRunner": "macos-14",
+      "jsPrebuildDir": "prebuilds/darwin-arm64",
+      "javaNativeDir": "macos-aarch64"
     },
     {
       "id": "darwin-x64",
       "os": "darwin",
       "arch": "x64",
-      "status": "planned"
+      "status": "unsupported",
+      "note": "macOS Intel is not built; Apple Silicon only."
     }
   ]
 }
