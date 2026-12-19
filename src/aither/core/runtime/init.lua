@@ -80,6 +80,7 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field submit_aitheron_chat_stream fun(self: AitherRuntime, id: integer, message: AitherChatMessage, options: table?): integer?, string?
 ---@field submit_execution fun(self: AitherRuntime, request: table, provider: string, deadline_ms: integer, aitheron_id: integer?): integer?, string?
 ---@field poll_executions fun(self: AitherRuntime): AitherExecutionEvents
+---@field wait_executions fun(self: AitherRuntime, timeout_ms: integer?): AitherExecutionEvents
 ---@field concurrency_diagnostics fun(self: AitherRuntime): AitherWorkerPoolStats
 ---@field complete_execution fun(self: AitherRuntime, id: integer, result: any, failure: any?)
 ---@field cancel_execution fun(self: AitherRuntime, id: integer): boolean, string?
@@ -393,6 +394,20 @@ end
 ---@return table events
 function Runtime:poll_executions()
     return Executions.poll(self)
+end
+
+--- Blocking form of poll_executions: parks the owner thread until
+--- execution events are available, the nearest execution deadline
+--- approaches, or timeout_ms expires. Returns the same event table as
+--- poll_executions, possibly empty on timeout. A nil timeout_ms waits
+--- until the next event or deadline and returns immediately when no
+--- execution is in flight. Hosts that cancel executions or deliver host
+--- tool results from the owner thread should pass a bounded timeout_ms
+--- so those calls are not delayed past it.
+---@param timeout_ms integer?
+---@return table events
+function Runtime:wait_executions(timeout_ms)
+    return Executions.wait(self, timeout_ms)
 end
 
 --- Deliver a host tool result to a scheduled Aitheron chat stream that
@@ -733,16 +748,25 @@ function Runtime:stop(options)
             if self.scheduler:is_idle() then
                 break
             end
-            local events = self:poll_executions()
+            -- Park until the next execution event or deadline instead of
+            -- busy-spinning poll_executions; the drain deadline bounds
+            -- the wait when one is configured.
+            local wait_ms = nil
+            if deadline_ms then
+                wait_ms = math.max(0, deadline_ms - self.scheduler.clock())
+            end
+            local events = self:wait_executions(wait_ms)
             record_shutdown_events(events)
             if #events.stream_events == 0 and #events.completions == 0
-                and #events.requests == 0 and #events.cancellations == 0 then
-                -- Waiting on provider or host I/O: yield the owner thread
-                -- briefly instead of busy-spinning poll_executions.
-                local ok, transport = pcall(require, "aither.transport.native")
-                if ok and type(transport.sleep_ms) == "function" then
-                    transport.sleep_ms(1)
-                end
+                and #events.requests == 0 and #events.cancellations == 0
+                and not self.scheduler:is_idle()
+                and not (deadline_ms
+                    and self.scheduler.clock() >= deadline_ms) then
+                -- Progress needs an owner-thread call that shutdown will
+                -- not make (for example a host tool result with no
+                -- deadline left to wake for); fall through to the cancel
+                -- path below instead of parking again.
+                break
             end
         end
     end

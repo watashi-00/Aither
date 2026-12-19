@@ -518,6 +518,80 @@ function Executions.poll(self)
     return output
 end
 
+local function has_events(events)
+    return #events.requests > 0
+        or #events.cancellations > 0
+        or #events.completions > 0
+        or #events.stream_events > 0
+end
+
+--- Blocking form of poll: parks the owner thread until execution events
+--- are available, the nearest execution deadline approaches, or
+--- timeout_ms expires, then returns the same event table as poll.
+--- A nil timeout_ms waits until the next event or deadline; with no
+--- execution in flight it returns immediately instead of parking.
+--- Cancellation and host tool results are owner-thread calls, so a host
+--- that must issue them while executions run should pass a bounded
+--- timeout_ms; the wait never parks past the nearest deadline, so total
+--- deadlines are still enforced while parked.
+---@param timeout_ms integer?
+---@return table events
+function Executions.wait(self, timeout_ms)
+    ensure_scheduler(self)
+    if timeout_ms ~= nil
+        and (not Validation.is_non_negative_integer(timeout_ms)
+            or timeout_ms > 4294967295) then
+        error("wait_executions timeout_ms must be a non-negative integer", 3)
+    end
+    local started_ms = self.scheduler.clock()
+    while true do
+        local events = Executions.poll(self)
+        if has_events(events) or self.scheduler:is_idle() then
+            return events
+        end
+        local now_ms = self.scheduler.clock()
+        local park_ms = nil
+        if timeout_ms ~= nil then
+            park_ms = timeout_ms - (now_ms - started_ms)
+            if park_ms <= 0 then
+                return events
+            end
+        end
+        local deadline_ms = self.scheduler:next_deadline_ms()
+        if deadline_ms ~= nil then
+            local until_deadline_ms = deadline_ms - now_ms
+            if until_deadline_ms <= 0 then
+                -- poll above already advanced expiry. A deadline at or
+                -- before now with no events means progress now needs an
+                -- owner-thread call (for example acknowledging a cancel),
+                -- so return instead of parking or spinning.
+                return events
+            elseif park_ms == nil or until_deadline_ms < park_ms then
+                park_ms = until_deadline_ms
+            end
+        end
+        if park_ms == nil then
+            -- No timeout and no deadline to wake for: nothing can arrive
+            -- while the owner thread is parked.
+            return events
+        end
+        if park_ms > 0 then
+            if self.worker_pool and type(self.worker_pool.wait) == "function" then
+                self.worker_pool:wait(park_ms)
+            else
+                -- No native pool: the only wakeup left is the deadline
+                -- itself, because cancellation and host tool results are
+                -- issued from this same owner thread.
+                local transport = require("aither.transport.native")
+                if type(transport.sleep_ms) ~= "function" then
+                    return events
+                end
+                transport.sleep_ms(park_ms)
+            end
+        end
+    end
+end
+
 ---@param id integer
 ---@param result any
 ---@param failure any?

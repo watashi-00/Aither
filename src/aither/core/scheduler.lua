@@ -47,6 +47,7 @@ local Validation = require("aither.utils.validation")
 ---@field has_task fun(self: AitherScheduler, id: integer): boolean
 ---@field task_ids fun(self: AitherScheduler): integer[]
 ---@field is_idle fun(self: AitherScheduler): boolean
+---@field next_deadline_ms fun(self: AitherScheduler): integer?
 local RuntimeScheduler = {}
 RuntimeScheduler.__index = RuntimeScheduler
 
@@ -467,6 +468,20 @@ function RuntimeScheduler:task_ids()
     end
     table.sort(ids)
     return ids
+end
+
+--- Earliest deadline among unfinished executions, or nil when none are
+--- tracked. A blocking wait parks no longer than this so deadline expiry
+--- is enforced while parked.
+---@return integer?
+function RuntimeScheduler:next_deadline_ms()
+    local earliest = nil
+    for _, task in pairs(self.tasks) do
+        if earliest == nil or task.deadline_ms < earliest then
+            earliest = task.deadline_ms
+        end
+    end
+    return earliest
 end
 
 ---@return boolean
