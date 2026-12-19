@@ -3,6 +3,36 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+/* Process CPU time in milliseconds. clock() is wall time on Windows, so
+ * it cannot prove a parked wait is idle there. */
+static double process_cpu_ms(void)
+{
+#ifdef _WIN32
+    FILETIME creation;
+    FILETIME exit_time;
+    FILETIME kernel;
+    FILETIME user;
+    if (!GetProcessTimes(
+            GetCurrentProcess(), &creation, &exit_time, &kernel, &user)) {
+        return 0.0;
+    }
+    ULARGE_INTEGER kernel_total;
+    ULARGE_INTEGER user_total;
+    kernel_total.LowPart = kernel.dwLowDateTime;
+    kernel_total.HighPart = kernel.dwHighDateTime;
+    user_total.LowPart = user.dwLowDateTime;
+    user_total.HighPart = user.dwHighDateTime;
+    return (double)(kernel_total.QuadPart + user_total.QuadPart) / 10000.0;
+#else
+    return (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
+#endif
+}
 
 #define CHECK(condition, message) \
     do { \
@@ -271,6 +301,188 @@ int main(void)
             && stats.queue_wait_samples == 1,
         "pool statistics should settle after the active task completes"
     );
+    /* Blocking wait: an empty pool parks for the full timeout without
+     * burning CPU, instead of returning immediately like poll. */
+    CHECK(
+        aither_transport_pool_wait(pool, 0) == 0,
+        "wait with a zero timeout should only check for events"
+    );
+    {
+        uint64_t wait_started = aither_transport_monotonic_ms();
+        double cpu_started = process_cpu_ms();
+        CHECK(
+            aither_transport_pool_wait(pool, 300) == 0,
+            "wait on an empty pool should time out without events"
+        );
+        uint64_t wait_elapsed =
+            aither_transport_monotonic_ms() - wait_started;
+        double cpu_ms = process_cpu_ms() - cpu_started;
+        CHECK(
+            wait_elapsed >= 250 && wait_elapsed < 3000,
+            "wait should park until its timeout expires"
+        );
+        CHECK(
+            cpu_ms < 100.0,
+            "parked wait should not burn CPU like busy-polling"
+        );
+    }
+
+    /* Blocking wait wakes when a worker enqueues response data. */
+    task_id = 0;
+    CHECK(
+        aither_transport_pool_submit(
+            pool,
+            "127.0.0.1",
+            port,
+            request,
+            sizeof(request) - 1,
+            5000,
+            5000,
+            sizeof(response_buffer),
+            &task_id
+        ) == AITHER_POOL_OK,
+        "wait wakeup task should submit"
+    );
+    CHECK(
+        aither_transport_listener_accept(listener, 2000, 1000, &server)
+            == AITHER_TRANSPORT_OK,
+        "listener should accept the wait wakeup request"
+    );
+    CHECK(
+        aither_transport_channel_receive(
+            server,
+            request_buffer,
+            sizeof(request_buffer),
+            1000,
+            &request_size
+        ) == AITHER_TRANSPORT_OK,
+        "server should receive the wait wakeup request"
+    );
+    CHECK(
+        aither_transport_channel_send(server, response, sizeof(response) - 1)
+            == AITHER_TRANSPORT_OK,
+        "server should send the wait wakeup response"
+    );
+    aither_transport_channel_close(server);
+    server = NULL;
+    {
+        uint64_t wait_started = aither_transport_monotonic_ms();
+        CHECK(
+            aither_transport_pool_wait(pool, 5000) == 1,
+            "wait should wake when response data is enqueued"
+        );
+        CHECK(
+            aither_transport_monotonic_ms() - wait_started < 2000,
+            "wait should wake on the event, not on its timeout"
+        );
+    }
+    completed = 0;
+    deadline = aither_transport_monotonic_ms() + 5000;
+    while (!completed && aither_transport_monotonic_ms() < deadline) {
+        if (!aither_transport_pool_wait(pool, 1000)) {
+            continue;
+        }
+        while (aither_transport_pool_poll(pool, &event)) {
+            CHECK(event.id == task_id, "waited event should identify the task");
+            if (event.type == AITHER_POOL_EVENT_COMPLETED) {
+                completed = 1;
+            }
+            aither_transport_pool_event_dispose(&event);
+        }
+    }
+    CHECK(completed, "waited task should complete");
+
+    /* A queued task reaching its deadline wakes the wait with a terminal
+     * event even though no worker signals it. */
+    task_id = 0;
+    queued_task_id = 0;
+    CHECK(
+        aither_transport_pool_submit(
+            pool,
+            "127.0.0.1",
+            port,
+            request,
+            sizeof(request) - 1,
+            5000,
+            5000,
+            sizeof(response_buffer),
+            &task_id
+        ) == AITHER_POOL_OK,
+        "deadline blocker task should submit"
+    );
+    CHECK(
+        aither_transport_listener_accept(listener, 2000, 1000, &server)
+            == AITHER_TRANSPORT_OK,
+        "listener should accept the deadline blocker request"
+    );
+    CHECK(
+        aither_transport_channel_receive(
+            server,
+            request_buffer,
+            sizeof(request_buffer),
+            1000,
+            &request_size
+        ) == AITHER_TRANSPORT_OK,
+        "server should receive the deadline blocker request"
+    );
+    CHECK(
+        aither_transport_pool_submit(
+            pool,
+            "127.0.0.1",
+            port,
+            request,
+            sizeof(request) - 1,
+            5000,
+            300,
+            sizeof(response_buffer),
+            &queued_task_id
+        ) == AITHER_POOL_OK,
+        "short-deadline task should queue behind the blocker"
+    );
+    {
+        uint64_t wait_started = aither_transport_monotonic_ms();
+        CHECK(
+            aither_transport_pool_wait(pool, 5000) == 1,
+            "wait should wake when a queued task reaches its deadline"
+        );
+        uint64_t wait_elapsed =
+            aither_transport_monotonic_ms() - wait_started;
+        CHECK(
+            wait_elapsed >= 200 && wait_elapsed < 2000,
+            "queued deadline should wake the wait near the deadline"
+        );
+    }
+    CHECK(
+        aither_transport_pool_poll(pool, &event)
+            && event.id == queued_task_id
+            && event.type == AITHER_POOL_EVENT_FAILED
+            && event.status == AITHER_TRANSPORT_TIMEOUT,
+        "expired queued task should produce a timeout terminal event"
+    );
+    aither_transport_pool_event_dispose(&event);
+    CHECK(
+        aither_transport_channel_send(server, response, sizeof(response) - 1)
+            == AITHER_TRANSPORT_OK,
+        "server should release the deadline blocker request"
+    );
+    aither_transport_channel_close(server);
+    server = NULL;
+    completed = 0;
+    deadline = aither_transport_monotonic_ms() + 5000;
+    while (!completed && aither_transport_monotonic_ms() < deadline) {
+        if (!aither_transport_pool_wait(pool, 1000)) {
+            continue;
+        }
+        while (aither_transport_pool_poll(pool, &event)) {
+            if (event.id == task_id
+                && event.type == AITHER_POOL_EVENT_COMPLETED) {
+                completed = 1;
+            }
+            aither_transport_pool_event_dispose(&event);
+        }
+    }
+    CHECK(completed, "deadline blocker task should complete after release");
+
     result = 0;
 
 cleanup:

@@ -265,6 +265,26 @@ local blocker_result = wait_for(
     queued_runtime
 )
 assert(blocker_result[blocker_id] == "hello world")
+-- Driving a stream with wait_executions parks the owner thread between
+-- native pool events instead of busy-polling poll_executions.
+local waited_id = assert(queued_runtime:submit_aitheron_chat_stream(
+    blocker_agent,
+    { role = "user", content = "concurrent-first" }
+))
+local waited = { completions = {} }
+local wait_iterations = 0
+local wait_deadline = NativeTransport.monotonic_ms() + 5000
+while waited.completions[waited_id] == nil
+    and NativeTransport.monotonic_ms() < wait_deadline do
+    collect_events(queued_runtime:wait_executions(1000), waited)
+    wait_iterations = wait_iterations + 1
+end
+assert(waited.completions[waited_id] == "SUCCEEDED")
+assert(waited[waited_id] == "hello world")
+assert(wait_iterations < 100,
+    "wait_executions should park between events, iterated "
+        .. wait_iterations .. " times")
+
 queued_runtime:stop()
 
 runtime:stop()

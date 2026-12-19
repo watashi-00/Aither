@@ -6,6 +6,10 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <errno.h>
+#include <time.h>
+#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -51,6 +55,7 @@ struct aither_transport_pool {
     pool_mutex mutex;
     pool_condition work_available;
     pool_condition event_space;
+    pool_condition event_available;
     pool_thread *threads;
     size_t worker_count;
     size_t max_tasks;
@@ -114,6 +119,41 @@ static int pool_wait(pool_condition *condition, pool_mutex *mutex)
 #endif
 }
 
+/* Returns 1 when signalled, 0 on timeout, and -1 on error. */
+static int pool_wait_timed(
+    pool_condition *condition,
+    pool_mutex *mutex,
+    uint32_t timeout_ms
+)
+{
+#ifdef _WIN32
+    /* INFINITE (0xFFFFFFFF) would park forever instead of timing out. */
+    if (timeout_ms == INFINITE) {
+        timeout_ms = INFINITE - 1;
+    }
+    if (SleepConditionVariableCS(condition, mutex, timeout_ms)) {
+        return 1;
+    }
+    return GetLastError() == ERROR_TIMEOUT ? 0 : -1;
+#else
+    struct timespec deadline;
+    if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) {
+        return -1;
+    }
+    deadline.tv_sec += (time_t)(timeout_ms / 1000);
+    deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec += 1;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    int status = pthread_cond_timedwait(condition, mutex, &deadline);
+    if (status == 0) {
+        return 1;
+    }
+    return status == ETIMEDOUT ? 0 : -1;
+#endif
+}
+
 static void pool_wake_one(pool_condition *condition)
 {
 #ifdef _WIN32
@@ -132,38 +172,38 @@ static void pool_wake_all(pool_condition *condition)
 #endif
 }
 
-static int pool_conditions_init(
-    pool_condition *work_available,
-    pool_condition *event_space
-)
+static int pool_conditions_init(aither_transport_pool *pool)
 {
 #ifdef _WIN32
-    InitializeConditionVariable(work_available);
-    InitializeConditionVariable(event_space);
+    InitializeConditionVariable(&pool->work_available);
+    InitializeConditionVariable(&pool->event_space);
+    InitializeConditionVariable(&pool->event_available);
     return 1;
 #else
-    if (pthread_cond_init(work_available, NULL) != 0) {
+    if (pthread_cond_init(&pool->work_available, NULL) != 0) {
         return 0;
     }
-    if (pthread_cond_init(event_space, NULL) != 0) {
-        pthread_cond_destroy(work_available);
+    if (pthread_cond_init(&pool->event_space, NULL) != 0) {
+        pthread_cond_destroy(&pool->work_available);
+        return 0;
+    }
+    if (pthread_cond_init(&pool->event_available, NULL) != 0) {
+        pthread_cond_destroy(&pool->event_space);
+        pthread_cond_destroy(&pool->work_available);
         return 0;
     }
     return 1;
 #endif
 }
 
-static void pool_conditions_destroy(
-    pool_condition *work_available,
-    pool_condition *event_space
-)
+static void pool_conditions_destroy(aither_transport_pool *pool)
 {
 #ifndef _WIN32
-    pthread_cond_destroy(work_available);
-    pthread_cond_destroy(event_space);
+    pthread_cond_destroy(&pool->work_available);
+    pthread_cond_destroy(&pool->event_space);
+    pthread_cond_destroy(&pool->event_available);
 #else
-    (void)work_available;
-    (void)event_space;
+    (void)pool;
 #endif
 }
 
@@ -238,6 +278,7 @@ static int enqueue_event(
         pool->active_tasks--;
     }
     pool_wake_all(&pool->event_space);
+    pool_wake_all(&pool->event_available);
     pool_unlock(&pool->mutex);
     return 1;
 }
@@ -384,6 +425,7 @@ static void *pool_worker(void *context)
                 pool->closing = 1;
                 pool_wake_all(&pool->work_available);
                 pool_wake_all(&pool->event_space);
+                pool_wake_all(&pool->event_available);
                 break;
             }
         }
@@ -463,7 +505,7 @@ aither_transport_pool *aither_transport_pool_create(
 #else
     pool_mutex_init(&pool->mutex);
 #endif
-    if (!pool_conditions_init(&pool->work_available, &pool->event_space)) {
+    if (!pool_conditions_init(pool)) {
         pool_mutex_destroy(&pool->mutex);
         free(pool);
         return NULL;
@@ -477,7 +519,7 @@ aither_transport_pool *aither_transport_pool_create(
     if (pool->threads == NULL || pool->events == NULL) {
         free(pool->events);
         free(pool->threads);
-        pool_conditions_destroy(&pool->work_available, &pool->event_space);
+        pool_conditions_destroy(pool);
         pool_mutex_destroy(&pool->mutex);
         free(pool);
         return NULL;
@@ -497,7 +539,7 @@ aither_transport_pool *aither_transport_pool_create(
             }
             free(pool->events);
             free(pool->threads);
-            pool_conditions_destroy(&pool->work_available, &pool->event_space);
+            pool_conditions_destroy(pool);
             pool_mutex_destroy(&pool->mutex);
             free(pool);
             return NULL;
@@ -528,6 +570,7 @@ void aither_transport_pool_destroy(aither_transport_pool *pool)
     }
     pool_wake_all(&pool->work_available);
     pool_wake_all(&pool->event_space);
+    pool_wake_all(&pool->event_available);
     pool_unlock(&pool->mutex);
 
     for (size_t index = 0; index < pool->worker_count; index++) {
@@ -540,7 +583,7 @@ void aither_transport_pool_destroy(aither_transport_pool *pool)
     free_all_tasks(pool->tasks);
     free(pool->events);
     free(pool->threads);
-    pool_conditions_destroy(&pool->work_available, &pool->event_space);
+    pool_conditions_destroy(pool);
     pool_mutex_destroy(&pool->mutex);
     free(pool);
 }
@@ -734,6 +777,7 @@ aither_transport_pool_status aither_transport_pool_cancel(
     }
     pool_wake_all(&pool->event_space);
     pool_wake_all(&pool->work_available);
+    pool_wake_all(&pool->event_available);
     pool_unlock(&pool->mutex);
     return AITHER_POOL_OK;
 }
@@ -801,6 +845,70 @@ int aither_transport_pool_poll(
     pool_wake_all(&pool->event_space);
     pool_unlock(&pool->mutex);
     return 1;
+}
+
+static int pool_event_pending(aither_transport_pool *pool)
+{
+    if (pool->event_count > 0) {
+        return 1;
+    }
+    for (pool_task *task = pool->tasks; task != NULL; task = task->next_all) {
+        if (task->terminal_pending) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int aither_transport_pool_wait(
+    aither_transport_pool *pool,
+    uint32_t timeout_ms
+)
+{
+    if (pool == NULL) {
+        return 0;
+    }
+
+    uint64_t started_at_ms = aither_transport_monotonic_ms();
+    pool_lock(&pool->mutex);
+    for (;;) {
+        expire_queued_tasks(pool, aither_transport_monotonic_ms());
+        if (pool_event_pending(pool) || pool->closing) {
+            pool_unlock(&pool->mutex);
+            return 1;
+        }
+        uint64_t now_ms = aither_transport_monotonic_ms();
+        uint64_t elapsed_ms = now_ms >= started_at_ms
+            ? now_ms - started_at_ms
+            : 0;
+        if (elapsed_ms >= timeout_ms) {
+            pool_unlock(&pool->mutex);
+            return 0;
+        }
+        uint64_t wait_ms = (uint64_t)timeout_ms - elapsed_ms;
+        /* A queued task that reaches its deadline becomes a terminal
+         * event without any worker signalling, so cap the park there. */
+        for (pool_task *task = pool->queue_head;
+             task != NULL;
+             task = task->next_queue) {
+            if (task->deadline_ms > now_ms
+                && task->deadline_ms - now_ms < wait_ms) {
+                wait_ms = task->deadline_ms - now_ms;
+            }
+        }
+        if (wait_ms == 0) {
+            continue;
+        }
+        if (pool_wait_timed(
+                &pool->event_available,
+                &pool->mutex,
+                (uint32_t)wait_ms
+            ) < 0) {
+            int pending = pool_event_pending(pool);
+            pool_unlock(&pool->mutex);
+            return pending;
+        }
+    }
 }
 
 int aither_transport_pool_get_stats(
