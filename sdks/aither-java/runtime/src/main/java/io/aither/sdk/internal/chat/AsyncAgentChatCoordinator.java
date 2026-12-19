@@ -16,7 +16,14 @@ import java.util.function.LongConsumer;
 
 /** Internal coordinator for asynchronous Agent chat executions. */
 public final class AsyncAgentChatCoordinator {
-    private static final long POLL_INTERVAL_MILLIS = 10;
+    /**
+     * Upper bound for one blocking wait on the owner thread. The wait wakes
+     * as soon as the native pool signals an event, so this only bounds how
+     * long queued owner-thread work (submissions, cancellations, shutdown)
+     * can be delayed behind a wait. It matches the previous fixed polling
+     * interval, so that bound does not regress.
+     */
+    private static final long WAIT_TIMEOUT_MILLIS = 10;
     private static final System.Logger LOGGER =
         System.getLogger(AsyncAgentChatCoordinator.class.getName());
 
@@ -136,17 +143,7 @@ public final class AsyncAgentChatCoordinator {
         }
         while (!pendingChats.isEmpty()) {
             try {
-                pollOnOwner(handle);
-                if (!pendingChats.isEmpty()) {
-                    Thread.sleep(POLL_INTERVAL_MILLIS);
-                }
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                failPending(error);
-                throw new IllegalStateException(
-                    "Interrupted while cancelling Agent chat executions",
-                    error
-                );
+                waitOnOwner(handle);
             } catch (RuntimeException | Error error) {
                 failPending(error);
                 throw error;
@@ -203,7 +200,7 @@ public final class AsyncAgentChatCoordinator {
                 return;
             }
             try {
-                pollOnOwner(handle);
+                waitOnOwner(handle);
             } catch (RuntimeException | Error error) {
                 failPending(error);
                 stopPolling();
@@ -211,9 +208,14 @@ public final class AsyncAgentChatCoordinator {
         });
     }
 
-    private void pollOnOwner(long handle) {
-        Object result = runtime.invoke(handle, "poll_executions", new Object[0], true);
-        Map<?, ?> output = requireMap(result, "execution poll result");
+    private void waitOnOwner(long handle) {
+        Object result = runtime.invoke(
+            handle,
+            "wait_executions",
+            new Object[] { WAIT_TIMEOUT_MILLIS },
+            true
+        );
+        Map<?, ?> output = requireMap(result, "execution wait result");
         Object rawCompletions = output.get("completions");
         List<?> completions;
         if (rawCompletions instanceof List<?> values) {
@@ -221,7 +223,7 @@ public final class AsyncAgentChatCoordinator {
         } else if (rawCompletions instanceof Map<?, ?> empty && empty.isEmpty()) {
             completions = List.of();
         } else {
-            throw new IllegalStateException("Execution poll result is missing completions");
+            throw new IllegalStateException("Execution wait result is missing completions");
         }
         for (Object rawCompletion : completions) {
             Map<?, ?> completion = requireMap(rawCompletion, "execution completion");
@@ -318,18 +320,7 @@ public final class AsyncAgentChatCoordinator {
             }
         }
         while (hasPending(agentId)) {
-            pollOnOwner(handle);
-            if (hasPending(agentId)) {
-                try {
-                    Thread.sleep(POLL_INTERVAL_MILLIS);
-                } catch (InterruptedException error) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException(
-                        "Interrupted while cancelling Agent chat executions",
-                        error
-                    );
-                }
-            }
+            waitOnOwner(handle);
         }
     }
 

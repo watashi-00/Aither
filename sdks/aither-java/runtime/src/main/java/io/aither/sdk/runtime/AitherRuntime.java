@@ -104,10 +104,15 @@ public final class AitherRuntime implements AutoCloseable {
 
                 @Override
                 public java.util.concurrent.ScheduledFuture<?> schedulePoll(Runnable poll) {
+                    // The poll operation itself parks in wait_executions
+                    // until an event or its bounded timeout, so no fixed
+                    // delay is added between runs. Rescheduling happens
+                    // after each run completes, which lets owner-thread
+                    // work queued during a wait run before the next wait.
                     return ownerExecutor.scheduleWithFixedDelay(
                         poll,
                         0,
-                        10,
+                        0,
                         TimeUnit.MILLISECONDS
                     );
                 }
