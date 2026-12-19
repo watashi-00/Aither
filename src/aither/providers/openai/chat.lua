@@ -194,6 +194,7 @@ local function build_payload(self, messages, options, stream)
     -- Stateless continuation (store = false) needs the encrypted
     -- reasoning item back from the API to replay it in tool flows.
     if has_reasoning_state(messages)
+        or options.reasoning ~= nil
         or (type(options.options) == "table"
             and options.options.reasoning ~= nil) then
         payload.include = { "reasoning.encrypted_content" }
@@ -238,6 +239,16 @@ local function build_payload(self, messages, options, stream)
             end
         end
     end
+    -- Canonical placement is the top level (declared in
+    -- top_level_options); nested values above stay accepted for direct
+    -- provider calls, and an explicit top-level value wins.
+    for _, name in ipairs({
+        "reasoning", "parallel_tool_calls", "tool_choice"
+    }) do
+        if options[name] ~= nil then
+            payload[name] = options[name]
+        end
+    end
     return payload
 end
 
@@ -252,6 +263,11 @@ function OpenAIChat.new(options)
         reasoning = true
     }
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
+    config.top_level_options = {
+        reasoning = true,
+        parallel_tool_calls = true,
+        tool_choice = true
+    }
     config.supported_chat_options = {
         temperature = true,
         top_p = true,

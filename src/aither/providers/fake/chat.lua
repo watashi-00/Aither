@@ -31,8 +31,10 @@ local Validation = require("aither.utils.validation")
 --- `match_contains` / `match_not_contains` (the last message contains /
 --- does not contain a substring), `match_history_contains` (some
 --- message in the conversation contains a substring), and
---- `match_history_not_contains` (no message contains it), so script drift
---- fails loudly instead of silently answering the wrong turn.
+--- `match_history_not_contains` (no message contains it), and
+--- `match_top_level_options` (the provider call carries these options at
+--- the top level, not inside the generation `options` sub-table), so
+--- script drift fails loudly instead of silently answering the wrong turn.
 ---
 --- Retry options (`retry_max_attempts`, `retry_base_delay`,
 --- `retry_max_delay`) behave exactly as in the bundled HTTP providers: a
@@ -78,6 +80,7 @@ local STEP_NAMES = {
     match_not_contains = true,
     match_history_contains = true,
     match_history_not_contains = true,
+    match_top_level_options = true,
     error = true
 }
 
@@ -206,6 +209,10 @@ local function validate_step(step, index)
     if step.match_history_not_contains ~= nil
         and type(step.match_history_not_contains) ~= "string" then
         step_error(index, "match_history_not_contains must be a string")
+    end
+    if step.match_top_level_options ~= nil
+        and type(step.match_top_level_options) ~= "table" then
+        step_error(index, "match_top_level_options must be a table")
     end
     if step.error ~= nil then
         if type(step.error) == "string" then
@@ -382,6 +389,16 @@ function FakeChat.new(options)
             seed = true,
             stop = true
         },
+        -- Mirror the bundled providers' reasoning switches so scenarios
+        -- can pin top-level placement through the tool loop.
+        top_level_options = {
+            think = true,
+            thinking = true,
+            reasoning = true,
+            reasoning_effort = true,
+            keep_alive = true,
+            format = true
+        },
         steps = steps,
         replaying = replaying,
         verify_requests = options.verify_requests ~= false,
@@ -413,7 +430,7 @@ function FakeChat:_sleep(milliseconds)
     end
 end
 
-function FakeChat:_take_step(messages)
+function FakeChat:_take_step(messages, call_options)
     local index = self.next_step
     local step = self.steps[index]
     if step == nil then
@@ -553,6 +570,27 @@ function FakeChat:_take_step(messages)
         end
     end
 
+    if step.match_top_level_options ~= nil then
+        call_options = call_options or {}
+        for name, expected in pairs(step.match_top_level_options) do
+            local nested = type(call_options.options) == "table"
+                and call_options.options[name] or nil
+            if nested ~= nil
+                or not Fixture.deep_equal(call_options[name], expected) then
+                error(
+                    Errors.new("provider", {
+                        provider = "fake",
+                        message = PROVIDER_NAME .. " script step " .. index
+                            .. " expected top-level option '" .. name
+                            .. "' on the provider call",
+                        retryable = false
+                    }),
+                    0
+                )
+            end
+        end
+    end
+
     if self.replaying and self.verify_requests and step.recorded_request then
         local recorded = step.recorded_request.messages
         if not Fixture.deep_equal(messages, recorded) then
@@ -651,8 +689,8 @@ function FakeChat:_response(step, step_index, messages)
     }
 end
 
-function FakeChat:_attempt(messages)
-    local step, index = self:_take_step(messages)
+function FakeChat:_attempt(messages, call_options)
+    local step, index = self:_take_step(messages, call_options)
     self:_sleep(step.latency_ms or self.latency_ms)
     if step.error ~= nil then
         error(step_failure(step), 0)
@@ -679,7 +717,7 @@ function FakeChat:chat(messages, options)
     Contract.validate_messages(messages)
     local response = ProviderHTTP.execute_with_retry(
         function()
-            return self:_attempt(messages)
+            return self:_attempt(messages, options)
         end,
         self,
         options,
@@ -729,7 +767,7 @@ function FakeChat:chat_stream(messages, options)
     -- after deltas surfaces mid-stream and is never retried.
     local resolved = ProviderHTTP.execute_with_retry(
         function()
-            local step, index = self:_take_step(messages)
+            local step, index = self:_take_step(messages, options)
             self:_sleep(step.latency_ms or self.latency_ms)
             if step.error ~= nil
                 and (step.deltas == nil or #step.deltas == 0)

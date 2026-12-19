@@ -2144,6 +2144,57 @@
       "expect": {
         "content": "still a cat"
       }
+    },
+    {
+      "id": "reasoning-option-tool-loop",
+      "kind": "chat",
+      "script": [
+        {
+          "reasoning": "looking",
+          "content": "",
+          "match_top_level_options": {
+            "think": true
+          },
+          "tool_calls": [
+            {
+              "name": "lookup",
+              "arguments": {
+                "query": "cat"
+              }
+            }
+          ]
+        },
+        {
+          "content": "a cat",
+          "match_top_level_options": {
+            "think": true
+          },
+          "match_contains": "cat"
+        }
+      ],
+      "tools": [
+        {
+          "name": "lookup",
+          "behavior": "result",
+          "result": "cat"
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is this? Use the tool."
+        }
+      ],
+      "options": {
+        "think": true,
+        "temperature": 0
+      },
+      "expect": {
+        "content": "a cat",
+        "tool_calls": [
+          "lookup"
+        ]
+      }
     }
   ]
 }

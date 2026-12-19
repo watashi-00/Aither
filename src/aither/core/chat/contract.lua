@@ -38,8 +38,10 @@ function Contract.validate_messages(messages)
 end
 
 -- Provider-neutral chat option names. These are the only options the Runtime
--- validates cross-provider. Anything else is provider-specific and lives under
--- the `options` sub-table (see each provider's GENERATION_OPTIONS).
+-- validates cross-provider. Anything else is provider-specific: generation
+-- options live under the `options` sub-table (see each provider's
+-- GENERATION_OPTIONS), while options a provider declares in
+-- `top_level_options` stay at the top level of the provider call.
 local CHAT_OPTION_NAMES = {
     temperature = true,
     top_p = true,
@@ -57,8 +59,8 @@ end
 --- Split chat options into provider-neutral and provider-specific groups.
 --
 -- Neutral options (temperature, top_p, ...) are validated against the
--- provider's declared support. Provider-specific options are passed through
--- under the `options` key, as each provider already expects.
+-- provider's declared support. Provider-specific options are placed by
+-- provider_call_options according to the provider's declaration.
 --
 ---@param options table? Raw chat options from the caller.
 ---@return table neutral Provider-neutral options (may be empty).
@@ -81,6 +83,85 @@ function Contract.normalize_chat_options(options)
         end
     end
     return neutral, provider
+end
+
+-- Keys the Runtime itself owns on a provider call. They always stay at the
+-- top level and are never treated as generation options.
+local RUNTIME_OPTION_NAMES = {
+    response_format = true,
+    max_repairs = true,
+    tools = true,
+    on_retry = true,
+    timeout = true,
+    total_timeout = true,
+    stream = true
+}
+
+--- Build the options table handed to a chat provider.
+--
+-- One placement rule for plain chat, streaming, the tool loop, and agent
+-- runs, so an option cannot work until a tool appears and then break:
+-- neutral options and Runtime-owned keys stay at the top level,
+-- provider-specific options the provider declares in `top_level_options`
+-- (Ollama `think` / `keep_alive`, Anthropic `thinking`, OpenAI
+-- `reasoning`, ...) stay at the top level, and every other
+-- provider-specific option goes under the `options` generation
+-- sub-table. Callers may pass provider-specific options at the top level
+-- or inside `options`; declared top-level options are hoisted out of
+-- `options`, and an explicit top-level value wins over a nested one.
+--
+---@param provider table The configured chat provider.
+---@param options table? Raw chat options from the caller.
+---@return table provider_options Options for the provider call.
+function Contract.provider_call_options(provider, options)
+    if options == nil then
+        options = {}
+    end
+    if type(options) ~= "table" then
+        error("Chat options must be a table", 3)
+    end
+    local nested = options.options
+    if nested ~= nil and type(nested) ~= "table" then
+        error("Chat generation options must be a table", 3)
+    end
+    local top_level = type(provider) == "table"
+        and provider.top_level_options or nil
+    if top_level ~= nil and type(top_level) ~= "table" then
+        error("Provider top_level_options must be a table", 3)
+    end
+
+    local call_options = {}
+    local generation = {}
+    local function place(key, value, from_nested)
+        -- Nested generation options stay nested, except declared
+        -- top-level options, which are hoisted so the documented nested
+        -- form (options.thinking) and the top-level form (think) land in
+        -- the same place. Top-level neutral, Runtime-owned, internal,
+        -- and declared options stay at the top level.
+        local hoist = top_level and top_level[key] == true
+        if hoist
+            or (not from_nested and (CHAT_OPTION_NAMES[key]
+                or RUNTIME_OPTION_NAMES[key]
+                or (type(key) == "string"
+                    and key:sub(1, 8) == "_aither_"))) then
+            call_options[key] = value
+        else
+            generation[key] = value
+        end
+    end
+    -- Nested first so an explicit top-level value wins on duplicates.
+    for key, value in pairs(nested or {}) do
+        place(key, value, true)
+    end
+    for key, value in pairs(options) do
+        if key ~= "options" then
+            place(key, value, false)
+        end
+    end
+    if next(generation) ~= nil then
+        call_options.options = generation
+    end
+    return call_options
 end
 
 --- Validate that the provider supports every neutral chat option.

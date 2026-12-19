@@ -216,7 +216,7 @@ local function start_state(
 
     -- Split provider-neutral options from provider-specific ones, then validate
     -- that the configured provider supports every neutral option requested.
-    local neutral_options, provider_options_raw = Contract.normalize_chat_options(options)
+    local neutral_options = Contract.normalize_chat_options(options)
     Contract.validate_chat_option_support(provider, neutral_options)
 
     local response_format = options.response_format
@@ -252,36 +252,23 @@ local function start_state(
         return nil
     end
 
-    local provider_options = {}
-    -- Provider-neutral options go at the top level.
-    for key, value in pairs(neutral_options) do
-        provider_options[key] = value
-    end
-    -- Provider-specific options go under the `options` sub-table, as each
-    -- provider already expects (see each provider's GENERATION_OPTIONS).
-    -- Internal _aither_* keys (e.g. _aither_transport) must stay at the top
-    -- level of provider_options; response_format, max_repairs, tools, and
-    -- on_retry are handled at the top level too.
-    local provider_specific = {}
-    for key, value in pairs(provider_options_raw) do
-        if key ~= "response_format"
-            and key ~= "max_repairs"
-            and key ~= "tools"
-            and key ~= "on_retry"
-            and key:sub(1, 8) ~= "_aither_" then
-            provider_specific[key] = value
-        else
-            provider_options[key] = value
-        end
-    end
-    if next(provider_specific) ~= nil then
-        provider_options.options = provider_specific
-    end
+    -- One placement rule shared with plain chat and streaming: neutral and
+    -- Runtime-owned keys at the top level, provider-declared
+    -- top_level_options (think, thinking, reasoning, ...) at the top
+    -- level, other provider-specific options under `options`.
+    local provider_options = Contract.provider_call_options(provider, options)
     provider_options = Contract.copy_options(
         provider_options,
         runtime.config.timeout,
         runtime.config.total_timeout
     )
+    -- timeout/total_timeout are Runtime configuration, not chat options:
+    -- the loop deadline always comes from the Runtime config (capped by
+    -- an agent run below), and scheduled executions enforce their own
+    -- per-call deadline in the scheduler. A caller-supplied value in
+    -- chat options must not silently shrink the loop deadline.
+    provider_options.timeout = runtime.config.timeout
+    provider_options.total_timeout = runtime.config.total_timeout
     provider_options.max_repairs = nil
     provider_options.response_format = copy_value(response_format)
     if #tools > 0 then
@@ -934,10 +921,7 @@ end
 -- loop state, but it is still a provider call: wrap it so usage and
 -- duration are observed exactly like a tool-loop call.
 local function plain_chat_options(runtime, context, provider, options, operation)
-    local copied = {}
-    for key, value in pairs(options or {}) do
-        copied[key] = value
-    end
+    local copied = Contract.provider_call_options(provider, options)
     local host_on_retry = copied.on_retry
     copied.on_retry = function(attempt, delay_ms, last_error)
         local provider_name, model = Observability.provider_identity(

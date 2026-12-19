@@ -181,6 +181,13 @@ function OllamaChat.new(options)
         reasoning = true
     }
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
+    -- Payload fields, not generation options: they stay at the top level
+    -- of the provider call in plain chat and in the tool loop alike.
+    config.top_level_options = {
+        format = true,
+        keep_alive = true,
+        think = true
+    }
     config.supported_chat_options = {
         temperature = true,
         top_p = true,

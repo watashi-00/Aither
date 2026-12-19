@@ -225,7 +225,12 @@ local function build_payload(self, messages, options, stream)
     if options.options and options.options.max_tokens ~= nil then
         payload.max_tokens = options.options.max_tokens
     end
-    if options.options and options.options.thinking ~= nil then
+    -- Canonical placement is the top level (declared in
+    -- top_level_options); the nested form stays accepted for direct
+    -- provider calls.
+    if options.thinking ~= nil then
+        payload.thinking = options.thinking
+    elseif options.options and options.options.thinking ~= nil then
         payload.thinking = options.options.thinking
     end
     if not Validation.is_positive_integer(payload.max_tokens) then
@@ -253,6 +258,10 @@ function AnthropicChat.new(options)
         reasoning = true
     }
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
+    config.top_level_options = {
+        max_tokens = true,
+        thinking = true
+    }
     config.supported_chat_options = {
         max_tokens = true,
     }

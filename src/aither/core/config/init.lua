@@ -712,6 +712,7 @@ end
 ---@field supports_structured_output? boolean
 ---@field supported_content_types? table<string, true> Typed content part types the provider can represent (text, image, audio, reasoning); undeclared custom providers validate for themselves.
 ---@field service_option_allowlist? table<string, true>
+---@field top_level_options? table<string, true> Provider-specific chat options that stay at the top level of the provider call instead of the generation `options` sub-table (think, thinking, reasoning, ...).
 ---@field ready_async? fun(self: AitherChatModel, options: table): boolean
 ---@field chat fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelResponse
 ---@field chat_stream? fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelStream

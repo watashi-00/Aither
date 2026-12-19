@@ -37,10 +37,19 @@ Each provider declares which neutral options it supports via
 support fails explicitly with `Unsupported chat option: <name>` rather than
 being silently ignored.
 
-Provider-specific options continue to live under the `options` sub-table (each
+Provider-specific generation options live under the `options` sub-table (each
 provider's `GENERATION_OPTIONS`). For example, Ollama generation options such as
 `num_ctx`, `top_k`, and `repeat_penalty` are passed as
-`{ options = { num_ctx = 4096 } }`.
+`{ options = { num_ctx = 4096 } }`. Options that are payload fields rather
+than generation options are declared by each provider in `top_level_options`
+and stay at the top level of the call in plain chat, streaming, and the tool
+loop alike: Ollama `think`, `keep_alive`, and `format`; Anthropic `thinking`
+and `max_tokens`; OpenAI `reasoning`, `parallel_tool_calls`, and
+`tool_choice`; OpenAI-compatible `reasoning_effort`, `max_tokens`,
+`parallel_tool_calls`, and `tool_choice`. Pass them at the top level
+(`{ think = true }`); the nested form (`{ options = { thinking = ... } }`)
+is hoisted to the same place. Custom providers declare their own
+`top_level_options` the same way.
 
 ## Multimodal and reasoning content
 
@@ -72,8 +81,8 @@ Lua providers that declare nothing keep validating for themselves.
 
 | Provider | Image | Audio | Reasoning |
 | --- | --- | --- | --- |
-| OpenAI (Responses) | inline data URL or https URL | no | reasoning items; `provider_state` carries `id` and `encrypted_content`, requested via `include` when `options.reasoning` is set or state is replayed |
-| Anthropic | base64 or https URL source | no | thinking and redacted-thinking blocks; `provider_state` carries `signature` or `redacted_data`; enable with `options.thinking` |
+| OpenAI (Responses) | inline data URL or https URL | no | reasoning items; `provider_state` carries `id` and `encrypted_content`, requested via `include` when the `reasoning` option is set or state is replayed |
+| Anthropic | base64 or https URL source | no | thinking and redacted-thinking blocks; `provider_state` carries `signature` or `redacted_data`; enable with the `thinking` option |
 | Ollama | inline base64 only | no | `thinking` text; enable with the `think` provider option |
 | OpenAI-compatible | `image_url` (data URL or https) | `input_audio` for wav/mp3 | `reasoning_content` text |
 | Fake | yes | yes | scripted `reasoning` / `reasoning_deltas` / `provider_state` |

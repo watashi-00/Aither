@@ -126,7 +126,10 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   (`temperature`, `top_p`, `max_output_tokens`, `seed`, `stop`) is validated
   against each provider's declared support (`supported_chat_options`).
   Unsupported neutral options fail explicitly rather than being silently
-  ignored. Provider-specific options live under the `options` sub-table.
+  ignored. Provider-specific generation options live under the `options`
+  sub-table; options a provider declares in `top_level_options` (`think`,
+  `thinking`, `reasoning`, ...) stay at the top level of the call, in plain
+  chat and in the tool loop alike.
 - **Provider resilience:** chat and embedding configurations may declare
   ordered `fallbacks`, a per-provider `timeout` budget, and a `resilience`
   policy with bounded retry/jitter, a per-provider circuit breaker, and a

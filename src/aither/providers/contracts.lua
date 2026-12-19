@@ -13,7 +13,8 @@ local CONTRACTS = {
         },
         optional_tables = {
             "service_option_allowlist",
-            "supported_content_types"
+            "supported_content_types",
+            "top_level_options"
         }
     },
     embedding = {

@@ -236,6 +236,17 @@ local function build_payload(self, messages, options, stream)
             end
         end
     end
+    -- Canonical placement is the top level (declared in
+    -- top_level_options); nested values above stay accepted for direct
+    -- provider calls, and an explicit top-level value wins.
+    for _, name in ipairs({
+        "max_tokens", "reasoning_effort", "parallel_tool_calls",
+        "tool_choice"
+    }) do
+        if options[name] ~= nil then
+            payload[name] = options[name]
+        end
+    end
     return payload
 end
 
@@ -251,6 +262,12 @@ function CompatibleChat.new(options)
         reasoning = true
     }
     config.service_option_allowlist = SERVICE_OPTION_ALLOWLIST
+    config.top_level_options = {
+        max_tokens = true,
+        reasoning_effort = true,
+        parallel_tool_calls = true,
+        tool_choice = true
+    }
     config.supported_chat_options = {
         temperature = true,
         top_p = true,
