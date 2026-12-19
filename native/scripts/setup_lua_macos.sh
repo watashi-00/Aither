@@ -27,12 +27,21 @@ make --directory "${source_directory}" macosx \
     "MYLDFLAGS=-mmacosx-version-min=${deployment_target}"
 cp "${source_directory}/src/lua" "${dependency_root}/lua"
 
-"${CC:-cc}" -dynamiclib \
-    -mmacosx-version-min="${deployment_target}" \
-    -install_name "@rpath/liblua5.5.dylib" \
-    -compatibility_version 5.5 -current_version 5.5.1 \
-    -o "${dependency_root}/liblua5.5.dylib" \
-    "${source_directory}/src/liblua.a" -lm
+# Link the extracted objects explicitly: ld drops unreferenced members
+# of a static archive when building a dylib, which would produce an
+# empty Lua runtime.
+shared_object_directory="${build_root}/shared-objects"
+mkdir -p "${shared_object_directory}"
+(
+    cd "${shared_object_directory}"
+    ar -x "${source_directory}/src/liblua.a"
+    "${CC:-cc}" -dynamiclib \
+        -mmacosx-version-min="${deployment_target}" \
+        -install_name "@rpath/liblua5.5.dylib" \
+        -compatibility_version 5.5 -current_version 5.5.1 \
+        -o "${dependency_root}/liblua5.5.dylib" \
+        ./*.o -lm
+)
 
 for header in lua.h luaconf.h lauxlib.h lualib.h; do
     cp "${source_directory}/src/${header}" "${dependency_root}/include/${header}"
