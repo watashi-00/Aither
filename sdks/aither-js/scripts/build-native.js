@@ -51,6 +51,7 @@ function findNodeHeaders() {
     process.config.variables.nodedir,
     path.join(os.homedir(), ".cache", "node-gyp", nodeVersion),
     path.join(os.homedir(), ".node-gyp", nodeVersion),
+    path.join(os.homedir(), "Library", "Caches", "node-gyp", nodeVersion),
     process.env.LOCALAPPDATA
       ? path.join(process.env.LOCALAPPDATA, "node-gyp", "Cache", nodeVersion)
       : undefined,
