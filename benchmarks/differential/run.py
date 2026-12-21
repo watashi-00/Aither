@@ -54,7 +54,14 @@ class FakeProvider(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length) if length else b""
-        delay = SEED_DELAY_S if b"[seed]" in body else TURN_DELAY_S
+        delay = TURN_DELAY_S
+        try:
+            messages = json.loads(body or b"{}").get("messages") or []
+            last = str(messages[-1].get("content", "")) if messages else ""
+            if last.startswith("[seed]"):
+                delay = SEED_DELAY_S
+        except (json.JSONDecodeError, AttributeError):
+            pass
         time.sleep(delay)
         try:
             streaming = bool(json.loads(body or b"{}").get("stream"))

@@ -57,6 +57,7 @@ def main() -> None:
         max_retries=0,
         timeout=30,
     )
+    model.invoke([HumanMessage(content="[turn] warmup")])
     init_ms = (time.perf_counter() - started) * 1000
     barrier("READY_INIT")
 

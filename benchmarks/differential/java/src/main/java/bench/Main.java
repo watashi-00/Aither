@@ -41,6 +41,9 @@ public final class Main {
     }
 
     private interface Contender extends AutoCloseable {
+        /** One throwaway turn so class loading and HTTP pools are warm before RSS sampling. */
+        void warmup() throws Exception;
+
         void createResidents(int residents, int concurrency) throws Exception;
 
         double turn(int index) throws Exception;
@@ -129,6 +132,11 @@ public final class Main {
         }
 
         @Override
+        public void warmup() {
+            runtime.chat(List.of(ChatMessage.user("[turn] warmup")));
+        }
+
+        @Override
         public void createResidents(int count, int concurrency) throws Exception {
             for (int i = 0; i < count; i++) {
                 residents.add(runtime.createAitheron(AitheronConfig.builder()
@@ -203,6 +211,13 @@ public final class Main {
         }
 
         @Override
+        public void warmup() {
+            client.prompt().system("warmup").user("[turn] warmup")
+                .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, "warmup"))
+                .call().content();
+        }
+
+        @Override
         public void createResidents(int count, int concurrency) throws Exception {
             for (int i = 0; i < count; i++) {
                 prompts.add(instructions(i));
@@ -256,6 +271,11 @@ public final class Main {
         }
 
         @Override
+        public void warmup() {
+            model.chat("[turn] warmup");
+        }
+
+        @Override
         public void createResidents(int count, int concurrency) throws Exception {
             for (int i = 0; i < count; i++) {
                 dev.langchain4j.memory.ChatMemory memory = dev.langchain4j.memory.chat.MessageWindowChatMemory.withMaxMessages(20);
@@ -298,6 +318,7 @@ public final class Main {
             case "langchain4j" -> new LangChain4jContender(baseUrl);
             default -> throw new IllegalArgumentException("unknown contender " + name);
         };
+        contender.warmup();
         double initMs = (System.nanoTime() - initBegin) / 1_000_000.0;
         barrier("READY_INIT");
 
