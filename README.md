@@ -122,7 +122,10 @@ provider:
 These are Lua heap measurements, not process RSS or a capacity guarantee. They
 exclude native allocations, active requests, and model memory. The benchmark
 command and limitations are documented in
-[concurrency and scale](docs/concurrency.md).
+[concurrency and scale](docs/concurrency.md). A reproducible Linux
+differential benchmark against Spring AI and LangChain, with process RSS,
+throughput, and p50/p95/p99 latency for 10,000 resident conversations, is in
+[performance measurements](docs/performance.md#differential-benchmark-spring-ai-and-langchain).
 
 ## Project status and roadmap
 
