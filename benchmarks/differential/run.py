@@ -355,7 +355,7 @@ def main() -> None:
             ]
         else:
             command = [
-                "java", "-Xms64m", "-Xmx512m", "-cp", classpath,
+                "java", "-Xms256m", "-Xmx256m", "-cp", classpath,
                 "bench.Main", name, base_url,
                 str(args.residents), str(args.sequential_turns),
                 str(args.concurrent_turns), str(args.concurrency),
