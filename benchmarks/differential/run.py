@@ -414,7 +414,7 @@ def main() -> None:
         f"{args.residents} residents, turn provider delay 50 ms loopback.",
         "",
         "| Contender | Init (ms) | Create residents (ms) | RSS init (MiB) | "
-        RSS residents (MiB) | RSS/resident (B) | Heap/resident (B) | Peak RSS (MiB) | "
+        "RSS residents (MiB) | RSS/resident (B) | Heap/resident (B) | Peak RSS (MiB) | "
         "Seq p50/p95/p99 (ms) | Conc throughput (req/s) | Conc p95 (ms) |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |",
     ]
