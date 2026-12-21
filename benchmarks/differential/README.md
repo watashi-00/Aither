@@ -30,7 +30,7 @@ Contenders, each in its own process:
 - After residents are created and a GC barrier passes, the orchestrator
   samples process RSS from `/proc`. Then 200 sequential turns and 640
   concurrent turns at concurrency 64, spread across residents.
-- Java contenders run with `-Xms256m -Xmx256m` (fixed heap, so RSS deltas are not heap-expansion artifacts) on JDK 21. Aither's worker
+- Java contenders run with `-Xms64m -Xmx512m` on JDK 21. Aither's worker
   pool is sized to the declared concurrency (64); the others use virtual
   threads (Java) or a 64-thread pool (Python) for the concurrent phase.
 
