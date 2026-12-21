@@ -72,6 +72,9 @@ public final class Main {
     private static void barrier(String name) throws Exception {
         System.gc();
         Thread.sleep(100);
+        System.gc();
+        long heapUsed = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+        System.out.println("HEAP " + heapUsed);
         System.out.println(name);
         System.out.flush();
         STDIN.readLine();

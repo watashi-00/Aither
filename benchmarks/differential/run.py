@@ -179,12 +179,16 @@ def run_contender(name: str, command: list[str], env: dict) -> dict:
     try:
         for line in proc.stdout:
             line = line.strip()
-            if line == "READY_INIT":
+            if line.startswith("HEAP "):
+                result["heap_bytes"] = int(line.split()[1])
+            elif line == "READY_INIT":
                 result["rss_init_kib"] = rss_kib(proc.pid)
+                result["heap_init_bytes"] = result.pop("heap_bytes", 0)
                 proc.stdin.write("\n")
                 proc.stdin.flush()
             elif line == "READY_RESIDENTS":
                 result["rss_residents_kib"] = rss_kib(proc.pid)
+                result["heap_residents_bytes"] = result.pop("heap_bytes", 0)
                 proc.stdin.write("\n")
                 proc.stdin.flush()
             elif line.startswith("RESULT "):
@@ -376,6 +380,10 @@ def main() -> None:
         result["rss_per_resident_bytes"] = (
             (result["rss_residents_kib"] - result["rss_init_kib"]) * 1024 / args.residents
         )
+        result["heap_per_resident_bytes"] = (
+            (result.get("heap_residents_bytes", 0) - result.get("heap_init_bytes", 0))
+            / args.residents
+        )
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = HERE / "results" / run_id
@@ -406,15 +414,16 @@ def main() -> None:
         f"{args.residents} residents, turn provider delay 50 ms loopback.",
         "",
         "| Contender | Init (ms) | Create residents (ms) | RSS init (MiB) | "
-        "RSS residents (MiB) | RSS/resident (B) | Peak RSS (MiB) | "
+        RSS residents (MiB) | RSS/resident (B) | Heap/resident (B) | Peak RSS (MiB) | "
         "Seq p50/p95/p99 (ms) | Conc throughput (req/s) | Conc p95 (ms) |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |",
     ]
     for r in results:
         lines.append(
             f"| {r['contender']} | {r['init_ms']:.0f} | {r['create_residents_ms']:.0f} | "
             f"{r['rss_init_kib'] / 1024:.1f} | {r['rss_residents_kib'] / 1024:.1f} | "
-            f"{r['rss_per_resident_bytes']:.0f} | {r['rss_peak_kib'] / 1024:.1f} | "
+            f"{r['rss_per_resident_bytes']:.0f} | {r['heap_per_resident_bytes']:.0f} | "
+            f"{r['rss_peak_kib'] / 1024:.1f} | "
             f"{r['sequential_p50_ms']:.1f}/{r['sequential_p95_ms']:.1f}/"
             f"{r['sequential_p99_ms']:.1f} | {r['concurrent_throughput_rps']:.0f} | "
             f"{r['concurrent_p95_ms']:.1f} |"

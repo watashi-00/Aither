@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import tracemalloc
 import json
 import sys
 import time
@@ -36,6 +37,8 @@ def turn_message(index: int) -> str:
 
 def barrier(name: str) -> None:
     gc.collect()
+    current, _peak = tracemalloc.get_traced_memory()
+    print(f"HEAP {current}", flush=True)
     print(name, flush=True)
     sys.stdin.readline()
 
@@ -49,6 +52,7 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=64)
     args = parser.parse_args()
 
+    tracemalloc.start()
     started = time.perf_counter()
     model = ChatOpenAI(
         base_url=args.base_url + "/v1",
