@@ -957,7 +957,8 @@ local function complete_plain(runtime, messages, options, provider, context)
         Chat.complete,
         chat_config(runtime, provider),
         messages,
-        plain_chat_options(runtime, context, effective_provider, options, "chat")
+        plain_chat_options(runtime, context, effective_provider, options, "chat"),
+        true
     )
     local duration_ms = math.max(0, runtime.observability:now_ms() - started)
     context.current_provider_span_id = nil
@@ -1079,7 +1080,8 @@ local function open_plain_stream(runtime, messages, options, provider, context)
         chat_config(runtime, provider),
         messages,
         plain_chat_options(
-            runtime, context, effective_provider, options, "chat_stream")
+            runtime, context, effective_provider, options, "chat_stream"),
+        true
     )
     context.current_provider_span_id = nil
     if not ok then

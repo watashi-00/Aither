@@ -477,16 +477,29 @@ function Content.validate_provider_support(provider, messages, provider_name)
         return
     end
     for _, message in ipairs(messages) do
-        local parts = Content.parts(message.content)
-        if parts then
-            for _, part in ipairs(parts) do
-                if supported[part.type] ~= true then
-                    Content.unsupported(
-                        provider_name
-                            or provider.provider_name
-                            or provider.name
-                            or "provider",
-                        part.type)
+        if type(message.content) == "string" then
+            -- Plain text is one text part; avoid allocating the parts
+            -- table for the common text-only turn.
+            if supported.text ~= true then
+                Content.unsupported(
+                    provider_name
+                        or provider.provider_name
+                        or provider.name
+                        or "provider",
+                    "text")
+            end
+        else
+            local parts = Content.parts(message.content)
+            if parts then
+                for _, part in ipairs(parts) do
+                    if supported[part.type] ~= true then
+                        Content.unsupported(
+                            provider_name
+                                or provider.provider_name
+                                or provider.name
+                                or "provider",
+                            part.type)
+                    end
                 end
             end
         end
