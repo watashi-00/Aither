@@ -51,6 +51,14 @@ class FakeProvider(BaseHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
 
+    def setup(self):
+        super().setup()
+        # Avoid Nagle/delayed-ACK interaction adding ~40 ms to some
+        # HTTP clients; the declared provider delay must be the delay.
+        import socket
+
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
     def log_message(self, *args):  # noqa: D102 - silence access log
         pass
 
