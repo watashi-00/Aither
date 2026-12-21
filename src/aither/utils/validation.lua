@@ -12,7 +12,9 @@ function Validation.is_finite_positive_number(value)
 end
 
 function Validation.is_integer(value)
-    return Validation.is_finite_number(value) and value % 1 == 0
+    -- NaN and infinities fail the modulo test on their own
+    -- (math.huge % 1 is NaN), so no separate finite check is needed.
+    return type(value) == "number" and value % 1 == 0
 end
 
 function Validation.is_positive_integer(value)
@@ -37,18 +39,31 @@ function Validation.is_dense_array(value)
     local count = 0
     local maximum_index = 0
     for index in pairs(value) do
-        if not Validation.is_positive_integer(index) then
+        if type(index) ~= "number" or index < 1 or index % 1 ~= 0 then
             return false
         end
         count = count + 1
-        maximum_index = math.max(maximum_index, index)
+        if index > maximum_index then
+            maximum_index = index
+        end
     end
 
     return count == maximum_index, count
 end
 
 function Validation.is_non_empty_string(value)
-    return type(value) == "string" and not value:match("^%s*$")
+    if type(value) ~= "string" then
+        return false
+    end
+    -- Byte scan instead of a pattern match: this runs on model names
+    -- and identifiers on every turn. %s is space plus \t\n\v\f\r.
+    for index = 1, #value do
+        local byte = value:byte(index)
+        if byte ~= 32 and (byte < 9 or byte > 13) then
+            return true
+        end
+    end
+    return false
 end
 
 function Validation.is_bearer_token(value)

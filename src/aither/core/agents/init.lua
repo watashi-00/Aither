@@ -1490,6 +1490,20 @@ function AgentManager:append_history_turn(
         error("Aitheron is not active", 2)
     end
     tool_messages = tool_messages or {}
+    if not self.session_store then
+        -- No store can fail after the append, so commit in place
+        -- instead of copying the whole history on every turn. The
+        -- appended messages are still copied, so provider or host
+        -- mutation of the turn tables cannot reach resident history.
+        append_history_turn(
+            aitheron.history,
+            user_message,
+            assistant_message,
+            tool_messages,
+            self.max_history_turns
+        )
+        return
+    end
     local next_history = {}
     for _, message in ipairs(aitheron.history) do
         next_history[#next_history + 1] = copy_message(message)
