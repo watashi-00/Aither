@@ -103,20 +103,46 @@ public final class AitherRuntime implements AutoCloseable {
                 }
 
                 @Override
-                public java.util.concurrent.ScheduledFuture<?> schedulePoll(Runnable poll) {
+                public Runnable schedulePoll(java.util.function.BooleanSupplier poll) {
                     // The poll operation itself parks in wait_executions
-                    // until an event or its bounded timeout, so only the
-                    // minimum positive fixed delay is added between runs
-                    // (scheduleWithFixedDelay rejects a zero delay).
-                    // Rescheduling happens after each run completes, which
-                    // lets owner-thread work queued during a wait run
-                    // before the next wait.
-                    return ownerExecutor.scheduleWithFixedDelay(
-                        poll,
-                        0,
-                        1,
-                        TimeUnit.MILLISECONDS
-                    );
+                    // until an event or its bounded timeout, so no fixed
+                    // delay is added between runs: a delay would only add
+                    // latency to starting executions queued during a wait
+                    // and to delivering their completions. Requeueing at
+                    // the tail of the owner queue after each run lets
+                    // owner-thread work submitted during the wait run
+                    // before the next wait starts.
+                    java.util.concurrent.atomic.AtomicBoolean active =
+                        new java.util.concurrent.atomic.AtomicBoolean(true);
+                    Runnable[] loop = new Runnable[1];
+                    loop[0] = () -> {
+                        if (!active.get()) {
+                            return;
+                        }
+                        boolean delivered = poll.getAsBoolean();
+                        if (!active.get()) {
+                            return;
+                        }
+                        try {
+                            // Runs that delivered events requeue at
+                            // once so queued executions start without
+                            // added latency. Runs that only observed
+                            // timed out empty keep a 1 ms
+                            // delay, which batches owner work instead of
+                            // spinning through empty polls.
+                            if (delivered) {
+                                ownerExecutor.execute(loop[0]);
+                            } else {
+                                ownerExecutor.schedule(
+                                    loop[0], 1, TimeUnit.MILLISECONDS);
+                            }
+                        } catch (java.util.concurrent.RejectedExecutionException e) {
+                            // Owner executor is shutting down; polling ends.
+                            active.set(false);
+                        }
+                    };
+                    ownerExecutor.execute(loop[0]);
+                    return () -> active.set(false);
                 }
             }
         );

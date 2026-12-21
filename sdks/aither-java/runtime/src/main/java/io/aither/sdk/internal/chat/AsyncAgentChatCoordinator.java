@@ -9,7 +9,6 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongConsumer;
@@ -59,17 +58,23 @@ public final class AsyncAgentChatCoordinator {
         Object invoke(long handle, String method, Object[] arguments, boolean captureResult);
 
         /**
-         * Schedules recurring polling on the owner thread.
+         * Schedules recurring polling on the owner thread. Each run is
+         * requeued behind owner-thread work submitted while the previous
+         * run was parked in the blocking wait, with no fixed delay added
+         * between runs: the wait itself parks until an event or its
+         * bounded timeout, so a delay would only add latency to starting
+         * queued executions and delivering completions.
          *
-         * @param poll polling operation
-         * @return scheduled polling task
+         * @param poll polling operation reporting whether it delivered
+         *     completions
+         * @return handle that stops further polling runs
          */
-        ScheduledFuture<?> schedulePoll(Runnable poll);
+        Runnable schedulePoll(java.util.function.BooleanSupplier poll);
     }
 
     private final RuntimeAccess runtime;
     private final Map<Long, PendingChat> pendingChats = new LinkedHashMap<>();
-    private ScheduledFuture<?> polling;
+    private Runnable polling;
 
     /**
      * Creates the coordinator for the supplied Runtime access boundary.
@@ -191,24 +196,25 @@ public final class AsyncAgentChatCoordinator {
     }
 
     private void startPolling(long handle) {
-        if (polling != null && !polling.isDone()) {
+        if (polling != null) {
             return;
         }
         polling = runtime.schedulePoll(() -> {
             if (handle == 0 || pendingChats.isEmpty()) {
                 stopPolling();
-                return;
+                return false;
             }
             try {
-                waitOnOwner(handle);
+                return waitOnOwner(handle);
             } catch (RuntimeException | Error error) {
                 failPending(error);
                 stopPolling();
+                return false;
             }
         });
     }
 
-    private void waitOnOwner(long handle) {
+    private boolean waitOnOwner(long handle) {
         Object result = runtime.invoke(
             handle,
             "wait_executions",
@@ -239,6 +245,10 @@ public final class AsyncAgentChatCoordinator {
         if (pendingChats.isEmpty()) {
             stopPolling();
         }
+        Object rawStreamEvents = output.get("stream_events");
+        boolean streamEvents = rawStreamEvents instanceof List<?> values
+            && !values.isEmpty();
+        return !completions.isEmpty() || streamEvents;
     }
 
     private static void completeChat(PendingChat pending, Map<?, ?> completion) {
@@ -335,7 +345,7 @@ public final class AsyncAgentChatCoordinator {
 
     private void stopPolling() {
         if (polling != null) {
-            polling.cancel(false);
+            polling.run();
             polling = null;
         }
     }
