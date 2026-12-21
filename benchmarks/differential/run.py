@@ -38,6 +38,9 @@ SEED_DELAY_S = 0.005
 TURN_DELAY_S = 0.050
 
 
+REQUEST_COUNT = [0]
+
+
 class FakeProvider(BaseHTTPRequestHandler):
     """OpenAI-compatible chat completions with a fixed, declared delay.
 
@@ -52,6 +55,7 @@ class FakeProvider(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
+        REQUEST_COUNT[0] += 1
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length) if length else b""
         delay = TURN_DELAY_S
@@ -344,7 +348,10 @@ def main() -> None:
                 str(args.residents), str(args.sequential_turns),
                 str(args.concurrent_turns), str(args.concurrency),
             ]
-        results.append(run_contender(name, command, env))
+        REQUEST_COUNT[0] = 0
+        result = run_contender(name, command, env)
+        result["provider_requests"] = REQUEST_COUNT[0]
+        results.append(result)
 
     for result in results:
         seq = result.pop("sequential_turn_ms")
