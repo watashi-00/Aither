@@ -418,3 +418,62 @@ exhausted.
 Do not treat 98,082 as a default limit or a cross-machine guarantee. It is a
 machine-specific measurement of the embedded Runtime's Lua state on one Windows
 x86_64 host with default limits.
+
+## Differential benchmark: Spring AI and LangChain
+
+Measured 2026-12-21 with the harness in
+[benchmarks/differential](../benchmarks/differential/README.md), which
+documents the full methodology. Environment: Ubuntu 26.04.1 LTS, kernel
+7.0.0-48-generic, Intel i7-13620H (16 threads), 31 GiB RAM, OpenJDK
+21.0.13.1, Python 3.14.4, Aither built from commit `b5298f1`. Two full
+runs; the table reports the mean. Every contender held 10,000 resident
+conversations with unique 256-character instructions and one seeded
+turn, then ran 200 sequential and 640 concurrent turns at concurrency
+64 against the same loopback OpenAI-compatible fake provider with a
+fixed 50 ms turn delay. Provider request counts were identical
+(10,841 per contender). Java contenders ran with `-Xms64m -Xmx512m`.
+
+| Contender | Init (ms) | Create 10k residents (ms) | RSS init (MiB) | RSS with residents (MiB) | RSS delta/resident (B) | Heap delta/resident (B) | Seq p50/p95/p99 (ms) | Conc throughput (req/s) | Conc p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| Aither (Java SDK) | 143 | 6,144 | 70.6 | 202.7 | 13,845 | 416 | 52.6/53.3/54.0 | 485 | 70.4 |
+| Spring AI 2.1.1 | 749 | 3,258 | 179.7 | 347.0 | 17,549 | 1,841 | 50.8/51.1/51.2 | 254 | 1,187 |
+| LangChain4j 1.25.0 | 420 | 4,002 | 122.5 | 282.0 | 16,725 | 1,111 | 50.9/51.1/51.7 | 314 | 51.5 |
+| LangChain (Python) | 85 | 10,992 | 105.8 | 151.3 | 4,778 | n/a | 51.6/52.1/52.5 | 843 | 90.8 |
+
+Reading the numbers:
+
+- Resident state retained in the managed heap is smallest in Aither
+  (416 B of Java heap per resident; the Lua side retains a comparable
+  few hundred bytes, see the resident measurements above), then
+  LangChain4j (1,111 B), then Spring AI (1,841 B). LangChain Python has
+  no comparable heap figure without distorting instrumentation; its
+  RSS delta per resident is the smallest of the four.
+- RSS delta per resident is dominated by allocator and JVM heap
+  expansion during the seeding churn, not by retained state, and it
+  varied by up to about 20 percent between runs for the JVM contenders.
+  Budget from RSS with residents loaded, not from the delta alone.
+  Absolute RSS with 10,000 residents was lowest for LangChain Python
+  (151 MiB), then Aither (203 MiB), LangChain4j (282 MiB), and Spring
+  AI (347 MiB). LangChain Python is a different stack; its RSS is a
+  Python process, not a JVM.
+- Sequential turn overhead above the 50 ms provider delay is about
+  0.8 ms for Spring AI and LangChain4j, 1.6 ms for LangChain Python,
+  and 2.6 ms for Aither, whose turn crosses JNI into the Lua Runtime
+  and streams the response.
+- Concurrent throughput at concurrency 64 was highest for LangChain
+  Python, then Aither, then LangChain4j, then Spring AI, whose p95 of
+  about 1.2 s shows queueing inside its default HTTP client
+  configuration. These are default configurations; tuning connection
+  pools changes this row.
+- Creating and seeding 10,000 residents was fastest in Spring AI and
+  slowest in LangChain Python, whose default HTTP connection limits
+  throttle the seeding phase.
+
+This measures resident-state cost and per-turn overhead against a fake
+loopback provider. It does not measure model quality, hosted-provider
+latency, TLS, streaming, tool calling, retrieval, persistence, or long
+histories. Reproduce with one command from the repository root:
+
+```bash
+python3 benchmarks/differential/run.py
+```
