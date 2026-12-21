@@ -141,8 +141,8 @@ jobs:
       # run the Java matrix on Linux.
       matrix_include: >-
         ${{ (needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true')
-        && '[{"os":"ubuntu-22.04","java-version":"17"},{"os":"ubuntu-22.04","java-version":"21"},{"os":"ubuntu-22.04","java-version":"25"},{"os":"windows-2022","java-version":"17"},{"os":"windows-2022","java-version":"21"},{"os":"windows-2022","java-version":"25"}]'
-        || '[{"os":"ubuntu-22.04","java-version":"17"},{"os":"ubuntu-22.04","java-version":"21"},{"os":"ubuntu-22.04","java-version":"25"}]' }}
+        && '[{"os":"ubuntu-22.04","java-version":"17","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"21","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"25","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"windows-2022","java-version":"17","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"windows-2022","java-version":"21","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"windows-2022","java-version":"25","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"ubuntu-22.04-arm","java-version":"21","native-artifact":"linux-arm64-native-ci","native-dir":"linux-aarch64"},{"os":"macos-15","java-version":"21","native-artifact":"macos-native-ci","native-dir":"macos-aarch64"}]'
+        || '[{"os":"ubuntu-22.04","java-version":"17","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"21","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"25","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"}]' }}
     permissions:
       contents: read
 

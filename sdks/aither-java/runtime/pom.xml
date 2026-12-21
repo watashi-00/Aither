@@ -90,6 +90,68 @@
                     <include>OPENSSL-LICENSE.txt</include>
                 </includes>
             </resource>
+            <!-- Release and devkit builds stage each platform under
+                 build/native-platforms/<platform>; the flat build/native
+                 entries above cover local Windows/Linux x64 source builds.
+                 Linux aarch64 and macOS arm64 only ever come from the
+                 staged directory, so a local x64 build can never be
+                 mislabeled as another architecture. -->
+            <resource>
+                <directory>${project.basedir}/../../../build/native-platforms/windows-x86_64</directory>
+                <targetPath>META-INF/aither/native/windows-x86_64</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>aither_java.dll</include>
+                    <include>aither_shim.dll</include>
+                    <include>lua55.dll</include>
+                    <include>lua/aither/transport/_native.dll</include>
+                    <include>lua/aither/fs/_native.dll</include>
+                    <include>libssl*.dll</include>
+                    <include>libcrypto*.dll</include>
+                    <include>OPENSSL-LICENSE.txt</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../../../build/native-platforms/linux-x86_64</directory>
+                <targetPath>META-INF/aither/native/linux-x86_64</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>libaither_java.so</include>
+                    <include>libaither_shim.so</include>
+                    <include>liblua5.5.so.0</include>
+                    <include>lua/aither/transport/_native.so</include>
+                    <include>lua/aither/fs/_native.so</include>
+                    <include>OPENSSL-LICENSE.txt</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../../../build/native-platforms/linux-aarch64</directory>
+                <targetPath>META-INF/aither/native/linux-aarch64</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>libaither_java.so</include>
+                    <include>libaither_shim.so</include>
+                    <include>liblua5.5.so.0</include>
+                    <include>lua/aither/transport/_native.so</include>
+                    <include>lua/aither/fs/_native.so</include>
+                    <include>OPENSSL-LICENSE.txt</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../../../build/native-platforms/macos-aarch64</directory>
+                <targetPath>META-INF/aither/native/macos-aarch64</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>libaither_java.dylib</include>
+                    <include>libaither_shim.dylib</include>
+                    <include>liblua5.5.dylib</include>
+                    <include>libssl.3.dylib</include>
+                    <include>libcrypto.3.dylib</include>
+                    <include>lua/aither/transport/_native.so</include>
+                    <include>lua/aither/fs/_native.so</include>
+                    <include>OPENSSL-LICENSE.txt</include>
+                </includes>
+            </resource>
         </resources>
         <plugins>
             <plugin>

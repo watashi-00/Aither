@@ -1,5 +1,5 @@
 {
-  "$comment": "Pinned native bundle sources for per-SDK devkits (issue #169). Platform registry: native/platforms.json. R2 (packages.studiosync.com.br) is the public pre-release package mirror; npm/Maven Central remain official channels when available. Published platforms may download the registry package; packages-only platforms download from R2 when an object is pinned, else the Package artifacts workflow artifact with the GitHub CLI (authenticated) or a local bundle. SHA-256 is verified whenever pinned.",
+  "$comment": "Pinned native bundle sources for per-SDK devkits (issue #169). Platform registry: native/platforms.json. All four published platforms download the registry package (npm for JS, Maven Central JAR for Java); a local bundle directory or archive is always accepted instead. R2 (packages.studiosync.com.br) remains the public pre-release package mirror. New platform packages exist from the first release that ships them; until then pass a local bundle.",
   "bundleVersion": "0.6.0",
   "sources": {
     "linux-x64": {
@@ -15,9 +15,15 @@
       "sha256": null
     },
     "linux-arm64": {
-      "kind": "github-artifact",
-      "workflow": "Package artifacts",
-      "artifact": "aither-native-linux-arm64",
+      "kind": "npm",
+      "package": "@aither-runtime/sdk-js-linux-arm64@0.6.0",
+      "maven": "io.github.watashi-00:aither-sdk:0.6.0",
+      "sha256": null
+    },
+    "darwin-arm64": {
+      "kind": "npm",
+      "package": "@aither-runtime/sdk-js-darwin-arm64@0.6.0",
+      "maven": "io.github.watashi-00:aither-sdk:0.6.0",
       "sha256": null
     }
   },
@@ -39,6 +45,6 @@
         "sha256": "ec37052593fafaa06865f5f571d7a901092ce6d6b07e22ab11c128d6bd46fe2d"
       }
     ],
-    "pendingUpload": "Large objects (npm tarball, aither-sdk JAR with native bundles, linux-arm64 bundle) are uploaded by the Package artifacts workflow once R2 secrets are configured; see docs/packages-r2.md."
+    "pendingUpload": "Large objects (npm tarballs, aither-sdk JAR with native bundles) are uploaded by the Package artifacts workflow once R2 secrets are configured; see docs/packages-r2.md."
   }
 }

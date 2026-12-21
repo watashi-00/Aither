@@ -6,14 +6,9 @@
 # no vcpkg, no local OpenSSL, no compiling the C shim.
 #
 # Bundle sources (pinned in devkit.json, platforms in native/platforms.json):
-#   linux-x64 / win32-x64  public npm platform package
-#                          @aither-runtime/sdk-js-<platform>
-#   linux-arm64            R2 package mirror (packages.studiosync.com.br,
-#                          SHA-256 pinned in devkit.json) when pinned, else
-#                          "Package artifacts" workflow artifact, downloaded
-#                          with the GitHub CLI (requires `gh auth login`;
-#                          workflow artifacts are not public downloads)
-# Any platform also accepts a local bundle directory or .tgz/.zip archive:
+#   all published platforms download the public npm platform package
+#   @aither-runtime/sdk-js-<platform>. New platform packages exist from
+#   the first release that ships them; until then pass a local bundle:
 #   scripts/devkit-js.sh /path/to/bundle
 #   AITHER_DEVKIT_BUNDLE=/path/to/bundle scripts/devkit-js.sh
 set -euo pipefail
@@ -24,10 +19,11 @@ cd "$repo_root"
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) platform="linux-x64" ;;
   Linux-aarch64|Linux-arm64) platform="linux-arm64" ;;
+  Darwin-arm64) platform="darwin-arm64" ;;
   MINGW*-x86_64|MSYS*-x86_64|CYGWIN*-x86_64) platform="win32-x64" ;;
   *)
     echo "error: no devkit bundle for $(uname -s)-$(uname -m)." >&2
-    echo "Supported: linux-x64, win32-x64, linux-arm64 (macOS is planned, see native/platforms.json)." >&2
+    echo "Supported: linux-x64, linux-arm64, win32-x64, darwin-arm64 (macOS Intel is not built, see native/platforms.json)." >&2
     echo "Build from source instead: docs/BUILDING.md" >&2
     exit 1
     ;;
@@ -52,27 +48,6 @@ extract_archive() {
 if [ -n "$bundle" ]; then
   echo "Using local bundle: $bundle"
   if [ -d "$bundle" ]; then cp -R "$bundle"/. "$work"/; else extract_archive "$bundle"; fi
-elif [ "$platform" = "linux-arm64" ]; then
-  r2_url="$(node -p "require('./devkit.json').sources['linux-arm64'].r2 || ''")"
-  if [ -n "$r2_url" ]; then
-    echo "Downloading linux-arm64 bundle from R2: $r2_url"
-    curl -fsSL "$r2_url" -o "$work/bundle.tgz"
-    r2_sha="$(node -p "require('./devkit.json').sources['linux-arm64'].sha256 || ''")"
-    if [ -n "$r2_sha" ]; then
-      echo "$r2_sha  $work/bundle.tgz" | sha256sum -c - >/dev/null \
-        || { echo "error: R2 bundle SHA-256 mismatch; refusing to stage." >&2; exit 1; }
-    fi
-    extract_archive "$work/bundle.tgz"
-  elif ! command -v gh >/dev/null; then
-    echo "error: linux-arm64 bundles are workflow artifacts, not public downloads." >&2
-    echo "Install the GitHub CLI and run 'gh auth login', or pass a local bundle:" >&2
-    echo "  scripts/devkit-js.sh /path/to/aither-native-linux-arm64" >&2
-    exit 1
-  else
-  echo "Downloading aither-native-linux-arm64 artifact (authenticated gh)..."
-  gh run download --repo watashi-00/Aither --name aither-native-linux-arm64 --dir "$work" \
-    || { echo "error: artifact download failed. Is there a completed 'Package artifacts' run, and are you logged in (gh auth login)?" >&2; exit 1; }
-  fi
 else
   pkg="$(node -p "require('./devkit.json').sources['$platform'].package")"
   echo "Downloading pinned native bundle from npm: $pkg"
@@ -81,8 +56,8 @@ else
 fi
 
 # Locate the prebuild directory inside whatever layout we downloaded:
-# npm platform tarball -> package/prebuilds; workflow artifact and local
-# bundles -> prebuilds/<platform> (or the platform directory itself).
+# npm platform tarball -> package/prebuilds; local bundles ->
+# prebuilds/<platform> (or the platform directory itself).
 src=""
 for candidate in "$work/package/prebuilds/$platform" "$work/package/prebuilds" "$work/prebuilds/$platform" "$work/$platform" "$work"; do
   if [ -f "$candidate/aither_napi.node" ]; then src="$candidate"; break; fi

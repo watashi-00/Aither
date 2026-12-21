@@ -78,7 +78,7 @@ jobs:
             fi
           }
 
-          for package in sdk-js sdk-js-linux-x64 sdk-js-win32-x64; do
+          for package in sdk-js sdk-js-linux-x64 sdk-js-linux-arm64 sdk-js-win32-x64 sdk-js-darwin-arm64; do
             download "aither-runtime-${package}-${VERSION}.tgz" \
               "https://registry.npmjs.org/@aither-runtime/${package}/-/${package}-${VERSION}.tgz"
           done

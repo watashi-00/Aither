@@ -53,8 +53,9 @@ never launches, stops, or invokes Docker for a standalone service.
 for integration modules; callers must not close it. It is empty when service
 transport is selected.
 
-Native binaries are currently bundled for Windows x86_64 and Linux x86_64
-using glibc 2.17 or newer. Use service transport on other platforms. JDK 24
+Native binaries are bundled for Windows x86_64, Linux x86_64 and aarch64
+using glibc 2.17 or newer, and macOS arm64. macOS Intel is not built. Use
+service transport on other platforms. JDK 24
 and newer may require the following JVM option for embedded JNI access:
 
 ```text

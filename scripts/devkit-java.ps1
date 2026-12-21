@@ -1,6 +1,6 @@
 # Devkit bootstrap for Java SDK contributors (issue #169).
-# Stages the pinned native bundle into build/native (the layout Maven
-# resources already read) so the Java SDK tests run with only JDK 17+ and
+# Stages the pinned native bundle into
+# build/native-platforms/windows-x86_64 (the layout Maven resources read) so the Java SDK tests run with only JDK 17+ and
 # Maven: no CMake, vcpkg or OpenSSL. Maven wrapper is a follow-up.
 # Sources are pinned in devkit.json; platforms in native/platforms.json.
 # A local bundle directory or .jar/.zip archive can be passed instead:
@@ -48,9 +48,9 @@ try {
     Where-Object { Get-ChildItem -Path $_ -Filter "*aither_java.*" -ErrorAction SilentlyContinue } |
     Select-Object -First 1
   if (-not $src) { throw "Bundle does not contain the $javaDir native library" }
-  New-Item -ItemType Directory -Force -Path "build\native" | Out-Null
-  Copy-Item -Recurse -Force "$src\*" "build\native"
-  Write-Host "Native bundle staged at build\native ($javaDir)"
+  New-Item -ItemType Directory -Force -Path "build\native-platforms\$javaDir" | Out-Null
+  Copy-Item -Recurse -Force "$src\*" "build\native-platforms\$javaDir"
+  Write-Host "Native bundle staged at build\native-platforms\$javaDir"
   Write-Host ""
   Write-Host "Run the Java SDK tests with:"
   Write-Host "  mvn -f sdks\aither-java\runtime\pom.xml test"

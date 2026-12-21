@@ -52,7 +52,9 @@
   },
   "optionalDependencies": {
     "@aither-runtime/sdk-js-linux-x64": "0.6.0",
-    "@aither-runtime/sdk-js-win32-x64": "0.6.0"
+    "@aither-runtime/sdk-js-linux-arm64": "0.6.0",
+    "@aither-runtime/sdk-js-win32-x64": "0.6.0",
+    "@aither-runtime/sdk-js-darwin-arm64": "0.6.0"
   },
   "keywords": [
     "aither",

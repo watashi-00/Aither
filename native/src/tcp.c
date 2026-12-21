@@ -326,6 +326,19 @@ static int aither_tls_sigpipe_end(
 {
     int success = 1;
     if (!guard->was_pending) {
+#ifdef __APPLE__
+        /* macOS has no sigtimedwait. SIGPIPE is still blocked here, so a
+         * pending one is consumed immediately by sigwait. */
+        sigset_t pending;
+        if (sigpending(&pending) != 0) {
+            success = 0;
+        } else if (sigismember(&pending, SIGPIPE) == 1) {
+            int signal_number = 0;
+            if (sigwait(&guard->signal_set, &signal_number) != 0) {
+                success = 0;
+            }
+        }
+#else
         struct timespec no_wait = { 0, 0 };
         int result;
         do {
@@ -338,6 +351,7 @@ static int aither_tls_sigpipe_end(
         if (result < 0 && errno != EAGAIN) {
             success = 0;
         }
+#endif
     }
 
     if (pthread_sigmask(
@@ -1628,6 +1642,29 @@ aither_transport_status aither_transport_channel_try_receive(
             return AITHER_TRANSPORT_CANCELLED;
         }
         return error_code == WSAEWOULDBLOCK
+            ? AITHER_TRANSPORT_TIMEOUT
+            : AITHER_TRANSPORT_IO_ERROR;
+    }
+#elif defined(__APPLE__)
+    /* macOS has no MSG_DONTWAIT; poll first, then receive. */
+    struct pollfd descriptor;
+    descriptor.fd = channel->socket;
+    descriptor.events = POLLIN;
+    descriptor.revents = 0;
+    int ready = poll(&descriptor, 1, 0);
+    if (ready < 0) {
+        return errno == EINTR ? AITHER_TRANSPORT_TIMEOUT
+                              : AITHER_TRANSPORT_IO_ERROR;
+    }
+    if (ready == 0) {
+        return AITHER_TRANSPORT_TIMEOUT;
+    }
+    ssize_t result = recv(channel->socket, buffer, capacity, 0);
+    if (result < 0) {
+        if (aither_cancel_token_is_cancelled(channel->cancel_token)) {
+            return AITHER_TRANSPORT_CANCELLED;
+        }
+        return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK
             ? AITHER_TRANSPORT_TIMEOUT
             : AITHER_TRANSPORT_IO_ERROR;
     }

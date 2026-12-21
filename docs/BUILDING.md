@@ -8,11 +8,10 @@ artifacts.
 ## Platform builds
 
 `native/platforms.json` is the registry of native platform builds:
-`published` platforms ship in the npm/Maven packages (Linux x64, Windows
-x64), `packages` platforms are built only as downloadable artifacts by the
-Package artifacts workflow (Linux ARM64), and `planned` platforms have no
-build yet (macOS). New platform builds land in packages first; registry
-publication follows separately.
+`published` platforms ship in the npm/Maven packages (Linux x64, Linux
+ARM64, Windows x64, macOS arm64), `packages` platforms are built only as
+downloadable artifacts, `planned` platforms have no build yet, and
+`unsupported` platforms are deliberately not built (macOS Intel).
 
 ## Native Runtime prerequisites
 

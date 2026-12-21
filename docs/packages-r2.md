@@ -11,7 +11,7 @@ published there.
 - Index: https://packages.studiosync.com.br/index.json
 - Object layout: `aither/<version>/<kind>/<file>`
   (for example `aither/0.6.0/java/aither-service-client-0.5.0.jar`,
-  `aither/0.6.0/js/<tarball>`, `aither/0.6.0/native/linux-arm64/<bundle>`)
+  `aither/0.6.0/js/<tarball>`)
 
 ## Trust model
 
@@ -39,7 +39,7 @@ Then depend on that version as usual; Maven resolves it locally.
 ## Publishing to R2 (maintainers)
 
 The `Package artifacts` workflow uploads its artifacts (npm tarball, Java
-JARs/POMs, linux-arm64 native bundle) to R2 when these repository secrets
+JARs/POMs) to R2 when these repository secrets
 are configured; without them the upload job skips explicitly and the
 workflow still succeeds:
 

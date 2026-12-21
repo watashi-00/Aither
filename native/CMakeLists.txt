@@ -189,6 +189,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         BUILD_WITH_INSTALL_RPATH TRUE
         INSTALL_RPATH "$ORIGIN/../../.."
     )
+elseif(APPLE)
+    # Lua loads these as _native.so from lua/aither/<module>/; the
+    # bundled Lua and OpenSSL dylibs sit three levels up in the
+    # platform package root.
+    set_target_properties(aither_transport_native aither_fs_native PROPERTIES
+        SUFFIX ".so"
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "@loader_path/../../.."
+    )
 endif()
 
 add_library(aither_shim SHARED
@@ -341,6 +350,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         BUILD_WITH_INSTALL_RPATH TRUE
         INSTALL_RPATH "$ORIGIN"
     )
+elseif(APPLE)
+    set_target_properties(aither_shim PROPERTIES
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_NAME_DIR "@rpath"
+        INSTALL_RPATH "@loader_path"
+    )
 endif()
 
 option(AITHER_BUILD_NODE_API_ADDON "Build the shared Node-API native addon" OFF)
@@ -397,6 +412,15 @@ if(AITHER_BUILD_NODE_API_ADDON)
             BUILD_WITH_INSTALL_RPATH TRUE
             INSTALL_RPATH "$ORIGIN"
         )
+    elseif(APPLE)
+        # Node-API symbols resolve from the host process at load time.
+        target_link_options(aither_napi PRIVATE
+            "LINKER:-undefined,dynamic_lookup"
+        )
+        set_target_properties(aither_napi PROPERTIES
+            BUILD_WITH_INSTALL_RPATH TRUE
+            INSTALL_RPATH "@loader_path"
+        )
     endif()
 endif()
 
@@ -412,27 +436,26 @@ option(AITHER_BUILD_JAVA_SDK "Build the Java JNI SDK library" OFF)
 if(AITHER_BUILD_JAVA_SDK)
     find_package(JNI REQUIRED)
 
-    if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
+        AND NOT APPLE)
         message(FATAL_ERROR
-            "The Java SDK native bundle currently supports Windows x86_64, "
-            "Linux x86_64, and Linux aarch64 only."
+            "The Java SDK native bundle supports Windows x86_64, "
+            "Linux x86_64/aarch64, and macOS arm64 only."
         )
     endif()
-    # Linux aarch64 is built by the Package artifacts workflow as a
-    # downloadable bundle (native/platforms.json: linux-arm64); the
-    # published JAR does not embed it yet.
     set(AITHER_JAVA_SDK_PROCESSOR_SUPPORTED FALSE)
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+        AND NOT APPLE)
         set(AITHER_JAVA_SDK_PROCESSOR_SUPPORTED TRUE)
-    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    elseif((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
         AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         set(AITHER_JAVA_SDK_PROCESSOR_SUPPORTED TRUE)
     endif()
     if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8
         OR NOT AITHER_JAVA_SDK_PROCESSOR_SUPPORTED)
         message(FATAL_ERROR
-            "The Java SDK native bundle currently supports Windows x86_64, "
-            "Linux x86_64, and Linux aarch64 only."
+            "The Java SDK native bundle supports Windows x86_64, "
+            "Linux x86_64/aarch64, and macOS arm64 only."
         )
     endif()
 
@@ -475,7 +498,7 @@ if(AITHER_BUILD_JAVA_SDK)
         endif()
 
         set(AITHER_LUA_RUNTIME_BUNDLE_NAME "lua55.dll")
-    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
         if(NOT AITHER_LUA_RUNTIME_LIBRARY
             OR NOT EXISTS "${AITHER_LUA_RUNTIME_LIBRARY}")
             message(FATAL_ERROR
@@ -484,10 +507,14 @@ if(AITHER_BUILD_JAVA_SDK)
             )
         endif()
 
-        set(AITHER_LUA_RUNTIME_BUNDLE_NAME "liblua5.5.so.0")
+        if(APPLE)
+            set(AITHER_LUA_RUNTIME_BUNDLE_NAME "liblua5.5.dylib")
+        else()
+            set(AITHER_LUA_RUNTIME_BUNDLE_NAME "liblua5.5.so.0")
+        endif()
     endif()
 
-    if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE)
         add_custom_command(TARGET aither_java POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${AITHER_LUA_RUNTIME_LIBRARY}"
@@ -505,6 +532,12 @@ if(AITHER_BUILD_JAVA_SDK)
         set_target_properties(aither_java PROPERTIES
             BUILD_WITH_INSTALL_RPATH TRUE
             INSTALL_RPATH "$ORIGIN"
+        )
+    elseif(APPLE)
+        set_target_properties(aither_java PROPERTIES
+            BUILD_WITH_INSTALL_RPATH TRUE
+            INSTALL_NAME_DIR "@rpath"
+            INSTALL_RPATH "@loader_path"
         )
     endif()
 endif()

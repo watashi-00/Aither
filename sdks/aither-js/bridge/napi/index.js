@@ -58,10 +58,13 @@ export class NapiAdapter {
   }
 }
 
-// Keep in sync with native/platforms.json (published + packages status).
-// linux-arm64 ships in downloadable package artifacts, not yet in the
-// published npm tarball; the loader resolves it when the bundle is present.
-const supportedPlatforms = new Set(["linux-x64", "win32-x64", "linux-arm64"]);
+// Keep in sync with native/platforms.json (published status).
+const supportedPlatforms = new Set([
+  "linux-x64",
+  "linux-arm64",
+  "win32-x64",
+  "darwin-arm64",
+]);
 
 function resolvePlatformPrebuild() {
   const platform = `${process.platform}-${process.arch}`;
@@ -76,8 +79,8 @@ function resolvePlatformPrebuild() {
     const platformPackageRoot = path.dirname(manifestPath);
     return path.join(platformPackageRoot, "prebuilds");
   } catch {
-    // Development layout, then the downloadable bundle layout
-    // (linux-arm64 ships as a package artifact with prebuilds/<platform>).
+    // Development layout, then the devkit bundle layout
+    // (prebuilds/<platform> staged by scripts/devkit-js.sh).
     const candidates = [
       path.join(packageRoot, "platforms", platform, "prebuilds"),
       path.join(packageRoot, "prebuilds", platform),
@@ -97,7 +100,7 @@ function loadNativeAddon(configuredPath) {
   ) {
     throw new Error(
       `Aither JavaScript SDK does not support platform ${platform}. ` +
-        "Supported platforms: linux-x64, win32-x64, linux-arm64. " +
+        "Supported platforms: linux-x64, linux-arm64, win32-x64, darwin-arm64. " +
         "Set AITHER_NODE_ADDON to a locally built addon to override.",
     );
   }

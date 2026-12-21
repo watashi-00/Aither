@@ -47,6 +47,16 @@ jobs:
           name: npm-prebuild-linux-x64
           path: sdks/aither-js/platforms/linux-x64
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-prebuild-linux-arm64
+          path: sdks/aither-js/platforms/linux-arm64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-prebuild-darwin-arm64
+          path: sdks/aither-js/platforms/darwin-arm64
+
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -91,7 +101,9 @@ jobs:
           const files = [
             "package.json",
             "platforms/linux-x64/package.json",
-            "platforms/win32-x64/package.json"
+            "platforms/linux-arm64/package.json",
+            "platforms/win32-x64/package.json",
+            "platforms/darwin-arm64/package.json"
           ];
 
           for (const file of files) {
@@ -102,7 +114,9 @@ jobs:
               manifest.optionalDependencies = {
                 ...manifest.optionalDependencies,
                 "@aither-runtime/sdk-js-linux-x64": version,
-                "@aither-runtime/sdk-js-win32-x64": version
+                "@aither-runtime/sdk-js-linux-arm64": version,
+                "@aither-runtime/sdk-js-win32-x64": version,
+                "@aither-runtime/sdk-js-darwin-arm64": version
               };
             }
 
@@ -126,10 +140,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node ./scripts/verify-package.js linux-x64
-          node ./scripts/verify-package.js win32-x64
-          npm pack --dry-run ./platforms/linux-x64
-          npm pack --dry-run ./platforms/win32-x64
+          for platform in linux-x64 linux-arm64 win32-x64 darwin-arm64; do
+            node ./scripts/verify-package.js "$platform"
+            npm pack --dry-run "./platforms/$platform"
+          done
 
       - name: Create npm tarballs
         id: pack
@@ -144,57 +158,15 @@ jobs:
           npm pack --json --pack-destination "$output_directory" \
             > "$RUNNER_TEMP/npm-pack-main.json"
 
-          npm pack --json --pack-destination "$output_directory" \
-            ./platforms/linux-x64 \
-            > "$RUNNER_TEMP/npm-pack-linux.json"
-
-          npm pack --json --pack-destination "$output_directory" \
-            ./platforms/win32-x64 \
-            > "$RUNNER_TEMP/npm-pack-windows.json"
-
-          main_file="$(node -e 'const fs = require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/npm-pack-main.json")"
-
-          linux_file="$(node -e 'const fs = require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/npm-pack-linux.json")"
-
-          windows_file="$(node -e 'const fs = require("node:fs"); process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1], "utf8"))[0].filename)' "$RUNNER_TEMP/npm-pack-windows.json")"
-
-          echo "main_file=$main_file" >> "$GITHUB_OUTPUT"
-          echo "linux_file=$linux_file" >> "$GITHUB_OUTPUT"
-          echo "windows_file=$windows_file" >> "$GITHUB_OUTPUT"
+          for platform in linux-x64 linux-arm64 win32-x64 darwin-arm64; do
+            npm pack --json --pack-destination "$output_directory" \
+              "./platforms/$platform" \
+              > "$RUNNER_TEMP/npm-pack-$platform.json"
+          done
 
           echo "Created npm packages:"
           ls -lh "$output_directory"
-
-      - name: Smoke-test the packed npm packages
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          package_directory="$RUNNER_TEMP/aither-npm-package"
-          install_root="$RUNNER_TEMP/aither-npm-smoke"
-
-          main_tarball="$package_directory/${{ steps.pack.outputs.main_file }}"
-          linux_tarball="$package_directory/${{ steps.pack.outputs.linux_file }}"
-
-          npm install --prefix "$install_root" --omit=optional \
-            "$main_tarball" \
-            "$linux_tarball"
-
-          cd "$install_root"
-
-          node --input-type=module -e '
-            import { createRuntime } from "@aither-runtime/sdk-js";
-
-            const runtime = await createRuntime({
-              chat: { provider: "ollama", model: "llama3.2:latest" }
-            });
-
-            try {
-              await runtime.start();
-            } finally {
-              await runtime.close();
-            }
-          '
+          test "$(find "$output_directory" -name '*.tgz' | wc -l)" -eq 5
 
       - uses: actions/upload-artifact@v7
         with:
@@ -261,15 +233,21 @@ jobs:
 
           try {
             node --input-type=module -e '
-              import { createRuntime } from "@aither-runtime/sdk-js";
+              import { createRuntime, fakeProvider } from "@aither-runtime/sdk-js";
 
               const runtime = await createRuntime({
-                chat: { provider: "ollama", model: "llama3.2:latest" }
+                chat: fakeProvider([{ content: "smoke ok" }])
               });
 
               try {
                 await runtime.start();
-                console.log("Windows packed SDK runtime started successfully.");
+                const response = await runtime.chat([
+                  { role: "user", content: "ping" }
+                ]);
+                if (response.message.content !== "smoke ok") {
+                  throw new Error("Unexpected smoke response");
+                }
+                console.log("Windows packed SDK chat turn ok.");
               } finally {
                 await runtime.close();
               }
@@ -281,3 +259,60 @@ jobs:
           } finally {
             Pop-Location
           }
+
+  smoke-test-unix:
+    # Clean-install smoke per Unix platform: install the packed main and
+    # platform tarballs into an empty prefix and run one fake-provider
+    # chat turn through the installed optional package.
+    needs: pack
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x64
+          - os: ubuntu-22.04-arm
+            platform: linux-arm64
+          - os: macos-15
+            platform: darwin-arm64
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: aither-npm-packages
+          path: npm-artifact
+
+      - name: Install packed npm packages and run a chat turn
+        shell: bash
+        run: |
+          set -euo pipefail
+          main_tarball="$(find npm-artifact -maxdepth 1 -name 'aither-runtime-sdk-js-[0-9]*.tgz' -print -quit)"
+          platform_tarball="$(find npm-artifact -maxdepth 1 -name 'aither-runtime-sdk-js-${{ matrix.platform }}-*.tgz' -print -quit)"
+          test -n "$main_tarball" && test -n "$platform_tarball"
+          install_root="$RUNNER_TEMP/aither-npm-smoke"
+          npm install --prefix "$install_root" --omit=optional \
+            "$PWD/$main_tarball" "$PWD/$platform_tarball"
+          cd "$install_root"
+          node --input-type=module -e '
+            import { createRuntime, fakeProvider } from "@aither-runtime/sdk-js";
+            const runtime = await createRuntime({
+              chat: fakeProvider([{ content: "smoke ok" }])
+            });
+            try {
+              await runtime.start();
+              const response = await runtime.chat([
+                { role: "user", content: "ping" }
+              ]);
+              if (response.message.content !== "smoke ok") {
+                throw new Error("Unexpected smoke response: " + JSON.stringify(response));
+              }
+              console.log("Packed SDK chat turn ok on ${{ matrix.platform }}.");
+            } finally {
+              await runtime.close();
+            }
+          '
