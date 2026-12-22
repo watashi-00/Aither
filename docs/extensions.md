@@ -482,10 +482,13 @@ this build/install step, not to run the host.
 
 ## Scaffolding an extension
 
-From the extension project directory, create the initial files with:
+The scaffold generator lives in the
+[aither-cli](https://github.com/watashi-00/aither-cli) repository, not in
+the runtime. From the extension project directory, create the initial
+files with:
 
 ```text
-lua aither --extension ./ --name sample-search
+aither extension scaffold ./ --name sample-search
 ```
 
 The command creates `manifest.lua`, `init.lua`, a LuaRocks rockspec, and

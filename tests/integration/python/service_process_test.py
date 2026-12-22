@@ -31,77 +31,8 @@ def service_test_environment():
     return environment
 
 
-class ExtensionCliTest(unittest.TestCase):
-    def test_scaffolds_extension_without_overwriting_files(self):
-        with tempfile.TemporaryDirectory(prefix="aither-extension-cli-test-") as directory:
-            result = subprocess.run(
-                [
-                    "lua",
-                    "aither",
-                    "--extension",
-                    directory,
-                    "--name",
-                    "sample-search",
-                ],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(
-                {path.name for path in Path(directory).iterdir()},
-                {
-                    "manifest.lua",
-                    "init.lua",
-                    "aither-sample-search-1.0.0-1.rockspec",
-                    "test_extension.lua",
-                },
-            )
-
-            rockspec = Path(directory) / "aither-sample-search-1.0.0-1.rockspec"
-            rockspec_contents = rockspec.read_text(encoding="utf-8")
-            self.assertIn("aither.extensions.sample_search", rockspec_contents)
-            rockspec_check = subprocess.run(
-                ["lua", "-e", f"assert(loadfile({lua_quote(rockspec)}))"],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            self.assertEqual(rockspec_check.returncode, 0, rockspec_check.stderr)
-
-            smoke_test = subprocess.run(
-                ["lua", "test_extension.lua"],
-                cwd=directory,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            self.assertEqual(smoke_test.returncode, 0, smoke_test.stderr)
-
-            repeated = subprocess.run(
-                [
-                    "lua",
-                    "aither",
-                    "--extension",
-                    directory,
-                    "--name",
-                    "sample-search",
-                ],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            self.assertNotEqual(repeated.returncode, 0)
-            self.assertIn("Refusing to overwrite", repeated.stderr)
-
-    def test_luarocks_tree_loads_generated_extension(self):
+class ExtensionLuaRocksTest(unittest.TestCase):
+    def test_luarocks_tree_loads_extension(self):
         if shutil.which("luarocks") is None:
             self.skipTest("LuaRocks is not installed")
 
@@ -109,22 +40,58 @@ class ExtensionCliTest(unittest.TestCase):
             project = Path(directory) / "extension"
             tree = Path(directory) / "tree"
             project.mkdir()
-            generated = subprocess.run(
-                [
-                    "lua",
-                    "aither",
-                    "--extension",
-                    str(project),
-                    "--name",
-                    "sample-search",
-                ],
-                cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
+            # The scaffold generator lives in the aither-cli repository;
+            # this fixture keeps the loader coverage independent of it.
+            (project / "manifest.lua").write_text(
+                "return {\n"
+                '    name = "com.example.sample-search",\n'
+                '    version = "1.0.0",\n'
+                '    aither_api = ">=1, <2",\n'
+                '    entrypoint = "init",\n'
+                "    requires = {},\n"
+                "    provides = {}\n"
+                "}\n",
+                encoding="utf-8",
             )
-            self.assertEqual(generated.returncode, 0, generated.stderr)
+            (project / "init.lua").write_text(
+                "return {\n"
+                "    initialize = function(runtime, config)\n"
+                "        return {\n"
+                "            run = function(arguments)\n"
+                "                return {\n"
+                '                    message = arguments.message or "Hello from sample-search"\n'
+                "                }\n"
+                "            end\n"
+                "        }\n"
+                "    end\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            rockspec = project / "aither-sample-search-1.0.0-1.rockspec"
+            rockspec.write_text(
+                'package = "aither-sample-search"\n'
+                'version = "1.0.0-1"\n'
+                "source = {\n"
+                '    url = "git+https://github.com/OWNER/REPOSITORY.git",\n'
+                '    tag = "v1.0.0"\n'
+                "}\n"
+                "description = {\n"
+                '    summary = "Aither extension sample-search",\n'
+                '    detailed = "Generated Aither extension scaffold.",\n'
+                '    license = "MIT"\n'
+                "}\n"
+                "dependencies = {\n"
+                '    "lua >= 5.5"\n'
+                "}\n"
+                "build = {\n"
+                '    type = "builtin",\n'
+                "    modules = {\n"
+                '        [ "aither.extensions.sample_search" ] = "init.lua",\n'
+                '        [ "aither.extensions.sample_search.manifest" ] = "manifest.lua"\n'
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
 
             lua_version = subprocess.run(
                 [
@@ -199,6 +166,8 @@ class ExtensionCliTest(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(loaded.returncode, 0, loaded.stderr)
+
+
 
 
 class ServiceProcessTest(unittest.TestCase):
