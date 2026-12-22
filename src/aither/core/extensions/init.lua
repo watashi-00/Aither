@@ -6,7 +6,13 @@ local LocalSource = require("aither.core.extensions.sources.local")
 local LuaRocksSource = require("aither.core.extensions.sources.luarocks")
 local Validation = require("aither.utils.validation")
 
-local API_VERSION = 1
+-- Current extension compatibility level. Adding new extension-facing API
+-- does not raise this value; altering or removing existing extension-facing
+-- API does. An extension declaring a lower compatibility is deprecated but
+-- still loads and remains supported, with an explicit warning in its load
+-- metadata. An extension declaring a higher compatibility requires a newer
+-- Runtime and is rejected.
+local COMPATIBILITY_VERSION = 1
 
 local function join_path(directory, path)
     if directory:sub(-1) == "/" or directory:sub(-1) == "\\" then
@@ -78,18 +84,64 @@ local function validate_string_array(value, description)
     return value
 end
 
-local function supports_api_version(value)
-    if type(value) ~= "string" then
-        return false
+-- Validates the three manifest versions: the extension's own version, the
+-- Aither version it targets (aither_version, informational), and its integer
+-- compatibility level, which is the value that gates loading. Returns the
+-- compatibility info carried into load metadata.
+local function validate_manifest_versions(manifest, name)
+    if rawget(manifest, "aither_api") ~= nil then
+        error(
+            "Extension manifest field aither_api is no longer supported; "
+                .. "declare aither_version and compatibility instead",
+            3
+        )
+    end
+    if not Validation.is_non_empty_string(rawget(manifest, "version")) then
+        error("Extension manifest requires a version", 3)
+    end
+    local aither_version = rawget(manifest, "aither_version")
+    if not Validation.is_non_empty_string(aither_version) then
+        error(
+            "Extension manifest requires aither_version, the Aither version "
+                .. "the extension targets",
+            3
+        )
+    end
+    local compatibility = rawget(manifest, "compatibility")
+    if not Validation.is_non_negative_integer(compatibility) then
+        error(
+            "Extension manifest compatibility must be a non-negative integer",
+            3
+        )
+    end
+    if compatibility > COMPATIBILITY_VERSION then
+        error(
+            "Extension " .. name
+                .. " requires Aither compatibility " .. compatibility
+                .. ", but this Runtime provides compatibility "
+                .. COMPATIBILITY_VERSION
+                .. "; update Aither to load this extension",
+            3
+        )
     end
 
-    local minimum, maximum = value:match("^%s*>=%s*(%d+)%s*,%s*<%s*(%d+)%s*$")
-    minimum = tonumber(minimum)
-    maximum = tonumber(maximum)
-    return minimum ~= nil
-        and maximum ~= nil
-        and minimum <= API_VERSION
-        and API_VERSION < maximum
+    local deprecated = compatibility < COMPATIBILITY_VERSION
+    local warning
+    if deprecated then
+        warning = "Extension " .. name
+            .. " targets Aither compatibility " .. compatibility
+            .. ", which is deprecated; this Runtime provides compatibility "
+            .. COMPATIBILITY_VERSION
+            .. ". The extension still loads and remains supported, but it "
+            .. "should be updated to compatibility "
+            .. COMPATIBILITY_VERSION .. "."
+    end
+    return {
+        aither_version = aither_version,
+        compatibility = compatibility,
+        deprecated = deprecated,
+        warning = warning
+    }
 end
 
 local function validate_manifest(manifest)
@@ -100,12 +152,7 @@ local function validate_manifest(manifest)
     if not valid_extension_name(name) then
         error("Extension manifest name must be a valid extension identifier", 3)
     end
-    if not Validation.is_non_empty_string(rawget(manifest, "version")) then
-        error("Extension manifest requires a version", 3)
-    end
-    if not supports_api_version(rawget(manifest, "aither_api")) then
-        error("Extension requires an unsupported Aither extension API version", 3)
-    end
+    local compatibility_info = validate_manifest_versions(manifest, name)
 
     local requires = rawget(manifest, "requires")
     if requires ~= nil then
@@ -146,7 +193,8 @@ local function validate_manifest(manifest)
         end
     end
 
-    return validate_entrypoint(rawget(manifest, "entrypoint"))
+    return validate_entrypoint(rawget(manifest, "entrypoint")),
+        compatibility_info
 end
 
 local function extend_package_path(extension_path)
@@ -207,7 +255,7 @@ local function load_extension(
     manifest_path,
     config,
     provided_manifest,
-    provided_entrypoint,
+    provided_validation,
     module_name,
     dependencies_resolved
 )
@@ -231,7 +279,13 @@ local function load_extension(
                 {}
             )
         end
-        local entrypoint = provided_entrypoint or validate_manifest(manifest)
+        local entrypoint, compatibility_info
+        if provided_validation then
+            entrypoint = provided_validation.entrypoint
+            compatibility_info = provided_validation.compatibility_info
+        else
+            entrypoint, compatibility_info = validate_manifest(manifest)
+        end
         local name = rawget(manifest, "name")
         if not dependencies_resolved
             and rawlen(rawget(manifest, "requires") or {}) > 0 then
@@ -312,6 +366,10 @@ local function load_extension(
         local metadata = {
             name = name,
             version = rawget(manifest, "version"),
+            aither_version = compatibility_info.aither_version,
+            compatibility = compatibility_info.compatibility,
+            deprecated = compatibility_info.deprecated,
+            warning = compatibility_info.warning,
             state = "STARTED"
         }
         self.extensions[name] = {
@@ -544,9 +602,10 @@ function ExtensionManager:load_all(options)
             local manifest_name = manifest_ok and type(manifest) == "table"
                 and rawget(manifest, "name")
                 or nil
-            local entrypoint_ok, entrypoint
+            local entrypoint_ok, entrypoint, compatibility_info
             if manifest_ok then
-                entrypoint_ok, entrypoint = pcall(validate_manifest, manifest)
+                entrypoint_ok, entrypoint, compatibility_info =
+                    pcall(validate_manifest, manifest)
             else
                 entrypoint_ok = false
                 entrypoint = manifest
@@ -572,7 +631,10 @@ function ExtensionManager:load_all(options)
                     candidate_order = candidate_order + 1
                     local candidate = {
                         manifest = manifest,
-                        entrypoint = entrypoint,
+                        validation = {
+                            entrypoint = entrypoint,
+                            compatibility_info = compatibility_info
+                        },
                         manifest_path = discovered.manifest_path,
                         module_name = discovered.module_name,
                         source = source_options.type,
@@ -870,7 +932,7 @@ function ExtensionManager:load_all(options)
                 candidate.manifest_path,
                 options.config[name],
                 candidate.manifest,
-                candidate.entrypoint,
+                candidate.validation,
                 candidate.module_name,
                 true
             )
@@ -1010,14 +1072,17 @@ function ExtensionManager:shutdown_all()
     end
 end
 
-Extensions.API_VERSION = API_VERSION
+Extensions.COMPATIBILITY_VERSION = COMPATIBILITY_VERSION
 ---@param manifest table
 ---@return boolean valid
 ---@return string detail Validated entrypoint when valid, otherwise a validation error.
+---@return table? compatibility_info Declared aither_version and compatibility,
+---whether the extension is deprecated, and its deprecation warning when it is.
 function Extensions.validate_manifest(manifest)
-    local ok, entrypoint = pcall(validate_manifest, manifest)
+    local ok, entrypoint, compatibility_info =
+        pcall(validate_manifest, manifest)
     if ok then
-        return true, entrypoint
+        return true, entrypoint, compatibility_info
     end
     return false, entrypoint
 end
