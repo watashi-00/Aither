@@ -71,11 +71,11 @@ jobs:
       - run:
           name: Package darwin artifact with checksums
           command: bash scripts/ci/macos-release.sh package
+      # Store the directory, not each file under one destination:
+      # two files stored to the same destination path overwrite
+      # each other, which left only the checksum artifact behind.
       - store_artifacts:
-          path: build/circleci-artifacts/aither-darwin-arm64.tar.gz
-          destination: darwin
-      - store_artifacts:
-          path: build/circleci-artifacts/aither-darwin-arm64.tar.gz.sha256
+          path: build/circleci-artifacts
           destination: darwin
 
 workflows:
