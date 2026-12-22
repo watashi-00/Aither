@@ -70,16 +70,23 @@ class Registry:
         except urllib.error.HTTPError as error:
             return error.code, error.read()
 
-    def npm_version_url(self, package_name: str, version: str) -> str:
+    def npm_package_url(self, package_name: str) -> str:
         quoted = urllib.parse.quote(package_name, safe="")
-        return f"{self.npm_registry}/{quoted}/{version}"
+        return f"{self.npm_registry}/{quoted}"
 
     def npm_exists(self, package_name: str, version: str) -> bool:
+        # GitHub Packages answers the per-version metadata endpoint
+        # with HTTP 405; the package metadata document is the read
+        # path it serves, with every published version under
+        # "versions".
         status, body = self.request(
-            "GET", self.npm_version_url(package_name, version))
+            "GET", self.npm_package_url(package_name))
         if status == 200:
             payload = json.loads(body.decode("utf-8"))
-            integrity = (payload.get("dist") or {}).get("integrity", "")
+            entry = (payload.get("versions") or {}).get(version)
+            if entry is None:
+                return False
+            integrity = (entry.get("dist") or {}).get("integrity", "")
             if not integrity:
                 raise fail(f"npm registry metadata for {package_name}@"
                            f"{version} has no dist.integrity")

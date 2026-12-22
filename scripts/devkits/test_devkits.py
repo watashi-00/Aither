@@ -253,6 +253,47 @@ class PublishTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_npm_exists_reads_package_metadata(self):
+        # GitHub Packages answers the per-version metadata endpoint
+        # with HTTP 405 and serves the package document instead.
+        paths = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                paths.append(self.path)
+                if self.path.endswith("/" + VERSION):
+                    self.send_response(405)
+                    self.end_headers()
+                    return
+                body = json.dumps({"versions": {
+                    VERSION: {"dist": {"integrity": "sha512-test"}},
+                }}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            registry = publish_devkits.Registry(
+                "test-token",
+                npm_registry=f"http://127.0.0.1:{server.server_port}")
+            name = "@watashi-00/aither-devkit-js-linux-x64"
+            self.assertTrue(registry.npm_exists(name, VERSION))
+            self.assertFalse(registry.npm_exists(
+                name, "0.7.0-pr.999.abcdef012345"))
+            self.assertTrue(all(
+                not path.endswith("/" + VERSION) for path in paths))
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_dry_run_touches_nothing(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

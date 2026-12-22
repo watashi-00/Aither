@@ -147,7 +147,9 @@ jobs:
       - name: Publish devkits to GitHub Packages
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
+          set -euo pipefail
           python3 scripts/devkits/publish_devkits.py \
             --dir "$RUNNER_TEMP/aither-devkits" \
             | tee "$RUNNER_TEMP/publish-devkits.log"
