@@ -446,12 +446,48 @@ int main(void)
             == AITHER_TRANSPORT_INVALID_ARGUMENT,
         "start_tls must reject an empty CA file path"
     );
+    {
+        uint8_t binding[64];
+        size_t binding_size = 0;
+        CHECK(
+            aither_transport_channel_tls_channel_binding(
+                client, binding, sizeof(binding), &binding_size
+            ) == AITHER_TRANSPORT_INVALID_ARGUMENT,
+            "channel binding must be unavailable before TLS"
+        );
+    }
     CHECK(
         aither_transport_channel_start_tls(
             client, "127.0.0.1", 0, NULL, 5000
         ) == AITHER_TRANSPORT_OK,
         "start_tls without verification should upgrade the channel"
     );
+    {
+        uint8_t binding[64];
+        size_t binding_size = 0;
+        unsigned char expected[EVP_MAX_MD_SIZE];
+        unsigned int expected_size = 0;
+        CHECK(
+            X509_digest(certificate, EVP_sha256(), expected, &expected_size)
+                == 1,
+            "test certificate digest should compute"
+        );
+        CHECK(
+            aither_transport_channel_tls_channel_binding(
+                client, binding, sizeof(binding), &binding_size
+            ) == AITHER_TRANSPORT_OK
+                && binding_size == expected_size
+                && memcmp(binding, expected, expected_size) == 0,
+            "channel binding must be the tls-server-end-point hash"
+        );
+        CHECK(
+            aither_transport_channel_tls_channel_binding(
+                client, binding, 1, &binding_size
+            ) == AITHER_TRANSPORT_INVALID_ARGUMENT
+                && binding_size == expected_size,
+            "channel binding must report the required size"
+        );
+    }
     CHECK(
         aither_transport_channel_start_tls(
             client, "127.0.0.1", 0, NULL, 5000

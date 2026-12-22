@@ -88,9 +88,11 @@ Memory stores are volatile. The PostgreSQL store is usable from a clean
 SDK-only install: its wire protocol client runs in Lua over the bundled
 native transport, so no external Lua packages are required. TLS is
 verified by default when `ssl = true`, with `ssl_verify = false` as an
-explicit opt-out, and SCRAM-SHA-256 and MD5 password authentication are
-supported. The Qdrant store still uses the optional `luaossl` package for
-stable UUIDv5 point IDs. PostgreSQL and Qdrant setup, provider contracts,
+explicit opt-out. Cleartext and MD5 password authentication are refused
+without TLS; SCRAM-SHA-256 works either way, and
+`SCRAM-SHA-256-PLUS` channel binding is preferred over TLS when the
+server offers it. The Qdrant store still uses the optional `luaossl`
+package for stable UUIDv5 point IDs. PostgreSQL and Qdrant setup, provider contracts,
 and security requirements are in the [persistence guide](docs/persistence.md)
 and [retrieval guide](docs/retrieval.md).
 
