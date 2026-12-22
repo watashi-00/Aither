@@ -1,4 +1,4 @@
-name: Publish Java SDK and service client
+name: Build, validate, and publish Java bundle
 
 on:
   workflow_call:
@@ -648,9 +648,43 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ inputs.artifact_retention_days }}
 
-  publish:
+  publish-secrets:
+    # In a fork without Maven Central secrets the publish job skips
+    # instead of failing; upstream, missing secrets fail here before
+    # the environment approval is requested.
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
-    needs: validate-package
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    steps:
+      - name: Check Maven Central secrets
+        id: check
+        env:
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+          IS_FORK: ${{ github.event.repository.fork }}
+        shell: bash
+        run: |
+          if [ -n "$CENTRAL_USERNAME" ] && [ -n "$CENTRAL_PASSWORD" ] \
+              && [ -n "$MAVEN_GPG_PRIVATE_KEY" ] && [ -n "$MAVEN_GPG_PASSPHRASE" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          elif [ "$IS_FORK" = "true" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Maven Central secrets are not configured in this fork; Java publish skipped."
+          else
+            echo "Missing Maven Central secrets." >&2
+            exit 1
+          fi
+
+  publish:
+    if: >-
+      (github.event_name == 'release'
+      || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+      && needs.publish-secrets.outputs.configured == 'true'
+    needs: [validate-package, publish-secrets]
     runs-on: ubuntu-22.04
     environment: maven-central
     env:

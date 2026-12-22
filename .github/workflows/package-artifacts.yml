@@ -23,13 +23,13 @@ concurrency:
 
 jobs:
   npm-package:
-    uses: ./.github/workflows/reusable-publish-npm.yml
+    uses: ./.github/workflows/publish-npm-packages.yml
     with:
       publish_release: false
       artifact_retention_days: 90
 
   java-jars:
-    uses: ./.github/workflows/reusable-publish-java.yml
+    uses: ./.github/workflows/publish-java-bundle.yml
     with:
       publish_release: false
       artifact_retention_days: 90

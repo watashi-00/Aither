@@ -1,4 +1,13 @@
-name: SDK and Runtime CI Orchestrator
+name: CI
+
+# Single entry point for pull request, main, release tag, and manual
+# test runs. Each layer proves only what it owns, in parallel where
+# possible: ci-runtime.yml proves the Lua and native C core,
+# ci-java.yml proves the Java SDK against the native artifacts,
+# ci-js.yml proves the JavaScript SDK, and ci-npm-package.yml proves
+# the packed npm tarballs. No layer reruns another layer's suite.
+# This workflow needs no secrets and only read permissions, so it
+# runs unchanged in forks.
 
 on:
   pull_request:
@@ -100,8 +109,8 @@ jobs:
               - 'native/src/shim.c'
               - 'native/fuzz/**'
               - 'tests/fuzz/**'
-              - '.github/workflows/runtime.yaml'
-              - '.github/workflows/sdk-orchestrator.yaml'
+              - '.github/workflows/ci-runtime.yml'
+              - '.github/workflows/ci.yml'
             packaging:
               - 'sdks/aither-js/package.json'
               - 'sdks/aither-js/package-lock.json'
@@ -110,10 +119,10 @@ jobs:
               - 'sdks/aither-js/scripts/verify-package.js'
               - 'sdks/aither-js/bridge/napi/**'
               - 'native/**'
-              - '.github/workflows/reusable-validate-npm.yml'
-              - '.github/workflows/reusable-publish-npm.yml'
-              - '.github/workflows/sdk-aither-js.yaml'
-              - '.github/workflows/sdk-orchestrator.yaml'
+              - '.github/workflows/ci-npm-package.yml'
+              - '.github/workflows/publish-npm-packages.yml'
+              - '.github/workflows/ci-js.yml'
+              - '.github/workflows/ci.yml'
             integration:
               - 'src/aither/core/retrieval/**'
               - 'src/aither/providers/postgres/**'
@@ -152,23 +161,30 @@ jobs:
   runtime:
     needs: changes
     if: needs.changes.outputs.core == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
-    uses: ./.github/workflows/runtime.yaml
+    uses: ./.github/workflows/ci-runtime.yml
     with:
       native_changed: ${{ needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true' }}
       service_changed: ${{ needs.changes.outputs.service == 'true' }}
-      # The Java SDK workflow below covers the same matrix with broader
-      # smoke coverage whenever the runtime workflow runs.
-      run_java_compatibility: false
       live_integration_changed: ${{ needs.changes.outputs.integration == 'true' }}
       fuzz_changed: ${{ needs.changes.outputs.fuzz == 'true' }}
       include_macos: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
     permissions:
       contents: read
 
-  aither-java:
+  java:
     needs: [changes, runtime]
-    if: needs.changes.outputs.java == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
-    uses: ./.github/workflows/sdk-aither-java.yaml
+    # always(): the Java matrix consumes native artifacts from the
+    # runtime layer, but a runtime failure on one platform must not
+    # skip the whole Java matrix and hide its state. Legs whose
+    # artifact is missing fail visibly; the rest still prove the SDK.
+    # The gate below stays red either way.
+    if: >-
+      always() && !cancelled()
+      && needs.changes.result == 'success'
+      && (needs.changes.outputs.java == 'true'
+      || needs.changes.outputs.core == 'true'
+      || needs.changes.outputs.workflow == 'true')
+    uses: ./.github/workflows/ci-java.yml
     with:
       # Windows native artifacts come from the runtime Windows suite, which
       # only runs when native or Java paths changed; Lua-only pull requests
@@ -179,10 +195,10 @@ jobs:
     permissions:
       contents: read
 
-  aither-js:
+  js:
     needs: changes
     if: needs.changes.outputs.js == 'true' || needs.changes.outputs.core == 'true' || needs.changes.outputs.workflow == 'true'
-    uses: ./.github/workflows/sdk-aither-js.yaml
+    uses: ./.github/workflows/ci-js.yml
     with:
       # Stage npm prebuilds in the same run so the packaging validation
       # below can pack and smoke-test the exact tarballs a release
@@ -192,10 +208,10 @@ jobs:
     permissions:
       contents: read
 
-  validate-npm-packaging:
-    needs: [changes, aither-js]
+  npm-package:
+    needs: [changes, js]
     if: needs.changes.outputs.packaging == 'true'
-    uses: ./.github/workflows/reusable-validate-npm.yml
+    uses: ./.github/workflows/ci-npm-package.yml
     with:
       include_macos: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
     permissions:
@@ -205,7 +221,7 @@ jobs:
     # Single always-reported status: skipped path-filtered jobs count as
     # success, so this can be the required check without trapping merges
     # on docs-only or single-SDK pull requests.
-    needs: [changes, runtime, aither-java, aither-js, validate-npm-packaging]
+    needs: [changes, runtime, java, js, npm-package]
     if: always()
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -214,7 +230,7 @@ jobs:
         if: >-
           needs.changes.result == 'failure' || needs.changes.result == 'cancelled'
           || needs.runtime.result == 'failure' || needs.runtime.result == 'cancelled'
-          || needs.aither-java.result == 'failure' || needs.aither-java.result == 'cancelled'
-          || needs.aither-js.result == 'failure' || needs.aither-js.result == 'cancelled'
-          || needs.validate-npm-packaging.result == 'failure' || needs.validate-npm-packaging.result == 'cancelled'
+          || needs.java.result == 'failure' || needs.java.result == 'cancelled'
+          || needs.js.result == 'failure' || needs.js.result == 'cancelled'
+          || needs.npm-package.result == 'failure' || needs.npm-package.result == 'cancelled'
         run: exit 1

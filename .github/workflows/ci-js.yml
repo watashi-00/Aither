@@ -1,4 +1,9 @@
-name: Aither JavaScript SDK CI
+name: CI / JavaScript SDK
+
+# Proves the JavaScript layer only: native addon builds per platform,
+# type checks, and the SDK test suite under Node, Bun, and Deno. The
+# Lua and native C suites are proven in ci-runtime.yml and are not
+# rerun here.
 
 on:
   workflow_call:
@@ -27,7 +32,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
-      fail-fast: true
+      # One failing leg must not cancel the others and hide their state.
+      fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.include_macos && '[{"os":"ubuntu-22.04","platform":"linux-x64"},{"os":"ubuntu-22.04-arm","platform":"linux-arm64"},{"os":"windows-2022","platform":"win32-x64"},{"os":"macos-15","platform":"darwin-arm64"}]' || '[{"os":"ubuntu-22.04","platform":"linux-x64"},{"os":"ubuntu-22.04-arm","platform":"linux-arm64"},{"os":"windows-2022","platform":"win32-x64"}]') }}
     steps:
@@ -415,7 +421,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  sdk-static-checks:
+  static-checks:
     if: ${{ !inputs.native_only }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -443,13 +449,14 @@ jobs:
           npm ci
           npm run check
 
-  runtime-compatibility:
+  test:
     if: ${{ !inputs.native_only }}
     needs: native-build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
-      fail-fast: true
+      # One failing leg must not cancel the others and hide their state.
+      fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.include_macos && '[{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"24"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"24"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"bun","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"bun","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"deno","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"deno","node-version":"22"},{"os":"ubuntu-22.04-arm","native-artifact":"js-native-linux-arm64","runtime":"node","node-version":"22"},{"os":"macos-15","native-artifact":"js-native-darwin-arm64","runtime":"node","node-version":"22"}]' || '[{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"24"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"24"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"bun","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"bun","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"deno","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"deno","node-version":"22"},{"os":"ubuntu-22.04-arm","native-artifact":"js-native-linux-arm64","runtime":"node","node-version":"22"}]') }}
     steps:
