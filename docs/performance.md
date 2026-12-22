@@ -453,9 +453,9 @@ Reading the numbers:
   varied by up to about 20 percent between runs for the JVM contenders.
   Budget from RSS with residents loaded, not from the delta alone.
   Absolute RSS with 10,000 residents was lowest for LangChain Python
-  (151 MiB), then Aither (203 MiB), LangChain4j (282 MiB), and Spring
-  AI (347 MiB). LangChain Python is a different stack; its RSS is a
-  Python process, not a JVM.
+  (151.4 MiB), then Aither (207.8 MiB), LangChain4j (295.6 MiB), and
+  Spring AI (353.2 MiB). LangChain Python is a different stack; its
+  RSS is a Python process, not a JVM.
 - Sequential turn overhead above the 50 ms provider delay is about
   0.8 ms for Spring AI and LangChain4j, 1.4 ms for Aither, whose turn
   crosses JNI into the Lua Runtime and streams the response, and
