@@ -13,45 +13,169 @@ local function assert_error(callback, expected_message)
     assert(tostring(err):find(expected_message, 1, true), tostring(err))
 end
 
-local valid_manifest, validated_entrypoint = Extensions.validate_manifest({
-    name = "example.manifest-v2",
-    version = "1.0.0",
-    aither_api = ">=1, <2",
-    entrypoint = "init",
-    requires = { "com.acme.base >= 1.0" },
-    provides = {
-        chat_provider = { "ollama" },
-        embedding_provider = { "ollama" }
-    }
-})
+assert(Extensions.COMPATIBILITY_VERSION == 1)
+
+local valid_manifest, validated_entrypoint, valid_info =
+    Extensions.validate_manifest({
+        name = "example.manifest-v2",
+        version = "1.0.0",
+        aither_version = "0.7.0",
+        compatibility = 1,
+        entrypoint = "init",
+        requires = { "com.acme.base >= 1.0" },
+        provides = {
+            chat_provider = { "ollama" },
+            embedding_provider = { "ollama" }
+        }
+    })
 assert(valid_manifest)
 assert(validated_entrypoint == "init")
+assert(valid_info.aither_version == "0.7.0")
+assert(valid_info.compatibility == 1)
+assert(valid_info.deprecated == false)
+assert(valid_info.warning == nil)
 
-local invalid_api_manifest = {
-    name = "example.incompatible",
-    version = "1.0.0",
-    aither_api = ">=2, <3",
-    entrypoint = "init"
-}
-local compatible_api, api_error = Extensions.validate_manifest(invalid_api_manifest)
-assert(not compatible_api)
-assert(api_error:find("unsupported Aither extension API version", 1, true))
+-- An older aither_version alone does not deprecate: compatibility gates
+-- loading, aither_version only records what the extension targets.
+local older_target_valid, _, older_target_info =
+    Extensions.validate_manifest({
+        name = "example.older-target",
+        version = "1.0.0",
+        aither_version = "0.1.0",
+        compatibility = 1,
+        entrypoint = "init"
+    })
+assert(older_target_valid)
+assert(older_target_info.deprecated == false)
+assert(older_target_info.warning == nil)
 
-local legacy_api_manifest = {
-    name = "example.legacy-api",
+-- Compatibility below the current level is deprecated, not rejected.
+local deprecated_valid, _, deprecated_info = Extensions.validate_manifest({
+    name = "example.deprecated",
     version = "1.0.0",
-    aither_api = 1,
+    aither_version = "0.6.0",
+    compatibility = 0,
     entrypoint = "init"
-}
-local legacy_api_accepted, legacy_api_error =
-    Extensions.validate_manifest(legacy_api_manifest)
-assert(not legacy_api_accepted)
-assert(legacy_api_error:find("unsupported Aither extension API version", 1, true))
+})
+assert(deprecated_valid)
+assert(deprecated_info.compatibility == 0)
+assert(deprecated_info.deprecated == true)
+assert(deprecated_info.warning:find("example.deprecated", 1, true))
+assert(deprecated_info.warning:find("deprecated", 1, true))
+assert(deprecated_info.warning:find("still loads", 1, true))
+assert(deprecated_info.warning:find("compatibility 1", 1, true))
+
+-- Compatibility above the current level needs a newer Runtime.
+local future_valid, future_error = Extensions.validate_manifest({
+    name = "example.future",
+    version = "1.0.0",
+    aither_version = "0.8.0",
+    compatibility = 2,
+    entrypoint = "init"
+})
+assert(not future_valid)
+assert(future_error:find("requires Aither compatibility 2", 1, true))
+assert(future_error:find("provides compatibility 1", 1, true))
+assert(future_error:find("update Aither", 1, true))
+
+-- The legacy aither_api range is gone, alone or beside the new fields.
+for _, legacy_manifest in ipairs({
+    {
+        name = "example.legacy-api",
+        version = "1.0.0",
+        aither_api = ">=1, <2",
+        entrypoint = "init"
+    },
+    {
+        name = "example.legacy-api-beside-new",
+        version = "1.0.0",
+        aither_version = "0.7.0",
+        compatibility = 1,
+        aither_api = ">=1, <2",
+        entrypoint = "init"
+    }
+}) do
+    local legacy_valid, legacy_error =
+        Extensions.validate_manifest(legacy_manifest)
+    assert(not legacy_valid)
+    assert(legacy_error:find("aither_api is no longer supported", 1, true))
+    assert(legacy_error:find("aither_version and compatibility", 1, true))
+end
+
+for _, invalid_version_manifest in ipairs({
+    {
+        manifest = {
+            name = "example.missing-aither-version",
+            version = "1.0.0",
+            compatibility = 1,
+            entrypoint = "init"
+        },
+        expected = "requires aither_version"
+    },
+    {
+        manifest = {
+            name = "example.invalid-aither-version",
+            version = "1.0.0",
+            aither_version = 7,
+            compatibility = 1,
+            entrypoint = "init"
+        },
+        expected = "requires aither_version"
+    },
+    {
+        manifest = {
+            name = "example.missing-compatibility",
+            version = "1.0.0",
+            aither_version = "0.7.0",
+            entrypoint = "init"
+        },
+        expected = "compatibility must be a non-negative integer"
+    },
+    {
+        manifest = {
+            name = "example.string-compatibility",
+            version = "1.0.0",
+            aither_version = "0.7.0",
+            compatibility = "1",
+            entrypoint = "init"
+        },
+        expected = "compatibility must be a non-negative integer"
+    },
+    {
+        manifest = {
+            name = "example.fractional-compatibility",
+            version = "1.0.0",
+            aither_version = "0.7.0",
+            compatibility = 1.5,
+            entrypoint = "init"
+        },
+        expected = "compatibility must be a non-negative integer"
+    },
+    {
+        manifest = {
+            name = "example.negative-compatibility",
+            version = "1.0.0",
+            aither_version = "0.7.0",
+            compatibility = -1,
+            entrypoint = "init"
+        },
+        expected = "compatibility must be a non-negative integer"
+    }
+}) do
+    local invalid_valid, invalid_error =
+        Extensions.validate_manifest(invalid_version_manifest.manifest)
+    assert(not invalid_valid, invalid_version_manifest.manifest.name)
+    assert(
+        invalid_error:find(invalid_version_manifest.expected, 1, true),
+        invalid_error
+    )
+end
 
 local invalid_requires_manifest = {
     name = "example.invalid-requires",
     version = "1.0.0",
-    aither_api = ">=1, <2",
+    aither_version = "0.7.0",
+    compatibility = 1,
     entrypoint = "init",
     requires = "com.acme.base >= 1.0"
 }
@@ -634,6 +758,10 @@ local extension_info = extension_runtime:load_extension(
 )
 assert(extension_info.name == "example.echo")
 assert(extension_info.version == "1.0.0")
+assert(extension_info.aither_version == "0.7.0")
+assert(extension_info.compatibility == 1)
+assert(extension_info.deprecated == false)
+assert(extension_info.warning == nil)
 assert(extension_info.state == "STARTED")
 extension_runtime:start()
 assert_error(function()
@@ -883,6 +1011,68 @@ assert(isolated_by_name["example.cycle-b"].error:find("cycle"))
 assert(isolated_by_name["example.isolated-good"].state == "STARTED")
 assert(isolation_runtime:invoke_extension("example.isolated-good", "ping", {}).ok)
 isolation_runtime:stop()
+
+local compatibility_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    timeout = 1
+})
+compatibility_runtime:start()
+local compatibility_extensions = compatibility_runtime:load_extensions({
+    sources = {
+        { type = "local", path = "tests/fixtures/extensions-compatibility" }
+    }
+})
+assert(#compatibility_extensions == 3)
+local compatibility_by_name = {}
+for _, extension in ipairs(compatibility_extensions) do
+    compatibility_by_name[extension.name] = extension
+end
+local current_extension = compatibility_by_name["example.compatibility-current"]
+assert(current_extension.state == "STARTED")
+assert(current_extension.compatibility == 1)
+assert(current_extension.deprecated == false)
+assert(current_extension.warning == nil)
+-- Deprecated compatibility still loads, warns explicitly, and works.
+local deprecated_extension =
+    compatibility_by_name["example.compatibility-deprecated"]
+assert(deprecated_extension.state == "STARTED")
+assert(deprecated_extension.aither_version == "0.6.0")
+assert(deprecated_extension.compatibility == 0)
+assert(deprecated_extension.deprecated == true)
+assert(deprecated_extension.warning:find("deprecated", 1, true))
+assert(deprecated_extension.warning:find("still loads", 1, true))
+assert(compatibility_runtime:invoke_extension(
+    "example.compatibility-deprecated",
+    "identify",
+    {}
+).name == "example.compatibility-deprecated")
+local future_extension = compatibility_by_name["example.compatibility-future"]
+assert(future_extension.state == "FAILED")
+assert(future_extension.error:find("requires Aither compatibility 2", 1, true))
+compatibility_runtime:stop()
+
+local deprecated_single_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    timeout = 1
+})
+local deprecated_single_info = deprecated_single_runtime:load_extension(
+    "tests/fixtures/extensions-compatibility/deprecated/manifest.lua"
+)
+assert(deprecated_single_info.state == "STARTED")
+assert(deprecated_single_info.deprecated == true)
+assert(deprecated_single_info.warning:find("deprecated", 1, true))
+deprecated_single_runtime:start()
+assert(deprecated_single_runtime:invoke_extension(
+    "example.compatibility-deprecated",
+    "identify",
+    {}
+).name == "example.compatibility-deprecated")
+assert_error(function()
+    deprecated_single_runtime:load_extension(
+        "tests/fixtures/extensions-compatibility/future/manifest.lua"
+    )
+end, "requires Aither compatibility 2")
+deprecated_single_runtime:stop()
 
 local observed_previous_content
 local mutating_agent_runtime = Aither.new({

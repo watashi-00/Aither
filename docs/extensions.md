@@ -25,20 +25,41 @@ manifest identifies the extension and names its Lua entrypoint:
 return {
     -- Unique identifier for this extension in the Runtime.
     name = "com.acme.greeting",
+    -- The extension's own version.
     version = "1.0.0",
-    aither_api = ">=1, <2",
+    -- The Aither version this extension targets.
+    aither_version = "0.7.0",
+    -- The extension compatibility level this extension targets.
+    compatibility = 1,
     -- Module name relative to the extension package.
     entrypoint = "init"
 }
 ```
 
-Manifests declare a compatible Aither API-major range:
+A manifest declares three versions. `version` is the extension's own
+version. `aither_version` records the Aither version the extension was built
+and tested against; it is informational and does not gate loading, so an
+extension targeting an older Aither release still loads on a newer one.
+`compatibility` is an integer compatibility level and is the value that
+gates loading. The current Runtime compatibility level is 1.
+
+Compatibility levels change only when existing extension-facing API is
+altered or removed. Adding new API does not raise the level. When the
+Runtime raises its level, extensions declaring a lower level are deprecated:
+they still load, remain supported, and keep working, and their load metadata
+carries `deprecated = true` with an explicit `warning` naming the declared
+and current levels. An extension declaring a level above the Runtime's
+requires a newer Runtime and is rejected with an error naming both levels.
+A missing or non-integer `compatibility`, or a missing `aither_version`, is
+a manifest error. The former `aither_api` range field is no longer
+supported; a manifest declaring it is rejected with a migration error.
 
 ```lua
 return {
     name = "com.acme.greeting",
     version = "1.0.0",
-    aither_api = ">=1, <2",
+    aither_version = "0.7.0",
+    compatibility = 1,
     entrypoint = "init",
     requires = { "com.acme.base >= 1.0.0" },
     provides = {
@@ -47,8 +68,6 @@ return {
 }
 ```
 
-The Aither API range uses an inclusive integer lower bound and an exclusive
-integer upper bound (`>=N, <M`); it must include API major version 1.
 Dependencies use an extension name with an optional version constraint such as
 `com.acme.base >= 1.0.0`. Supported operators are `>`, `>=`, `<`, `<=`, and
 `=`/`==`; versions may contain one to three numeric components. Dependencies
@@ -422,10 +441,13 @@ local loaded = runtime:load_extensions({
 Every child directory containing a `manifest.lua` is loaded in path-sorted
 order unless dependencies require another order. The method returns metadata
 for successful and failed extensions, including `name`, `version`, `source`,
-`state`, and (on failure) `error`. States are `STARTED`, `FAILED`, and
-`STOPPED`; a failure in one extension does not prevent independent extensions
-from loading. Directories without a manifest are ignored. Discovery is not
-recursive. A missing source path is an error.
+`state`, and (on failure) `error`. Started extensions also report
+`aither_version`, `compatibility`, and `deprecated`; a deprecated extension
+additionally carries the explicit deprecation `warning` described above.
+`load_extension` returns the same metadata for a single extension. States
+are `STARTED`, `FAILED`, and `STOPPED`; a failure in one extension does not
+prevent independent extensions from loading. Directories without a manifest
+are ignored. Discovery is not recursive. A missing source path is an error.
 
 The options table can declare multiple local sources, filter by enabled
 extension names, and pass configuration by extension name:

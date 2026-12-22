@@ -46,7 +46,8 @@ class ExtensionLuaRocksTest(unittest.TestCase):
                 "return {\n"
                 '    name = "com.example.sample-search",\n'
                 '    version = "1.0.0",\n'
-                '    aither_api = ">=1, <2",\n'
+                '    aither_version = "0.7.0",\n'
+                '    compatibility = 1,\n'
                 '    entrypoint = "init",\n'
                 "    requires = {},\n"
                 "    provides = {}\n"
