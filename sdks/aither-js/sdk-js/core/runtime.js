@@ -1,6 +1,10 @@
 import { AgentStream } from "./agent-stream.js";
 import { ChatStream } from "./chat-stream.js";
 import { normalizeError } from "./errors.js";
+import {
+  createExtensionInterface,
+  declarationFromLoadMetadata
+} from "./extension-functions.js";
 
 const methods = {
   chat: "chat",
@@ -61,6 +65,7 @@ export class AitherRuntime {
   #retainedTokens = new Set();
   #closing = false;
   #eventHandlers = new Set();
+  #extensionDeclarations = new Map();
   #drainingEvents = false;
   #closePromise;
   #startPromise;
@@ -598,12 +603,51 @@ export class AitherRuntime {
   // not need them. Invocation still requires the running state.
   async loadExtension(...args) {
     this.#ensureCanLoadExtensions();
-    return this.#invoke(methods.loadExtension, args);
+    const metadata = await this.#invoke(methods.loadExtension, args);
+    this.#rememberExtensionDeclaration(metadata);
+    return metadata;
   }
 
   async loadExtensions(...args) {
     this.#ensureCanLoadExtensions();
-    return this.#invoke(methods.loadExtensions, args);
+    const metadata = await this.#invoke(methods.loadExtensions, args);
+    if (Array.isArray(metadata)) {
+      for (const entry of metadata) {
+        this.#rememberExtensionDeclaration(entry);
+      }
+    }
+    return metadata;
+  }
+
+  #rememberExtensionDeclaration(metadata) {
+    const declaration = declarationFromLoadMetadata(metadata);
+    if (declaration && typeof metadata.name === "string") {
+      this.#extensionDeclarations.set(metadata.name, declaration);
+    }
+  }
+
+  // Typed function declaration captured when the extension was loaded,
+  // or null when it declares none.
+  extensionDeclaration(name) {
+    return this.#extensionDeclarations.get(name) ?? null;
+  }
+
+  // Typed handle for a loaded extension, built automatically from its
+  // declared functions. Pair it with the TypeScript declarations from
+  // generateExtensionTypes for compile-time types.
+  extensionInterface(name) {
+    const declaration = this.extensionDeclaration(name);
+    if (!declaration) {
+      throw new Error(
+        `Extension ${name} has no typed function declaration captured at load`
+      );
+    }
+    return createExtensionInterface(
+      (extensionName, method, params) =>
+        this.invokeExtension(extensionName, method, params),
+      name,
+      declaration
+    );
   }
 
   async invokeExtension(...args) {
