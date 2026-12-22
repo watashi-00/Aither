@@ -298,6 +298,21 @@ For a long local soak, raise `AITHER_STRESS_ROUNDS` (for example `200`,
 a few seconds) and vary `AITHER_STRESS_SEED`. The long mode is opt-in
 and is not part of CI.
 
+The same suite also runs the failure matrix from issue #240 on every
+profile: mass cancellation of a full in-flight plus queued load across
+chat streams, async operations and direct executions (with overload
+rejected explicitly), provider disconnect mid-stream with recovery on
+the same Aitheron, allocation-failure injection at the provider and
+session-store boundaries, and a Lua memory check after every Runtime
+stopped. Malformed provider responses are covered in
+`tests/runtime/lua/providers/openai_compatible_test.lua` and corrupted
+outbox recovery in
+`tests/runtime/lua/persistence/outbox_store_test.lua`. Native handle
+lifecycle (volume create/destroy, close racing pending operations and
+cancellation, use-after-close) runs in both SDK suites:
+`JniBoundarySmokeTest` for Java/JNI and the JavaScript SDK tests,
+including the real Node-API bridge when the addon is built.
+
 ## This repository's CI
 
 The Lua test suite (`scripts/run-lua-tests.sh`, part of the full

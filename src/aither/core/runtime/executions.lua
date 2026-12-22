@@ -270,12 +270,30 @@ function Executions.poll(self)
         if coroutine.status(task.coroutine) == "dead" then
             task.state = "finished"
             forget_task(task)
-            local completion_state, accepted =
-                finish_task(task, task.result)
-            if accepted and completion_state == "SUCCEEDED" then
-                if task.stream and task.pending_event then
+            -- Commit history before completing in the scheduler: a
+            -- session store failure (for example allocation failure)
+            -- must fail this execution terminally, not escape poll()
+            -- after a SUCCEEDED completion was already queued. A task
+            -- the scheduler already cancelled or timed out does not
+            -- commit, matching the previous completion-first order.
+            local commit_failure = nil
+            local scheduler_task = self.scheduler.tasks[task.id]
+            if task.stream and task.pending_event
+                and scheduler_task
+                and scheduler_task.state == "WAITING_IO"
+                and scheduler_task.deadline_ms > self.scheduler.clock() then
+                local commit_ok, commit_error = pcall(function()
                     task.stream:commit_history()
+                end)
+                if not commit_ok then
+                    commit_failure = tostring(commit_error)
                 end
+            end
+            local completion_state, accepted = finish_task(
+                task,
+                commit_failure == nil and task.result or nil,
+                commit_failure)
+            if accepted and completion_state == "SUCCEEDED" then
                 if task.pending_event then
                     task.terminal_event_sent = true
                     self.async_stream_terminals_sent[task.id] = true
@@ -297,6 +315,10 @@ function Executions.poll(self)
                     event_type = "timed_out"
                 elseif completion_state == "CANCELLED" then
                     event_type = "cancelled"
+                elseif completion_state == "FAILED"
+                    and commit_failure ~= nil then
+                    event_type = "failed"
+                    failure = commit_failure
                 else
                     event_type = "failed"
                     failure = "Scheduler returned unexpected completion state: "

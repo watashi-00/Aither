@@ -388,4 +388,59 @@ do
     assert(err.kind == "cancelled")
 end
 
+-- Malformed provider responses fail explicitly (issue #240): a broken
+-- upstream must never surface as an empty successful turn.
+do
+    local malformed_streams = {
+        { "invalid streaming event", { "data: {not json}", "" } },
+        { "invalid streaming choices",
+            { 'data: {"choices":"x"}', "", "data: [DONE]", "" } },
+        { "invalid streaming choice",
+            { 'data: {"choices":[42]}', "", "data: [DONE]", "" } },
+        { "non-text streaming content", {
+            'data: {"choices":[{"delta":{"content":42}}]}', "",
+            "data: [DONE]", "" } },
+        { "invalid tool call arguments", {
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+                .. '"id":"call_1","function":{"name":"lookup",'
+                .. '"arguments":"{bad"}}]},"finish_reason":"tool_calls"}]}',
+            "", "data: [DONE]", "" } },
+        { "ended before completion", { "data: [1,2]", "" } }
+    }
+    for _, case in ipairs(malformed_streams) do
+        local stream = ChatStream.new(line_response(case[2]), "compat-model")
+        assert_error(function()
+            for _ = 1, 10 do
+                if stream:next() == nil then
+                    break
+                end
+            end
+        end, case[1])
+    end
+
+    local malformed_bodies = {
+        { "returned invalid JSON", "hello" },
+        { "returned no choices", "[1,2]" },
+        { "returned no choices", '{"choices":[]}' },
+        { "returned no choices", '{"model":"compat-model"}' },
+        { "non-text message content",
+            '{"choices":[{"message":{"role":"assistant","content":42},'
+                .. '"finish_reason":"stop"}]}' },
+        { "invalid tool call arguments",
+            '{"choices":[{"message":{"role":"assistant","content":"",'
+                .. '"tool_calls":[{"id":"call_1","type":"function",'
+                .. '"function":{"name":"lookup","arguments":"{bad"}}]},'
+                .. '"finish_reason":"tool_calls"}]}' },
+        { "invalid token usage",
+            '{"choices":[{"message":{"role":"assistant","content":"ok"},'
+                .. '"finish_reason":"stop"}],"usage":"x"}' }
+    }
+    for _, case in ipairs(malformed_bodies) do
+        local malformed = make_provider({ http_response(200, case[2]) })
+        assert_error(function()
+            return malformed:chat({ { role = "user", content = "hi" } })
+        end, case[1])
+    end
+end
+
 print("openai_compatible_test ok")

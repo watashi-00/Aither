@@ -146,6 +146,9 @@ local function read_event(self)
         if present(decoded.usage) then
             self.usage = decoded.usage
         end
+        if present(decoded.choices) and type(decoded.choices) ~= "table" then
+            error(PROVIDER .. " API returned invalid streaming choices", 2)
+        end
         local choice = type(decoded.choices) == "table"
             and present(decoded.choices[1]) and decoded.choices[1] or nil
         if choice ~= nil then

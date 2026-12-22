@@ -24,6 +24,12 @@
 -- The default run is the short CI profile (3 rounds). Set
 -- AITHER_STRESS_ROUNDS to a larger value for a long local soak; see
 -- docs/testing.md.
+--
+-- Issue #240 failure matrix, run on every profile after the rounds:
+-- mass cancellation of a full load with explicit overload rejection,
+-- provider disconnect and recovery, allocation-failure injection at
+-- the provider and session-store boundaries, and a Lua memory leak
+-- check after every Runtime stopped.
 
 local now_ms = 100000
 local clock_auto_advance_ms = 0
@@ -261,6 +267,10 @@ local function new_provider(stats)
                 }
             elseif behavior == "fail_early" then
                 error("provider refused " .. seq)
+            elseif behavior == "alloc_fail" then
+                -- Allocation failure injected at the provider boundary:
+                -- the turn must fail terminally, never wedge the owner.
+                error("not enough memory")
             elseif behavior == "hang" then
                 local channel = options._aither_transport.open_tcp(
                     "provider.test", 80, 60000, 60000, nil, 1024)
@@ -1009,6 +1019,304 @@ local function run_shutdown(mode)
     print("shutdown " .. mode .. " with work in flight passed")
 end
 
+-- Drain execution and async events until every accepted id has exactly
+-- one terminal, or fail after a bounded number of polls.
+local function drain_terminals(runtime, execution_ids, async_ids)
+    local terminals = {}
+    local stream_terminals = {}
+    local async_terminals = {}
+    local expected = 0
+    for _ in pairs(execution_ids) do expected = expected + 1 end
+    for _ in pairs(async_ids) do expected = expected + 1 end
+    local seen = 0
+    for _ = 1, 500 do
+        local events = runtime:poll_executions()
+        for _, completion in ipairs(events.completions) do
+            check(execution_ids[completion.id],
+                "terminal for unknown execution " .. completion.id)
+            check(terminals[completion.id] == nil,
+                "second terminal for execution " .. completion.id)
+            terminals[completion.id] = completion.state
+            seen = seen + 1
+        end
+        for _, stream_event in ipairs(events.stream_events) do
+            local is_terminal = stream_event.type == "cancelled"
+                or stream_event.type == "timed_out"
+                or stream_event.type == "failed"
+                or (stream_event.event
+                    and stream_event.event.type == "completed")
+            if is_terminal then
+                check(stream_terminals[stream_event.id] == nil,
+                    "second stream terminal for " .. stream_event.id)
+                stream_terminals[stream_event.id] = true
+            end
+        end
+        local async_events = runtime:poll_async_tools()
+        for _, completion in ipairs(async_events.completions) do
+            check(async_terminals[completion.id] == nil,
+                "second async terminal for " .. completion.id)
+            async_terminals[completion.id] = completion.state
+            seen = seen + 1
+        end
+        for _, cancellation in ipairs(async_events.cancellations) do
+            check(async_terminals[cancellation.id] == nil,
+                "second async terminal for " .. cancellation.id)
+            async_terminals[cancellation.id] = "CANCELLED"
+            seen = seen + 1
+        end
+        if seen >= expected then
+            break
+        end
+    end
+    check(seen == expected, string.format(
+        "drained %d terminals, expected %d", seen, expected))
+    return terminals, stream_terminals, async_terminals
+end
+
+local function new_scenario_runtime(stats, overrides)
+    now_ms = 100000
+    clock_auto_advance_ms = 0
+    local config = {
+        aitherons_enabled = true,
+        max_resident_aitherons = 8,
+        max_aitheron_history_turns = 10000,
+        debug = false,
+        timeout = 30,
+        total_timeout = 30,
+        chat_provider = new_provider(stats),
+        tools = { allow = { "local_lookup" } },
+        concurrency = {
+            max_in_flight = 4,
+            max_queued = 64,
+            max_pending_events = 8192
+        }
+    }
+    for key, value in pairs(overrides or {}) do
+        config[key] = value
+    end
+    local runtime = Aither.new(config)
+    runtime:register_tool({
+        name = "local_lookup",
+        input_schema = { type = "object" },
+        handler = function() return "looked-up" end
+    })
+    runtime:start()
+    return runtime
+end
+
+-- Mass cancellation (issue #240): fill in-flight and queued capacity
+-- across chat streams, async operations and direct executions, reject
+-- overload explicitly, then cancel everything at once. Every accepted
+-- execution still reaches exactly one terminal and every Aitheron
+-- accepts new work afterwards.
+local function run_mass_cancellation()
+    local stats = { provider_calls = {}, stream_closes = {} }
+    local runtime = new_scenario_runtime(stats)
+    local aitherons = {}
+    for index = 1, 8 do
+        aitherons[index] = runtime:create_aitheron({
+            name = "mass-" .. index })
+    end
+    local execution_ids = {}
+    local chat_ids = {}
+    local async_ids = {}
+    local seq = 0
+    for index = 1, 8 do
+        seq = seq + 1
+        local id = assert(runtime:submit_aitheron_chat_stream(
+            aitherons[index],
+            { role = "user", content = "op:" .. seq .. ":hang" },
+            { total_timeout = 60 }))
+        execution_ids[id] = true
+        chat_ids[id] = true
+    end
+    for _ = 1, 24 do
+        seq = seq + 1
+        local id = assert(runtime:submit_async_tool({
+            name = "stress_tool", arguments = { seq = seq },
+            timeout_ms = 60000 }))
+        async_ids[id] = true
+    end
+    for _ = 1, 24 do
+        seq = seq + 1
+        local id = assert(runtime:submit_execution(
+            { seq = seq }, "direct", now_ms + 60000))
+        execution_ids[id] = true
+    end
+    -- Overload beyond in-flight plus queued capacity is rejected with a
+    -- structured code, never accepted and dropped.
+    local rejected = 0
+    for _ = 1, 40 do
+        seq = seq + 1
+        local id, code = runtime:submit_execution(
+            { seq = seq }, "direct", now_ms + 60000)
+        if id then
+            execution_ids[id] = true
+        else
+            check(code == "QUEUE_FULL" or code == "EVENT_BUFFER_FULL",
+                "unexpected overload rejection " .. tostring(code))
+            rejected = rejected + 1
+        end
+    end
+    check(rejected > 0, "overload was never rejected")
+    runtime:poll_executions()
+    local pool = pools[#pools]
+
+    local accepted = 0
+    for id in pairs(execution_ids) do
+        accepted = accepted + 1
+        runtime:cancel_execution(id)
+    end
+    for id in pairs(async_ids) do
+        accepted = accepted + 1
+        runtime:cancel_async_tool(id)
+    end
+    -- Cancelling again is a no-op, not a second terminal.
+    for id in pairs(execution_ids) do
+        runtime:cancel_execution(id)
+    end
+    local terminals, stream_terminals =
+        drain_terminals(runtime, execution_ids, async_ids)
+    for id in pairs(chat_ids) do
+        check(stream_terminals[id],
+            "cancelled chat " .. id .. " missing stream terminal")
+    end
+    local cancelled = 0
+    for _, state in pairs(terminals) do
+        if state == "CANCELLED" then
+            cancelled = cancelled + 1
+        end
+    end
+    check(runtime.scheduler.in_flight_count == 0
+        and runtime.scheduler.queued_count == 0,
+        "mass cancellation left scheduler counts behind")
+    check(runtime.scheduler:is_idle(), "scheduler not idle after mass cancel")
+    check(next(runtime.scheduler.agent_tasks) == nil,
+        "an aitheron is still busy after mass cancel")
+    check(#pool:pending_ids() == 0,
+        "mass cancellation leaked transport requests")
+    -- Recovery: every Aitheron accepts and completes new work.
+    for index = 1, 8 do
+        seq = seq + 1
+        local id = assert(runtime:submit_aitheron_chat_stream(
+            aitherons[index],
+            { role = "user", content = "op:" .. seq .. ":ok" },
+            { total_timeout = 5 }))
+        local done = drain_terminals(runtime, { [id] = true }, {})
+        check(done[id] == "SUCCEEDED",
+            "post-mass-cancel chat did not succeed")
+    end
+    runtime:stop({ mode = "cancel" })
+    print(string.format(
+        "mass cancellation passed accepted=%d cancelled=%d rejected=%d",
+        accepted, cancelled, rejected))
+end
+
+-- Provider disconnect and recovery (issue #240): the transport fails
+-- mid-stream repeatedly; each turn fails terminally exactly once, the
+-- Aitheron is never left busy, history gains only succeeded turns and
+-- the next turn on the same Aitheron succeeds.
+local function run_disconnect_recovery()
+    local stats = { provider_calls = {}, stream_closes = {} }
+    local runtime = new_scenario_runtime(stats)
+    local aitheron = runtime:create_aitheron({ name = "disconnect" })
+    local seq = 0
+    for cycle = 1, 5 do
+        seq = seq + 1
+        local id = assert(runtime:submit_aitheron_chat_stream(
+            aitheron,
+            { role = "user", content = "op:" .. seq .. ":hang" },
+            { total_timeout = 60 }))
+        runtime:poll_executions()
+        local pool = pools[#pools]
+        local pending = pool:pending_ids()
+        check(#pending == 1, "hanging chat did not reach the transport")
+        pool:deliver(pending[1], "failed")
+        local terminals = drain_terminals(runtime, { [id] = true }, {})
+        check(terminals[id] == "FAILED", string.format(
+            "disconnect cycle %d ended %s", cycle, tostring(terminals[id])))
+        check(next(runtime.scheduler.agent_tasks) == nil,
+            "aitheron busy after disconnect")
+        seq = seq + 1
+        local recovery = assert(runtime:submit_aitheron_chat_stream(
+            aitheron,
+            { role = "user", content = "op:" .. seq .. ":ok" },
+            { total_timeout = 5 }))
+        local recovered = drain_terminals(runtime, { [recovery] = true }, {})
+        check(recovered[recovery] == "SUCCEEDED",
+            "chat after disconnect did not recover")
+    end
+    local history = runtime.aitherons.aitherons[aitheron].history
+    check(#history == 10, string.format(
+        "history has %d messages, expected 10 from 5 succeeded turns",
+        #history))
+    runtime:stop({ mode = "cancel" })
+    print("provider disconnect and recovery passed cycles=5")
+end
+
+-- Allocation failure injection (issue #240): provider and session
+-- store raise "not enough memory"; turns fail terminally exactly once,
+-- nothing stays busy or queued, and the same Aitheron recovers.
+local function run_allocation_failure()
+    local stats = { provider_calls = {}, stream_closes = {} }
+    local store = MemorySessionStore.new()
+    local append_failures = 1
+    local flaky_store = {
+        load = function(_, session_id, options)
+            return store:load(session_id, options)
+        end,
+        append_turn = function(_, session_id, user, assistant, options, tools)
+            if append_failures > 0 then
+                append_failures = append_failures - 1
+                error("not enough memory")
+            end
+            return store:append_turn(
+                session_id, user, assistant, options, tools)
+        end,
+        clear = function(_, session_id, options)
+            return store:clear(session_id, options)
+        end,
+        delete = function(_, session_id, options)
+            return store:delete(session_id, options)
+        end,
+        close = function() end
+    }
+    local runtime = new_scenario_runtime(stats,
+        { session_store = flaky_store })
+    local aitheron = runtime:create_aitheron({
+        name = "alloc", session_id = "alloc-session" })
+    local seq = 0
+    local function chat(behavior)
+        seq = seq + 1
+        local id = assert(runtime:submit_aitheron_chat_stream(
+            aitheron,
+            { role = "user", content = "op:" .. seq .. ":" .. behavior },
+            { total_timeout = 5 }))
+        return drain_terminals(runtime, { [id] = true }, {})[id]
+    end
+    check(chat("alloc_fail") == "FAILED",
+        "provider allocation failure did not fail the turn")
+    check(next(runtime.scheduler.agent_tasks) == nil,
+        "aitheron busy after provider allocation failure")
+    -- This turn succeeds at the provider but its history append hits
+    -- the injected allocation failure.
+    local append_state = chat("ok")
+    check(append_state == "FAILED",
+        "append allocation failure did not fail the turn terminally: "
+            .. tostring(append_state))
+    check(runtime.scheduler:is_idle(),
+        "scheduler not idle after allocation failures")
+    check(chat("ok") == "SUCCEEDED",
+        "chat after allocation failures did not recover")
+    runtime:stop({ mode = "cancel" })
+    print("allocation failure injection passed append_state="
+        .. tostring(append_state))
+end
+
+collectgarbage("collect")
+collectgarbage("collect")
+local memory_baseline_kib = collectgarbage("count")
+
 local total_host_results = 0
 for round = 1, rounds do
     total_host_results = total_host_results
@@ -1017,5 +1325,23 @@ end
 check(total_host_results > 0, "no host tool result was ever accepted")
 run_shutdown("cancel")
 run_shutdown("drain")
+run_mass_cancellation()
+run_disconnect_recovery()
+run_allocation_failure()
+
+-- Handle and memory leak check (issue #240): after every scenario
+-- above stopped its Runtime, a full collection must return Lua memory
+-- close to the pre-suite baseline. The bound is generous for allocator
+-- retention; a per-execution leak across thousands of operations
+-- would exceed it by an order of magnitude.
+collectgarbage("collect")
+collectgarbage("collect")
+local memory_after_kib = collectgarbage("count")
+print(string.format(
+    "lua memory after stress: %.1f KiB (baseline %.1f KiB, delta %.1f KiB)",
+    memory_after_kib, memory_baseline_kib,
+    memory_after_kib - memory_baseline_kib))
+check(memory_after_kib - memory_baseline_kib < 4096,
+    "lua memory grew by more than 4 MiB across the stress suite")
 
 print("interleaved stress tests passed")
