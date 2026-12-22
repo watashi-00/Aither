@@ -762,11 +762,19 @@ export class Aitheron {
 /** One declared extension function parameter or return type. */
 export type ExtensionDeclaredType =
   | "string"
+  | "integer"
+  | "float"
   | "number"
   | "boolean"
   | {
-      type: "string" | "number" | "boolean";
+      type: "string" | "boolean";
       optional?: boolean;
+    }
+  | {
+      type: "integer" | "float" | "number";
+      optional?: boolean;
+      min?: number;
+      max?: number;
     }
   | {
       type: "table";

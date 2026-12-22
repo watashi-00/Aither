@@ -17,9 +17,13 @@
 --     }
 --
 -- Types come from the closed set the transport already carries: string,
--- number, boolean, table with named fields (or open when no fields are
--- declared, for values with dynamic keys), array of one item type, and
--- map from string keys to one value type. Any type may be optional.
+-- integer, float, number, boolean, table with named fields (or open
+-- when no fields are declared, for values with dynamic keys), array of
+-- one item type, and map from string keys to one value type. Integer
+-- and float are explicit because number is ambiguous in typed
+-- languages; number remains for values that genuinely accept both.
+-- Numeric types may declare min and max bounds. Any type may be
+-- optional.
 --
 -- The loader validates the declaration once, exposes it in the load
 -- metadata so SDKs can build typed interfaces from it without a manual
@@ -35,6 +39,8 @@ local Functions = {}
 
 local TYPE_NAMES = {
     string = true,
+    integer = true,
+    float = true,
     number = true,
     boolean = true,
     table = true,
@@ -108,7 +114,9 @@ normalize_spec = function(extension_name, path, spec, depth)
         optional = true,
         fields = true,
         items = true,
-        values = true
+        values = true,
+        min = true,
+        max = true
     }
     for key in next, spec do
         if not allowed[key] then
@@ -135,6 +143,45 @@ normalize_spec = function(extension_name, path, spec, depth)
     local normalized = { type = type_name }
     if optional then
         normalized.optional = true
+    end
+    local minimum = rawget(spec, "min")
+    local maximum = rawget(spec, "max")
+    if minimum ~= nil or maximum ~= nil then
+        if type_name ~= "integer" and type_name ~= "float"
+            and type_name ~= "number" then
+            declaration_error(
+                extension_name,
+                path .. " min and max apply to numeric types only"
+            )
+        end
+        for _, bound in ipairs({ minimum, maximum }) do
+            if bound ~= nil and (type(bound) ~= "number"
+                or bound ~= bound
+                or bound == math.huge or bound == -math.huge) then
+                declaration_error(
+                    extension_name,
+                    path .. " min and max must be finite numbers"
+                )
+            end
+        end
+        if type_name == "integer" then
+            for _, bound in ipairs({ minimum, maximum }) do
+                if bound ~= nil and bound ~= math.floor(bound) then
+                    declaration_error(
+                        extension_name,
+                        path .. " integer bounds must be whole numbers"
+                    )
+                end
+            end
+        end
+        if minimum ~= nil and maximum ~= nil and minimum > maximum then
+            declaration_error(
+                extension_name,
+                path .. " min must not exceed max"
+            )
+        end
+        normalized.min = minimum
+        normalized.max = maximum
     end
 
     local fields = rawget(spec, "fields")
@@ -291,13 +338,37 @@ validate_value = function(context, path, spec, value)
                 "must be string, got " .. type(value)
             )
         end
-    elseif type_name == "number" then
+    elseif type_name == "number" or type_name == "float"
+        or type_name == "integer" then
         if type(value) ~= "number" or value ~= value
             or value == math.huge or value == -math.huge then
             value_error(
                 context,
                 path,
-                "must be number, got " .. type(value)
+                "must be " .. type_name .. ", got " .. type(value)
+            )
+        end
+        if type_name == "integer" and value ~= math.floor(value) then
+            value_error(
+                context,
+                path,
+                "must be integer, got fractional number " .. tostring(value)
+            )
+        end
+        if spec.min ~= nil and value < spec.min then
+            value_error(
+                context,
+                path,
+                "must be at least " .. tostring(spec.min)
+                    .. ", got " .. tostring(value)
+            )
+        end
+        if spec.max ~= nil and value > spec.max then
+            value_error(
+                context,
+                path,
+                "must be at most " .. tostring(spec.max)
+                    .. ", got " .. tostring(value)
             )
         end
     elseif type_name == "boolean" then

@@ -26,7 +26,7 @@ final class ExtensionCodegenTest {
                 "render", Map.of(
                     "description", "Prometheus text exposition",
                     "params", Map.of(
-                        "now", Map.of("type", "number", "optional", true)),
+                        "now", Map.of("type", "float", "optional", true)),
                     "returns", Map.of(
                         "type", "table",
                         "fields", Map.of(
@@ -40,13 +40,22 @@ final class ExtensionCodegenTest {
                                 "type", Map.of(
                                     "type", "string", "optional", true),
                                 "duration_ms", Map.of(
-                                    "type", "number", "optional", true)))),
+                                    "type", "float", "optional", true)))),
                     "returns", Map.of(
                         "type", "table",
                         "fields", Map.of(
                             "recorded", Map.of("type", "boolean"),
                             "reason", Map.of(
-                                "type", "string", "optional", true))))));
+                                "type", "string", "optional", true)))),
+                "config", Map.of(
+                    "params", Map.of(),
+                    "returns", Map.of(
+                        "type", "table",
+                        "fields", Map.of(
+                            "port", Map.of(
+                                "type", "integer", "min", 1, "max", 65535),
+                            "recorded_events", Map.of(
+                                "type", "integer"))))));
     }
 
     @Test
@@ -64,6 +73,8 @@ final class ExtensionCodegenTest {
         assertTrue(source.contains("record RenderParams(Double now)"));
         assertTrue(source.contains("record RenderResult(String body, boolean registered)"));
         assertTrue(source.contains("RecordResult record(RecordParams params);"));
+        assertTrue(source.contains(
+            "record ConfigResult(int port, long recordedEvents)"));
 
         Path sourceFile = directory.resolve(
             "generated/metrics/MetricsExtension.java");

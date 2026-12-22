@@ -171,7 +171,8 @@ public final class ExtensionInterfaces {
     ) {
         return switch (type.kind()) {
             case STRING, BOOLEAN -> value;
-            case NUMBER -> ((Number) value).doubleValue();
+            case INTEGER -> ((Number) value).longValue();
+            case FLOAT, NUMBER -> ((Number) value).doubleValue();
             case TABLE -> type.fields().isEmpty()
                 ? value
                 : recordToMap(type.fields(), value);
@@ -209,7 +210,20 @@ public final class ExtensionInterfaces {
         }
         return switch (type.kind()) {
             case STRING -> String.valueOf(value);
-            case NUMBER -> target == double.class
+            case INTEGER -> {
+                long integral = ((Number) value).longValue();
+                if (target == int.class) {
+                    yield (int) integral;
+                }
+                if (target == Integer.class) {
+                    yield Integer.valueOf((int) integral);
+                }
+                if (target == long.class) {
+                    yield integral;
+                }
+                yield Long.valueOf(integral);
+            }
+            case FLOAT, NUMBER -> target == double.class
                 ? ((Number) value).doubleValue()
                 : Double.valueOf(((Number) value).doubleValue());
             case BOOLEAN -> target == boolean.class
@@ -312,6 +326,12 @@ public final class ExtensionInterfaces {
     private static Object defaultValue(Class<?> type) {
         if (type == double.class) {
             return 0.0d;
+        }
+        if (type == int.class) {
+            return 0;
+        }
+        if (type == long.class) {
+            return 0L;
         }
         if (type == boolean.class) {
             return false;

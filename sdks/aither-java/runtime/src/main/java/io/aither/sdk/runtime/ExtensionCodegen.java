@@ -135,7 +135,10 @@ public final class ExtensionCodegen {
     ) {
         return switch (type.kind()) {
             case STRING -> "String";
-            case NUMBER -> type.optional() ? "Double" : "double";
+            case INTEGER -> type.fitsInt()
+                ? (type.optional() ? "Integer" : "int")
+                : (type.optional() ? "Long" : "long");
+            case FLOAT, NUMBER -> type.optional() ? "Double" : "double";
             case BOOLEAN -> type.optional() ? "Boolean" : "boolean";
             case TABLE -> {
                 if (type.fields().isEmpty()) {
@@ -161,6 +164,8 @@ public final class ExtensionCodegen {
         return switch (java) {
             case "double" -> "Double";
             case "boolean" -> "Boolean";
+            case "int" -> "Integer";
+            case "long" -> "Long";
             default -> java;
         };
     }

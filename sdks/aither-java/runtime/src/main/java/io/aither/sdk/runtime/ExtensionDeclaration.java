@@ -40,7 +40,9 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
         boolean optional,
         Map<String, Type> fields,
         Type items,
-        Type values
+        Type values,
+        Double min,
+        Double max
     ) {
         public Type {
             Objects.requireNonNull(kind, "kind");
@@ -50,6 +52,8 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
         /** Declared type kinds. */
         public enum Kind {
             STRING,
+            INTEGER,
+            FLOAT,
             NUMBER,
             BOOLEAN,
             TABLE,
@@ -58,7 +62,13 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
         }
 
         static Type scalar(Kind kind, boolean optional) {
-            return new Type(kind, optional, Map.of(), null, null);
+            return new Type(kind, optional, Map.of(), null, null, null, null);
+        }
+
+        /** Whether the declared bounds fit in a Java int. */
+        public boolean fitsInt() {
+            return min != null && max != null
+                && min >= Integer.MIN_VALUE && max <= Integer.MAX_VALUE;
         }
     }
 
@@ -129,12 +139,20 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
         Type values = map.containsKey("values")
             ? parseType(map.get("values"))
             : null;
-        return new Type(kind, optional, fields, items, values);
+        Double min = map.get("min") instanceof Number bound
+            ? bound.doubleValue()
+            : null;
+        Double max = map.get("max") instanceof Number bound
+            ? bound.doubleValue()
+            : null;
+        return new Type(kind, optional, fields, items, values, min, max);
     }
 
     private static Type.Kind kindOf(String name) {
         return switch (name) {
             case "string" -> Type.Kind.STRING;
+            case "integer" -> Type.Kind.INTEGER;
+            case "float" -> Type.Kind.FLOAT;
             case "number" -> Type.Kind.NUMBER;
             case "boolean" -> Type.Kind.BOOLEAN;
             case "table" -> Type.Kind.TABLE;

@@ -13,13 +13,25 @@ return {
             }
         }
     },
+    count = {
+        description = "Echoes a bounded integer",
+        params = {
+            n = { type = "integer", min = 0, max = 10 }
+        },
+        returns = {
+            type = "table",
+            fields = {
+                n = "integer"
+            }
+        }
+    },
     mismatch = {
         description = "Returns a value that violates its declaration",
         params = {},
         returns = {
             type = "table",
             fields = {
-                count = "number"
+                count = "integer"
             }
         }
     }

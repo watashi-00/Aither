@@ -1119,7 +1119,17 @@ assert_error(function()
 end, "function greet argument name is required")
 assert_error(function()
     typed_runtime:invoke_extension("example.typed-base", "mismatch", {})
-end, "function mismatch return value.count must be number, got string")
+end, "function mismatch return value.count must be integer, got string")
+assert(typed_runtime:invoke_extension(
+    "example.typed-base", "count", { n = 3 }).n == 3)
+assert_error(function()
+    typed_runtime:invoke_extension(
+        "example.typed-base", "count", { n = 3.5 })
+end, "function count argument n must be integer, got fractional number 3.5")
+assert_error(function()
+    typed_runtime:invoke_extension(
+        "example.typed-base", "count", { n = 11 })
+end, "function count argument n must be at most 10, got 11")
 local dependent_result = typed_runtime:invoke_extension(
     "example.typed-dependent",
     "greet_via_base",

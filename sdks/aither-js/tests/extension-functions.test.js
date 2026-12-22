@@ -7,7 +7,7 @@ import { generateExtensionTypes } from "../sdk-js/core/extension-functions.js";
 const declaration = {
   render: {
     description: "Prometheus text exposition",
-    params: { now: { type: "number", optional: true } },
+    params: { now: { type: "float", optional: true } },
     returns: {
       type: "table",
       fields: {
@@ -22,6 +22,7 @@ const declaration = {
       type: "table",
       fields: {
         endpoint: { type: "string" },
+        port: { type: "integer", min: 1, max: 65535 },
         labels: { type: "map", values: { type: "string" } },
         collectors: { type: "map", values: { type: "boolean" } }
       }
@@ -85,5 +86,6 @@ test("TypeScript declarations are generated from the declaration", () => {
   assert.match(types, /now\?: number;/);
   assert.match(types, /body: string;/);
   assert.match(types, /labels: Record<string, string>;/);
+  assert.match(types, /port: number;/);
   assert.match(types, /collectors: Record<string, boolean>;/);
 });

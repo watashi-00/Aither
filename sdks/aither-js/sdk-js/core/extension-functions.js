@@ -56,7 +56,11 @@ function typeScriptType(spec, nestedName, declarations) {
   switch (spec.type) {
     case "string":
       return "string";
+    case "integer":
+    case "float":
     case "number":
+      // JavaScript has one numeric type; integer declarations are
+      // validated as whole numbers at the Runtime boundary.
       return "number";
     case "boolean":
       return "boolean";

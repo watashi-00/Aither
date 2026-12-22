@@ -136,10 +136,54 @@ return {
 }
 ```
 
-Types come from the closed set the transport already carries: `string`,
-`number`, `boolean`, `table` with named `fields` (or open, with no fields,
-for values with dynamic keys), `array` of one `items` type, and `map` from
-string keys to one `values` type. Any type may declare `optional = true`.
+Types come from the closed set the transport already carries. `integer`
+and `float` are explicit because `number` is ambiguous in typed
+languages; `number` remains only for values that genuinely accept both.
+Any type may declare `optional = true`, and numeric types may declare
+`min` and `max` bounds.
+
+| Declared type | Lua value | Java | JavaScript | TypeScript |
+| --- | --- | --- | --- | --- |
+| `string` | string | `String` | string | `string` |
+| `integer` | whole number | `long`, or `int` when declared `min` and `max` both fit in 32 bits; boxed `Long` or `Integer` when optional | number, validated whole at the boundary | `number` |
+| `float` | number, whole values accepted | `double`, boxed `Double` when optional | number | `number` |
+| `number` | number, whole or fractional | `double`, boxed `Double` when optional | number | `number` |
+| `boolean` | boolean | `boolean`, boxed `Boolean` when optional | boolean | `boolean` |
+| `table` with `fields` | table with exactly the declared fields | generated record, one component per field | plain object with the declared fields | generated interface |
+| `table` without `fields` | any table, open | `Map<String, Object>` | plain object | `Record<string, unknown>` |
+| `array` with `items` | dense array of the item type | `List` of the item type, boxed | array of the item type | item type followed by `[]` |
+| `map` with `values` | table with string keys | `Map<String, V>` of the value type | plain object | `Record<string, V>` |
+
+Field names keep their declared spelling on the wire. Generated Java
+record components and methods convert `snake_case` to `camelCase`;
+JavaScript and TypeScript keep the declared names. A function with no
+declared `params` takes no argument in the generated interface; a
+function with no declared `returns` returns nothing and its result is
+not validated.
+
+Range and precision rules:
+
+- `integer` accepts a whole number within the signed 64-bit range. A
+  fractional value fails at the boundary naming the extension, the
+  function and the field, for example `function count argument n must
+  be integer, got fractional number 3.5`. Declared `min` and `max`
+  bounds are enforced the same way, and Java narrows to `int` only when
+  both bounds are declared and fit in 32 bits.
+- JavaScript numbers are IEEE 754 doubles, so an `integer` beyond
+  2^53 in magnitude loses exactness in JavaScript and TypeScript even
+  though Lua and Java carry it exactly. Declare `min` and `max` within
+  the safe range when JavaScript hosts must read the value exactly.
+- `float` and `number` must be finite. NaN and infinities fail at the
+  boundary in both directions.
+- `optional = true` means the field may be absent. Absent optional
+  fields arrive as `null` in Java records and `undefined` in
+  JavaScript. A required field that is absent fails naming the field.
+- A table with declared `fields` rejects undeclared fields in both
+  directions, so declaration drift fails loudly instead of passing
+  silently. Use an open `table` only when keys are genuinely dynamic,
+  such as label sets.
+- `array` values must be dense, with no holes and no extra keys. `map`
+  keys must be strings.
 
 The loader validates the declaration once, fails loading when a declared
 function is not provided, and carries the normalized declaration in the load
