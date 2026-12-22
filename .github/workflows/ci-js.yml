@@ -18,6 +18,11 @@ on:
         required: false
         default: false
         type: boolean
+      checkout_ref:
+        description: Commit or ref to check out. Empty keeps the event default; the devkit workflow passes the pull request head so artifacts are built from the head tree, not the synthesized merge commit.
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -39,6 +44,8 @@ jobs:
             platform: win32-x64
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref }}
 
       - uses: actions/setup-node@v6
         with:
@@ -304,6 +311,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref }}
 
       - uses: actions/setup-node@v6
         with:
@@ -374,6 +383,8 @@ jobs:
             node-version: "22"
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref }}
 
       - uses: actions/download-artifact@v8
         with:

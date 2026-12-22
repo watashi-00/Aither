@@ -1,0 +1,163 @@
+name: Pull request devkits
+
+# Publishes the native bundles of a pull request head as devkits to
+# GitHub Packages, so reviewers can download the exact build through
+# aither-cli instead of compiling it. Contract and catalog live in
+# docs/devkits.md.
+#
+# Only branches in this repository publish. A fork pull request must
+# never receive a token with packages: write, and the same-repo check
+# below keeps the publish job (the only job with that permission)
+# unreachable from forks. Dependabot pull requests are skipped too:
+# their workflow token is read-only by design.
+#
+# darwin-arm64 is not published here. CircleCI builds macOS on
+# release tags only and no darwin binary ships without that green
+# build, so pull requests publish four of the five catalog devkits
+# and the Java devkit carries no macOS natives. The packaging script
+# reports the missing entry in the run summary.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devkits-pr-${{ github.event.pull_request.number }}
+  # A newer head supersedes the older build; cancelling it saves the
+  # native build minutes and the newer version publishes the full set.
+  cancel-in-progress: true
+
+jobs:
+  js-prebuilds:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
+    uses: ./.github/workflows/ci-js.yml
+    with:
+      package_prebuilds: true
+      native_only: true
+      checkout_ref: ${{ github.event.pull_request.head.sha }}
+    permissions:
+      contents: read
+
+  java-bundle:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
+    uses: ./.github/workflows/publish-java-bundle.yml
+    with:
+      publish_release: false
+      include_darwin: false
+      checkout_ref: ${{ github.event.pull_request.head.sha }}
+      artifact_retention_days: 1
+    permissions:
+      contents: read
+
+  publish:
+    needs: [js-prebuilds, java-bundle]
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          registry-url: https://npm.pkg.github.com
+          scope: "@watashi-00"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-prebuild-linux-x64
+          path: sdks/aither-js/platforms/linux-x64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-prebuild-linux-arm64
+          path: sdks/aither-js/platforms/linux-arm64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-prebuild-win32-x64
+          path: sdks/aither-js/platforms/win32-x64
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: aither-java-jars
+          path: ${{ runner.temp }}/aither-java-jars
+
+      - name: Test devkit scripts
+        run: python3 -m unittest discover -s scripts/devkits -p 'test_*.py'
+
+      - name: Validate staged platform bundles
+        working-directory: sdks/aither-js
+        run: node ./scripts/prepare-package.js linux-x64 linux-arm64 win32-x64
+
+      - name: Package devkits
+        id: package
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base_version="$(cat VERSION)"
+          java_jar="$RUNNER_TEMP/aither-java-jars/aither-sdk-${base_version}.jar"
+          test -f "$java_jar" || {
+            echo "Java bundle artifact has no aither-sdk-${base_version}.jar"
+            ls -la "$RUNNER_TEMP/aither-java-jars"
+            exit 1
+          }
+          python3 scripts/devkits/package_devkits.py \
+            --base-version "$base_version" \
+            --pr-number "$PR_NUMBER" \
+            --commit "$HEAD_SHA" \
+            --author "$PR_AUTHOR" \
+            --js-platform linux-x64=sdks/aither-js/platforms/linux-x64 \
+            --js-platform linux-arm64=sdks/aither-js/platforms/linux-arm64 \
+            --js-platform win32-x64=sdks/aither-js/platforms/win32-x64 \
+            --java-jar "$java_jar" \
+            --license LICENSE \
+            --out "$RUNNER_TEMP/aither-devkits" \
+            | tee "$RUNNER_TEMP/package-devkits.log"
+          version="$(tail -n 1 "$RUNNER_TEMP/package-devkits.log")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Pull request devkits"
+            echo
+            echo "Version \`$version\` for pull request #$PR_NUMBER at \`$HEAD_SHA\`."
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/package-devkits.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish devkits to GitHub Packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/devkits/publish_devkits.py \
+            --dir "$RUNNER_TEMP/aither-devkits" \
+            | tee "$RUNNER_TEMP/publish-devkits.log"
+          {
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/publish-devkits.log"
+            echo '```'
+            echo
+            echo "Download with \`aither devkit download --all --pr ${{ github.event.pull_request.number }}\` (needs \`read:packages\`)."
+          } >> "$GITHUB_STEP_SUMMARY"

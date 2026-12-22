@@ -1,18 +1,14 @@
 name: Package artifacts
 
 # Builds downloadable SDK packages without publishing to any registry:
-# the complete npm tarball and the Java JARs (with native bundles), kept
-# as run artifacts for 90 days. Use this to share pre-release builds
-# while Maven Central releases are rate-limited.
+# the complete npm tarballs and the Java JARs (with native bundles),
+# kept as run artifacts for 90 days. Use this to share a pre-release
+# build of a release tag. Pull request builds are published as
+# devkits to GitHub Packages instead; see docs/devkits.md.
 
 on:
   workflow_dispatch:
     inputs:
-      publish_r2:
-        description: Mirror the artifacts to the public R2 bucket.
-        required: false
-        type: boolean
-        default: true
       darwin_tag:
         description: Release tag CircleCI built darwin for, for example v0.7.0. Required, darwin is never built on GitHub runners.
         required: true
@@ -43,61 +39,3 @@ jobs:
       darwin_tag: ${{ inputs.darwin_tag }}
     secrets:
       CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
-
-  publish-r2:
-    # Mirror package artifacts to the public R2 bucket
-    # (https://packages.studiosync.com.br, layout aither/<version>/<kind>/<file>).
-    # Skips explicitly when R2 secrets are not configured; see
-    # docs/packages-r2.md. Nothing is published to npm or Maven Central here.
-    needs: [npm-package, java-jars]
-    if: ${{ inputs.publish_r2 && !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-    steps:
-      - name: Check R2 configuration
-        id: r2
-        shell: bash
-        run: |
-          if [ -n "$R2_ACCESS_KEY_ID" ] && [ -n "$R2_SECRET_ACCESS_KEY" ] && [ -n "$R2_ENDPOINT" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::R2 secrets not configured; skipping R2 upload. See docs/packages-r2.md."
-          fi
-
-      - uses: actions/checkout@v7
-        if: steps.r2.outputs.configured == 'true'
-
-      - uses: actions/download-artifact@v7
-        if: steps.r2.outputs.configured == 'true'
-        with:
-          path: ${{ runner.temp }}/r2-upload
-
-      - name: Upload packages to R2
-        if: steps.r2.outputs.configured == 'true'
-        shell: bash
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-        run: |
-          set -euo pipefail
-          version="$(cat VERSION)"
-          src="$RUNNER_TEMP/r2-upload"
-          find "$src" -type f | sort
-          upload() { # file kind
-            local file="$1" kind="$2"
-            local key="aither/$version/$kind/$(basename "$file")"
-            echo "Uploading $key"
-            aws s3 cp "$file" "s3://aither-packages/$key" \
-              --endpoint-url "$R2_ENDPOINT" --only-show-errors
-            sha256sum "$file"
-          }
-          while IFS= read -r f; do upload "$f" js; done \
-            < <(find "$src" -name '*.tgz' -type f)
-          while IFS= read -r f; do upload "$f" java; done \
-            < <(find "$src" \( -name '*.jar' -o -name '*.pom' \) -type f)

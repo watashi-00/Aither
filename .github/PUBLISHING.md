@@ -37,8 +37,10 @@ at most 48 files and 7 MiB; a signed release adds one `.asc` per file, for
 
 Maven Central receives final releases only, as one reactor deployment bundle
 containing the four artifacts. Intermediate builds and snapshots are not
-published to Central; they are distributed through the R2 package channel
-(see `docs/packages-r2.md`).
+published to Central. Pull request builds are published as devkits to
+GitHub Packages (see `docs/devkits.md`), and the manual **Package
+artifacts** workflow keeps release-tag packages as downloadable run
+artifacts for 90 days without publishing to any registry.
 
 ## Configure publishing
 
@@ -99,6 +101,20 @@ validation. The small Java and npm `publish-*.yml` entry points call
 the `publish-java-bundle.yml` and `publish-npm-packages.yml` workflows, which keeps
 release concurrency and secret scoping at the entry point. Docker
 publishing runs directly in `publish-docker.yml`.
+
+## Pull request devkits
+
+Same-repository pull requests publish devkits to GitHub Packages
+through `devkits-pr.yml`; forks and Dependabot never publish. No
+registry secret is involved: the publish job uses the workflow
+`GITHUB_TOKEN` with `packages: write`. darwin-arm64 is not part of
+pull request devkits, because CircleCI builds macOS on release tags
+only. Retention is a maintainer workflow (`devkits-retention.yml`,
+dry run by default); deletion uses the same `GITHUB_TOKEN` when this
+repository has the admin role on the packages, or the optional
+`DEVKIT_DELETE_PACKAGES_TOKEN` secret (classic token with
+`delete:packages`) when configured. The full contract is in
+`docs/devkits.md`.
 
 For current requirements, see Sonatype's [namespace verification
 guide](https://central.sonatype.org/register/namespace/),

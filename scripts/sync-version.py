@@ -95,7 +95,7 @@ DOC_FILES = [
     "sdks/aither-js/README.md",
     "sdks/aither-java/README.md",
     "docs/sdk-contract.md",
-    "docs/packages-r2.md",
+    "docs/devkits.md",
     "examples/quickstart/README.md",
     "examples/quickstart/java/README.md",
     "examples/quickstart/javascript/README.md",

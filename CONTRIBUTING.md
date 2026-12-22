@@ -127,6 +127,14 @@ CI needs no secrets and only read permissions, so it runs unchanged in
 forks. Publish workflows skip with a warning in a fork without the
 registry secrets; upstream, missing secrets still fail the release.
 
+Pull requests from branches in this repository also publish devkits:
+the native bundles of the pull request head, versioned by pull
+request and commit, in GitHub Packages for download through
+aither-cli. Fork pull requests do not publish. See
+[docs/devkits.md](docs/devkits.md) for the catalog, the version and
+metadata contract, why darwin-arm64 is absent from pull request
+builds, and the retention policy.
+
 ## Release pipeline
 
 Releases are split across two systems. CircleCI builds and tests

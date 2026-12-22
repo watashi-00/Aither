@@ -1,0 +1,75 @@
+name: Devkit retention
+
+# Applies the devkit retention policy from docs/devkits.md: keep the
+# newest build per devkit for open pull requests, delete superseded
+# builds 7 days after a newer build exists, and delete the last
+# build of a closed or merged pull request after 14 days.
+#
+# The scheduled run and the default manual run are dry runs that only
+# list candidates. Deletion is a maintainer action: dispatch this
+# workflow with dry_run unchecked. The delete job uses the workflow
+# GITHUB_TOKEN with packages: write, which can delete versions when
+# this repository has the admin role on the packages (granted by
+# default to the repository whose workflow published them). The
+# optional DEVKIT_DELETE_PACKAGES_TOKEN secret, a classic token with
+# delete:packages, takes precedence when configured.
+
+on:
+  schedule:
+    # Weekly, Monday 06:17 UTC. Dry run only; see above.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list retention candidates, delete nothing.
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devkits-retention
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    if: github.event_name == 'schedule' || inputs.dry_run
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test devkit scripts
+        run: python3 -m unittest discover -s scripts/devkits -p 'test_*.py'
+
+      - name: List retention candidates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/devkits/retention.py \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+  delete:
+    if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test devkit scripts
+        run: python3 -m unittest discover -s scripts/devkits -p 'test_*.py'
+
+      - name: Delete retention candidates
+        env:
+          GH_TOKEN: ${{ secrets.DEVKIT_DELETE_PACKAGES_TOKEN || github.token }}
+        run: |
+          python3 scripts/devkits/retention.py --delete \
+            --summary-file "$GITHUB_STEP_SUMMARY"
