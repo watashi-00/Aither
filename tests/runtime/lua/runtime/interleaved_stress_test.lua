@@ -1078,7 +1078,6 @@ local function new_scenario_runtime(stats, overrides)
         aitherons_enabled = true,
         max_resident_aitherons = 8,
         max_aitheron_history_turns = 10000,
-        debug = false,
         timeout = 30,
         total_timeout = 30,
         chat_provider = new_provider(stats),
