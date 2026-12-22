@@ -1,3 +1,11 @@
+param(
+    # Full (default) is the local all-layers suite. Runtime proves only
+    # the Lua and native C core, which is what CI runs on Windows; the
+    # Java SDK layer is proven separately by its own CI matrix.
+    [ValidateSet("Full", "Runtime")]
+    [string]$Scope = "Full"
+)
+
 $ErrorActionPreference = "Stop"
 
 function Invoke-External {
@@ -67,9 +75,16 @@ try {
     $cmake = Get-Command cmake.exe -ErrorAction Stop
     $null = Get-Command ninja.exe -ErrorAction Stop
     $ctest = Get-Command ctest.exe -ErrorAction Stop
-    $java = Get-Command java.exe -ErrorAction Stop
+    # javac is always required: the native build produces the JNI
+    # library and needs JDK headers in both scopes. Running Java and
+    # Maven belongs to the Full scope only.
     $javac = Get-Command javac.exe -ErrorAction Stop
-    $maven = Get-Command mvn.cmd -ErrorAction Stop
+    $java = $null
+    $maven = $null
+    if ($Scope -eq "Full") {
+        $java = Get-Command java.exe -ErrorAction Stop
+        $maven = Get-Command mvn.cmd -ErrorAction Stop
+    }
     $lua = Get-Command lua.exe -ErrorAction Stop
     $python = Get-Command python.exe -ErrorAction Stop
     $git = Get-Command git.exe -ErrorAction Stop
@@ -247,63 +262,65 @@ try {
         "-m", "unittest", "tests.integration.python.native_tls_integration_test"
     )
 
-    Write-Host "Building benchmark host executables..."
-    Invoke-External $cmake.Source @(
-        "-S", "benchmarks",
-        "-B", "build/embedding-benchmark",
-        "-G", "Ninja",
-        "-DCMAKE_BUILD_TYPE=Release",
-        "-DAITHER_NATIVE_DIR=$nativeBuild"
-    )
-    Invoke-External $cmake.Source @(
-        "--build", "build/embedding-benchmark", "--parallel"
-    )
+    if ($Scope -eq "Full") {
+        Write-Host "Building benchmark host executables..."
+        Invoke-External $cmake.Source @(
+            "-S", "benchmarks",
+            "-B", "build/embedding-benchmark",
+            "-G", "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DAITHER_NATIVE_DIR=$nativeBuild"
+        )
+        Invoke-External $cmake.Source @(
+            "--build", "build/embedding-benchmark", "--parallel"
+        )
 
-    Write-Host "Packaging Java SDK and running JNI smoke test..."
-    Invoke-External $maven.Source @(
-        "-B", "-f", "sdks/aither-java/build/pom.xml", "clean", "install"
-    )
-    Write-Host "Testing the Java consumer quickstart..."
-    Invoke-External $maven.Source @(
-        "-B", "-f", "examples/quickstart/java/pom.xml", "test"
-    )
-    $javaClasspath = "sdks\aither-java\runtime\target\classes;sdks\aither-java\runtime\target\test-classes"
-    Invoke-External $java.Source @(
-        "--enable-native-access=ALL-UNNAMED",
-        "-cp", $javaClasspath, "io.aither.sdk.runtime.JniBoundarySmokeTest"
-    )
-    $serviceClientTarget = "sdks\aither-java\service-client\target"
-    $dependencyClasspathFile = Join-Path $serviceClientTarget "test-classpath.txt"
-    Invoke-External $maven.Source @(
-        "-B", "-f", "sdks/aither-java/service-client/pom.xml", "dependency:build-classpath",
-        "-Dmdep.includeScope=test",
-        "-Dmdep.outputFile=target/test-classpath.txt"
-    )
-    $dependencyClasspath = Get-Content -LiteralPath $dependencyClasspathFile -Raw
-    $javaClasspathWithDependencies = "$serviceClientTarget\classes;$serviceClientTarget\test-classes;$javaClasspath;$dependencyClasspath"
-    Invoke-External $java.Source @(
-        "--enable-native-access=ALL-UNNAMED",
-        "-cp", $javaClasspathWithDependencies, "io.aither.sdk.client.AitherClientSmokeTest"
-    )
+        Write-Host "Packaging Java SDK and running JNI smoke test..."
+        Invoke-External $maven.Source @(
+            "-B", "-f", "sdks/aither-java/build/pom.xml", "clean", "install"
+        )
+        Write-Host "Testing the Java consumer quickstart..."
+        Invoke-External $maven.Source @(
+            "-B", "-f", "examples/quickstart/java/pom.xml", "test"
+        )
+        $javaClasspath = "sdks\aither-java\runtime\target\classes;sdks\aither-java\runtime\target\test-classes"
+        Invoke-External $java.Source @(
+            "--enable-native-access=ALL-UNNAMED",
+            "-cp", $javaClasspath, "io.aither.sdk.runtime.JniBoundarySmokeTest"
+        )
+        $serviceClientTarget = "sdks\aither-java\service-client\target"
+        $dependencyClasspathFile = Join-Path $serviceClientTarget "test-classpath.txt"
+        Invoke-External $maven.Source @(
+            "-B", "-f", "sdks/aither-java/service-client/pom.xml", "dependency:build-classpath",
+            "-Dmdep.includeScope=test",
+            "-Dmdep.outputFile=target/test-classpath.txt"
+        )
+        $dependencyClasspath = Get-Content -LiteralPath $dependencyClasspathFile -Raw
+        $javaClasspathWithDependencies = "$serviceClientTarget\classes;$serviceClientTarget\test-classes;$javaClasspath;$dependencyClasspath"
+        Invoke-External $java.Source @(
+            "--enable-native-access=ALL-UNNAMED",
+            "-cp", $javaClasspathWithDependencies, "io.aither.sdk.client.AitherClientSmokeTest"
+        )
 
-    $pythonEnvironment = Join-Path $env:TEMP (
-        "aither-test-python-" + [guid]::NewGuid().ToString("N")
-    )
-    Write-Host "Installing isolated Python dependencies for benchmark integration tests..."
-    Invoke-External $python.Source @("-m", "venv", $pythonEnvironment)
-    $testPython = Join-Path $pythonEnvironment "Scripts\python.exe"
-    Invoke-External $testPython @(
-        "-m", "pip", "install", "--disable-pip-version-check",
-        "-r", "benchmarks\requirements.txt"
-    )
-    $env:PYTHONDONTWRITEBYTECODE = "1"
-    Write-Host "Running GPU-free benchmark integration tests..."
-    foreach ($subdir in @("aither")) {
-        $testDir = Join-Path "benchmarks" $subdir
-        if (Test-Path -LiteralPath $testDir) {
-            Invoke-External $testPython @(
-                "-m", "unittest", "discover", "-s", $testDir, "-p", "test_*.py"
-            )
+        $pythonEnvironment = Join-Path $env:TEMP (
+            "aither-test-python-" + [guid]::NewGuid().ToString("N")
+        )
+        Write-Host "Installing isolated Python dependencies for benchmark integration tests..."
+        Invoke-External $python.Source @("-m", "venv", $pythonEnvironment)
+        $testPython = Join-Path $pythonEnvironment "Scripts\python.exe"
+        Invoke-External $testPython @(
+            "-m", "pip", "install", "--disable-pip-version-check",
+            "-r", "benchmarks\requirements.txt"
+        )
+        $env:PYTHONDONTWRITEBYTECODE = "1"
+        Write-Host "Running GPU-free benchmark integration tests..."
+        foreach ($subdir in @("aither")) {
+            $testDir = Join-Path "benchmarks" $subdir
+            if (Test-Path -LiteralPath $testDir) {
+                Invoke-External $testPython @(
+                    "-m", "unittest", "discover", "-s", $testDir, "-p", "test_*.py"
+                )
+            }
         }
     }
 

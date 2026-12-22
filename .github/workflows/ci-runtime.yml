@@ -1,20 +1,21 @@
-name: Aither Runtime and Native CI
+name: CI / Runtime (Lua and native C)
+
+# Proves the shared core only: native C builds and tests per platform,
+# the Lua runtime suite, live persistence integration, sanitizers,
+# fuzzers, and the Docker service image. SDK suites live in
+# ci-java.yml and ci-js.yml and are not rerun here; the native
+# artifacts uploaded here are what the Java layer consumes.
 
 on:
   workflow_call:
     inputs:
       native_changed:
-        description: Run native-only jobs (sanitizers, Docker, Windows suite).
+        description: Run native-only jobs (sanitizers, Docker, Windows core).
         required: false
         default: true
         type: boolean
       service_changed:
         description: Run the Docker service job.
-        required: false
-        default: true
-        type: boolean
-      run_java_compatibility:
-        description: Run the in-runtime Java compatibility matrix.
         required: false
         default: true
         type: boolean
@@ -425,7 +426,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  lua-runtime-tests:
+  lua-tests:
     needs: linux-native
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -759,47 +760,7 @@ jobs:
             "$endpoint/metrics" > "$test_config/metrics.txt"
           grep -q 'aither_http_in_flight' "$test_config/metrics.txt"
 
-  java-compatibility:
-    if: inputs.run_java_compatibility
-    needs: linux-native
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: true
-      matrix:
-        java-version: ["17", "21", "25"]
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: linux-native-ci
-          path: build/native
-
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: ${{ matrix.java-version }}
-          cache: maven
-          cache-dependency-path: |
-            sdks/aither-java/**/pom.xml
-            examples/quickstart/java/pom.xml
-
-      - name: Package Java SDK modules
-        run: mvn -B -f sdks/aither-java/build/pom.xml clean install
-
-      - name: Run Java SDK smoke tests
-        run: |
-          java -cp "sdks/aither-java/runtime/target/classes:sdks/aither-java/runtime/target/test-classes" \
-            io.aither.sdk.runtime.JniBoundarySmokeTest
-          mvn -B -f sdks/aither-java/service-client/pom.xml dependency:build-classpath \
-            -Dmdep.includeScope=test \
-            -Dmdep.outputFile=target/test-classpath.txt
-          java --enable-native-access=ALL-UNNAMED \
-            -cp "sdks/aither-java/service-client/target/classes:sdks/aither-java/service-client/target/test-classes:sdks/aither-java/runtime/target/classes:$(<sdks/aither-java/service-client/target/test-classpath.txt)" \
-            io.aither.sdk.client.AitherClientSmokeTest
-
-  windows-runtime:
+  windows:
     if: inputs.native_changed
     runs-on: windows-2022
     timeout-minutes: 45
@@ -831,14 +792,13 @@ jobs:
             !native/.deps/vcpkg/downloads/**
           key: windows-native-deps-vcpkg-0e54c56a29db185d784a3afeb864b8ca822c1866-lua-5.5.1-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
 
+      # JDK only for the JNI headers of the native artifact; no Maven
+      # and no Java suite here. The Java SDK matrix in ci-java.yml
+      # proves the Java layer against the artifact uploaded below.
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-          cache: maven
-          cache-dependency-path: |
-            sdks/aither-java/**/pom.xml
-            examples/quickstart/java/pom.xml
 
       - uses: step-security/msvc-dev-cmd@v1
 
@@ -846,24 +806,24 @@ jobs:
         with:
           luaVersion: "5.5.1"
 
-      - name: Run full Windows runtime and SDK suite
+      - name: Build native libraries and run core tests on Windows
         shell: pwsh
         env:
           VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\aither-vcpkg-binary-cache
         run: |
           New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-          ./scripts/test-all.ps1
+          ./scripts/test-all.ps1 -Scope Runtime
 
       - uses: actions/upload-artifact@v7
         with:
           name: windows-native-ci
           path: |
-            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/aither_java.dll
-            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/aither_shim.dll
-            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/libcrypto-3-x64.dll
-            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/libssl-3-x64.dll
-            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/lua55.dll
-            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/lua/aither/fs/_native.dll
-            sdks/aither-java/runtime/target/classes/META-INF/aither/native/windows-x86_64/lua/aither/transport/_native.dll
+            build/native/aither_java.dll
+            build/native/aither_shim.dll
+            build/native/libcrypto-3-x64.dll
+            build/native/libssl-3-x64.dll
+            build/native/lua55.dll
+            build/native/lua/aither/fs/_native.dll
+            build/native/lua/aither/transport/_native.dll
           if-no-files-found: error
           retention-days: 1

@@ -31,6 +31,9 @@ concurrency:
 
 jobs:
   attach:
+    # Registry coordinates belong to the upstream project; a fork
+    # release must not attach upstream packages or fail trying.
+    if: ${{ !github.event.repository.fork }}
     name: Attach registry packages to the release
     runs-on: ubuntu-22.04
     timeout-minutes: 10

@@ -1149,7 +1149,7 @@ mvn -f sdks/aither-java/build/pom.xml clean install
 
 The resulting core JAR includes the Linux `.so` files under
 `META-INF/aither/native/linux-x86_64`. The Linux native build should use a
-glibc 2.17-compatible environment; `.github/workflows/runtime.yaml` uses
+glibc 2.17-compatible environment; `.github/workflows/ci-runtime.yml` uses
 manylinux2014 to check that baseline. The Spring modules are built and
 installed alongside the SDK.
 

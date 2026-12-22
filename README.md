@@ -4,7 +4,7 @@
 
 ![Aither streaming chat demo](docs/public/demo.gif)
 
-[![CI](https://github.com/watashi-00/Aither/actions/workflows/sdk-orchestrator.yaml/badge.svg?branch=main)](https://github.com/watashi-00/Aither/actions/workflows/sdk-orchestrator.yaml)
+[![CI](https://github.com/watashi-00/Aither/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/watashi-00/Aither/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/watashi-00/Aither)](https://github.com/watashi-00/Aither/releases)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.watashi-00/aither-sdk?logo=apachemaven)](https://central.sonatype.com/artifact/io.github.watashi-00/aither-sdk)
 

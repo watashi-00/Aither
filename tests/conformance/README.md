@@ -42,7 +42,7 @@ and payload redaction of prompt, tool arguments, tool results, and
 remembered facts.
 
 Both runners already execute inside the existing SDK CI workflows
-(`sdk-aither-java.yaml` through Maven, `sdk-aither-js.yaml` through
+(`ci-java.yml` through Maven, `ci-js.yml` through
 `npm test` and `bun test`); there is no separate conformance job to keep
 in sync.
 

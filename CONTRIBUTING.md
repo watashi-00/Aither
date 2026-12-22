@@ -102,12 +102,22 @@ credentials, model data, or benchmark results in a change.
 4. Run the relevant tests and report the exact commands and results in the PR.
 5. Explain compatibility or operational impacts, and link related issues.
 
-The CI suite runs on pull requests. A green local run is useful but does not
-replace the required CI checks. macOS jobs are the exception: they run only
-on release tags (`v*.*.*` and `npm-v*`) and manual workflow dispatch, because
-hosted macOS runners queue long enough to be cancelled before starting.
+The CI suite runs on pull requests from the single `ci.yml` entry point.
+Each layer proves only what it owns and runs in parallel where possible:
+`ci-runtime.yml` for the Lua and native C core, `ci-java.yml` and
+`ci-js.yml` for the SDKs against the native artifacts, and
+`ci-npm-package.yml` for the packed npm tarballs. A failure in one layer
+does not skip the others, and the `ci-gate` job is the single required
+check. A green local run is useful but does not replace the required CI
+checks. macOS jobs are the exception: they run only on release tags
+(`v*.*.*` and `npm-v*`) and manual workflow dispatch, because hosted
+macOS runners queue long enough to be cancelled before starting.
 Publishing gates on a green macOS build inside the publish workflows, so no
 darwin artifact ships without one on its release tag.
+
+CI needs no secrets and only read permissions, so it runs unchanged in
+forks. Publish workflows skip with a warning in a fork without the
+registry secrets; upstream, missing secrets still fail the release.
 
 ## Issues
 

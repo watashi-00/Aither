@@ -1,8 +1,8 @@
-name: Validate JavaScript SDK npm packaging
+name: CI / npm packaging
 
 # Secret-free npm packaging validation, safe to run on pull requests
 # (including forks). Callers must stage the platform prebuilds first by
-# calling sdk-aither-js.yaml with package_prebuilds: true in the same
+# calling ci-js.yml with package_prebuilds: true in the same
 # workflow run; this workflow packs the main and platform packages,
 # installs the tarballs locally, and smoke-tests them on Linux and
 # Windows. Publishing stays in reusable-publish-npm.yml, which is the

@@ -1,4 +1,9 @@
-name: Aither Java SDK CI
+name: CI / Java SDK
+
+# Proves the Java layer only: packaging, the JNI boundary smoke test,
+# quickstart, service client, and Spring Boot starter, against the
+# native artifacts produced by ci-runtime.yml. The Lua and native C
+# suites are proven there and are not rerun here.
 
 on:
   workflow_call:
@@ -21,11 +26,12 @@ permissions:
   contents: read
 
 jobs:
-  java-compatibility:
+  test:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
-      fail-fast: true
+      # One failing leg must not cancel the others and hide their state.
+      fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.matrix_include) }}
     steps:
@@ -48,6 +54,28 @@ jobs:
 
       - name: Package Java SDK modules
         run: mvn -B -f sdks/aither-java/build/pom.xml clean install
+
+      # Main-class smoke test, not a Surefire test: run it explicitly
+      # on every matrix leg. This is the Java-to-native integration
+      # proof for this layer.
+      - name: Run JNI boundary smoke test on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          java --enable-native-access=ALL-UNNAMED \
+            -cp "sdks/aither-java/runtime/target/classes:sdks/aither-java/runtime/target/test-classes" \
+            io.aither.sdk.runtime.JniBoundarySmokeTest
+
+      - name: Run JNI boundary smoke test on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          java --enable-native-access=ALL-UNNAMED `
+            -cp "sdks\aither-java\runtime\target\classes;sdks\aither-java\runtime\target\test-classes" `
+            io.aither.sdk.runtime.JniBoundarySmokeTest
+          if ($LASTEXITCODE -ne 0) {
+            throw "JNI boundary smoke test failed with code $LASTEXITCODE"
+          }
 
       - name: Test Java quickstart against packaged SDK
         run: mvn -B -f examples/quickstart/java/pom.xml test

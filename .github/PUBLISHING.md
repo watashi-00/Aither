@@ -91,11 +91,14 @@ core and client of the same version from Maven Central. Check registry
 availability first: published npm and Maven versions cannot be overwritten.
 
 GitHub requires reusable workflows to be stored directly in
-`.github/workflows`; subdirectories are unsupported. The orchestrator calls
-`sdk-aither-java.yaml` and `sdk-aither-js.yaml`, while the small
-Java and npm `publish-*.yml` entry points call their corresponding
-`reusable-publish-*.yml` workflows. Docker publishing runs directly in
-`publish-docker.yml`.
+`.github/workflows`; subdirectories are unsupported. The CI entry point
+is `ci.yml`, which calls one reusable workflow per layer:
+`ci-runtime.yml` for the Lua and native C core, `ci-java.yml` and
+`ci-js.yml` for the SDKs, and `ci-npm-package.yml` for npm packaging
+validation. The small Java and npm `publish-*.yml` entry points call
+their corresponding `reusable-publish-*.yml` workflows, which keeps
+release concurrency and secret scoping at the entry point. Docker
+publishing runs directly in `publish-docker.yml`.
 
 For current requirements, see Sonatype's [namespace verification
 guide](https://central.sonatype.org/register/namespace/),
