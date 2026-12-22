@@ -88,12 +88,10 @@ standalone HTTP client, also add:
 
 ## Installing CI-built artifacts (pre-release)
 
-Between Maven Central releases, Java JARs and POMs are also mirrored to the
-public R2 package channel at https://packages.studiosync.com.br (layout
-`aither/<version>/java/<file>`); download the JAR and POM and install them
-with `mvn install:install-file -Dfile=<jar> -DpomFile=<pom>`. Manual R2
-downloads are not verified by any script in this repository; see
-`docs/packages-r2.md`. Maven Central remains the official channel when a version is published there.
+Maven Central remains the official channel when a version is published
+there. Pull request builds are published as devkits to GitHub Packages
+(`io.github.watashi-00:aither-devkit-java`, unmerged code with checksum
+verification through aither-cli); see `docs/devkits.md`.
 
 Between Maven Central releases, the `Package artifacts` GitHub Actions
 workflow builds the complete npm tarball and all Java JARs (with the Windows
