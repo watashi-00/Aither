@@ -65,6 +65,9 @@ jobs:
       - name: Check version references match VERSION
         run: python3 scripts/sync-version.py --check
 
+      - name: Test devkit packaging and retention scripts
+        run: python3 -m unittest discover -s scripts/devkits -p 'test_*.py'
+
       - uses: dorny/paths-filter@v3
         id: filter
         with:

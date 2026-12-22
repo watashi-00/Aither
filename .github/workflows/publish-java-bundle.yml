@@ -28,6 +28,16 @@ on:
         required: false
         type: string
         default: ""
+      include_darwin:
+        description: Fetch the CircleCI darwin artifact and bundle macOS natives. Release packaging always includes it; pull request devkit builds set this to false because CircleCI builds darwin on release tags only.
+        required: false
+        type: boolean
+        default: true
+      checkout_ref:
+        description: Commit or ref to check out. Empty keeps the event default; the devkit workflow passes the pull request head so artifacts are built from the head tree, not the synthesized merge commit.
+        required: false
+        type: string
+        default: ""
     secrets:
       CENTRAL_USERNAME:
         required: false
@@ -48,6 +58,8 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref }}
 
       - uses: actions/setup-java@v6
         with:
@@ -191,6 +203,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref }}
 
       - uses: actions/setup-java@v6
         with:
@@ -272,6 +286,8 @@ jobs:
     runs-on: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref }}
 
       - uses: actions/setup-java@v6
         with:
@@ -349,6 +365,7 @@ jobs:
           retention-days: 1
 
   fetch-darwin:
+    if: inputs.include_darwin
     uses: ./.github/workflows/fetch-darwin-artifact.yml
     with:
       tag: ${{ inputs.darwin_tag || github.ref_name }}
@@ -360,9 +377,22 @@ jobs:
 
   validate-package:
     needs: [windows-native, linux-native, linux-arm64-native, fetch-darwin]
+    # always() so a skipped fetch-darwin (pull request devkit builds,
+    # include_darwin: false) does not skip validation. A failed or
+    # cancelled native or darwin job still blocks it, exactly as the
+    # plain needs did before.
+    if: >-
+      always() && !cancelled()
+      && needs.windows-native.result == 'success'
+      && needs.linux-native.result == 'success'
+      && needs.linux-arm64-native.result == 'success'
+      && (needs.fetch-darwin.result == 'success'
+      || needs.fetch-darwin.result == 'skipped')
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -560,7 +590,10 @@ jobs:
     # In a fork without Maven Central secrets the publish job skips
     # instead of failing; upstream, missing secrets fail here before
     # the environment approval is requested.
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    # A release publish always bundles darwin; include_darwin: false
+    # is only for pull request devkit packaging, which never publishes
+    # to Maven Central.
+    if: inputs.include_darwin && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
@@ -589,7 +622,8 @@ jobs:
 
   publish:
     if: >-
-      (github.event_name == 'release'
+      inputs.include_darwin
+      && (github.event_name == 'release'
       || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
       && needs.publish-secrets.outputs.configured == 'true'
     needs: [validate-package, publish-secrets]
@@ -601,6 +635,8 @@ jobs:
       MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref }}
 
       - uses: actions/download-artifact@v8
         with:
