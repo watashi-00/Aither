@@ -13,7 +13,7 @@ from 1.0; it does not promise backward compatibility for 0.x.
 | Java SDK | `io.aither.sdk.*` provides typed embedded-Runtime APIs, including session persistence, document deletion, and lifecycle inspection. `io.aither.sdk.internal.*` is implementation detail. The optional `aither-service-client` artifact provides `AitherClient`, service health/readiness checks, and persistence status. |
 | JavaScript/TypeScript SDK | `sdks/aither-js` provides a typed embedded-Runtime API and async-iterable chat streams. Its capability inventory is in the [JavaScript SDK guide](../sdks/aither-js/README.md). |
 | Standalone HTTP service | A narrower `/v1` API for health, stateless text chat, embeddings, indexing, deletion, retrieval, metrics, and persistence status. Chat is available when the host configures a worker-transport-capable provider. |
-| Lua extensions | Extension manifests declare an `aither_api` compatibility range; the current extension contract uses API major version 1. |
+| Lua extensions | Extension manifests declare their own `version`, the targeted `aither_version`, and an integer `compatibility` level; the current Runtime compatibility level is 1. |
 
 These are separate compatibility surfaces. A version for one surface does not
 implicitly version or guarantee another. The HTTP service's local-only network
@@ -225,7 +225,8 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   service and scheduled executions do not expose agent runs. See the
   [concurrency guide](concurrency.md) for batch, deadline,
   cancellation, and overhead semantics.
-- **Extensions:** manifests declare an `aither_api` range. The Runtime can
+- **Extensions:** manifests declare the extension `version`, the targeted
+  `aither_version`, and an integer `compatibility` level. The Runtime can
   load one or more trusted Lua extensions, report declared capabilities, and
   invoke named operations or capability operations. The extension contract
   passes one argument table to each operation.
@@ -302,8 +303,12 @@ error types; the C Shim and HTTP service retain their own status/code sets.
   additions use a minor version; compatible fixes use a patch version.
 - **Independent protocols:** version the C ABI, HTTP routes, and extension
   manifest API according to their own compatibility rules. A breaking HTTP
-  contract requires a new route major; a breaking extension API requires a new
-  `aither_api` major. An incompatible C header layout, enum, or function
+  contract requires a new route major. For extensions, adding API does not
+  raise the Runtime compatibility level; altering or removing existing
+  extension-facing API does. Extensions below the current level are
+  deprecated but still load and remain supported, with an explicit warning
+  in their load metadata; extensions above it are rejected until Aither is
+  updated. An incompatible C header layout, enum, or function
   contract increments `AITHER_SHIM_ABI_VERSION`. Extend structs only through
   their defined size/version mechanism; otherwise use a new ABI version. Keep
   each rule explicit rather than inferring it from an SDK package version.
