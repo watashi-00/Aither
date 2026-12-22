@@ -11,11 +11,16 @@ name: CI
 
 on:
   pull_request:
-  # Pushes to main also run the full suite so dependency caches
-  # (vcpkg, Maven, npm, Lua, Docker layers) are saved under the default
-  # branch, the only cache scope every pull request can restore from.
-  # Caches saved by a pull request are scoped to that pull request and
-  # are invisible to the next one.
+  # A push to main that lands a merge whose tree is identical to the
+  # pull request head tree, with a green ci-gate on that head, re-proves
+  # nothing: the changes job detects that case and every layer skips,
+  # leaving only the light gate. Any other push to main (direct push,
+  # squash or rebase merge, merge that combined new content, or a
+  # change to cache inputs) runs the path-filtered suite as before.
+  # Cache inputs still run on main so dependency caches (vcpkg, Maven,
+  # npm, Lua) are saved under the default branch, the only cache scope
+  # every pull request can restore from; caches saved by a pull
+  # request are scoped to that pull request and invisible to the next.
   push:
     branches: [main]
     # Release tags run the full suite. macOS never runs here:
@@ -31,6 +36,8 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  # Read the ci-gate conclusion on the merged pull request head.
+  checks: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -135,11 +142,59 @@ jobs:
               - 'tests/runtime/lua/persistence/**'
               - 'examples/runtime/persistence/**'
               - '.github/workflows/**'
+            # Inputs of the dependency cache keys. When one changes,
+            # the main push runs the affected layers even if the merge
+            # was already proven, so the new cache is saved under the
+            # default branch scope every pull request can restore.
+            reseed:
+              - 'sdks/aither-java/**/pom.xml'
+              - 'examples/quickstart/java/pom.xml'
+              - 'sdks/aither-js/package-lock.json'
+              - 'examples/quickstart/javascript/package-lock.json'
+              - 'examples/quickstart/web/package-lock.json'
+              - 'native/scripts/setup_lua_linux.sh'
+              - 'native/scripts/setup_lua_dev.ps1'
+              - '.github/workflows/**'
+              - '.github/actions/**'
+
+      - name: Detect a merge already proven by pull request CI
+        id: proven
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          proven=false
+          # Only a merge commit whose tree is byte-identical to the
+          # second parent (the pull request head) carries content the
+          # pull request already proved. A branch that was behind main
+          # merges into a different tree and runs the suite, which is
+          # exactly the combination risk an up-to-date requirement
+          # would otherwise cover. Direct pushes, squash and rebase
+          # merges have no second parent and also run.
+          parents=$(git rev-list --parents -n 1 HEAD)
+          set -- $parents
+          if [ "$#" -eq 3 ] && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$3^{tree}")" ]; then
+            # Identical content is not proof by itself: require the
+            # latest completed ci-gate on the pull request head to be
+            # green, so a merge that bypassed a red or missing check
+            # still runs the suite on main.
+            # An API failure degrades to running the suite, never to
+            # skipping it or failing the gate.
+            conclusion=$(gh api "repos/${{ github.repository }}/commits/$3/check-runs?per_page=100" \
+              --jq '[.check_runs[] | select(.name == "ci-gate" and .status == "completed")]
+                    | sort_by(.started_at) | last | .conclusion // "none"' || echo "none")
+            echo "Merged head $3 latest ci-gate conclusion: $conclusion"
+            if [ "$conclusion" = "success" ]; then
+              proven=true
+            fi
+          fi
+          echo "proven=$proven" >> "$GITHUB_OUTPUT"
 
       - name: Force the full suite on release tags and manual dispatch
         id: final
         env:
           FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+          SKIP: ${{ steps.proven.outputs.proven == 'true' && steps.filter.outputs.reseed != 'true' }}
           CORE: ${{ steps.filter.outputs.core }}
           JAVA: ${{ steps.filter.outputs.java }}
           JS: ${{ steps.filter.outputs.js }}
@@ -155,6 +210,8 @@ jobs:
               "fuzz=$FUZZ" "packaging=$PACKAGING"; do
             if [ "$FULL" = "true" ]; then
               echo "${pair%%=*}=true" >> "$GITHUB_OUTPUT"
+            elif [ "$SKIP" = "true" ]; then
+              echo "${pair%%=*}=false" >> "$GITHUB_OUTPUT"
             else
               echo "$pair" >> "$GITHUB_OUTPUT"
             fi
