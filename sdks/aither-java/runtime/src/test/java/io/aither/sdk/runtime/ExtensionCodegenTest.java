@@ -1,0 +1,160 @@
+package io.aither.sdk.runtime;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.File;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import javax.tools.JavaCompiler;
+import javax.tools.ToolProvider;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+final class ExtensionCodegenTest {
+
+    private static Map<String, Object> metricsMetadata() {
+        return Map.of(
+            "name", "dev.aither.metrics",
+            "functions", Map.of(
+                "render", Map.of(
+                    "description", "Prometheus text exposition",
+                    "params", Map.of(
+                        "now", Map.of("type", "number", "optional", true)),
+                    "returns", Map.of(
+                        "type", "table",
+                        "fields", Map.of(
+                            "body", Map.of("type", "string"),
+                            "registered", Map.of("type", "boolean")))),
+                "record", Map.of(
+                    "params", Map.of(
+                        "event", Map.of(
+                            "type", "table",
+                            "fields", Map.of(
+                                "type", Map.of(
+                                    "type", "string", "optional", true),
+                                "duration_ms", Map.of(
+                                    "type", "number", "optional", true)))),
+                    "returns", Map.of(
+                        "type", "table",
+                        "fields", Map.of(
+                            "recorded", Map.of("type", "boolean"),
+                            "reason", Map.of(
+                                "type", "string", "optional", true))))));
+    }
+
+    @Test
+    void generatesCompilableTypedInterface(@TempDir Path directory)
+        throws Exception {
+        ExtensionDeclaration declaration =
+            ExtensionDeclaration.fromLoadMetadata(metricsMetadata());
+        assertNotNull(declaration);
+        String source = ExtensionCodegen.javaSource(
+            "dev.aither.metrics",
+            declaration,
+            "generated.metrics",
+            "MetricsExtension");
+        assertTrue(source.contains("RenderResult render(RenderParams params);"));
+        assertTrue(source.contains("record RenderParams(Double now)"));
+        assertTrue(source.contains("record RenderResult(String body, boolean registered)"));
+        assertTrue(source.contains("RecordResult record(RecordParams params);"));
+
+        Path sourceFile = directory.resolve(
+            "generated/metrics/MetricsExtension.java");
+        Files.createDirectories(sourceFile.getParent());
+        Files.writeString(sourceFile, source);
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        assertNotNull(compiler);
+        int compiled = compiler.run(
+            null, null, null,
+            "-d", directory.toString(),
+            sourceFile.toString());
+        assertEquals(0, compiled);
+
+        try (URLClassLoader loader = new URLClassLoader(
+            new URL[] { directory.toUri().toURL() },
+            getClass().getClassLoader())) {
+            Class<?> interfaceType =
+                loader.loadClass("generated.metrics.MetricsExtension");
+            Method render = interfaceType.getMethod(
+                "render",
+                loader.loadClass("generated.metrics.MetricsExtension$RenderParams"));
+            assertEquals(
+                "generated.metrics.MetricsExtension$RenderResult",
+                render.getReturnType().getName());
+        }
+    }
+
+    @Test
+    void typedHandleConvertsRecordsBothWays() throws Exception {
+        ExtensionDeclaration declaration =
+            ExtensionDeclaration.fromLoadMetadata(metricsMetadata());
+        String source = ExtensionCodegen.javaSource(
+            "dev.aither.metrics",
+            declaration,
+            "generated.metrics",
+            "MetricsExtension");
+        Path directory = Files.createTempDirectory("extension-codegen");
+        Path sourceFile = directory.resolve(
+            "generated/metrics/MetricsExtension.java");
+        Files.createDirectories(sourceFile.getParent());
+        Files.writeString(sourceFile, source);
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        assertEquals(0, compiler.run(
+            null, null, null,
+            "-d", directory.toString(),
+            sourceFile.toString()));
+
+        try (URLClassLoader loader = new URLClassLoader(
+            new URL[] { directory.toUri().toURL() },
+            getClass().getClassLoader())) {
+            Class<?> interfaceType =
+                loader.loadClass("generated.metrics.MetricsExtension");
+            Class<?> recordParams = loader.loadClass(
+                "generated.metrics.MetricsExtension$RecordParams");
+            Class<?> recordParamsEvent = loader.loadClass(
+                "generated.metrics.MetricsExtension$RecordParamsEvent");
+            Object event = recordParamsEvent
+                .getDeclaredConstructor(Double.class, String.class)
+                .newInstance(12.5d, "chat");
+            Object params = recordParams
+                .getDeclaredConstructor(recordParamsEvent)
+                .newInstance(event);
+
+            List<Map<String, Object>> seen = new java.util.ArrayList<>();
+            Object handle = ExtensionInterfaces.createWithInvoker(
+                (extensionName, operation, arguments) -> {
+                    seen.add(arguments);
+                    return Map.of("recorded", true);
+                },
+                "dev.aither.metrics",
+                interfaceType,
+                declaration);
+            Object result = interfaceType
+                .getMethod("record", recordParams)
+                .invoke(handle, params);
+            assertEquals(
+                Map.of("event", Map.of(
+                    "type", "chat", "duration_ms", 12.5d)),
+                seen.get(0));
+            assertEquals(
+                true,
+                result.getClass().getMethod("recorded").invoke(result));
+            assertEquals(
+                null,
+                result.getClass().getMethod("reason").invoke(result));
+        } finally {
+            try (var paths = Files.walk(directory)) {
+                paths.sorted(java.util.Comparator.reverseOrder())
+                    .map(Path::toFile)
+                    .forEach(File::delete);
+            }
+        }
+    }
+}

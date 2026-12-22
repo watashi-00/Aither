@@ -59,6 +59,8 @@ public final class AitherRuntime implements AutoCloseable {
     private final List<Consumer<ObservabilityEvent>> eventListeners =
         new CopyOnWriteArrayList<>();
     private final AtomicBoolean drainingEvents = new AtomicBoolean();
+    private final Map<String, ExtensionDeclaration> extensionDeclarations =
+        new java.util.concurrent.ConcurrentHashMap<>();
     private Future<?> closeOperation;
 
     AitherRuntime(
@@ -774,9 +776,95 @@ public final class AitherRuntime implements AutoCloseable {
         Object result = invokeInternal(
             "load_extensions", new Object[] { options.toLuaOptions() }, true);
         if (result instanceof List<?> extensions) {
+            extensions.forEach(this::rememberExtensionDeclaration);
             return List.copyOf(extensions);
         }
         throw new IllegalStateException("Extension loader did not return a list");
+    }
+
+    /**
+     * Loads one extension from its manifest path. May be called before
+     * {@link #start()} so the extension can register startup hooks.
+     *
+     * @param manifestPath path to the extension manifest.lua
+     * @param configuration extension configuration values
+     * @return load metadata, including the typed function declaration
+     *     when the extension declares one
+     */
+    public Map<String, Object> loadExtension(
+        String manifestPath,
+        Map<String, ?> configuration
+    ) {
+        Objects.requireNonNull(manifestPath, "manifestPath");
+        ensureCanLoadExtensions();
+        Object result = invokeInternal(
+            "load_extension",
+            new Object[] {
+                manifestPath,
+                configuration == null ? Map.of() : configuration
+            },
+            true);
+        if (result instanceof Map<?, ?> metadata) {
+            rememberExtensionDeclaration(metadata);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> typed = (Map<String, Object>) metadata;
+            return typed;
+        }
+        throw new IllegalStateException(
+            "Extension loader did not return metadata");
+    }
+
+    /** Loads one extension with no configuration. */
+    public Map<String, Object> loadExtension(String manifestPath) {
+        return loadExtension(manifestPath, Map.of());
+    }
+
+    /**
+     * Returns the typed function declaration captured when the extension
+     * was loaded, or null when it declares none or was not loaded
+     * through this Runtime.
+     */
+    public ExtensionDeclaration extensionDeclaration(String extensionName) {
+        return extensionDeclarations.get(
+            Objects.requireNonNull(extensionName, "extensionName"));
+    }
+
+    /**
+     * Creates a typed handle for a loaded extension from its declared
+     * functions. The interface type is generated from the declaration
+     * with {@link ExtensionCodegen}; calls convert between the
+     * generated records and the transport, and the Runtime validates
+     * them against the declaration.
+     *
+     * @param extensionName declared extension name
+     * @param interfaceType generated interface for the extension
+     * @param <T> generated interface type
+     * @return handle implementing the generated interface
+     */
+    public <T> T extensionInterface(
+        String extensionName,
+        Class<T> interfaceType
+    ) {
+        ExtensionDeclaration declaration =
+            extensionDeclaration(extensionName);
+        if (declaration == null) {
+            throw new IllegalStateException(
+                "Extension " + extensionName
+                    + " has no typed function declaration captured at load");
+        }
+        return ExtensionInterfaces.create(
+            this, extensionName, interfaceType, declaration);
+    }
+
+    private void rememberExtensionDeclaration(Object metadata) {
+        if (metadata instanceof Map<?, ?> map
+            && map.get("name") instanceof String name) {
+            ExtensionDeclaration declaration =
+                ExtensionDeclaration.fromLoadMetadata(map);
+            if (declaration != null) {
+                extensionDeclarations.put(name, declaration);
+            }
+        }
     }
 
     /** Returns the capabilities declared by loaded extensions. */
