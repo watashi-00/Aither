@@ -43,8 +43,11 @@ test("typed extension handle is built from the load declaration", async () => {
           functions: declaration
         };
       }
-      if (method === "invoke_extension") {
+      if (method === "invoke_declared_extension") {
         return { body: "aither_events_total 1\n", registered: true };
+      }
+      if (method === "invoke_undeclared_extension") {
+        return { pong: true };
       }
       return null;
     },
@@ -61,7 +64,7 @@ test("typed extension handle is built from the load declaration", async () => {
   const rendered = await metrics.render({ now: 123 });
   assert.equal(rendered.registered, true);
   assert.match(rendered.body, /aither_events_total/);
-  const invokeCall = calls.find((call) => call.method === "invoke_extension");
+  const invokeCall = calls.find((call) => call.method === "invoke_declared_extension");
   assert.deepEqual(invokeCall.args, [
     "dev.aither.metrics",
     "render",
@@ -71,6 +74,47 @@ test("typed extension handle is built from the load declaration", async () => {
     () => runtime.extensionInterface("example.missing"),
     /no typed function declaration/
   );
+  // Declared functions have no generic path: the undeclared escape
+  // hatch and the generic invoke both reject them.
+  await assert.rejects(
+    runtime.invokeUndeclaredExtensionOperation(
+      "dev.aither.metrics",
+      "config",
+      {}
+    ),
+    /declared function; call it through extensionInterface/
+  );
+  await assert.rejects(
+    runtime.invokeUndeclaredExtensionCapabilityOperation(
+      "metrics",
+      "dev.aither.metrics",
+      "config",
+      {}
+    ),
+    /declared function; call it through extensionInterface/
+  );
+  await assert.rejects(
+    runtime.invoke("invoke_extension", ["dev.aither.metrics", "config", {}]),
+    /managed by the SDK/
+  );
+  await assert.rejects(
+    runtime.invoke("invoke_declared_extension", [
+      "dev.aither.metrics",
+      "config",
+      {}
+    ]),
+    /managed by the SDK/
+  );
+  await assert.rejects(
+    runtime.invoke("load_extension", ["extensions/metrics/manifest.lua", {}]),
+    /managed by the SDK/
+  );
+  const pong = await runtime.invokeUndeclaredExtensionOperation(
+    "dev.aither.metrics",
+    "ping",
+    {}
+  );
+  assert.equal(pong.pong, true);
   await runtime.close();
 });
 

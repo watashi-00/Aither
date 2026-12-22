@@ -204,6 +204,16 @@ or untyped maps. In JavaScript, `runtime.extensionInterface(name)` builds
 the handle from the declaration and `generateExtensionTypes` emits the
 matching TypeScript declarations.
 
+Declared functions only run through that typed handle in the Java and
+JavaScript SDKs. The generic escape hatch is named for what it is,
+`invokeUndeclaredExtensionOperation`, and it rejects declared functions
+by name, as does `invokeUndeclaredExtensionCapabilityOperation`. The
+generic `invoke` method also refuses extension loading and dispatch, so
+there is no untyped path around the declaration. The escape hatch exists
+for operations of extensions that ship no declaration. The Lua Runtime
+keeps `runtime:invoke_extension` for Lua hosts and for an extension
+calling another extension, where values stay native Lua tables.
+
 An extension may be split across several files: the loader puts the
 extension directory on `package.path`, so the entrypoint can `require`
 internal modules, and declared functions may be implemented in those
@@ -632,7 +642,6 @@ fluent options for extension discovery and calls:
 ```java
 import java.nio.file.Path;
 import java.util.List;
-import io.aither.sdk.runtime.ExtensionArguments;
 import io.aither.sdk.runtime.ExtensionLoadOptions;
 
 List<?> loaded = runtime.loadExtensions(
@@ -643,12 +652,17 @@ List<?> loaded = runtime.loadExtensions(
         .build()
 );
 
-Object result = runtime.invokeExtension(
-    "com.acme.greeting",
-    "greet",
-    ExtensionArguments.builder().put("name", "Ada").build()
-);
+// GreetingExtension and its records are generated from the extension
+// declaration with ExtensionCodegen.
+GreetingExtension greeting = runtime.extensionInterface(
+    "com.acme.greeting", GreetingExtension.class);
+GreetingExtension.GreetResult result = greeting.greet(
+    new GreetingExtension.GreetParams("Ada"));
 ```
+
+Operations without a declaration use the named escape hatch instead:
+`runtime.invokeUndeclaredExtensionOperation(name, operation, arguments)`
+returns `Object` and rejects declared functions.
 
 Load extensions before `runtime.start()` when they register startup hooks
 such as observability event callbacks; the Java and JavaScript SDKs accept
@@ -659,7 +673,7 @@ operation still requires a started Runtime.
 For an installed LuaRocks tree, replace `localDirectory(...)` with
 `luaRocksTree(Path.of(".luarocks"))` and explicitly enable the extension with
 `enable(...)`. The generic `invoke` method remains available for custom Runtime
-operations.
+operations, but not for extension loading or dispatch.
 
 Source paths are relative to the host process's current working directory. To
 load one extension with custom configuration, call `load_extension` with its

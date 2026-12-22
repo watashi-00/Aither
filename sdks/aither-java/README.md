@@ -1040,12 +1040,17 @@ List<?> loaded = runtime.loadExtensions(
         .configure("com.acme.greeting", "prefix", "Hello, ")
         .build()
 );
-Object result = runtime.invokeExtension(
-    "com.acme.greeting",
-    "greet",
-    ExtensionArguments.builder().put("name", "Ada").build()
-);
+// GreetingExtension and its records are generated from the extension
+// declaration with ExtensionCodegen.
+GreetingExtension greeting = runtime.extensionInterface(
+    "com.acme.greeting", GreetingExtension.class);
+GreetingExtension.GreetResult result = greeting.greet(
+    new GreetingExtension.GreetParams("Ada"));
 ```
+
+Declared functions only run through the typed handle. Operations
+without a declaration use `invokeUndeclaredExtensionOperation`, which
+returns `Object` and rejects declared functions by name.
 
 LuaRocks sources are also configured fluently. Installed rocks must be
 explicitly enabled unless the application deliberately opts into loading all
@@ -1059,7 +1064,7 @@ List<?> loaded = runtime.loadExtensions(
         .build()
 );
 Object capabilities = runtime.extensionCapabilities();
-Object result = runtime.invokeExtensionCapability(
+Object result = runtime.invokeUndeclaredExtensionCapabilityOperation(
     "tool",
     "com.acme.search",
     "search",

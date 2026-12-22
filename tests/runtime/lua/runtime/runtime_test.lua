@@ -1136,6 +1136,23 @@ local dependent_result = typed_runtime:invoke_extension(
     { name = "base" }
 )
 assert(dependent_result.greeting == "Hello, base!")
+-- Declared functions only run through the typed dispatch; the
+-- undeclared escape hatch rejects them, and declared dispatch
+-- rejects operations without a declaration.
+assert(typed_runtime:invoke_declared_extension(
+    "example.typed-base", "greet", { name = "typed" }
+).greeting == "Hello, typed")
+assert_error(function()
+    typed_runtime:invoke_undeclared_extension(
+        "example.typed-base", "greet", { name = "generic" })
+end, "is declared; call it through the typed extension interface")
+assert(typed_runtime:invoke_undeclared_extension(
+    "example.typed-base", "ping", {}
+).pong == true)
+assert_error(function()
+    typed_runtime:invoke_declared_extension(
+        "example.typed-base", "ping", {})
+end, "is not a declared function")
 typed_runtime:stop()
 
 -- A dependent extension without its dependency fails explicitly and

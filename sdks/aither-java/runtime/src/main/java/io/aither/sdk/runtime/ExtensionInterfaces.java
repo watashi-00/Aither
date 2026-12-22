@@ -55,7 +55,7 @@ public final class ExtensionInterfaces {
                 ExtensionArguments.Builder builder =
                     ExtensionArguments.builder();
                 arguments.forEach(builder::put);
-                return runtime.invokeExtension(name, operation, builder.build());
+                return runtime.invokeDeclaredExtension(name, operation, builder.build());
             },
             extensionName,
             interfaceType,

@@ -1387,7 +1387,7 @@ test("extensions load before start and invocation waits for running", async () =
       if (method === "load_extensions") {
         return [{ name: "example.other", state: "STARTED" }];
       }
-      if (method === "invoke_extension") {
+      if (method === "invoke_undeclared_extension") {
         return { registered: true };
       }
       return null;
@@ -1400,11 +1400,11 @@ test("extensions load before start and invocation waits for running", async () =
   const discovered = await runtime.loadExtensions({ sources: [] });
   assert.equal(discovered[0].name, "example.other");
   await assert.rejects(
-    runtime.invokeExtension("example.metrics", "config", {}),
+    runtime.invokeUndeclaredExtensionOperation("example.metrics", "config", {}),
     /requires RUNNING state/
   );
   await runtime.start();
-  const config = await runtime.invokeExtension("example.metrics", "config", {});
+  const config = await runtime.invokeUndeclaredExtensionOperation("example.metrics", "config", {});
   assert.equal(config.registered, true);
   await runtime.close();
   await assert.rejects(
@@ -1413,6 +1413,6 @@ test("extensions load before start and invocation waits for running", async () =
   );
   assert.deepEqual(
     calls.map((call) => call.method),
-    ["load_extension", "load_extensions", "start", "invoke_extension", "stop", "destroy"]
+    ["load_extension", "load_extensions", "start", "invoke_undeclared_extension", "stop", "destroy"]
   );
 });

@@ -59,6 +59,16 @@ public final class AitherRuntime implements AutoCloseable {
     private final List<Consumer<ObservabilityEvent>> eventListeners =
         new CopyOnWriteArrayList<>();
     private final AtomicBoolean drainingEvents = new AtomicBoolean();
+    private static final Set<String> EXTENSION_DISPATCH_METHODS =
+        Set.of(
+            "load_extension",
+            "load_extensions",
+            "invoke_extension",
+            "invoke_declared_extension",
+            "invoke_undeclared_extension",
+            "invoke_extension_capability",
+            "invoke_undeclared_extension_capability");
+
     private final Map<String, ExtensionDeclaration> extensionDeclarations =
         new java.util.concurrent.ConcurrentHashMap<>();
     private Future<?> closeOperation;
@@ -748,12 +758,23 @@ public final class AitherRuntime implements AutoCloseable {
         invokeInternal("drain_async_events", new Object[0], false);
     }
 
-    /** Invokes a Runtime method by name for advanced integrations. */
+    /**
+     * Invokes a Runtime method by name for advanced integrations.
+     * Lifecycle and extension dispatch are managed by the SDK, so
+     * declared extension functions cannot bypass the typed interface
+     * through this escape hatch.
+     */
     public Object invoke(String method, Object... arguments) {
         Objects.requireNonNull(method, "method");
         Objects.requireNonNull(arguments, "arguments");
         if (method.equals("start") || method.equals("stop")) {
             throw new IllegalArgumentException("Runtime lifecycle is managed by the SDK");
+        }
+        if (EXTENSION_DISPATCH_METHODS.contains(method)) {
+            throw new IllegalArgumentException(
+                "Extension loading and invocation are managed by the SDK; "
+                    + "use loadExtension, loadExtensions, extensionInterface, "
+                    + "or invokeUndeclaredExtensionOperation");
         }
         rejectInternalOptionsForInvoke(method, arguments);
         ensureStarted();
@@ -869,44 +890,111 @@ public final class AitherRuntime implements AutoCloseable {
 
     /** Returns the capabilities declared by loaded extensions. */
     public Object extensionCapabilities() {
-        return invoke("extension_capabilities");
+        ensureStarted();
+        return invokeInternal("extension_capabilities", new Object[0], true);
     }
 
-    /** Invokes a named operation on a loaded extension. */
-    public Object invokeExtension(
+    /**
+     * Typed dispatch for the handle created by
+     * {@link #extensionInterface(String, Class)}. The Runtime rejects
+     * operations that are not declared functions.
+     */
+    Object invokeDeclaredExtension(
         String extensionName,
         String operation,
         ExtensionArguments arguments
     ) {
         Objects.requireNonNull(arguments, "arguments");
-        return invoke(
-            "invoke_extension",
-            Objects.requireNonNull(extensionName, "extensionName"),
-            Objects.requireNonNull(operation, "operation"),
-            arguments.toLuaTable()
+        ensureStarted();
+        return invokeInternal(
+            "invoke_declared_extension",
+            new Object[] {
+                Objects.requireNonNull(extensionName, "extensionName"),
+                Objects.requireNonNull(operation, "operation"),
+                arguments.toLuaTable()
+            },
+            true
         );
     }
 
-    /** Invokes a named operation that takes no arguments on a loaded extension. */
-    public Object invokeExtension(String extensionName, String operation) {
-        return invokeExtension(extensionName, operation, ExtensionArguments.empty());
+    /**
+     * Escape hatch for extension operations that are not declared
+     * functions, such as operations of an extension that ships no
+     * declaration. Declared functions are rejected here and in the
+     * Runtime; call them through
+     * {@link #extensionInterface(String, Class)} so results are the
+     * generated records instead of {@code Object}.
+     */
+    public Object invokeUndeclaredExtensionOperation(
+        String extensionName,
+        String operation,
+        ExtensionArguments arguments
+    ) {
+        Objects.requireNonNull(arguments, "arguments");
+        Objects.requireNonNull(extensionName, "extensionName");
+        Objects.requireNonNull(operation, "operation");
+        rejectDeclaredFunction(extensionName, operation);
+        ensureStarted();
+        return invokeInternal(
+            "invoke_undeclared_extension",
+            new Object[] {
+                extensionName,
+                operation,
+                arguments.toLuaTable()
+            },
+            true
+        );
     }
 
-    /** Invokes an operation declared by an extension capability. */
-    public Object invokeExtensionCapability(
+    /** Invokes an undeclared operation that takes no arguments. */
+    public Object invokeUndeclaredExtensionOperation(
+        String extensionName,
+        String operation
+    ) {
+        return invokeUndeclaredExtensionOperation(
+            extensionName, operation, ExtensionArguments.empty());
+    }
+
+    /**
+     * Escape hatch for capability operations that are not declared
+     * functions. Declared functions are rejected; call them through
+     * {@link #extensionInterface(String, Class)}.
+     */
+    public Object invokeUndeclaredExtensionCapabilityOperation(
         String capability,
         String extensionName,
         String operation,
         ExtensionArguments arguments
     ) {
         Objects.requireNonNull(arguments, "arguments");
-        return invoke(
-            "invoke_extension_capability",
-            Objects.requireNonNull(capability, "capability"),
-            Objects.requireNonNull(extensionName, "extensionName"),
-            Objects.requireNonNull(operation, "operation"),
-            arguments.toLuaTable()
+        Objects.requireNonNull(capability, "capability");
+        Objects.requireNonNull(extensionName, "extensionName");
+        Objects.requireNonNull(operation, "operation");
+        rejectDeclaredFunction(extensionName, operation);
+        ensureStarted();
+        return invokeInternal(
+            "invoke_undeclared_extension_capability",
+            new Object[] {
+                capability,
+                extensionName,
+                operation,
+                arguments.toLuaTable()
+            },
+            true
         );
+    }
+
+    private void rejectDeclaredFunction(String extensionName, String operation) {
+        ExtensionDeclaration declaration =
+            extensionDeclarations.get(extensionName);
+        if (declaration != null
+            && declaration.functions().containsKey(operation)) {
+            throw new IllegalStateException(
+                "Extension operation " + extensionName + "." + operation
+                    + " is a declared function; call it through"
+                    + " extensionInterface instead of the undeclared"
+                    + " operation escape hatch");
+        }
     }
 
     /**
