@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatOptions;
 import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.VectorSearchResult;
@@ -63,7 +64,7 @@ public final class AgentOrchestrator {
         for (int step = 0; step < MAX_TOOL_STEPS; step++) {
             ChatResponse response = runtime.chat(
                 messages,
-                Map.of("format", "json", "temperature", 0.2)
+                ChatOptions.builder().option("format", "json").option("temperature", 0.2).build()
             );
             JsonNode decision = parseDecision(response.message().content());
             JsonNode finalResponse = decision.get("response");

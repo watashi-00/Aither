@@ -59,6 +59,13 @@ public final class VectorStoreConfig {
             return this;
         }
 
+        /** Adds adapter-specific options. */
+        public Builder options(Map<String, ?> values) {
+            Objects.requireNonNull(values, "values");
+            values.forEach(this::option);
+            return this;
+        }
+
         /** Creates an immutable VectorStore configuration. */
         public VectorStoreConfig build() {
             return new VectorStoreConfig(provider, options);

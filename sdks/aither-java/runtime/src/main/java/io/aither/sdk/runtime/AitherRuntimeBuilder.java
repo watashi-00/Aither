@@ -36,12 +36,6 @@ public final class AitherRuntimeBuilder {
         return chatProvider(ChatProviderConfig.builder(provider).model(model).build());
     }
 
-    /** Configures the chat provider with provider-specific options. */
-    public AitherRuntimeBuilder chatProvider(String provider, Map<String, ?> options) {
-        hostConfiguration.put("chat", providerConfiguration(provider, options));
-        return this;
-    }
-
     /** Configures the chat provider with a typed value. */
     public AitherRuntimeBuilder chatProvider(ChatProviderConfig configuration) {
         Objects.requireNonNull(configuration, "configuration");
@@ -84,15 +78,6 @@ public final class AitherRuntimeBuilder {
             name, ChatProviderConfig.builder(provider).model(model).build());
     }
 
-    /** Declares a named chat provider with provider-specific options. */
-    public AitherRuntimeBuilder namedChatProvider(
-        String name,
-        String provider,
-        Map<String, ?> options
-    ) {
-        return namedChatProvider(name, providerConfiguration(provider, options));
-    }
-
     @SuppressWarnings("unchecked")
     private AitherRuntimeBuilder namedChatProvider(
         String name,
@@ -119,15 +104,6 @@ public final class AitherRuntimeBuilder {
         );
     }
 
-    /** Configures the embedding provider with provider-specific options. */
-    public AitherRuntimeBuilder embeddingProvider(
-        String provider,
-        Map<String, ?> options
-    ) {
-        hostConfiguration.put("embedding", providerConfiguration(provider, options));
-        return this;
-    }
-
     /** Configures the embedding provider with a typed value. */
     public AitherRuntimeBuilder embeddingProvider(EmbeddingProviderConfig configuration) {
         Objects.requireNonNull(configuration, "configuration");
@@ -138,42 +114,12 @@ public final class AitherRuntimeBuilder {
         return this;
     }
 
-    /**
-     * Configures a host-supplied VectorStore adapter.
-     *
-     * @param provider adapter identifier
-     * @param options adapter configuration, commonly including {@code module_path}
-     * @return this builder
-     */
-    public AitherRuntimeBuilder vectorStore(String provider, Map<String, ?> options) {
-        hostConfiguration.put(
-            "vector_store",
-            providerConfiguration(provider, options)
-        );
-        return this;
-    }
-
     /** Configures the VectorStore with a typed value. */
     public AitherRuntimeBuilder vectorStore(VectorStoreConfig configuration) {
         Objects.requireNonNull(configuration, "configuration");
         hostConfiguration.put(
             "vector_store",
             providerConfiguration(configuration.provider(), configuration.options())
-        );
-        return this;
-    }
-
-    /**
-     * Configures a host-supplied SessionStore adapter.
-     *
-     * @param provider adapter identifier
-     * @param options adapter configuration, commonly including {@code module_path}
-     * @return this builder
-     */
-    public AitherRuntimeBuilder sessionStore(String provider, Map<String, ?> options) {
-        hostConfiguration.put(
-            "session_store",
-            providerConfiguration(provider, options)
         );
         return this;
     }

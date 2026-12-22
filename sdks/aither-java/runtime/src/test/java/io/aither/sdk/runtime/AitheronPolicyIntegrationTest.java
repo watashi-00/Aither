@@ -9,6 +9,7 @@ import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatProviderConfig;
 import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.retrieval.VectorStoreConfig;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -205,7 +206,7 @@ final class AitheronPolicyIntegrationTest {
             .embeddingProvider(EmbeddingProviderConfig.builder("fake")
                 .option("dimensions", 8)
                 .build())
-            .vectorStore("memory", Map.of())
+            .vectorStore(VectorStoreConfig.builder("memory").build())
             .enableAitherons()
             .maxResidentAitherons(3)
             .build()

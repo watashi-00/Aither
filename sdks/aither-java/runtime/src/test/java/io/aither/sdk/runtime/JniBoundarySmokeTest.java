@@ -468,7 +468,7 @@ public final class JniBoundarySmokeTest {
                 .build())
             .build()
             .start()) {
-            ChatResponse response = runtime.chatWithOptions(
+            ChatResponse response = runtime.chat(
                 List.of(ChatMessage.user("hello from Java")),
                 ChatOptions.builder()
                     .option("temperature", 0.2)
@@ -513,14 +513,14 @@ public final class JniBoundarySmokeTest {
             assertIllegalArgument(
                 () -> runtime.chat(
                     List.of(ChatMessage.user("reserved option")),
-                    Map.of("_aither_transport", "unsafe")
+                    ChatOptions.builder().option("_aither_transport", "unsafe").build()
                 ),
                 "reserved for the Aither Runtime"
             );
             assertIllegalArgument(
                 () -> runtime.chatStream(
                     List.of(ChatMessage.user("reserved option")),
-                    Map.of("_aither_cancel_token", 1)
+                    ChatOptions.builder().option("_aither_cancel_token", 1).build()
                 ),
                 "reserved for the Aither Runtime"
             );
@@ -545,7 +545,7 @@ public final class JniBoundarySmokeTest {
                     "open_aitheron_chat_stream",
                     1L,
                     Map.of("role", "user", "content", "reserved option"),
-                    Map.of("_aither_cancel_token", 1)
+                    ChatOptions.builder().option("_aither_cancel_token", 1).build()
                 ),
                 "reserved for the Aither Runtime"
             );
@@ -702,10 +702,10 @@ public final class JniBoundarySmokeTest {
             });
 
             try (AitherRuntime runtime = AitherRuntime.builder()
-                .chatProvider("ollama", Map.of(
+                .chatProvider(ChatProviderConfig.builder("ollama").options(Map.of(
                     "model", "async-test",
                     "base_url", "http://127.0.0.1:" + server.getLocalPort()
-                ))
+                )).build())
                 .enableAitherons()
                 .maxResidentAitherons(2)
                 .concurrency(2, 0, 2)
@@ -717,7 +717,7 @@ public final class JniBoundarySmokeTest {
                 Aitheron secondAitheron = runtime.createAitheron(
                     AitheronConfig.builder().name("second").build()
                 );
-                CompletableFuture<ChatResponse> first = firstAitheron.chatWithOptionsAsync(
+                CompletableFuture<ChatResponse> first = firstAitheron.chatAsync(
                     ChatMessage.user("first request"),
                     ChatOptions.builder().option("temperature", 0.2).build()
                 );
@@ -771,10 +771,10 @@ public final class JniBoundarySmokeTest {
             });
 
             try (AitherRuntime runtime = AitherRuntime.builder()
-                .chatProvider("ollama", Map.of(
+                .chatProvider(ChatProviderConfig.builder("ollama").options(Map.of(
                     "model", "async-cancellation-test",
                     "base_url", "http://127.0.0.1:" + server.getLocalPort()
-                ))
+                )).build())
                 .enableAitherons()
                 .timeoutSeconds(10)
                 .concurrency(1, 0, 1)
@@ -879,10 +879,10 @@ public final class JniBoundarySmokeTest {
             });
 
             try (AitherRuntime runtime = AitherRuntime.builder()
-                .chatProvider("ollama", Map.of(
+                .chatProvider(ChatProviderConfig.builder("ollama").options(Map.of(
                     "model", "cancellation-test",
                     "base_url", "http://127.0.0.1:" + server.getLocalPort()
-                ))
+                )).build())
                 .enableAitherons()
                 .timeoutSeconds(10)
                 .totalTimeoutSeconds(20)
@@ -974,10 +974,10 @@ public final class JniBoundarySmokeTest {
             });
 
             try (AitherRuntime runtime = AitherRuntime.builder()
-                .chatProvider("ollama", Map.of(
+                .chatProvider(ChatProviderConfig.builder("ollama").options(Map.of(
                     "model", "deadline-test",
                     "base_url", "http://127.0.0.1:" + server.getLocalPort()
-                ))
+                )).build())
                 .enableAitherons()
                 .timeoutSeconds(5)
                 .totalTimeoutSeconds(1.5)

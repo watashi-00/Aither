@@ -1,7 +1,11 @@
 package io.aither.spring.boot.autoconfigure;
 
+import io.aither.sdk.chat.ChatProviderConfig;
+import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.retrieval.VectorStoreConfig;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.AitherRuntimeBuilder;
+import io.aither.sdk.runtime.SessionStoreConfig;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,19 +37,23 @@ final class AitherRuntimeFactory {
 
         AitherProperties.Provider chat = properties.getChat();
         if (chat.getProvider() != null && !chat.getProvider().isBlank()) {
-            builder.chatProvider(chat.getProvider(), providerOptions(chat));
+            builder.chatProvider(ChatProviderConfig.builder(chat.getProvider())
+                .options(providerOptions(chat)).build());
         }
         AitherProperties.Provider embedding = properties.getEmbedding();
         if (embedding.getProvider() != null && !embedding.getProvider().isBlank()) {
-            builder.embeddingProvider(embedding.getProvider(), providerOptions(embedding));
+            builder.embeddingProvider(EmbeddingProviderConfig.builder(embedding.getProvider())
+                .options(providerOptions(embedding)).build());
         }
         AitherProperties.Store vectorStore = properties.getVectorStore();
         if (vectorStore.getProvider() != null && !vectorStore.getProvider().isBlank()) {
-            builder.vectorStore(vectorStore.getProvider(), storeOptions(vectorStore));
+            builder.vectorStore(VectorStoreConfig.builder(vectorStore.getProvider())
+                .options(storeOptions(vectorStore)).build());
         }
         AitherProperties.Store sessionStore = properties.getSessionStore();
         if (sessionStore.getProvider() != null && !sessionStore.getProvider().isBlank()) {
-            builder.sessionStore(sessionStore.getProvider(), storeOptions(sessionStore));
+            builder.sessionStore(SessionStoreConfig.builder(sessionStore.getProvider())
+                .options(storeOptions(sessionStore)).build());
         }
 
         AitherProperties.Aitherons aitherons = properties.getAitherons();

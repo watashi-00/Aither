@@ -40,7 +40,7 @@ final class ObservabilityTest {
                     "listener failure must not fail chat");
             });
             ChatResponse response = runtime.chat(
-                List.of(ChatMessage.user("secret prompt")), Map.of());
+                List.of(ChatMessage.user("secret prompt")));
             assertEquals("ok", response.message().content());
             assertEquals(1, received.size());
             ObservabilityEvent event = received.get(0);
@@ -81,7 +81,7 @@ final class ObservabilityTest {
             )), "fake-model"))
             .build()
             .start()) {
-            runtime.chat(List.of(ChatMessage.user("hi")), Map.of());
+            runtime.chat(List.of(ChatMessage.user("hi")));
             ObservabilityEventBatch batch = runtime.pollObservabilityEvents();
             assertEquals(1, batch.events().size());
             assertEquals(0, batch.dropped());

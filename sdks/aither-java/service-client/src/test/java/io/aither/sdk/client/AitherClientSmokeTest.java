@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpsServer;
 import io.aither.sdk.chat.ChatEventStream;
 import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatOptions;
+import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
@@ -659,10 +660,9 @@ public final class AitherClientSmokeTest {
             .mode(AitherClient.Mode.AUTO)
             .serviceUri(serviceUri)
             .embeddedRuntime(() -> AitherRuntime.builder()
-                .embeddingProvider("test-provider", Map.of(
-                    "module_path",
-                    provider.toString()
-                ))
+                .embeddingProvider(EmbeddingProviderConfig.builder("test-provider")
+                    .modulePath(provider.toString())
+                    .build())
                 .build())
             .build()) {
             check(client.transport() == AitherClient.Transport.EMBEDDED,

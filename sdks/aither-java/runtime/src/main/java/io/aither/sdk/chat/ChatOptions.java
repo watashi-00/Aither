@@ -38,6 +38,13 @@ public final class ChatOptions {
             return this;
         }
 
+        /** Adds provider-specific generation options. */
+        public Builder options(Map<String, ?> options) {
+            Objects.requireNonNull(options, "options");
+            options.forEach(this::option);
+            return this;
+        }
+
         /** Creates an immutable options value. */
         public ChatOptions build() {
             return new ChatOptions(values);
