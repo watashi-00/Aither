@@ -2,6 +2,7 @@ package io.aither.spring.ai;
 
 import io.aither.sdk.chat.ChatEventStream;
 import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatOptions;
 import io.aither.sdk.runtime.AitherRuntime;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +20,7 @@ final class RuntimeChatBackend implements AitherChatBackend {
         List<ChatMessage> messages,
         Map<String, Object> options
     ) {
-        return runtime.chat(messages, options);
+        return runtime.chat(messages, ChatOptions.builder().options(options).build());
     }
 
     @Override
@@ -27,6 +28,6 @@ final class RuntimeChatBackend implements AitherChatBackend {
         List<ChatMessage> messages,
         Map<String, Object> options
     ) {
-        return runtime.chatStream(messages, options);
+        return runtime.chatStream(messages, ChatOptions.builder().options(options).build());
     }
 }

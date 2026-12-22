@@ -8,11 +8,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.chat.ChatOptions;
 import io.aither.sdk.chat.ChatProviderConfig;
 import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.retrieval.VectorStoreConfig;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -73,7 +75,8 @@ final class ConformanceMatrixTest {
                 .build());
         }
         if (scenario.get("vector_store") != null) {
-            builder.vectorStore((String) scenario.get("vector_store"), Map.of());
+            builder.vectorStore(VectorStoreConfig.builder(
+                (String) scenario.get("vector_store")).build());
         }
         if (scenario.get("max_resident_aitherons") instanceof Number maxResident) {
             builder.maxResidentAitherons(maxResident.intValue());
@@ -91,7 +94,8 @@ final class ConformanceMatrixTest {
             builder.enableAitherons();
         }
         if (scenario.get("session_store") != null) {
-            builder.sessionStore((String) scenario.get("session_store"), Map.of());
+            builder.sessionStore(SessionStoreConfig.builder(
+                (String) scenario.get("session_store")).build());
         }
         if (scenario.get("max_tool_steps") instanceof Number maxToolSteps) {
             builder.maxToolSteps(maxToolSteps.intValue());
@@ -820,9 +824,11 @@ final class ConformanceMatrixTest {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> options(Map<String, Object> scenario) {
+    private ChatOptions options(Map<String, Object> scenario) {
         Object options = scenario.get("options");
-        return options == null ? Map.of() : (Map<String, Object>) options;
+        return options == null
+            ? ChatOptions.builder().build()
+            : ChatOptions.builder().options((Map<String, Object>) options).build();
     }
 
     // The internal method name must appear at most once in an error

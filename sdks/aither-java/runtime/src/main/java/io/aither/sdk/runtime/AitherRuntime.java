@@ -265,21 +265,21 @@ public final class AitherRuntime implements AutoCloseable {
      * @return the normalized chat response
      */
     public ChatResponse chat(List<ChatMessage> messages) {
-        return chat(messages, Map.of());
+        return chat(messages, ChatOptions.builder().build());
     }
 
     /**
-     * Sends a stateless chat request with fluent provider-specific options.
+     * Sends a stateless chat request with provider-specific options.
      *
      * @param messages conversation history for this request
      * @param options provider-specific generation options
      * @return the normalized chat response
      */
-    public ChatResponse chatWithOptions(
+    public ChatResponse chat(
         List<ChatMessage> messages,
         ChatOptions options
     ) {
-        return chat(messages, Objects.requireNonNull(options, "options").asMap());
+        return chatInternal(messages, Objects.requireNonNull(options, "options").asMap());
     }
 
     /**
@@ -289,7 +289,7 @@ public final class AitherRuntime implements AutoCloseable {
      * @param options provider-specific generation options
      * @return the normalized chat response
      */
-    public ChatResponse chat(
+    private ChatResponse chatInternal(
         List<ChatMessage> messages,
         Map<String, ?> options
     ) {
@@ -298,7 +298,7 @@ public final class AitherRuntime implements AutoCloseable {
         Objects.requireNonNull(options, "options");
         ProviderConfiguration.rejectInternalOptions(options);
         if (!hostTools.isEmpty()) {
-            try (ChatStream stream = chatStream(messages, options)) {
+            try (ChatStream stream = chatStreamInternal(messages, options)) {
                 while (stream.hasNext()) {
                     ChatStreamEvent event = stream.next();
                     if ("completed".equals(event.type())) {
@@ -327,21 +327,21 @@ public final class AitherRuntime implements AutoCloseable {
      * @return the stream of response events
      */
     public ChatStream chatStream(List<ChatMessage> messages) {
-        return chatStream(messages, Map.of());
+        return chatStream(messages, ChatOptions.builder().build());
     }
 
     /**
-     * Opens a pull-based stream using fluent provider-specific options.
+     * Opens a pull-based stream using provider-specific options.
      *
      * @param messages conversation history for the request
      * @param options provider-specific generation options
      * @return the stream of response events
      */
-    public ChatStream chatStreamWithOptions(
+    public ChatStream chatStream(
         List<ChatMessage> messages,
         ChatOptions options
     ) {
-        return chatStream(messages, Objects.requireNonNull(options, "options").asMap());
+        return chatStreamInternal(messages, Objects.requireNonNull(options, "options").asMap());
     }
 
     /**
@@ -351,7 +351,7 @@ public final class AitherRuntime implements AutoCloseable {
      * @param options provider-specific generation options
      * @return the stream of response events
      */
-    public ChatStream chatStream(
+    private ChatStream chatStreamInternal(
         List<ChatMessage> messages,
         Map<String, ?> options
     ) {

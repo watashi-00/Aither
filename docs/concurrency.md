@@ -54,8 +54,8 @@ Ollama, OpenAI, and Anthropic. It uses a fixed native worker pool and resumes
 Lua coroutines only when the owner thread calls `poll_executions()`. Workers
 perform network I/O only; they never access Lua state or Aitheron history.
 Synchronous Java APIs and pull-based streams remain blocking. The Java SDK
-exposes this worker path only through `Aitheron.chatAsync(...)` and
-`chatWithOptionsAsync(...)`, which return `CompletableFuture` values.
+exposes this worker path only through `Aitheron.chatAsync(...)`, which returns
+a `CompletableFuture`.
 
 The standalone service also uses its bounded native worker pool for stateless
 chat requests. It advances the Runtime's pull-based chat stream on the Lua
@@ -164,7 +164,7 @@ Add a non-blocking submission/poll or completion-based API for hosts that need
 to drive many executions concurrently. Define thread-safety explicitly:
 
 The Java SDK currently exposes completion-based Aitheron chat through
-`chatAsync(...)` and `chatWithOptionsAsync(...)`; synchronous chat and
+`chatAsync(...)`; synchronous chat and
 pull-based `ChatStream` reads remain blocking.
 
 - A Runtime has one Lua owner thread.

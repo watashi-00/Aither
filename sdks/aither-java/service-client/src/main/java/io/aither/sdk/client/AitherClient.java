@@ -242,7 +242,7 @@ public final class AitherClient implements AutoCloseable {
      * @return the normalized assistant response
      */
     public ChatResponse chat(List<ChatMessage> messages) {
-        return chat(messages, Map.of());
+        return chat(messages, ChatOptions.builder().build());
     }
 
     /**
@@ -253,24 +253,17 @@ public final class AitherClient implements AutoCloseable {
      * @return the normalized assistant response
      */
     public ChatResponse chat(List<ChatMessage> messages, ChatOptions options) {
-        return chat(messages, Objects.requireNonNull(options, "options").asMap());
-    }
-
-    /**
-     * Sends a stateless chat request with provider-specific options.
-     *
-     * @param messages conversation history for this request
-     * @param options provider-specific generation options
-     * @return the normalized assistant response
-     */
-    public ChatResponse chat(List<ChatMessage> messages, Map<String, ?> options) {
-        return withOpenClient(() -> chatOpen(messages, options));
+        Map<String, ?> values = Objects.requireNonNull(options, "options").asMap();
+        return withOpenClient(() -> chatOpen(messages, values));
     }
 
     private ChatResponse chatOpen(List<ChatMessage> messages, Map<String, ?> options) {
         ChatRequest request = validateChatRequest(messages, options);
         if (transport == Transport.EMBEDDED) {
-            return embeddedRuntime.chat(request.messages(), request.options());
+            return embeddedRuntime.chat(
+                request.messages(),
+                ChatOptions.builder().options(request.options()).build()
+            );
         }
         return readChatResponse(post("/v1/chat", chatPayload(request)));
     }
@@ -282,22 +275,11 @@ public final class AitherClient implements AutoCloseable {
      * @return a stream of delta and completion events
      */
     public ChatEventStream chatStream(List<ChatMessage> messages) {
-        return chatStream(messages, Map.of());
+        return chatStream(messages, ChatOptions.builder().build());
     }
 
     /**
-     * Opens a pull-based stream using fluent provider-specific options.
-     *
-     * @param messages conversation history for this request
-     * @param options provider-specific generation options
-     * @return a stream of delta and completion events
-     */
-    public ChatEventStream chatStream(List<ChatMessage> messages, ChatOptions options) {
-        return chatStream(messages, Objects.requireNonNull(options, "options").asMap());
-    }
-
-    /**
-     * Opens a pull-based stream with provider-specific generation options.
+     * Opens a pull-based stream using provider-specific options.
      *
      * <p>For the service transport, only plain-text {@code system}, {@code user},
      * and {@code assistant} messages are supported. The service validates
@@ -307,14 +289,15 @@ public final class AitherClient implements AutoCloseable {
      * @param options provider-specific generation options
      * @return a stream of delta and completion events
      */
-    public ChatEventStream chatStream(List<ChatMessage> messages, Map<String, ?> options) {
+    public ChatEventStream chatStream(List<ChatMessage> messages, ChatOptions options) {
+        Map<String, ?> values = Objects.requireNonNull(options, "options").asMap();
         return withOpenClient(() -> {
-            ChatRequest request = validateChatRequest(messages, options);
+            ChatRequest request = validateChatRequest(messages, values);
             ChatEventStream delegate;
             if (transport == Transport.EMBEDDED) {
                 delegate = embeddedRuntime.chatStream(
                     request.messages(),
-                    request.options()
+                    ChatOptions.builder().options(request.options()).build()
                 );
             } else {
                 delegate = openServiceChatStream(chatPayload(request));

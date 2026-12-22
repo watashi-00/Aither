@@ -114,6 +114,13 @@ public final class EmbeddingProviderConfig {
             return this;
         }
 
+        /** Adds adapter-specific options. */
+        public Builder options(Map<String, ?> values) {
+            Objects.requireNonNull(values, "values");
+            values.forEach(this::option);
+            return this;
+        }
+
         /** Creates an immutable provider configuration. */
         public EmbeddingProviderConfig build() {
             return new EmbeddingProviderConfig(provider, options);

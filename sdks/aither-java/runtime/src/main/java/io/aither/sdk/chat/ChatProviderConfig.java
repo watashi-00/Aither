@@ -114,6 +114,13 @@ public final class ChatProviderConfig {
             return this;
         }
 
+        /** Adds adapter-specific options. */
+        public Builder options(Map<String, ?> values) {
+            Objects.requireNonNull(values, "values");
+            values.forEach(this::option);
+            return this;
+        }
+
         /** Creates an immutable provider configuration. */
         public ChatProviderConfig build() {
             return new ChatProviderConfig(provider, options);

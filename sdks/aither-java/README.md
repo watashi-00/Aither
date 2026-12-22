@@ -54,7 +54,7 @@ The responsibility-based package layout is intentionally source-breaking; old
 `io.aither.sdk` imports are not retained as compatibility facades.
 
 Runtime and client operations are synchronous unless the method name ends in
-`Async`. `Aitheron.chatAsync(...)` and `chatWithOptionsAsync(...)` return a
+`Async`. `Aitheron.chatAsync(...)` returns a
 `CompletableFuture`. `ChatStream` implements the `ChatEventStream` interface.
 It is not an asynchronous stream: it is a pull-based iterator, and reads such
 as `hasNext()` may block while waiting for provider output. `isStarted()` and

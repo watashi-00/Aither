@@ -99,21 +99,17 @@ public final class Aitheron implements AutoCloseable {
 
     /** Sends a user message and returns the completed response. */
     public synchronized ChatResponse chat(ChatMessage message) {
-        return chat(message, Map.of());
+        return chat(message, ChatOptions.builder().build());
     }
 
     /** Sends a user message with provider-specific options. */
-    public synchronized ChatResponse chat(ChatMessage message, Map<String, ?> options) {
-        ensureOpen();
-        return runtime.chatAitheron(id, message, options);
-    }
-
-    /** Sends a user message with typed provider-specific options. */
-    public synchronized ChatResponse chatWithOptions(
+    public synchronized ChatResponse chat(
         ChatMessage message,
         ChatOptions options
     ) {
-        return chat(message, Objects.requireNonNull(options, "options").asMap());
+        ensureOpen();
+        return runtime.chatAitheron(
+            id, message, Objects.requireNonNull(options, "options").asMap());
     }
 
     /**
@@ -124,7 +120,7 @@ public final class Aitheron implements AutoCloseable {
      * @return a future completed with the normalized chat response
      */
     public synchronized CompletableFuture<ChatResponse> chatAsync(ChatMessage message) {
-        return chatAsync(message, Map.of());
+        return chatAsync(message, ChatOptions.builder().build());
     }
 
     /**
@@ -136,20 +132,12 @@ public final class Aitheron implements AutoCloseable {
      */
     public synchronized CompletableFuture<ChatResponse> chatAsync(
         ChatMessage message,
-        Map<String, ?> options
+        ChatOptions options
     ) {
         ensureOpen();
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
-        return runtime.chatAitheronAsync(id, message, options);
-    }
-
-    /** Submits the next chat turn asynchronously with provider-specific options. */
-    public synchronized CompletableFuture<ChatResponse> chatWithOptionsAsync(
-        ChatMessage message,
-        ChatOptions options
-    ) {
-        return chatAsync(message, Objects.requireNonNull(options, "options").asMap());
+        return runtime.chatAitheronAsync(id, message, options.asMap());
     }
 
     /**
@@ -159,27 +147,21 @@ public final class Aitheron implements AutoCloseable {
      * @return the stream of response events
      */
     public ChatStream chatStream(ChatMessage message) {
-        return chatStream(message, Map.of());
+        return chatStream(message, ChatOptions.builder().build());
     }
 
     /**
      * Opens a pull-based stream with provider-specific generation options.
+     * Reading from the returned stream may block.
      *
      * @param message user message for the next turn
      * @param options provider-specific generation options
      * @return the stream of response events
      */
-    public ChatStream chatStream(ChatMessage message, Map<String, ?> options) {
+    public ChatStream chatStream(ChatMessage message, ChatOptions options) {
         ensureOpen();
-        return runtime.openAitheronChatStream(id, message, options);
-    }
-
-    /**
-     * Opens a pull-based stream with typed provider-specific options.
-     * Reading from the returned stream may block.
-     */
-    public ChatStream chatStreamWithOptions(ChatMessage message, ChatOptions options) {
-        return chatStream(message, Objects.requireNonNull(options, "options").asMap());
+        return runtime.openAitheronChatStream(
+            id, message, Objects.requireNonNull(options, "options").asMap());
     }
 
     /**
