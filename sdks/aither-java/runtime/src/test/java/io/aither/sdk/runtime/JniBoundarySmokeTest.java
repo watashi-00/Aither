@@ -1216,11 +1216,11 @@ public final class JniBoundarySmokeTest {
                     return null;
                 });
                 AitherRuntime runtime = AitherRuntime.builder()
-                    .chatProvider("ollama", Map.of(
+                    .chatProvider(ChatProviderConfig.builder("ollama").options(Map.of(
                         "model", "lifecycle-test",
                         "base_url",
                         "http://127.0.0.1:" + server.getLocalPort()
-                    ))
+                    )).build())
                     .enableAitherons()
                     .timeoutSeconds(30)
                     .totalTimeoutSeconds(60)
