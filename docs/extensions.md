@@ -544,6 +544,12 @@ Object result = runtime.invokeExtension(
 );
 ```
 
+Load extensions before `runtime.start()` when they register startup hooks
+such as observability event callbacks; the Java and JavaScript SDKs accept
+extension loading in the created state for exactly that order, and also
+after start for extensions that do not need it. Invoking an extension
+operation still requires a started Runtime.
+
 For an installed LuaRocks tree, replace `localDirectory(...)` with
 `luaRocksTree(Path.of(".luarocks"))` and explicitly enable the extension with
 `enable(...)`. The generic `invoke` method remains available for custom Runtime

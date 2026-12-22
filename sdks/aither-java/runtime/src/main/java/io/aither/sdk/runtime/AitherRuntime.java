@@ -761,12 +761,18 @@ public final class AitherRuntime implements AutoCloseable {
     /**
      * Discovers and starts extensions using typed source options.
      *
+     * <p>May be called before {@link #start()} so extensions can register
+     * startup hooks such as observability event callbacks, or after start
+     * for extensions that do not need them.
+     *
      * @param options extension discovery and loading options
      * @return metadata for successful and failed extensions
      */
     public List<?> loadExtensions(ExtensionLoadOptions options) {
         Objects.requireNonNull(options, "options");
-        Object result = invoke("load_extensions", options.toLuaOptions());
+        ensureCanLoadExtensions();
+        Object result = invokeInternal(
+            "load_extensions", new Object[] { options.toLuaOptions() }, true);
         if (result instanceof List<?> extensions) {
             return List.copyOf(extensions);
         }
@@ -1668,6 +1674,16 @@ public final class AitherRuntime implements AutoCloseable {
     private void ensureOpen() {
         if (handle == 0 || closeRequested) {
             throw new IllegalStateException("Runtime has been closed");
+        }
+    }
+
+    private void ensureCanLoadExtensions() {
+        synchronized (lifecycleLock) {
+            ensureOpen();
+            if (starting) {
+                throw new IllegalStateException(
+                    "Extensions cannot be loaded while the Runtime is starting");
+            }
         }
     }
 

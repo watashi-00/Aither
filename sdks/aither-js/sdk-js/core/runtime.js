@@ -593,12 +593,17 @@ export class AitherRuntime {
     }
   }
 
+  // Extensions may load before start so they can register startup hooks
+  // such as observability event callbacks, or after start when they do
+  // not need them. Invocation still requires the running state.
   async loadExtension(...args) {
-    return this.#call(methods.loadExtension, args);
+    this.#ensureCanLoadExtensions();
+    return this.#invoke(methods.loadExtension, args);
   }
 
   async loadExtensions(...args) {
-    return this.#call(methods.loadExtensions, args);
+    this.#ensureCanLoadExtensions();
+    return this.#invoke(methods.loadExtensions, args);
   }
 
   async invokeExtension(...args) {
@@ -901,6 +906,14 @@ export class AitherRuntime {
     return results
       .filter((result) => result.status === "rejected")
       .map((result) => normalizeError(result.reason));
+  }
+
+  #ensureCanLoadExtensions() {
+    if ((this.#state !== "created" && this.#state !== "running")
+        || this.#closing) {
+      throw new Error(
+        `Extension loading requires CREATED or RUNNING state; current state is ${this.#state}`);
+    }
   }
 
   #ensureRunning() {
