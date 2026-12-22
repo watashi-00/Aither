@@ -113,6 +113,14 @@ checks. macOS never runs on GitHub-hosted runners: they queue long
 enough to be cancelled before starting, which blocked releases without
 testing any code.
 
+Merging does not rerun the suite: when the merge commit tree is
+identical to the pull request head tree and that head has a green
+`ci-gate`, the push to `main` skips every layer and only the gate
+reports. A merge that combined new content, a direct push, a squash or
+rebase merge, or a change to dependency cache inputs runs the
+path-filtered suite on `main` as usual, which also reseeds the
+default-branch caches. Release tags always run the full suite.
+
 CI needs no secrets and only read permissions, so it runs unchanged in
 forks. Publish workflows skip with a warning in a fork without the
 registry secrets; upstream, missing secrets still fail the release.
