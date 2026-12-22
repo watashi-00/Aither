@@ -137,7 +137,7 @@ jobs:
 
       - name: Stage Runtime sources and licenses
         working-directory: sdks/aither-js
-        run: node ./scripts/prepare-package.js
+        run: node ./scripts/prepare-package.js $PLATFORMS
 
       - name: Validate main package
         working-directory: sdks/aither-js
