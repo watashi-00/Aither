@@ -13,7 +13,6 @@ public class AitherProperties {
     private Transport transport = Transport.AUTO;
     private double timeoutSeconds = 90;
     private Double totalTimeoutSeconds;
-    private boolean debug;
     private Provider chat = new Provider();
     private Provider embedding = new Provider();
     private Store vectorStore = new Store();
@@ -214,24 +213,6 @@ public class AitherProperties {
      */
     public void setTotalTimeoutSeconds(Double totalTimeoutSeconds) {
         this.totalTimeoutSeconds = totalTimeoutSeconds;
-    }
-
-    /**
-     * Returns whether Runtime debug logging is enabled.
-     *
-     * @return whether debug logging is enabled
-     */
-    public boolean isDebug() {
-        return debug;
-    }
-
-    /**
-     * Enables or disables Runtime debug logging.
-     *
-     * @param debug whether to enable debug logging
-     */
-    public void setDebug(boolean debug) {
-        this.debug = debug;
     }
 
     /**

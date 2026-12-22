@@ -114,13 +114,6 @@ local function validate_observability(config)
         return false, "observability.max_events must be a positive integer "
             .. "no greater than 65536"
     end
-    if observability.max_events ~= nil
-        and type(config.events) == "table"
-        and config.events.max_events ~= nil
-        and config.events.max_events ~= observability.max_events then
-        return false, "observability.max_events and events.max_events "
-            .. "must agree when both are configured"
-    end
     local prices = observability.prices
     if prices == nil then
         return true
@@ -233,7 +226,6 @@ function Config.new(config)
     self.max_resident_aitherons = config.max_resident_aitherons
     self.max_aitheron_history_turns = config.max_aitheron_history_turns or 100
     self.aitherons_enabled = config.aitherons_enabled == true
-    self.debug      = config.debug
     self.timeout    = config.timeout
     self.total_timeout = config.total_timeout or config.timeout
     self.embedding_provider = config.embedding_provider
@@ -255,7 +247,6 @@ function Config.new(config)
     self.max_tool_steps = config.max_tool_steps or DEFAULT_MAX_TOOL_STEPS
     self.max_tool_result_bytes = config.max_tool_result_bytes
         or DEFAULT_MAX_TOOL_RESULT_BYTES
-    self.events = config.events
     self.observability = normalize_observability(config.observability)
     self.token_counter = config.token_counter
 
@@ -334,7 +325,7 @@ function Config.validate(config)
     if config.aitherons_enabled ~= nil and type(config.aitherons_enabled) ~= "boolean" then
         return false, "aitherons_enabled must be a boolean"
     end
-    for _, key in ipairs({ "agentic", "max_resident_agents", "max_agents" }) do
+    for _, key in ipairs({ "agentic", "max_resident_agents", "max_agents", "debug", "events" }) do
         if config[key] ~= nil then
             return false, key .. " is not a supported configuration option"
         end
@@ -354,10 +345,6 @@ function Config.validate(config)
         if not counter_valid then
             return false, counter_error
         end
-    end
-
-    if type(config.debug) ~= "boolean" then
-        return false, "debug must be a boolean"
     end
 
     local limits_valid, limits_error = validate_limits(config.limits)
@@ -388,17 +375,6 @@ function Config.validate(config)
         and (not Validation.is_positive_integer(config.max_tool_result_bytes)
             or config.max_tool_result_bytes > 16777216) then
         return false, "max_tool_result_bytes must be a positive integer no greater than 16777216"
-    end
-
-    if config.events ~= nil then
-        if type(config.events) ~= "table" then
-            return false, "events must be a table"
-        end
-        if config.events.max_events ~= nil
-            and (not Validation.is_positive_integer(config.events.max_events)
-                or config.events.max_events > 65536) then
-            return false, "events.max_events must be a positive integer no greater than 65536"
-        end
     end
 
     local observability_valid, observability_error =
@@ -521,7 +497,6 @@ end
 ---@field max_aitheron_history_turns integer? Defaults to 100 retained turns per Aitheron.
 ---@field aitherons_enabled boolean? Enables logical Aitheron management; disabled by default.
 ---@field token_counter AitherTokenCounterSpec? Default token counter for Aitheron context budgets.
----@field debug boolean
 ---@field concurrency AitherConcurrencyOptions?
 ---@field limits AitherRuntimeLimits?
 ---@field max_tool_steps integer? Maximum tool executions per chat; defaults to 8, at most 65536.
@@ -532,7 +507,6 @@ end
 ---@field provider_configs table<string, table>?
 ---@field chat_providers table<string, AitherModelProviderConfig|AitherChatModel>? Named chat providers an Aitheron can select by name.
 ---@field tools AitherToolConfiguration?
----@field events AitherEventsConfig?
 ---@field observability AitherObservabilityConfig?
 
 ---@class AitherToolConfiguration
@@ -555,9 +529,6 @@ end
 ---@class AitherRuntimeLimits
 ---@field max_memory_bytes integer? Defaults to 67108864 bytes per Lua state.
 ---@field max_instructions_per_call integer? Defaults to 10000000 instructions.
-
----@class AitherEventsConfig
----@field max_events integer? Maximum buffered events; defaults to 1024.
 
 ---@class AitherObservabilityConfig
 ---@field enabled boolean? Emit structured events and aggregate usage; defaults to true.

@@ -118,7 +118,6 @@ local sync_transport, sync_state = make_transport({
     }
 }, false)
 local sync_runtime = Aither.new({
-    debug = false,
     timeout = 5,
     chat_provider = OllamaChat.new({
         model = "qwen3:latest",
@@ -172,7 +171,6 @@ local stream_transport, stream_state = make_transport({
     }
 }, true)
 local stream_runtime = Aither.new({
-    debug = false,
     timeout = 5,
     chat_provider = OllamaChat.new({
         model = "qwen3:latest",
@@ -232,7 +230,6 @@ local structured_transport, structured_state = make_transport({
     }
 }, false)
 local structured_runtime = Aither.new({
-    debug = false,
     timeout = 5,
     chat_provider = OllamaChat.new({
         model = "qwen3:latest",

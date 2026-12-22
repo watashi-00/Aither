@@ -28,7 +28,6 @@ public final class AitherRuntimeBuilder {
     private String luaCPath = RUNTIME_FILES.luaCPath();
 
     AitherRuntimeBuilder() {
-        hostConfiguration.put("debug", false);
         hostConfiguration.put("timeout", 90);
     }
 
@@ -455,12 +454,6 @@ public final class AitherRuntimeBuilder {
             configuration.put("max_pending_events", maxPendingEvents);
         }
         hostConfiguration.put("concurrency", configuration);
-        return this;
-    }
-
-    /** Enables or disables Runtime debug logging. */
-    public AitherRuntimeBuilder debug(boolean debug) {
-        hostConfiguration.put("debug", debug);
         return this;
     }
 

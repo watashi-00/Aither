@@ -41,7 +41,6 @@ const hostConfigurationKeys = new Set([
   "aitherons_enabled",
   "max_resident_aitherons",
   "max_aitheron_history_turns",
-  "debug",
   "timeout",
   "total_timeout",
   "concurrency",

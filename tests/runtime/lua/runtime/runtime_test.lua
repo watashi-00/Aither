@@ -68,7 +68,6 @@ assert(not default_host_runtime.config.aitherons_enabled)
 assert(default_host_runtime.config.max_aitheron_history_turns == 100)
 assert_error(function()
     Aither.new({
-        debug = false,
         timeout = 3,
         max_aitheron_history_turns = 0
     })
@@ -79,7 +78,6 @@ local custom_provider_module_path = assert(package.searchpath(
     package.path
 ))
 local custom_provider_runtime = HostBootstrap({
-    debug = false,
     timeout = 3,
     chat = {
         provider = "custom",
@@ -96,7 +94,6 @@ assert(custom_provider_response.message.content == "custom:hello")
 custom_provider_runtime:stop()
 
 local custom_embedding_runtime = HostBootstrap({
-    debug = false,
     timeout = 3,
     embedding = {
         provider = "custom",
@@ -115,7 +112,6 @@ local custom_vector_store_module_path = assert(package.searchpath(
     package.path
 ))
 local custom_vector_store_runtime = HostBootstrap({
-    debug = false,
     timeout = 3,
     vector_store = {
         provider = "custom",
@@ -131,7 +127,6 @@ assert(custom_vector_store.options.module_path == nil)
 
 assert_error(function()
     Aither.new({
-        debug = false,
         timeout = 3,
         vector_store = {
             upsert = function() end
@@ -145,7 +140,6 @@ local missing_provider_module_path = custom_provider_module_path:gsub(
 )
 assert_error(function()
     HostBootstrap({
-        debug = false,
         timeout = 3,
         chat = {
             provider = "missing",
@@ -156,7 +150,6 @@ end, "Unable to load custom chat provider module")
 
 assert_error(function()
     HostBootstrap({
-        debug = false,
         timeout = 3,
         chat = {
             provider = "invalid",
@@ -181,7 +174,6 @@ local provider = {
 
 local runtime = Aither.new({
     max_resident_aitherons = 10,
-    debug = false,
     timeout = 3,
     embedding_provider = provider
 })
@@ -213,17 +205,16 @@ end, "RUNNING")
 
 local no_provider = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1
 })
 no_provider:start()
 assert_error(function() no_provider:embed("hello") end, "No embedding provider")
 
 assert_error(function()
-    Aither.new({ max_resident_aitherons = 0, debug = false, timeout = 1 })
+    Aither.new({ max_resident_aitherons = 0, timeout = 1 })
 end, "max_resident_aitherons")
-for _, legacy_key in ipairs({ "agentic", "max_resident_agents", "max_agents" }) do
-    local legacy_config = { debug = false, timeout = 1 }
+for _, legacy_key in ipairs({ "agentic", "max_resident_agents", "max_agents", "debug", "events" }) do
+    local legacy_config = { timeout = 1 }
     legacy_config[legacy_key] = true
     assert_error(function() Aither.new(legacy_config) end, "not a supported")
     assert_error(function() HostBootstrap(legacy_config) end, "not a supported")
@@ -231,7 +222,6 @@ end
 ---@type any
 local invalid_aitherons_config = {
     aitherons_enabled = "yes",
-    debug = false,
     timeout = 1
 }
 assert_error(function()
@@ -244,7 +234,6 @@ local invalid_chat_provider = {
 }
 assert_error(function()
     Aither.new({
-        debug = false,
         timeout = 1,
         chat_provider = invalid_chat_provider
     })
@@ -252,7 +241,6 @@ end, "chat_provider.chat_stream must be a function")
 assert_error(function()
     Aither.new({
         max_resident_aitherons = 1,
-        debug = false,
         timeout = 1,
         total_timeout = 0
     })
@@ -268,7 +256,6 @@ local invalid_provider = {
 }
 local invalid_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1,
     embedding_provider = invalid_provider
 })
@@ -277,7 +264,6 @@ assert_error(function() invalid_runtime:embed("hello") end, "invalid vector shap
 
 local fallback_inputs = {}
 local fallback_runtime = Aither.new({
-    debug = false,
     timeout = 2,
     embedding_provider = {
         embed = function(_, input)
@@ -313,7 +299,6 @@ fallback_runtime:stop()
 
 local native_batch_calls = 0
 local native_batch_runtime = Aither.new({
-    debug = false,
     timeout = 2,
     embedding_provider = {
         embed = function()
@@ -421,7 +406,6 @@ local ollama_provider = OllamaEmbeddings.new({
 })
 local ollama_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 8,
     embedding_provider = ollama_provider
 })
@@ -453,7 +437,6 @@ local ollama_batch_transport, captured_batch_request = make_fake_transport(
     make_http_response("200", JSON.encode(ollama_batch_payload))
 )
 local ollama_batch_runtime = Aither.new({
-    debug = false,
     timeout = 8,
     embedding_provider = OllamaEmbeddings.new({
         model = "nomic-embed-text:latest",
@@ -494,7 +477,6 @@ local chat_provider = OllamaChat.new({
 })
 local chat_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 9,
     chat_provider = chat_provider
 })
@@ -551,7 +533,6 @@ local agent_runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
     max_aitheron_history_turns = 2,
-    debug = false,
     timeout = 9,
     chat_provider = {
         chat = function(_, messages)
@@ -641,7 +622,6 @@ agent_runtime:stop()
 
 local extension_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1
 })
 local extension_manifest_path = "examples/runtime/extensions/echo/manifest.lua"
@@ -694,7 +674,6 @@ end, "RUNNING")
 
 local discovered_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1
 })
 discovered_runtime:start()
@@ -745,7 +724,6 @@ discovered_runtime:stop()
 
 local options_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1
 })
 options_runtime:start()
@@ -779,7 +757,6 @@ options_runtime:stop()
 
 local luarocks_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1
 })
 luarocks_runtime:start()
@@ -814,7 +791,6 @@ luarocks_runtime:stop()
 
 local local_precedence_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1
 })
 local_precedence_runtime:start()
@@ -840,7 +816,6 @@ local_precedence_runtime:stop()
 
 local precedence_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1
 })
 precedence_runtime:start()
@@ -870,7 +845,6 @@ precedence_runtime:stop()
 
 local dependency_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1
 })
 dependency_runtime:start()
@@ -886,7 +860,6 @@ dependency_runtime:stop()
 
 local isolation_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1
 })
 isolation_runtime:start()
@@ -915,7 +888,6 @@ local observed_previous_content
 local mutating_agent_runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 9,
     chat_provider = {
         chat = function(_, messages)
@@ -1024,7 +996,6 @@ local unavailable_ollama = OllamaEmbeddings.new({
 })
 local unavailable_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1,
     embedding_provider = unavailable_ollama
 })

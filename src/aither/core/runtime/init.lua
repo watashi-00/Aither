@@ -193,7 +193,6 @@ function Runtime.new(config)
     local observability_config = self.config.observability or {}
     self.events = Events.EventDrain.new({
         max_events = observability_config.max_events
-            or (self.config.events and self.config.events.max_events)
     })
     self.observability = Observability.new(
         observability_config,

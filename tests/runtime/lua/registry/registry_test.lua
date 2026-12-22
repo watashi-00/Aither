@@ -10,7 +10,6 @@ end
 
 local function assert_factory_rejects(capability, instance, expected)
     local config = {
-        debug = false,
         timeout = 3
     }
     if capability == "chat" then
@@ -47,7 +46,6 @@ assert_error(function()
 end, "registered: alpha, zeta")
 
 local runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = "ollama",
     chat = {
@@ -122,7 +120,6 @@ assert_factory_rejects(
 )
 
 local extension_provider_runtime = HostBootstrap({
-    debug = false,
     timeout = 3,
     chat = {
         provider = "example.extension-chat",
@@ -142,7 +139,6 @@ assert(extension_provider_response.message.content == "extension provider works"
 extension_provider_runtime:stop()
 
 local extension_capability_runtime = HostBootstrap({
-    debug = false,
     timeout = 3,
     embedding = {
         provider = "example.extension-embedding",
@@ -166,7 +162,6 @@ assert(type(extension_capability_runtime.config.session_store.append_turn) == "f
 extension_capability_runtime:stop()
 
 local tool_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     tools = { allow = { "time" } }
 })
@@ -203,7 +198,6 @@ assert_error(function()
 end, "registry_frozen")
 
 local host_runtime = HostBootstrap({
-    debug = false,
     timeout = 3,
     chat = {
         provider = "ollama",
@@ -216,7 +210,6 @@ assert(host_runtime.config.chat_provider.model == "host-registry-model")
 host_runtime:stop()
 
 local openai_runtime = HostBootstrap({
-    debug = false,
     timeout = 3,
     chat = {
         provider = "openai",
@@ -235,7 +228,6 @@ openai_runtime:start()
 openai_runtime:stop()
 
 local anthropic_host_runtime = HostBootstrap({
-    debug = false,
     timeout = 3,
     chat = {
         provider = "anthropic",
@@ -254,7 +246,6 @@ local cloud_ollama_options = {
     api_key = "test-api-key"
 }
 local host_cloud_ollama = HostBootstrap({
-    debug = false,
     timeout = 3,
     chat = {
         provider = "ollama",
@@ -264,7 +255,6 @@ local host_cloud_ollama = HostBootstrap({
     }
 })
 local direct_cloud_ollama = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = "ollama",
     chat = cloud_ollama_options
@@ -278,7 +268,6 @@ direct_cloud_ollama:stop()
 
 assert_error(function()
     local unsupported_embedding_runtime = HostBootstrap({
-        debug = false,
         timeout = 3,
         embedding = {
             provider = "anthropic",
@@ -289,7 +278,6 @@ assert_error(function()
 end, "Unsupported embedding provider: anthropic")
 
 local named_anthropic_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = "anthropic",
     chat = {

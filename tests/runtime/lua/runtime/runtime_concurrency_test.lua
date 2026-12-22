@@ -21,7 +21,6 @@ local function new_runtime()
     return Aither.new({
         aitherons_enabled = true,
         max_resident_aitherons = 2,
-        debug = false,
         timeout = 3,
         chat_provider = {
             chat = function()
@@ -42,7 +41,6 @@ end
 local runtime = new_runtime()
 local narrower_worker_pool = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 3,
     chat_provider = {
         chat = function()
@@ -92,7 +90,6 @@ assert(runtime:status() == "STOPPED", "runtime should be STOPPED after cancel st
 local runtime2 = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 2,
-    debug = false,
     timeout = 3,
     chat_provider = {
         chat = function()
@@ -156,7 +153,6 @@ assert(runtime2:status() == "STOPPED", "runtime should be STOPPED")
 
 local unconfigured_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1
 })
 unconfigured_runtime:start()
@@ -168,7 +164,6 @@ unconfigured_runtime:stop()
 assert_error(function()
     Aither.new({
         max_resident_aitherons = 1,
-        debug = false,
         timeout = 1,
         concurrency = { max_in_flight = 0, max_queued = 0 }
     })
@@ -177,7 +172,6 @@ end, "concurrency.max_in_flight")
 assert_error(function()
     Aither.new({
         max_resident_aitherons = 1,
-        debug = false,
         timeout = 1,
         concurrency = {
             max_in_flight = 2,
@@ -192,7 +186,6 @@ end, "worker_count")
 -- is created lazily, so constructing these Runtimes spawns no threads.
 local max_workers_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 1,
     concurrency = {
         max_in_flight = 256,
@@ -204,7 +197,6 @@ assert(max_workers_runtime.config.concurrency.worker_count == 256)
 assert_error(function()
     Aither.new({
         max_resident_aitherons = 1,
-        debug = false,
         timeout = 1,
         concurrency = {
             max_in_flight = 512,

@@ -26,8 +26,7 @@ final class AitherRuntimeFactory {
     ) {
         properties.validate();
         AitherRuntimeBuilder builder = AitherRuntime.builder()
-            .timeoutSeconds(properties.getTimeoutSeconds())
-            .debug(properties.isDebug());
+            .timeoutSeconds(properties.getTimeoutSeconds());
         if (properties.getTotalTimeoutSeconds() != null) {
             builder.totalTimeoutSeconds(properties.getTotalTimeoutSeconds());
         }

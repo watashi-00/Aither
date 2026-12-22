@@ -77,7 +77,6 @@ local vector_store = {
 }
 
 local runtime = Aither.new({
-    debug = false,
     timeout = 4,
     total_timeout = 9,
     embedding_provider = embedding_provider,
@@ -179,7 +178,6 @@ end, "non-empty string")
 runtime:stop()
 
 local no_store_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = embedding_provider
 })
@@ -196,7 +194,6 @@ end, "No VectorStore is configured")
 no_store_runtime:stop()
 
 local no_delete_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     vector_store = {
         upsert = function() end,
@@ -212,7 +209,6 @@ end, "does not support document deletion")
 no_delete_runtime:stop()
 
 local delete_failure_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     vector_store = {
         upsert = function() end,
@@ -232,7 +228,6 @@ delete_failure_runtime:stop()
 
 local mismatch_store_calls = 0
 local mismatched_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = {
         embed = function()
@@ -262,7 +257,6 @@ assert(mismatch_store_calls == 0)
 mismatched_runtime:stop()
 
 local failed_upsert_runtime = Aither.new({
-    debug = false,
     timeout = 4,
     embedding_provider = embedding_provider,
     vector_store = {
@@ -282,7 +276,6 @@ failed_upsert_runtime:stop()
 
 local failed_embedding_store_calls = 0
 local failed_embedding_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = {
         embed = function()
@@ -549,7 +542,6 @@ assert(#built_in_store:search({ 1, 2, 3 }, {
 local chunk_store = BuiltInMemoryVectorStore.new({ similarity = "cosine" })
 local batch_sizes = {}
 local chunk_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = {
         embed = function(_, input)
@@ -640,7 +632,6 @@ chunk_runtime:stop()
 
 -- A store without filter support must fail explicitly, never ignore it.
 local unfiltered_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = {
         embed = function()
@@ -672,7 +663,6 @@ unfiltered_runtime:stop()
 local failing_batch_store = BuiltInMemoryVectorStore.new()
 local embed_call = 0
 local failing_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = {
         embed = function(_, input)

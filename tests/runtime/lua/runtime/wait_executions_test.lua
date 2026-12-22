@@ -3,7 +3,6 @@ local NativeTransport = require("aither.transport.native")
 
 local function new_runtime(max_in_flight, max_queued)
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         chat_provider = {
             chat = function()

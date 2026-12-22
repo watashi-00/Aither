@@ -148,7 +148,6 @@ local function scenario_resident(config)
         aitherons_enabled = true,
         max_resident_aitherons = math.max(residents, 1),
         max_aitheron_history_turns = 100,
-        debug = false,
         timeout = 5,
         total_timeout = 10,
         chat_provider = provider
@@ -239,7 +238,6 @@ local function scenario_sync_mixed(config)
         script = sync_script()
     })
     local runtime = Aither.new({
-        debug = false,
         timeout = 5,
         total_timeout = 10,
         chat_provider = provider,
@@ -402,7 +400,6 @@ local function make_worker_runtime(config, concurrency, max_residents)
         aitherons_enabled = true,
         max_resident_aitherons = max_residents,
         max_aitheron_history_turns = 100,
-        debug = false,
         timeout = 10,
         total_timeout = 60,
         chat_provider = provider,

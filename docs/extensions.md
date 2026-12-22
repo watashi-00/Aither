@@ -113,7 +113,6 @@ chat providers are registered as `ollama`, `openai`, and `anthropic`:
 
 ```lua
 local runtime = Aither.new({
-    debug = false,
     timeout = 30,
     chat_provider = "ollama",
     chat = {
@@ -266,7 +265,6 @@ The host must allow a tool explicitly:
 
 ```lua
 local runtime = Aither.new({
-    debug = false,
     timeout = 30,
     tools = { allow = { "get_time" } }
 })

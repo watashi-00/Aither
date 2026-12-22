@@ -141,7 +141,6 @@ local function make_runtime(scale)
         aitherons_enabled = true,
         max_resident_aitherons = scale,
         max_aitheron_history_turns = 100,
-        debug = false,
         timeout = 5,
         total_timeout = 10,
         chat_provider = provider

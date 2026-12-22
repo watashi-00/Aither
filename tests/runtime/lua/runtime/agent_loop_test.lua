@@ -56,7 +56,6 @@ end
 
 local function make_runtime(provider, allow, extra)
     local config = {
-        debug = false,
         timeout = 5,
         chat_provider = provider,
         tools = { allow = allow }
@@ -509,7 +508,6 @@ do
         end
     })
     local runtime = Aither.new({
-        debug = false,
         timeout = 5,
         chat_provider = provider,
         tools = {
@@ -527,7 +525,6 @@ do
         tool_step({ tool_call("c1", "host_a") })
     })
     local sync_runtime = Aither.new({
-        debug = false,
         timeout = 5,
         chat_provider = sync_provider,
         tools = {
@@ -583,7 +580,6 @@ do
         text_step("never")
     })
     local runtime = Aither.new({
-        debug = false,
         timeout = 5,
         chat_provider = provider,
         tools = {

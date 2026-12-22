@@ -95,7 +95,7 @@ aither:
 `aither.chat.options.*`, `aither.embedding.options.*`,
 `aither.vector-store.options.*`, and `aither.session-store.options.*` pass
 provider or adapter-specific values through to the Java Runtime builder.
-`aither.timeout-seconds`, `aither.total-timeout-seconds`, and `aither.debug`
+`aither.timeout-seconds` and `aither.total-timeout-seconds`
 configure the embedded Runtime. Aitheron limits and concurrency settings map
 to the corresponding builder options and are validated before startup.
 

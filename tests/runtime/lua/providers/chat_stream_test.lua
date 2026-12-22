@@ -105,7 +105,6 @@ local transport, transport_state = make_fake_transport(
 )
 local runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 9,
     chat_provider = OllamaChat.new({
         model = "qwen3:latest",
@@ -148,7 +147,6 @@ local trickle_transport, trickle_state = make_fake_transport(
 )
 local deadline_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 5,
     total_timeout = 2.5,
     chat_provider = OllamaChat.new({
@@ -206,7 +204,6 @@ local cleanup_transport, cleanup_state = make_fake_transport(
 )
 local cleanup_runtime = Aither.new({
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 9,
     chat_provider = OllamaChat.new({
         model = "qwen3:latest",
@@ -257,7 +254,6 @@ local agent_runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
     max_aitheron_history_turns = 1,
-    debug = false,
     timeout = 5,
     chat_provider = fake_provider
 })

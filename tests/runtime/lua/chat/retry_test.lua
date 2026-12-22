@@ -58,7 +58,7 @@ end
 -- Test 1: No retry needed (first attempt succeeds)
 do
     local transport, get_sleeps = build_transport()
-    local result, attempt = ProviderHTTP._execute_with_retry(
+    local result, attempt = ProviderHTTP.execute_with_retry(
         failing_callback(0, nil, { status = 200 }),
         { transport = transport },
         { total_timeout = 30, timeout = 10 },
@@ -75,7 +75,7 @@ do
         provider = "Test", status = 429, message = "rate limited",
         retryable = true, retry_after = 2
     })
-    local result, attempt = ProviderHTTP._execute_with_retry(
+    local result, attempt = ProviderHTTP.execute_with_retry(
         failing_callback(1, err_429, { status = 200 }),
         { transport = transport },
         { retry_max_attempts = 3, total_timeout = 30, timeout = 10 },
@@ -93,7 +93,7 @@ do
         provider = "Test", status = 503, message = "service unavailable",
         retryable = true
     })
-    local result, attempt = ProviderHTTP._execute_with_retry(
+    local result, attempt = ProviderHTTP.execute_with_retry(
         failing_callback(2, err_503, { status = 200 }),
         { transport = transport },
         { retry_max_attempts = 5, retry_base_delay = 1, retry_max_delay = 30,
@@ -116,7 +116,7 @@ do
         retryable = false
     })
     assert_error(function()
-        ProviderHTTP._execute_with_retry(
+        ProviderHTTP.execute_with_retry(
             failing_callback(1, err_400, nil),
             { transport = transport },
             { retry_max_attempts = 5, total_timeout = 30, timeout = 10 },
@@ -134,7 +134,7 @@ do
         retryable = true
     })
     assert_error(function()
-        ProviderHTTP._execute_with_retry(
+        ProviderHTTP.execute_with_retry(
             failing_callback(5, err_503, nil),
             { transport = transport },
             { retry_max_attempts = 3, total_timeout = 30, timeout = 10 },
@@ -154,7 +154,7 @@ do
         retryable = true
     })
     assert_error(function()
-        ProviderHTTP._execute_with_retry(
+        ProviderHTTP.execute_with_retry(
             failing_callback(5, err_503, nil),
             { transport = transport },
             { retry_max_attempts = 5, total_timeout = 30, timeout = 10 },
@@ -167,7 +167,7 @@ end
 do
     local transport = build_transport()
     assert_error(function()
-        ProviderHTTP._execute_with_retry(
+        ProviderHTTP.execute_with_retry(
             function() return {} end,
             { transport = transport },
             { retry_max_attempts = 0, total_timeout = 30, timeout = 10 },
@@ -180,7 +180,7 @@ end
 do
     local transport = build_transport()
     assert_error(function()
-        ProviderHTTP._execute_with_retry(
+        ProviderHTTP.execute_with_retry(
             function() return {} end,
             { transport = transport },
             { retry_base_delay = -1, total_timeout = 30, timeout = 10 },
@@ -198,7 +198,7 @@ do
         retryable = true
     })
     local samples = { 0, 1 }
-    local result, attempt = ProviderHTTP._execute_with_retry(
+    local result, attempt = ProviderHTTP.execute_with_retry(
         failing_callback(2, err_503, { status = 200 }),
         { transport = transport },
         {
@@ -224,7 +224,7 @@ end
 do
     local transport = build_transport()
     assert_error(function()
-        ProviderHTTP._execute_with_retry(
+        ProviderHTTP.execute_with_retry(
             function() return {} end,
             { transport = transport },
             { retry_jitter = 1.1, total_timeout = 30, timeout = 10 },

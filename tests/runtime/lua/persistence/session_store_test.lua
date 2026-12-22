@@ -87,7 +87,6 @@ local runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
     max_aitheron_history_turns = 2,
-    debug = false,
     timeout = 2,
     chat_provider = chat_provider,
     session_store = store
@@ -194,7 +193,6 @@ local failing_store = {
 local failure_runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 2,
     chat_provider = chat_provider,
     session_store = failing_store
@@ -227,7 +225,6 @@ local close_count = 0
 local host_runtime = HostBootstrap({
     aitherons_enabled = true,
     session_store = { provider = "memory" },
-    debug = false,
     timeout = 2
 })
 assert(type(host_runtime.config.session_store.load) == "function")
@@ -245,7 +242,6 @@ local custom_host_runtime = HostBootstrap({
         module_path = custom_store_module_path,
         table_name = "aitheron_sessions"
     },
-    debug = false,
     timeout = 2
 })
 assert(custom_host_runtime.config.session_store.options.table_name == "aitheron_sessions")
@@ -254,7 +250,6 @@ custom_host_runtime:start()
 custom_host_runtime:stop()
 
 local closing_runtime = Aither.new({
-    debug = false,
     timeout = 2,
     session_store = {
         load = function() return {} end,
@@ -271,7 +266,6 @@ closing_runtime:stop()
 assert(close_count == 1)
 
 local close_failure_runtime = Aither.new({
-    debug = false,
     timeout = 2,
     session_store = {
         load = function() return {} end,

@@ -68,7 +68,6 @@ end, {
 })
 
 local async_only_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = {
         supports_worker_transport = true,
@@ -109,7 +108,6 @@ async_only_runtime:stop()
 -- Chunked indexing against a store without delete_matching is an explicit
 -- 400 chunking_unsupported, never a generic 500.
 local unchunked_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = {
         supports_worker_transport = true,
@@ -141,7 +139,6 @@ assert(chunking_body.error.code == "chunking_unsupported")
 unchunked_runtime:stop()
 
 local sync_only_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = {
         embed = function()
@@ -160,7 +157,6 @@ assert(tostring(sync_service_error):find(
 sync_only_runtime:stop()
 
 local unsupported_chat_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = {
         supports_worker_transport = true,
@@ -188,7 +184,6 @@ assert(tostring(unsupported_chat_error):find(
 ))
 
 local https_embedding_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = OllamaEmbeddings.new({
         model = "https-service-test-model",
@@ -333,7 +328,6 @@ chat_provider.chat_stream = function(self, messages, options)
     return native_chat_stream(self, messages, options)
 end
 local runtime = Aither.new({
-    debug = false,
     timeout = 1,
     embedding_provider = {
         supports_worker_transport = true,
