@@ -50,7 +50,7 @@ if [ -n "$bundle" ]; then
   echo "Using local bundle: $bundle"
   if [ -d "$bundle" ]; then cp -R "$bundle"/. "$work"/; else extract_archive "$bundle"; fi
 else
-  coord="$(node -p "require('./devkit.json').sources['$platform'].maven" 2>/dev/null || echo 'io.github.watashi-00:aither-sdk:0.6.0')"
+  coord="$(node -p "require('./devkit.json').sources['$platform'].maven" 2>/dev/null || echo 'io.github.watashi-00:aither-sdk:0.7.0')"
   group="${coord%%:*}"; rest="${coord#*:}"; artifact="${rest%%:*}"; version="${rest##*:}"
   url="https://repo1.maven.org/maven2/${group//.//}/$artifact/$version/$artifact-$version.jar"
   echo "Downloading pinned native bundle from Maven Central: $coord"

@@ -142,7 +142,7 @@ kept only as a historical baseline in that document.
 
 ## Project status and roadmap
 
-Aither is in early development. The 0.6.0 release includes the Java SDK,
+Aither is in early development. The 0.7.0 release includes the Java SDK,
 service client, Spring Boot and Spring AI modules, and the JavaScript SDK
 with per-platform npm packages. The Java artifacts are published to Maven
 Central and the JavaScript SDK to npm.
