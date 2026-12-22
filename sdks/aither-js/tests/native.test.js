@@ -129,3 +129,30 @@ test(
     }
   },
 );
+
+// Native handle lifecycle volume (issue #240): repeated create, start,
+// invoke and destroy through the real Node-API bridge, with
+// use-after-close rejected instead of touching a freed handle.
+test(
+  "Node-API bridge survives lifecycle volume and use-after-close",
+  {
+    skip: !existsSync(addonPath),
+  },
+  async () => {
+    for (let cycle = 0; cycle < 25; cycle++) {
+      const adapter = new NapiAdapter({
+        nativeAddonPath: addonPath,
+        bootstrapPath,
+        luaPath: "",
+        luaCPath: "",
+      });
+      const runtime = await AitherRuntime.create({}, { adapter });
+      await runtime.start();
+      assert.equal(await runtime.invoke("echo", [cycle]), cycle);
+      await runtime.close();
+      await runtime.close();
+      assert.equal(runtime.status, "closed");
+      await assert.rejects(runtime.invoke("echo", ["late"]), /closed/);
+    }
+  },
+);

@@ -1263,3 +1263,116 @@ test("observability configuration rejects invalid prices", async () => {
     /prompt_per_million must be a finite non-negative number/
   );
 });
+
+// Native handle lifecycle under failure (issue #240): volume
+// create/destroy with matching destroy counts, use-after-close
+// rejected, and close racing a pending operation settles both sides
+// exactly once without leaking the handle.
+test("lifecycle volume destroys every handle exactly once", async () => {
+  let created = 0;
+  let destroyed = 0;
+  let aitheronsCreated = 0;
+  let aitheronsDestroyed = 0;
+  for (let cycle = 0; cycle < 25; cycle++) {
+    const { adapter } = createAdapter({
+      create: async () => {
+        created++;
+        return { id: `handle-${cycle}` };
+      },
+      invoke: async (_handle, method) => {
+        if (method === "create_aitheron") {
+          aitheronsCreated++;
+          return aitheronsCreated;
+        }
+        if (method === "destroy_aitheron") {
+          aitheronsDestroyed++;
+        }
+        if (method === "aitheron_chat") {
+          return {
+            model: "fake",
+            message: { role: "assistant", content: "remembered" }
+          };
+        }
+        return null;
+      },
+      close: async () => {
+        destroyed++;
+      }
+    });
+    const runtime = await AitherRuntime.create(
+      { aitherons_enabled: true },
+      { adapter }
+    );
+    await runtime.start();
+    for (let index = 0; index < 4; index++) {
+      const aitheron = await runtime.createAitheron({ name: "volume" });
+      const response = await aitheron.chat({ role: "user", content: "hi" });
+      assert.equal(response.message.content, "remembered");
+      await aitheron.close();
+      await aitheron.close();
+      await assert.rejects(
+        aitheron.chat({ role: "user", content: "closed" }),
+        /Aitheron has been closed/
+      );
+    }
+    await runtime.close();
+    await runtime.close();
+    assert.equal(runtime.status, "closed");
+    await assert.rejects(
+      runtime.chat([{ role: "user", content: "late" }]),
+      /closed/
+    );
+    await assert.rejects(runtime.createAitheron({ name: "late" }), /closed/);
+  }
+  assert.equal(created, 25);
+  assert.equal(destroyed, 25);
+  assert.equal(aitheronsCreated, 100);
+  assert.equal(aitheronsDestroyed, 100);
+});
+
+test("close racing a pending operation settles both exactly once", async () => {
+  for (let cycle = 0; cycle < 5; cycle++) {
+    let releaseChat;
+    let chatStarted;
+    const started = new Promise((resolve) => { chatStarted = resolve; });
+    let destroys = 0;
+    const { adapter } = createAdapter({
+      invoke: async (_handle, method) => {
+        if (method === "chat") {
+          chatStarted();
+          await new Promise((resolve) => { releaseChat = resolve; });
+          return {
+            model: "fake",
+            message: { role: "assistant", content: "ok" }
+          };
+        }
+        return null;
+      },
+      close: async () => {
+        destroys++;
+      }
+    });
+    const runtime = await AitherRuntime.create({}, { adapter });
+    await runtime.start();
+    const pending = runtime.chat([{ role: "user", content: "hi" }]);
+    await started;
+    const closing = runtime.close();
+    const closingAgain = runtime.close();
+    releaseChat();
+    const [chatResult, closeResult, closeAgainResult] =
+      await Promise.allSettled([pending, closing, closingAgain]);
+    assert.equal(closeResult.status, "fulfilled");
+    assert.equal(closeAgainResult.status, "fulfilled");
+    assert.ok(
+      chatResult.status === "fulfilled"
+        || /closed|cancel/i.test(String(chatResult.reason)),
+      `pending chat settled unexpectedly: ${chatResult.status}`
+    );
+    assert.equal(runtime.status, "closed");
+    assert.equal(destroys, 1);
+    await assert.rejects(
+      runtime.chat([{ role: "user", content: "late" }]),
+      /closed/
+    );
+  }
+});

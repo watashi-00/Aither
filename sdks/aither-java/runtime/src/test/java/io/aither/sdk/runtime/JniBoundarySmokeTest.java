@@ -346,6 +346,7 @@ public final class JniBoundarySmokeTest {
         verifyChatStreamTotalDeadline();
         verifyAsyncChatConcurrency();
         verifyAsyncChatCancellation();
+        verifyNativeLifecycleStress();
 
         System.out.println(
             "Java/JNI lifecycle, chat, embeddings, retrieval, persistence, "
@@ -1126,6 +1127,159 @@ public final class JniBoundarySmokeTest {
         Files.deleteIfExists(extensionPath.resolve("init.lua"));
         Files.deleteIfExists(extensionPath.resolve("manifest.lua"));
         Files.deleteIfExists(extensionPath);
+    }
+
+    // Native handle lifecycle under failure (issue #240): volume
+    // create/destroy of Runtimes and Aitherons, use-after-close
+    // rejected with structured state errors, and Runtime close racing
+    // a pending async chat and its cancellation. A lifecycle bug here
+    // is use-after-free or double-free, so completion within a bound
+    // and exactly one terminal future state are the assertions.
+    private static void verifyNativeLifecycleStress() throws IOException {
+        for (int cycle = 0; cycle < 25; cycle++) {
+            AitherRuntime runtime = AitherRuntime.builder()
+                .enableAitherons()
+                .maxResidentAitherons(1)
+                .runtimeBootstrap("sdks/test-fixtures/lua/echo_bootstrap.lua")
+                .hostConfiguration(Map.of(
+                    "model", "host-selected-echo-model",
+                    "expected_instructions", "You are a test assistant."
+                ))
+                .build()
+                .start();
+            for (int index = 0; index < 4; index++) {
+                Aitheron aitheron = runtime.createAitheron(
+                    AitheronConfig.builder()
+                        .name("assistant")
+                        .instructions("You are a test assistant.")
+                        .build()
+                );
+                ChatResponse response = aitheron.chat(
+                    ChatMessage.user("cycle " + cycle + "-" + index)
+                );
+                if (!("1:cycle " + cycle + "-" + index)
+                    .equals(response.message().content())) {
+                    throw new AssertionError(
+                        "Lifecycle volume chat returned unexpected content"
+                    );
+                }
+                aitheron.close();
+                aitheron.close();
+                assertIllegalState(
+                    () -> aitheron.chat(ChatMessage.user("closed")),
+                    "Aitheron has been closed"
+                );
+            }
+            Aitheron orphan = runtime.createAitheron(
+                AitheronConfig.builder()
+                    .name("assistant")
+                    .instructions("You are a test assistant.")
+                    .build()
+            );
+            runtime.close();
+            runtime.close();
+            if (!runtime.isClosed()) {
+                throw new AssertionError("Runtime did not report closed");
+            }
+            assertIllegalState(
+                () -> runtime.createAitheron(
+                    AitheronConfig.builder().name("late").build()),
+                "closed"
+            );
+            assertIllegalState(
+                () -> runtime.invoke("echo", "late"),
+                "closed"
+            );
+            assertIllegalState(
+                () -> orphan.chat(ChatMessage.user("late")),
+                "closed"
+            );
+            orphan.close();
+        }
+
+        // Close racing a pending async chat, and cancellation racing
+        // destruction: the fake provider accepts and never answers.
+        for (int cycle = 0; cycle < 5; cycle++) {
+            try (ServerSocket server = new ServerSocket(0)) {
+                CountDownLatch requestReceived = new CountDownLatch(1);
+                ExecutorService executor = Executors.newFixedThreadPool(3);
+                Future<?> serverTask = executor.submit(() -> {
+                    try (Socket client = server.accept()) {
+                        readHttpRequestHeaders(client.getInputStream());
+                        requestReceived.countDown();
+                        while (client.getInputStream().read() >= 0) {
+                        }
+                    } catch (IOException expectedAfterClose) {
+                        // Closing the native worker socket is the
+                        // expected shutdown signal.
+                    }
+                    return null;
+                });
+                AitherRuntime runtime = AitherRuntime.builder()
+                    .chatProvider("ollama", Map.of(
+                        "model", "lifecycle-test",
+                        "base_url",
+                        "http://127.0.0.1:" + server.getLocalPort()
+                    ))
+                    .enableAitherons()
+                    .timeoutSeconds(30)
+                    .totalTimeoutSeconds(60)
+                    .concurrency(1, 0, 1)
+                    .build()
+                    .start();
+                try {
+                    Aitheron agent = runtime.createAitheron(
+                        AitheronConfig.builder().name("lifecycle").build()
+                    );
+                    CompletableFuture<ChatResponse> pending =
+                        agent.chatAsync(ChatMessage.user("never answered"));
+                    if (!requestReceived.await(3, TimeUnit.SECONDS)) {
+                        throw new AssertionError(
+                            "Pending chat did not reach the fake provider"
+                        );
+                    }
+                    Future<?> closing = executor.submit(() -> {
+                        runtime.close();
+                        return null;
+                    });
+                    if (cycle % 2 == 1) {
+                        // Cancellation racing destruction must not
+                        // double-complete or wedge either side.
+                        pending.cancel(true);
+                    }
+                    closing.get(10, TimeUnit.SECONDS);
+                    try {
+                        pending.get(5, TimeUnit.SECONDS);
+                        throw new AssertionError(
+                            "Pending chat succeeded after Runtime close"
+                        );
+                    } catch (ExecutionException
+                        | java.util.concurrent.CancellationException expected) {
+                        // Exactly one terminal state: failed or cancelled.
+                    }
+                    if (!pending.isDone()) {
+                        throw new AssertionError(
+                            "Pending chat never reached a terminal state"
+                        );
+                    }
+                    agent.close();
+                    runtime.close();
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(
+                        "Interrupted during lifecycle stress", error);
+                } catch (ExecutionException | TimeoutException error) {
+                    throw new IOException(
+                        "Runtime close racing pending chat did not finish",
+                        error);
+                } finally {
+                    server.close();
+                    executor.shutdownNow();
+                }
+                awaitServerTask(
+                    serverTask, "Fake lifecycle provider did not stop");
+            }
+        }
     }
 
     private static void assertIllegalState(Runnable operation, String expectedMessage) {
