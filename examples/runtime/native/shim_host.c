@@ -41,10 +41,6 @@ static const aither_shim_value embedding_config = {
         3
     } }
 };
-static const aither_shim_value debug_mode = {
-    AITHER_SHIM_VALUE_BOOLEAN,
-    { .boolean = 0 }
-};
 static const aither_shim_value timeout = {
     AITHER_SHIM_VALUE_NUMBER,
     { .number = 90 }
@@ -55,10 +51,9 @@ static const aither_shim_value host_config = {
         (const aither_shim_entry[]) {
             { "chat", &chat_config },
             { "embedding", &embedding_config },
-            { "debug", &debug_mode },
             { "timeout", &timeout }
         },
-        4
+        3
     } }
 };
 
