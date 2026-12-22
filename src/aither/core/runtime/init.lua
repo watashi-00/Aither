@@ -436,15 +436,6 @@ function Runtime:register_provider(name, entry, capability)
     return registry:register(name, entry)
 end
 
-function Runtime:list_providers(capability)
-    capability = capability or "chat"
-    local registry = self.provider_registries[capability]
-    if not registry then
-        error("Unsupported provider capability: " .. tostring(capability), 2)
-    end
-    return registry:list()
-end
-
 function Runtime:use_hook(point, callback)
     if self.state ~= RuntimeState.CREATED then
         error("registry_frozen: hooks are frozen", 2)

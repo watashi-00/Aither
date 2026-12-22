@@ -556,13 +556,9 @@ end
 ---@field embed_many_async? fun(self: AitherEmbeddingModel, inputs: string[], options: table): AitherEmbeddingModelResponse[]
 ---@field ready_async? fun(self: AitherEmbeddingModel, options: table): boolean
 
----@alias AitherEmbeddingProvider AitherEmbeddingModel
-
 ---@class AitherEmbeddingModelResponse
 ---@field vector number[]
 ---@field model string
-
----@alias AitherEmbeddingProviderResponse AitherEmbeddingModelResponse
 
 ---@class AitherDocument
 ---@field id string
@@ -605,8 +601,6 @@ end
 ---@field supports_metadata_filter? boolean True when search honors options.filter.
 ---@field close? fun(self: AitherVectorStore)
 
----@alias AitherVectorStoreProvider AitherVectorStore
-
 ---@class AitherSessionStoreOptions
 ---@field max_turns integer Maximum retained conversation turns.
 ---@field timeout number Request timeout in seconds.
@@ -619,8 +613,6 @@ end
 ---@field clear fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure.
 ---@field delete fun(self: AitheronSessionStore, session_id: string, options: AitherSessionStoreOptions): boolean?, string? Return false and an error on failure.
 ---@field close? fun(self: AitheronSessionStore)
-
----@alias AitherSessionStore AitheronSessionStore
 
 ---@class AitherPersistenceOutboxOptions
 ---@field path string Writable outbox state file in an existing directory.
@@ -688,15 +680,11 @@ end
 ---@field chat fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelResponse
 ---@field chat_stream? fun(self: AitherChatModel, messages: AitherChatMessage[], options: table): AitherChatModelStream
 
----@alias AitherChatProvider AitherChatModel
-
 ---@class AitherChatModelResponse
 ---@field message AitherChatMessage
 ---@field model string
 ---@field finish_reason string?
 ---@field usage AitherChatUsage?
-
----@alias AitherChatProviderResponse AitherChatModelResponse
 
 ---@alias AitherContentPart table Typed part: { type = "text", text } | { type = "image", media_type, data } | { type = "image", url } | { type = "audio", media_type, data } | { type = "reasoning", text?, provider?, provider_state? }
 
@@ -786,8 +774,6 @@ end
 ---@class AitherChatModelStream
 ---@field next fun(self: AitherChatModelStream): AitherChatStreamEvent?
 ---@field close fun(self: AitherChatModelStream)
-
----@alias AitherChatProviderStream AitherChatModelStream
 
 ---@class AitherChatStream : AitherChatModelStream
 
