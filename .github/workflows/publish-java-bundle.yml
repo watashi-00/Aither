@@ -23,6 +23,11 @@ on:
         required: false
         type: number
         default: 1
+      darwin_tag:
+        description: Release tag CircleCI built darwin for. Defaults to the triggering tag; required for manual dispatch.
+        required: false
+        type: string
+        default: ""
     secrets:
       CENTRAL_USERNAME:
         required: false
@@ -31,6 +36,8 @@ on:
       MAVEN_GPG_PRIVATE_KEY:
         required: false
       MAVEN_GPG_PASSPHRASE:
+        required: false
+      CIRCLECI_TOKEN:
         required: false
 
 permissions:
@@ -341,126 +348,18 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  macos-native:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Cache macOS vcpkg tree
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}/aither-vcpkg
-            !${{ runner.temp }}/aither-vcpkg/.git
-            !${{ runner.temp }}/aither-vcpkg/.git/**
-            !${{ runner.temp }}/aither-vcpkg/buildtrees
-            !${{ runner.temp }}/aither-vcpkg/buildtrees/**
-            !${{ runner.temp }}/aither-vcpkg/packages
-            !${{ runner.temp }}/aither-vcpkg/packages/**
-            !${{ runner.temp }}/aither-vcpkg/downloads
-            !${{ runner.temp }}/aither-vcpkg/downloads/**
-          key: macos-vcpkg-tree-0e54c56a29db185d784a3afeb864b8ca822c1866-arm64-osx-dynamic
-
-      - name: Build macOS arm64 native libraries
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew install cmake ninja
-          # Pinned vcpkg OpenSSL built for macOS 11, instead of the
-          # Homebrew bottle whose minimum version tracks the runner OS.
-          export VCPKG_ROOT="$RUNNER_TEMP/aither-vcpkg"
-          if [ ! -f "$VCPKG_ROOT/installed/arm64-osx-dynamic/lib/libssl.3.dylib" ]; then
-            git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
-            git -C "$VCPKG_ROOT" fetch --depth 1 origin 0e54c56a29db185d784a3afeb864b8ca822c1866
-            git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
-            "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-            MACOSX_DEPLOYMENT_TARGET=11.0 VCPKG_OSX_DEPLOYMENT_TARGET=11.0 \
-              "$VCPKG_ROOT/vcpkg" install openssl:arm64-osx-dynamic
-          fi
-          bash native/scripts/setup_lua_macos.sh
-          cmake -S native -B build/native -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
-            -DAITHER_BUILD_JAVA_SDK=ON \
-            -DOPENSSL_ROOT_DIR="$VCPKG_ROOT/installed/arm64-osx-dynamic" \
-            -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
-            -DLUA_LIBRARIES:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.dylib" \
-            -DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.dylib"
-          cmake --build build/native
-          openssl_root="$RUNNER_TEMP/aither-vcpkg/installed/arm64-osx-dynamic"
-          cp "$openssl_root/lib/libssl.3.dylib" build/native/
-          cp "$openssl_root/lib/libcrypto.3.dylib" build/native/
-          cp "$openssl_root/share/openssl/copyright" build/native/OPENSSL-LICENSE.txt
-          for lib in libssl.3.dylib libcrypto.3.dylib liblua5.5.dylib libaither_shim.dylib libaither_java.dylib; do
-            install_name_tool -id "@rpath/$lib" "build/native/$lib"
-          done
-          for binary in \
-            build/native/libaither_java.dylib \
-            build/native/libaither_shim.dylib \
-            build/native/libssl.3.dylib \
-            build/native/lua/aither/transport/_native.so \
-            build/native/lua/aither/fs/_native.so; do
-            for lib in libssl.3.dylib libcrypto.3.dylib liblua5.5.dylib libaither_shim.dylib; do
-              install_name_tool -change "$openssl_root/lib/$lib" "@rpath/$lib" "$binary" || true
-            done
-            codesign --force --sign - "$binary"
-          done
-          codesign --force --sign - build/native/liblua5.5.dylib build/native/libcrypto.3.dylib
-          for file in \
-            build/native/libaither_java.dylib \
-            build/native/libaither_shim.dylib \
-            build/native/liblua5.5.dylib \
-            build/native/libssl.3.dylib \
-            build/native/libcrypto.3.dylib \
-            build/native/lua/aither/transport/_native.so \
-            build/native/lua/aither/fs/_native.so; do
-            test -f "$file" || {
-              echo "Missing required macOS native library: $file"
-              exit 1
-            }
-          done
-          otool -L build/native/lua/aither/transport/_native.so
-
-      - name: Package and smoke-test Java modules on macOS
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p build/native-platforms/macos-aarch64/lua/aither/transport \
-            build/native-platforms/macos-aarch64/lua/aither/fs
-          cp build/native/libaither_java.dylib build/native/libaither_shim.dylib \
-            build/native/liblua5.5.dylib build/native/libssl.3.dylib \
-            build/native/libcrypto.3.dylib build/native/OPENSSL-LICENSE.txt \
-            build/native-platforms/macos-aarch64/
-          cp build/native/lua/aither/transport/_native.so \
-            build/native-platforms/macos-aarch64/lua/aither/transport/
-          cp build/native/lua/aither/fs/_native.so \
-            build/native-platforms/macos-aarch64/lua/aither/fs/
-          mvn -B -f sdks/aither-java/build/pom.xml clean install -DskipTests
-          java -cp "sdks/aither-java/runtime/target/classes:sdks/aither-java/runtime/target/test-classes" \
-            io.aither.sdk.runtime.JniBoundarySmokeTest
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-macos-aarch64
-          path: |
-            build/native/libaither_java.dylib
-            build/native/libaither_shim.dylib
-            build/native/liblua5.5.dylib
-            build/native/libssl.3.dylib
-            build/native/libcrypto.3.dylib
-            build/native/lua/aither/transport/_native.so
-            build/native/lua/aither/fs/_native.so
-            build/native/OPENSSL-LICENSE.txt
-          if-no-files-found: error
-          retention-days: 1
+  fetch-darwin:
+    uses: ./.github/workflows/fetch-darwin-artifact.yml
+    with:
+      tag: ${{ inputs.darwin_tag || github.ref_name }}
+      commit: ${{ inputs.darwin_tag && '' || github.sha }}
+    secrets:
+      CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
+    permissions:
+      contents: read
 
   validate-package:
-    needs: [windows-native, linux-native, linux-arm64-native, macos-native]
+    needs: [windows-native, linux-native, linux-arm64-native, fetch-darwin]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -481,6 +380,7 @@ jobs:
           path: build/native-platforms/linux-aarch64
 
       - uses: actions/download-artifact@v8
+        if: needs.fetch-darwin.outputs.available == 'true'
         with:
           name: native-macos-aarch64
           path: build/native-platforms/macos-aarch64
@@ -561,20 +461,28 @@ jobs:
             META-INF/aither/native/linux-aarch64/liblua5.5.so.0 \
             META-INF/aither/native/linux-aarch64/lua/aither/transport/_native.so \
             META-INF/aither/native/linux-aarch64/lua/aither/fs/_native.so \
-            META-INF/aither/native/linux-aarch64/OPENSSL-LICENSE.txt \
-            META-INF/aither/native/macos-aarch64/libaither_java.dylib \
-            META-INF/aither/native/macos-aarch64/libaither_shim.dylib \
-            META-INF/aither/native/macos-aarch64/liblua5.5.dylib \
-            META-INF/aither/native/macos-aarch64/libssl.3.dylib \
-            META-INF/aither/native/macos-aarch64/libcrypto.3.dylib \
-            META-INF/aither/native/macos-aarch64/lua/aither/transport/_native.so \
-            META-INF/aither/native/macos-aarch64/lua/aither/fs/_native.so \
-            META-INF/aither/native/macos-aarch64/OPENSSL-LICENSE.txt; do
+            META-INF/aither/native/linux-aarch64/OPENSSL-LICENSE.txt; do
             grep -Fxq "$resource" sdks/aither-java/runtime/target/jar-entries.txt || {
               echo "JAR is missing native resource: $resource"
               exit 1
             }
           done
+          if [[ "${{ needs.fetch-darwin.outputs.available }}" == "true" ]]; then
+            for resource in \
+              META-INF/aither/native/macos-aarch64/libaither_java.dylib \
+              META-INF/aither/native/macos-aarch64/libaither_shim.dylib \
+              META-INF/aither/native/macos-aarch64/liblua5.5.dylib \
+              META-INF/aither/native/macos-aarch64/libssl.3.dylib \
+              META-INF/aither/native/macos-aarch64/libcrypto.3.dylib \
+              META-INF/aither/native/macos-aarch64/lua/aither/transport/_native.so \
+              META-INF/aither/native/macos-aarch64/lua/aither/fs/_native.so \
+              META-INF/aither/native/macos-aarch64/OPENSSL-LICENSE.txt; do
+              grep -Fxq "$resource" sdks/aither-java/runtime/target/jar-entries.txt || {
+                echo "JAR is missing native resource: $resource"
+                exit 1
+              }
+            done
+          fi
           service_client_jar="sdks/aither-java/service-client/target/aither-service-client-${{ steps.release.outputs.version }}.jar"
           jar tf "$service_client_jar" > sdks/aither-java/service-client/target/jar-entries.txt
           grep -Fxq "META-INF/LICENSE" sdks/aither-java/service-client/target/jar-entries.txt || {

@@ -27,10 +27,10 @@ on:
         type: number
         default: 1
       include_macos:
-        description: Pack and smoke-test the darwin-arm64 package. Release and manual runs only; pull requests skip it because hosted macOS runners queue long enough to be cancelled before starting. Publishing always includes it, so no darwin package ships without a green macOS build and smoke test on that tag.
+        description: Pack the darwin-arm64 package from the CircleCI artifact the caller fetched. The staged prebuild is smoke-tested on CircleCI; the packed-tarball smoke here covers Linux and Windows. Publishing always includes it, so no darwin package ships without a green CircleCI macOS build on that tag.
         required: false
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -278,7 +278,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.include_macos && '[{"os":"ubuntu-22.04","platform":"linux-x64"},{"os":"ubuntu-22.04-arm","platform":"linux-arm64"},{"os":"macos-15","platform":"darwin-arm64"}]' || '[{"os":"ubuntu-22.04","platform":"linux-x64"},{"os":"ubuntu-22.04-arm","platform":"linux-arm64"}]') }}
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x64
+          - os: ubuntu-22.04-arm
+            platform: linux-arm64
     steps:
       - uses: actions/setup-node@v6
         with:

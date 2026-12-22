@@ -19,8 +19,7 @@ on:
           {"os":"windows-2022","java-version":"17","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},
           {"os":"windows-2022","java-version":"21","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},
           {"os":"windows-2022","java-version":"25","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},
-          {"os":"ubuntu-22.04-arm","java-version":"21","native-artifact":"linux-arm64-native-ci","native-dir":"linux-aarch64"},
-          {"os":"macos-15","java-version":"21","native-artifact":"macos-native-ci","native-dir":"macos-aarch64"}]
+          {"os":"ubuntu-22.04-arm","java-version":"21","native-artifact":"linux-arm64-native-ci","native-dir":"linux-aarch64"}]
 
 permissions:
   contents: read

@@ -109,15 +109,48 @@ Each layer proves only what it owns and runs in parallel where possible:
 `ci-npm-package.yml` for the packed npm tarballs. A failure in one layer
 does not skip the others, and the `ci-gate` job is the single required
 check. A green local run is useful but does not replace the required CI
-checks. macOS jobs are the exception: they run only on release tags
-(`v*.*.*` and `npm-v*`) and manual workflow dispatch, because hosted
-macOS runners queue long enough to be cancelled before starting.
-Publishing gates on a green macOS build inside the publish workflows, so no
-darwin artifact ships without one on its release tag.
+checks. macOS never runs on GitHub-hosted runners: they queue long
+enough to be cancelled before starting, which blocked releases without
+testing any code.
 
 CI needs no secrets and only read permissions, so it runs unchanged in
 forks. Publish workflows skip with a warning in a fork without the
 registry secrets; upstream, missing secrets still fail the release.
+
+## Release pipeline
+
+Releases are split across two systems. CircleCI builds and tests
+macOS arm64; GitHub Actions builds the other platforms and publishes
+every registry. The boundary is one checksummed artifact:
+
+1. A release tag (`vX.Y.Z` or `npm-vX.Y.Z`) triggers the CircleCI
+   workflow in `.circleci/config.yml`, and nothing else does: no
+   branch or pull request runs there. Its jobs build and test the
+   native core (`macos-runtime`), package the Java modules and run
+   the JNI smoke test (`macos-java`), then build and smoke-test the
+   darwin-arm64 npm prebuild (`macos-js`), all through
+   `scripts/ci/macos-release.sh`. The last job stores
+   `aither-darwin-arm64.tar.gz` plus its SHA-256 file as CircleCI
+   artifacts. The tarball carries a manifest with the tag and commit
+   and a `SHA256SUMS.txt` over every staged file.
+2. The publish workflows call `fetch-darwin-artifact.yml`, which runs
+   `scripts/ci/fetch_circleci_darwin.py`: wait for the CircleCI
+   `macos-js` job of the exact tag and commit, download the artifact,
+   verify the outer checksum, the manifest, and every inner checksum,
+   then re-upload the staged trees as the `npm-prebuild-darwin-arm64`
+   and `native-macos-aarch64` workflow artifacts the packaging jobs
+   already consume. A missing, failed, or mismatched CircleCI build
+   fails the publish. No darwin binary ships without a green macOS
+   build on its release tag.
+3. Manual publish or packaging runs pass `darwin_tag` naming the
+   release tag CircleCI built; darwin is never built on demand.
+
+One-time setup, maintainer only: enable the project in CircleCI
+(Projects, Aither, Set up, use the `.circleci/config.yml` in the repo,
+branch `main`), create a CircleCI project API token with Read Only
+scope, and store it as the `CIRCLECI_TOKEN` GitHub Actions secret.
+That token only reads job status and artifacts for this project.
+CircleCI needs no registry secrets and publishes nothing.
 
 ## Issues
 

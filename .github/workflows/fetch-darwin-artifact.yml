@@ -1,0 +1,94 @@
+name: Fetch darwin artifact from CircleCI
+
+# CircleCI builds and tests macOS arm64 on release tags; GitHub
+# Actions only publishes. This workflow is the boundary: it waits
+# for the CircleCI macos-js job of the exact release tag, verifies
+# the artifact checksums and manifest, and re-uploads the staged
+# trees under the artifact names the publish workflows already
+# consume. Without a green CircleCI build for the tag it fails, so
+# no darwin binary ships unproven. In a fork without the token it
+# reports available=false and publishing skips with a warning, the
+# same contract as the registry secrets.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag CircleCI built, for example v0.7.0 or npm-v0.7.0.
+        required: true
+        type: string
+      commit:
+        description: Commit the tag must point at. Empty resolves the tag in this checkout.
+        required: false
+        type: string
+        default: ""
+    secrets:
+      CIRCLECI_TOKEN:
+        description: CircleCI project API token with Read Only scope.
+        required: false
+    outputs:
+      available:
+        description: Whether a verified darwin artifact was fetched.
+        value: ${{ jobs.fetch.outputs.available }}
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    outputs:
+      available: ${{ steps.fetch.outputs.available }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fetch and verify darwin artifact from CircleCI
+        id: fetch
+        env:
+          CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          COMMIT: ${{ inputs.commit }}
+          IS_FORK: ${{ github.event.repository.fork }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CIRCLECI_TOKEN" ]]; then
+            if [[ "$IS_FORK" == "true" ]]; then
+              echo "::warning::CIRCLECI_TOKEN is not configured in this fork; darwin artifact unavailable and publish will skip."
+              echo "available=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Missing GitHub Actions secret CIRCLECI_TOKEN (CircleCI project API token, Read Only scope)." >&2
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^(v|npm-v)[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "darwin tag must be a release tag CircleCI built (vX.Y.Z or npm-vX.Y.Z), got: $TAG" >&2
+            exit 1
+          fi
+          if [[ -z "$COMMIT" ]]; then
+            COMMIT="$(git rev-list -n 1 "$TAG")"
+          fi
+          python3 scripts/ci/fetch_circleci_darwin.py \
+            --tag "$TAG" \
+            --commit "$COMMIT" \
+            --out-dir "$RUNNER_TEMP/darwin-fetch"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.fetch.outputs.available == 'true'
+        with:
+          name: npm-prebuild-darwin-arm64
+          path: ${{ runner.temp }}/darwin-fetch/darwin-artifact/npm-prebuild
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v7
+        if: steps.fetch.outputs.available == 'true'
+        with:
+          name: native-macos-aarch64
+          path: ${{ runner.temp }}/darwin-fetch/darwin-artifact/java-native
+          if-no-files-found: error
+          retention-days: 1

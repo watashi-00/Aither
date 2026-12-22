@@ -17,6 +17,10 @@ on:
         description: MAJOR.MINOR.PATCH version; required when publishing.
         required: false
         type: string
+      darwin_tag:
+        description: Release tag CircleCI built darwin for; required for manual dispatch.
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -31,5 +35,7 @@ jobs:
     with:
       publish_release: ${{ inputs.publish_release || false }}
       release_version: ${{ inputs.release_version || '' }}
+      darwin_tag: ${{ inputs.darwin_tag || '' }}
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}

@@ -29,12 +29,6 @@ on:
         required: false
         default: true
         type: boolean
-      include_macos:
-        description: Run the macOS arm64 native job. Release and manual runs only; pull requests skip it because hosted macOS runners queue long enough to be cancelled before starting.
-        required: false
-        default: true
-        type: boolean
-
 permissions:
   contents: read
 
@@ -331,95 +325,6 @@ jobs:
             build/native/libaither_java.so
             build/native/libaither_shim.so
             build/native/liblua5.5.so.0
-            build/native/OPENSSL-LICENSE.txt
-            build/native/lua/aither/transport/_native.so
-            build/native/lua/aither/fs/_native.so
-          if-no-files-found: error
-          retention-days: 1
-
-  macos-native:
-    if: inputs.native_changed && inputs.include_macos
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Cache macOS vcpkg tree
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}/aither-vcpkg
-            !${{ runner.temp }}/aither-vcpkg/.git
-            !${{ runner.temp }}/aither-vcpkg/.git/**
-            !${{ runner.temp }}/aither-vcpkg/buildtrees
-            !${{ runner.temp }}/aither-vcpkg/buildtrees/**
-            !${{ runner.temp }}/aither-vcpkg/packages
-            !${{ runner.temp }}/aither-vcpkg/packages/**
-            !${{ runner.temp }}/aither-vcpkg/downloads
-            !${{ runner.temp }}/aither-vcpkg/downloads/**
-          key: macos-vcpkg-tree-0e54c56a29db185d784a3afeb864b8ca822c1866-arm64-osx-dynamic
-
-      - name: Build and test macOS arm64 native libraries
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew install cmake ninja
-          # Pinned vcpkg OpenSSL built for macOS 11, instead of the
-          # Homebrew bottle whose minimum version tracks the runner OS.
-          export VCPKG_ROOT="$RUNNER_TEMP/aither-vcpkg"
-          if [ ! -f "$VCPKG_ROOT/installed/arm64-osx-dynamic/lib/libssl.3.dylib" ]; then
-            git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
-            git -C "$VCPKG_ROOT" fetch --depth 1 origin 0e54c56a29db185d784a3afeb864b8ca822c1866
-            git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
-            "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-            MACOSX_DEPLOYMENT_TARGET=11.0 VCPKG_OSX_DEPLOYMENT_TARGET=11.0 \
-              "$VCPKG_ROOT/vcpkg" install openssl:arm64-osx-dynamic
-          fi
-          bash native/scripts/setup_lua_macos.sh
-          cmake -S native -B build/native -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
-            -DAITHER_BUILD_JAVA_SDK=ON \
-            -DOPENSSL_ROOT_DIR="$VCPKG_ROOT/installed/arm64-osx-dynamic" \
-            -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
-            -DLUA_LIBRARIES:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.dylib" \
-            -DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.dylib"
-          cmake --build build/native
-          ctest --test-dir build/native --output-on-failure
-          openssl_root="$RUNNER_TEMP/aither-vcpkg/installed/arm64-osx-dynamic"
-          cp "$openssl_root/lib/libssl.3.dylib" build/native/
-          cp "$openssl_root/lib/libcrypto.3.dylib" build/native/
-          cp "$openssl_root/share/openssl/copyright" build/native/OPENSSL-LICENSE.txt
-          for lib in libssl.3.dylib libcrypto.3.dylib liblua5.5.dylib libaither_shim.dylib libaither_java.dylib; do
-            install_name_tool -id "@rpath/$lib" "build/native/$lib"
-          done
-          for binary in \
-            build/native/libaither_java.dylib \
-            build/native/libaither_shim.dylib \
-            build/native/libssl.3.dylib \
-            build/native/lua/aither/transport/_native.so \
-            build/native/lua/aither/fs/_native.so; do
-            for lib in libssl.3.dylib libcrypto.3.dylib liblua5.5.dylib libaither_shim.dylib; do
-              install_name_tool -change "$openssl_root/lib/$lib" "@rpath/$lib" "$binary" || true
-            done
-            codesign --force --sign - "$binary"
-          done
-          codesign --force --sign - build/native/liblua5.5.dylib build/native/libcrypto.3.dylib
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: macos-native-ci
-          path: |
-            build/native/libaither_java.dylib
-            build/native/libaither_shim.dylib
-            build/native/liblua5.5.dylib
-            build/native/libssl.3.dylib
-            build/native/libcrypto.3.dylib
             build/native/OPENSSL-LICENSE.txt
             build/native/lua/aither/transport/_native.so
             build/native/lua/aither/fs/_native.so

@@ -1,0 +1,106 @@
+# macOS arm64 release builds run here, on release tags only.
+# GitHub-hosted macOS runners queue long enough to be cancelled
+# before starting, which blocked releases without testing any code.
+# CircleCI builds and tests darwin and stores one checksummed
+# artifact; GitHub Actions fetches that artifact and publishes the
+# registries. Nothing here runs on branches or pull requests, so the
+# free plan allowance (150 macOS minutes a month at the time of
+# writing) only pays for releases. See CONTRIBUTING.md,
+# "Release pipeline", for the boundary between the two systems.
+version: 2.1
+
+executors:
+  macos-release:
+    macos:
+      xcode: "27.1.0"
+    resource_class: m4pro.medium
+    working_directory: ~/project
+    shell: /bin/bash --login -o pipefail
+
+commands:
+  restore-vcpkg-cache:
+    steps:
+      - restore_cache:
+          keys:
+            - vcpkg-openssl-0e54c56a29db185d784a3afeb864b8ca822c1866-arm64-osx-dynamic
+
+jobs:
+  macos-runtime:
+    executor: macos-release
+    steps:
+      - checkout
+      - restore-vcpkg-cache
+      - run:
+          name: Build and test macOS arm64 native libraries
+          command: bash scripts/ci/macos-release.sh runtime
+          no_output_timeout: 30m
+      - save_cache:
+          key: vcpkg-openssl-0e54c56a29db185d784a3afeb864b8ca822c1866-arm64-osx-dynamic
+          paths:
+            - ~/aither-vcpkg/installed
+            - ~/aither-vcpkg/vcpkg
+      - persist_to_workspace:
+          root: .
+          paths:
+            - build/native
+            - build/darwin-artifact
+            - native/.deps
+
+  macos-java:
+    executor: macos-release
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - run:
+          name: Package Java modules and run JNI smoke test on macOS
+          command: bash scripts/ci/macos-release.sh java
+          no_output_timeout: 30m
+
+  macos-js:
+    executor: macos-release
+    steps:
+      - checkout
+      - attach_workspace:
+          at: .
+      - restore-vcpkg-cache
+      - run:
+          name: Build and smoke-test darwin-arm64 npm prebuild
+          command: bash scripts/ci/macos-release.sh js
+          no_output_timeout: 30m
+      - run:
+          name: Package darwin artifact with checksums
+          command: bash scripts/ci/macos-release.sh package
+      - store_artifacts:
+          path: build/circleci-artifacts/aither-darwin-arm64.tar.gz
+          destination: darwin
+      - store_artifacts:
+          path: build/circleci-artifacts/aither-darwin-arm64.tar.gz.sha256
+          destination: darwin
+
+workflows:
+  macos-release:
+    jobs:
+      - macos-runtime:
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^(v[0-9]+\.[0-9]+\.[0-9]+|npm-v[0-9]+\.[0-9]+\.[0-9]+)$/
+      - macos-java:
+          requires:
+            - macos-runtime
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^(v[0-9]+\.[0-9]+\.[0-9]+|npm-v[0-9]+\.[0-9]+\.[0-9]+)$/
+      - macos-js:
+          requires:
+            - macos-runtime
+            - macos-java
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^(v[0-9]+\.[0-9]+\.[0-9]+|npm-v[0-9]+\.[0-9]+\.[0-9]+)$/

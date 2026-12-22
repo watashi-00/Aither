@@ -18,14 +18,31 @@ on:
         required: false
         type: number
         default: 1
+      darwin_tag:
+        description: Release tag CircleCI built darwin for. Defaults to the triggering tag; required for manual dispatch.
+        required: false
+        type: string
+        default: ""
     secrets:
       NPM_TOKEN:
+        required: false
+      CIRCLECI_TOKEN:
         required: false
 
 permissions:
   contents: read
 
 jobs:
+  fetch-darwin:
+    uses: ./.github/workflows/fetch-darwin-artifact.yml
+    with:
+      tag: ${{ inputs.darwin_tag || github.ref_name }}
+      commit: ${{ inputs.darwin_tag && '' || github.sha }}
+    secrets:
+      CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
+    permissions:
+      contents: read
+
   build:
     uses: ./.github/workflows/ci-js.yml
     with:
@@ -38,9 +55,10 @@ jobs:
       contents: read
 
   validate:
-    needs: build
+    needs: [build, fetch-darwin]
     uses: ./.github/workflows/ci-npm-package.yml
     with:
+      include_macos: ${{ needs.fetch-darwin.outputs.available == 'true' }}
       publish_release: ${{ inputs.publish_release }}
       release_version: ${{ inputs.release_version }}
       artifact_retention_days: ${{ inputs.artifact_retention_days }}

@@ -13,6 +13,10 @@ on:
         required: false
         type: boolean
         default: true
+      darwin_tag:
+        description: Release tag CircleCI built darwin for, for example v0.7.0. Required, darwin is never built on GitHub runners.
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -27,12 +31,18 @@ jobs:
     with:
       publish_release: false
       artifact_retention_days: 90
+      darwin_tag: ${{ inputs.darwin_tag }}
+    secrets:
+      CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
 
   java-jars:
     uses: ./.github/workflows/publish-java-bundle.yml
     with:
       publish_release: false
       artifact_retention_days: 90
+      darwin_tag: ${{ inputs.darwin_tag }}
+    secrets:
+      CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
 
   publish-r2:
     # Mirror package artifacts to the public R2 bucket
