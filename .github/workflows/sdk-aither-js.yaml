@@ -13,6 +13,11 @@ on:
         required: false
         default: false
         type: boolean
+      include_macos:
+        description: Include the darwin-arm64 entries. Release and manual runs only; pull requests skip them because hosted macOS runners queue long enough to be cancelled before starting.
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -24,15 +29,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - os: ubuntu-22.04
-            platform: linux-x64
-          - os: ubuntu-22.04-arm
-            platform: linux-arm64
-          - os: windows-2022
-            platform: win32-x64
-          - os: macos-15
-            platform: darwin-arm64
+        include: ${{ fromJSON(inputs.include_macos && '[{"os":"ubuntu-22.04","platform":"linux-x64"},{"os":"ubuntu-22.04-arm","platform":"linux-arm64"},{"os":"windows-2022","platform":"win32-x64"},{"os":"macos-15","platform":"darwin-arm64"}]' || '[{"os":"ubuntu-22.04","platform":"linux-x64"},{"os":"ubuntu-22.04-arm","platform":"linux-arm64"},{"os":"windows-2022","platform":"win32-x64"}]') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -454,47 +451,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - os: ubuntu-22.04
-            native-artifact: js-native-linux-x64
-            runtime: node
-            node-version: "22"
-          - os: ubuntu-22.04
-            native-artifact: js-native-linux-x64
-            runtime: node
-            node-version: "24"
-          - os: windows-2022
-            native-artifact: js-native-win32-x64
-            runtime: node
-            node-version: "22"
-          - os: windows-2022
-            native-artifact: js-native-win32-x64
-            runtime: node
-            node-version: "24"
-          - os: ubuntu-22.04
-            native-artifact: js-native-linux-x64
-            runtime: bun
-            node-version: "22"
-          - os: windows-2022
-            native-artifact: js-native-win32-x64
-            runtime: bun
-            node-version: "22"
-          - os: ubuntu-22.04
-            native-artifact: js-native-linux-x64
-            runtime: deno
-            node-version: "22"
-          - os: windows-2022
-            native-artifact: js-native-win32-x64
-            runtime: deno
-            node-version: "22"
-          - os: ubuntu-22.04-arm
-            native-artifact: js-native-linux-arm64
-            runtime: node
-            node-version: "22"
-          - os: macos-15
-            native-artifact: js-native-darwin-arm64
-            runtime: node
-            node-version: "22"
+        include: ${{ fromJSON(inputs.include_macos && '[{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"24"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"24"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"bun","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"bun","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"deno","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"deno","node-version":"22"},{"os":"ubuntu-22.04-arm","native-artifact":"js-native-linux-arm64","runtime":"node","node-version":"22"},{"os":"macos-15","native-artifact":"js-native-darwin-arm64","runtime":"node","node-version":"22"}]' || '[{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"24"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"24"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"bun","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"bun","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"deno","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"deno","node-version":"22"},{"os":"ubuntu-22.04-arm","native-artifact":"js-native-linux-arm64","runtime":"node","node-version":"22"}]') }}
     steps:
       - uses: actions/checkout@v7
 

@@ -56,8 +56,20 @@ const platformFiles = {
   ],
 };
 
+// Platforms to validate and stage, defaulting to every published
+// platform. Pull request packaging validation passes the subset it
+// built, since macOS prebuilds only exist on release and manual runs.
+const requestedPlatforms =
+  process.argv.length > 2 ? process.argv.slice(2) : Object.keys(platformFiles);
+for (const platform of requestedPlatforms) {
+  if (!Object.hasOwn(platformFiles, platform)) {
+    throw new Error(`Unknown platform: ${platform}`);
+  }
+}
+
 // Validate platform runtime assets.
-for (const [platform, files] of Object.entries(platformFiles)) {
+for (const platform of requestedPlatforms) {
+  const files = platformFiles[platform];
   const platformRoot = path.join(packageRoot, "platforms", platform);
   const prebuildRoot = path.join(platformRoot, "prebuilds");
 
@@ -83,7 +95,7 @@ for (const [platform, files] of Object.entries(platformFiles)) {
 }
 
 // Stage documentation and license files in each platform package.
-for (const platform of Object.keys(platformFiles)) {
+for (const platform of requestedPlatforms) {
   const platformRoot = path.join(packageRoot, "platforms", platform);
 
   copyFileSync(

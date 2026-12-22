@@ -103,7 +103,11 @@ credentials, model data, or benchmark results in a change.
 5. Explain compatibility or operational impacts, and link related issues.
 
 The CI suite runs on pull requests. A green local run is useful but does not
-replace the required CI checks.
+replace the required CI checks. macOS jobs are the exception: they run only
+on release tags (`v*.*.*` and `npm-v*`) and manual workflow dispatch, because
+hosted macOS runners queue long enough to be cancelled before starting.
+Publishing gates on a green macOS build inside the publish workflows, so no
+darwin artifact ships without one on its release tag.
 
 ## Issues
 

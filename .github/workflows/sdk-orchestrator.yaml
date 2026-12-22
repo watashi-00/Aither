@@ -9,6 +9,15 @@ on:
   # are invisible to the next one.
   push:
     branches: [main]
+    # Release tags and manual dispatch run the full suite including
+    # macOS. Pull requests and pushes to main skip every macOS job:
+    # hosted macOS arm64 runners queue long enough to be cancelled
+    # before acquiring a runner, which blocks merges without testing
+    # any code. Publishing still gates on macOS inside the publish
+    # workflows, so no darwin artifact ships without a green macOS
+    # build on its release tag.
+    tags: ["v*.*.*", "npm-v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,15 +32,15 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     outputs:
-      core: ${{ steps.filter.outputs.core }}
-      java: ${{ steps.filter.outputs.java }}
-      js: ${{ steps.filter.outputs.js }}
-      workflow: ${{ steps.filter.outputs.workflow }}
-      native: ${{ steps.filter.outputs.native }}
-      service: ${{ steps.filter.outputs.service }}
-      integration: ${{ steps.filter.outputs.integration }}
-      fuzz: ${{ steps.filter.outputs.fuzz }}
-      packaging: ${{ steps.filter.outputs.packaging }}
+      core: ${{ steps.final.outputs.core }}
+      java: ${{ steps.final.outputs.java }}
+      js: ${{ steps.final.outputs.js }}
+      workflow: ${{ steps.final.outputs.workflow }}
+      native: ${{ steps.final.outputs.native }}
+      service: ${{ steps.final.outputs.service }}
+      integration: ${{ steps.final.outputs.integration }}
+      fuzz: ${{ steps.final.outputs.fuzz }}
+      packaging: ${{ steps.final.outputs.packaging }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -116,6 +125,30 @@ jobs:
               - 'examples/runtime/persistence/**'
               - '.github/workflows/**'
 
+      - name: Force the full suite on release tags and manual dispatch
+        id: final
+        env:
+          FULL: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+          CORE: ${{ steps.filter.outputs.core }}
+          JAVA: ${{ steps.filter.outputs.java }}
+          JS: ${{ steps.filter.outputs.js }}
+          WORKFLOW: ${{ steps.filter.outputs.workflow }}
+          NATIVE: ${{ steps.filter.outputs.native }}
+          SERVICE: ${{ steps.filter.outputs.service }}
+          INTEGRATION: ${{ steps.filter.outputs.integration }}
+          FUZZ: ${{ steps.filter.outputs.fuzz }}
+          PACKAGING: ${{ steps.filter.outputs.packaging }}
+        run: |
+          for pair in "core=$CORE" "java=$JAVA" "js=$JS" "workflow=$WORKFLOW" \
+              "native=$NATIVE" "service=$SERVICE" "integration=$INTEGRATION" \
+              "fuzz=$FUZZ" "packaging=$PACKAGING"; do
+            if [ "$FULL" = "true" ]; then
+              echo "${pair%%=*}=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$pair" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
   runtime:
     needs: changes
     if: needs.changes.outputs.core == 'true' || needs.changes.outputs.java == 'true' || needs.changes.outputs.workflow == 'true'
@@ -128,6 +161,7 @@ jobs:
       run_java_compatibility: false
       live_integration_changed: ${{ needs.changes.outputs.integration == 'true' }}
       fuzz_changed: ${{ needs.changes.outputs.fuzz == 'true' }}
+      include_macos: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
     permissions:
       contents: read
 
@@ -139,10 +173,9 @@ jobs:
       # Windows native artifacts come from the runtime Windows suite, which
       # only runs when native or Java paths changed; Lua-only pull requests
       # run the Java matrix on Linux.
+      # macOS joins the matrix only on release tags and manual dispatch.
       matrix_include: >-
-        ${{ (needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true')
-        && '[{"os":"ubuntu-22.04","java-version":"17","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"21","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"25","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"windows-2022","java-version":"17","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"windows-2022","java-version":"21","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"windows-2022","java-version":"25","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"ubuntu-22.04-arm","java-version":"21","native-artifact":"linux-arm64-native-ci","native-dir":"linux-aarch64"},{"os":"macos-15","java-version":"21","native-artifact":"macos-native-ci","native-dir":"macos-aarch64"}]'
-        || '[{"os":"ubuntu-22.04","java-version":"17","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"21","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"25","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"}]' }}
+        ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && '[{"os":"ubuntu-22.04","java-version":"17","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"21","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"25","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"windows-2022","java-version":"17","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"windows-2022","java-version":"21","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"windows-2022","java-version":"25","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"ubuntu-22.04-arm","java-version":"21","native-artifact":"linux-arm64-native-ci","native-dir":"linux-aarch64"},{"os":"macos-15","java-version":"21","native-artifact":"macos-native-ci","native-dir":"macos-aarch64"}]' || ((needs.changes.outputs.native == 'true' || needs.changes.outputs.java == 'true') && '[{"os":"ubuntu-22.04","java-version":"17","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"21","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"25","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"windows-2022","java-version":"17","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"windows-2022","java-version":"21","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"windows-2022","java-version":"25","native-artifact":"windows-native-ci","native-dir":"windows-x86_64"},{"os":"ubuntu-22.04-arm","java-version":"21","native-artifact":"linux-arm64-native-ci","native-dir":"linux-aarch64"}]' || '[{"os":"ubuntu-22.04","java-version":"17","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"21","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"},{"os":"ubuntu-22.04","java-version":"25","native-artifact":"linux-native-ci","native-dir":"linux-x86_64"}]') }}
     permissions:
       contents: read
 
@@ -155,6 +188,7 @@ jobs:
       # below can pack and smoke-test the exact tarballs a release
       # would publish, without publish secrets.
       package_prebuilds: ${{ needs.changes.outputs.packaging == 'true' }}
+      include_macos: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
     permissions:
       contents: read
 
@@ -162,6 +196,8 @@ jobs:
     needs: [changes, aither-js]
     if: needs.changes.outputs.packaging == 'true'
     uses: ./.github/workflows/reusable-validate-npm.yml
+    with:
+      include_macos: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
     permissions:
       contents: read
 
