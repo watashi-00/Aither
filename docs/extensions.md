@@ -108,6 +108,68 @@ of arguments, making the same contract usable from Lua, C, and Java hosts.
 An optional `start(instance, runtime)` hook runs after initialization; an
 optional `shutdown(instance, runtime)` hook runs in reverse start order.
 
+## Typed function declarations
+
+An extension may declare its operations in a Lua file beside the manifest,
+named by the manifest `functions` field. The developer only writes the
+declaration; SDKs read it from the load metadata and build typed interfaces
+from it automatically, with no manual step in host code:
+
+```lua
+-- manifest.lua gains: functions = "functions"
+-- functions.lua
+return {
+    greet = {
+        description = "Greets by name",
+        params = {
+            name = "string",
+            excited = { type = "boolean", optional = true }
+        },
+        returns = {
+            type = "table",
+            fields = {
+                greeting = "string",
+                tags = { type = "array", items = "string" }
+            }
+        }
+    }
+}
+```
+
+Types come from the closed set the transport already carries: `string`,
+`number`, `boolean`, `table` with named `fields` (or open, with no fields,
+for values with dynamic keys), `array` of one `items` type, and `map` from
+string keys to one `values` type. Any type may declare `optional = true`.
+
+The loader validates the declaration once, fails loading when a declared
+function is not provided, and carries the normalized declaration in the load
+metadata under `functions`. Every declared call is validated at the
+boundary: unknown or missing arguments and wrong argument types fail before
+the operation runs, and a result that violates the declared return fails
+before it reaches the host. Errors name the extension, the function and the
+field. Undeclared operations remain callable without validation.
+
+The declaration is part of the extension compatibility contract: adding a
+function does not raise the manifest `compatibility` level, changing or
+removing an existing function signature does.
+
+In Java, `ExtensionCodegen.javaSource` generates the typed interface and
+records from the declaration, and `runtime.extensionInterface(name, type)`
+creates the handle, so calls return generated records instead of `Object`
+or untyped maps. In JavaScript, `runtime.extensionInterface(name)` builds
+the handle from the declaration and `generateExtensionTypes` emits the
+matching TypeScript declarations.
+
+An extension may be split across several files: the loader puts the
+extension directory on `package.path`, so the entrypoint can `require`
+internal modules, and declared functions may be implemented in those
+modules. Namespace internal module names, because Lua caches modules by
+name across extensions. An extension may also use another extension from
+inside its own operations through `runtime:invoke_extension`, declaring
+the dependency in the manifest `requires` list so loading order and
+version checks apply; a missing or incompatible dependency fails loading
+explicitly instead of failing at call time.
+
 ## Accessing the Runtime and Lua utilities
 
 The `runtime` passed to `initialize(runtime, config)` is the same Runtime

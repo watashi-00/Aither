@@ -5,6 +5,7 @@ ExtensionManager.__index = ExtensionManager
 local LocalSource = require("aither.core.extensions.sources.local")
 local LuaRocksSource = require("aither.core.extensions.sources.luarocks")
 local Validation = require("aither.utils.validation")
+local Functions = require("aither.core.extensions.functions")
 
 -- Current extension compatibility level. Adding new extension-facing API
 -- does not raise this value; altering or removing existing extension-facing
@@ -193,8 +194,23 @@ local function validate_manifest(manifest)
         end
     end
 
+    local functions_module = rawget(manifest, "functions")
+    if functions_module ~= nil then
+        -- The declaration file is named like the entrypoint: a dotted
+        -- module name relative to the extension package.
+        local ok, validated = pcall(validate_entrypoint, functions_module)
+        if not ok then
+            error(
+                "Extension manifest functions must be a dotted Lua module name",
+                3
+            )
+        end
+        functions_module = validated
+    end
+
     return validate_entrypoint(rawget(manifest, "entrypoint")),
-        compatibility_info
+        compatibility_info,
+        functions_module
 end
 
 local function extend_package_path(extension_path)
@@ -279,12 +295,14 @@ local function load_extension(
                 {}
             )
         end
-        local entrypoint, compatibility_info
+        local entrypoint, compatibility_info, functions_module
         if provided_validation then
             entrypoint = provided_validation.entrypoint
             compatibility_info = provided_validation.compatibility_info
+            functions_module = provided_validation.functions_module
         else
-            entrypoint, compatibility_info = validate_manifest(manifest)
+            entrypoint, compatibility_info, functions_module =
+                validate_manifest(manifest)
         end
         local name = rawget(manifest, "name")
         if not dependencies_resolved
@@ -296,6 +314,37 @@ local function load_extension(
         end
         if self.extensions[name] then
             error("Extension is already loaded: " .. name, 0)
+        end
+
+        local functions_declaration
+        if functions_module then
+            local raw_declaration
+            if module_name then
+                local loaded, value = pcall(
+                    require,
+                    module_name .. "." .. functions_module
+                )
+                if not loaded then
+                    error(
+                        "Could not load extension function declaration: "
+                            .. tostring(value),
+                        0
+                    )
+                end
+                raw_declaration = value
+            else
+                local functions_path =
+                    functions_module:gsub("%.", "/") .. ".lua"
+                raw_declaration = load_lua_file(
+                    join_path(directory, functions_path),
+                    "extension function declaration",
+                    {}
+                )
+            end
+            functions_declaration = Functions.validate_declaration(
+                raw_declaration,
+                name
+            )
         end
 
         local definition
@@ -345,6 +394,18 @@ local function load_extension(
                 error("Extension operations must be named functions", 0)
             end
         end
+        if functions_declaration then
+            for method in pairs(functions_declaration) do
+                if type(instance[method]) ~= "function" then
+                    error(
+                        "Extension " .. name .. " declares function "
+                            .. method
+                            .. " but does not provide it",
+                        0
+                    )
+                end
+            end
+        end
         if definition.start then
             local started, start_error = pcall(
                 definition.start,
@@ -370,12 +431,14 @@ local function load_extension(
             compatibility = compatibility_info.compatibility,
             deprecated = compatibility_info.deprecated,
             warning = compatibility_info.warning,
-            state = "STARTED"
+            state = "STARTED",
+            functions = functions_declaration
         }
         self.extensions[name] = {
             manifest = manifest,
             definition = definition,
             instance = instance,
+            functions = functions_declaration,
             metadata = metadata
         }
         self.order[#self.order + 1] = name
@@ -602,9 +665,11 @@ function ExtensionManager:load_all(options)
             local manifest_name = manifest_ok and type(manifest) == "table"
                 and rawget(manifest, "name")
                 or nil
-            local entrypoint_ok, entrypoint, compatibility_info
+            local entrypoint_ok, entrypoint, compatibility_info,
+                functions_module
             if manifest_ok then
-                entrypoint_ok, entrypoint, compatibility_info =
+                entrypoint_ok, entrypoint, compatibility_info,
+                    functions_module =
                     pcall(validate_manifest, manifest)
             else
                 entrypoint_ok = false
@@ -633,7 +698,8 @@ function ExtensionManager:load_all(options)
                         manifest = manifest,
                         validation = {
                             entrypoint = entrypoint,
-                            compatibility_info = compatibility_info
+                            compatibility_info = compatibility_info,
+                            functions_module = functions_module
                         },
                         manifest_path = discovered.manifest_path,
                         module_name = discovered.module_name,
@@ -978,12 +1044,26 @@ function ExtensionManager:invoke(name, method, arguments)
         error("Extension operation is not available: " .. name .. "." .. method, 2)
     end
 
+    local declaration = loaded.functions
+        and loaded.functions[method]
+    if declaration then
+        Functions.validate_arguments(
+            name,
+            method,
+            declaration,
+            arguments or {}
+        )
+    end
+
     local ok, result = pcall(operation, arguments or {})
     if not ok then
         error(
             "Extension call failed for " .. name .. "." .. method .. ": " .. tostring(result),
             2
         )
+    end
+    if declaration then
+        Functions.validate_result(name, method, declaration, result)
     end
     return result
 end
@@ -1079,10 +1159,10 @@ Extensions.COMPATIBILITY_VERSION = COMPATIBILITY_VERSION
 ---@return table? compatibility_info Declared aither_version and compatibility,
 ---whether the extension is deprecated, and its deprecation warning when it is.
 function Extensions.validate_manifest(manifest)
-    local ok, entrypoint, compatibility_info =
+    local ok, entrypoint, compatibility_info, functions_module =
         pcall(validate_manifest, manifest)
     if ok then
-        return true, entrypoint, compatibility_info
+        return true, entrypoint, compatibility_info, functions_module
     end
     return false, entrypoint
 end

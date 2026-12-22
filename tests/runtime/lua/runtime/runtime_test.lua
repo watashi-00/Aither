@@ -790,7 +790,9 @@ assert_error(function()
 end, "not available")
 assert_error(function()
     extension_runtime:invoke_extension("example.echo", "echo", {})
-end, "Extension call failed")
+end, "function echo argument message is required")
+assert(extension_info.functions.echo.params.message.type == "string")
+assert(extension_info.functions.echo.returns.fields.message.type == "string")
 local extension_instance = extension_runtime.extensions.extensions["example.echo"].instance
 assert(extension_instance.started)
 extension_runtime:stop()
@@ -1073,6 +1075,77 @@ assert_error(function()
     )
 end, "requires Aither compatibility 2")
 deprecated_single_runtime:stop()
+
+-- Typed function declarations: multi-module extension, boundary
+-- validation, and an extension using another extension.
+local typed_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    timeout = 1
+})
+typed_runtime:start()
+local typed_extensions = typed_runtime:load_extensions({
+    sources = {
+        { type = "local", path = "tests/fixtures/extensions-typed" }
+    }
+})
+assert(#typed_extensions == 2)
+local typed_by_name = {}
+for _, extension in ipairs(typed_extensions) do
+    typed_by_name[extension.name] = extension
+end
+local typed_base = typed_by_name["example.typed-base"]
+assert(typed_base.state == "STARTED")
+assert(typed_base.functions.greet.description:find("internal module", 1, true))
+assert(typed_base.functions.greet.params.name.type == "string")
+assert(typed_base.functions.greet.params.excited.optional == true)
+assert(typed_base.functions.greet.returns.fields.tags.type == "array")
+local greet_result = typed_runtime:invoke_extension(
+    "example.typed-base",
+    "greet",
+    { name = "Watashi", excited = true }
+)
+assert(greet_result.greeting == "Hello, Watashi!")
+assert(greet_result.tags[2] == "multi-module")
+assert_error(function()
+    typed_runtime:invoke_extension(
+        "example.typed-base", "greet", { name = 42 })
+end, "function greet argument name must be string, got number")
+assert_error(function()
+    typed_runtime:invoke_extension(
+        "example.typed-base", "greet", { name = "x", bogus = true })
+end, "function greet argument bogus is not declared")
+assert_error(function()
+    typed_runtime:invoke_extension("example.typed-base", "greet", {})
+end, "function greet argument name is required")
+assert_error(function()
+    typed_runtime:invoke_extension("example.typed-base", "mismatch", {})
+end, "function mismatch return value.count must be number, got string")
+local dependent_result = typed_runtime:invoke_extension(
+    "example.typed-dependent",
+    "greet_via_base",
+    { name = "base" }
+)
+assert(dependent_result.greeting == "Hello, base!")
+typed_runtime:stop()
+
+-- A dependent extension without its dependency fails explicitly and
+-- does not load.
+local orphan_runtime = Aither.new({
+    max_resident_aitherons = 1,
+    timeout = 1
+})
+orphan_runtime:start()
+local orphan_extensions = orphan_runtime:load_extensions({
+    sources = {
+        { type = "local", path = "tests/fixtures/extensions-typed" }
+    },
+    enabled = { "example.typed-dependent" }
+})
+assert(#orphan_extensions == 1)
+assert(orphan_extensions[1].name == "example.typed-dependent")
+assert(orphan_extensions[1].state == "FAILED")
+assert(orphan_extensions[1].error:find("example.typed-base", 1, true))
+orphan_runtime:stop()
 
 local observed_previous_content
 local mutating_agent_runtime = Aither.new({
