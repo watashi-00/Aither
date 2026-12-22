@@ -65,6 +65,18 @@ local function wait_for(ids, expected_state, timeout_ms, target_runtime)
     error("timed out waiting for Runtime execution events")
 end
 
+local function wait_for_pool_queued(target_runtime, expected, timeout_ms)
+    local deadline = NativeTransport.monotonic_ms() + timeout_ms
+    while true do
+        target_runtime:poll_executions()
+        local stats = target_runtime:concurrency_diagnostics()
+        if stats.pool_queued == expected
+            or NativeTransport.monotonic_ms() >= deadline then
+            return stats
+        end
+    end
+end
+
 local first_id = assert(runtime:submit_aitheron_chat_stream(first_agent, {
     role = "user",
     content = "concurrent-first"
@@ -225,8 +237,14 @@ local queued_timeout_id = assert(queued_runtime:submit_aitheron_chat_stream(
     { role = "user", content = "queued-timeout" },
     { timeout = 5, total_timeout = 0.1 }
 ))
-queued_runtime:poll_executions()
-assert(queued_runtime:concurrency_diagnostics().pool_queued == 1)
+-- Dispatch to the native pool happens while polling, so wait for the
+-- queued state instead of asserting it after a single poll. The wait
+-- stays inside the 100ms total deadline of the queued request.
+local queued_timeout_stats = wait_for_pool_queued(queued_runtime, 1, 80)
+assert(queued_timeout_stats.pool_queued == 1,
+    "expected the timed request to queue in the native pool, got pool_queued="
+        .. queued_timeout_stats.pool_queued
+        .. " workers_busy=" .. queued_timeout_stats.workers_busy)
 local timeout_result = wait_for(
     { queued_timeout_id },
     "TIMED_OUT",
@@ -240,8 +258,11 @@ local queued_cancel_id = assert(queued_runtime:submit_aitheron_chat_stream(
     { role = "user", content = "queued-cancel" },
     { timeout = 5, total_timeout = 5 }
 ))
-queued_runtime:poll_executions()
-assert(queued_runtime:concurrency_diagnostics().pool_queued == 1)
+local queued_cancel_stats = wait_for_pool_queued(queued_runtime, 1, 1000)
+assert(queued_cancel_stats.pool_queued == 1,
+    "expected the cancelled request to queue in the native pool, got pool_queued="
+        .. queued_cancel_stats.pool_queued
+        .. " workers_busy=" .. queued_cancel_stats.workers_busy)
 local cancel_started = NativeTransport.monotonic_ms()
 assert(queued_runtime:cancel_execution(queued_cancel_id))
 local cancel_result = wait_for(
