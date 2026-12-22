@@ -96,7 +96,7 @@ is `ci.yml`, which calls one reusable workflow per layer:
 `ci-runtime.yml` for the Lua and native C core, `ci-java.yml` and
 `ci-js.yml` for the SDKs, and `ci-npm-package.yml` for npm packaging
 validation. The small Java and npm `publish-*.yml` entry points call
-their corresponding `reusable-publish-*.yml` workflows, which keeps
+the `publish-java-bundle.yml` and `publish-npm-packages.yml` workflows, which keeps
 release concurrency and secret scoping at the entry point. Docker
 publishing runs directly in `publish-docker.yml`.
 

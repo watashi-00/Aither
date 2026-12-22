@@ -120,7 +120,7 @@ jobs:
               - 'sdks/aither-js/bridge/napi/**'
               - 'native/**'
               - '.github/workflows/ci-npm-package.yml'
-              - '.github/workflows/reusable-publish-npm.yml'
+              - '.github/workflows/publish-npm-packages.yml'
               - '.github/workflows/ci-js.yml'
               - '.github/workflows/ci.yml'
             integration:

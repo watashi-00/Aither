@@ -5,7 +5,7 @@ name: CI / npm packaging
 # calling ci-js.yml with package_prebuilds: true in the same
 # workflow run; this workflow packs the main and platform packages,
 # installs the tarballs locally, and smoke-tests them on Linux and
-# Windows. Publishing stays in reusable-publish-npm.yml, which is the
+# Windows. Publishing stays in publish-npm-packages.yml, which is the
 # only workflow that receives NPM_TOKEN.
 
 on:
