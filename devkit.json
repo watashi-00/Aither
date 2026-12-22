@@ -1,29 +1,29 @@
 {
   "$comment": "Pinned native bundle sources for per-SDK devkits (issue #169). Platform registry: native/platforms.json. All four published platforms download the registry package (npm for JS, Maven Central JAR for Java); a local bundle directory or archive is always accepted instead. R2 (packages.studiosync.com.br) remains the public pre-release package mirror. New platform packages exist from the first release that ships them; until then pass a local bundle.",
-  "bundleVersion": "0.6.0",
+  "bundleVersion": "0.7.0",
   "sources": {
     "linux-x64": {
       "kind": "npm",
-      "package": "@aither-runtime/sdk-js-linux-x64@0.6.0",
-      "maven": "io.github.watashi-00:aither-sdk:0.6.0",
+      "package": "@aither-runtime/sdk-js-linux-x64@0.7.0",
+      "maven": "io.github.watashi-00:aither-sdk:0.7.0",
       "sha256": null
     },
     "win32-x64": {
       "kind": "npm",
-      "package": "@aither-runtime/sdk-js-win32-x64@0.6.0",
-      "maven": "io.github.watashi-00:aither-sdk:0.6.0",
+      "package": "@aither-runtime/sdk-js-win32-x64@0.7.0",
+      "maven": "io.github.watashi-00:aither-sdk:0.7.0",
       "sha256": null
     },
     "linux-arm64": {
       "kind": "npm",
-      "package": "@aither-runtime/sdk-js-linux-arm64@0.6.0",
-      "maven": "io.github.watashi-00:aither-sdk:0.6.0",
+      "package": "@aither-runtime/sdk-js-linux-arm64@0.7.0",
+      "maven": "io.github.watashi-00:aither-sdk:0.7.0",
       "sha256": null
     },
     "darwin-arm64": {
       "kind": "npm",
-      "package": "@aither-runtime/sdk-js-darwin-arm64@0.6.0",
-      "maven": "io.github.watashi-00:aither-sdk:0.6.0",
+      "package": "@aither-runtime/sdk-js-darwin-arm64@0.7.0",
+      "maven": "io.github.watashi-00:aither-sdk:0.7.0",
       "sha256": null
     }
   },
