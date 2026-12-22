@@ -289,4 +289,78 @@ for _, case in ipairs({
     remove_path(path)
 end
 
+-- Corrupted outbox state fails initialization explicitly, releases the
+-- lock, and never silently drops or replays pending operations
+-- (issue #240). After the file is repaired, the same path opens and
+-- delivers the recovered operation exactly once.
+do
+    local corrupt_cases = {
+        { "invalid JSON", '{"version":1,"kind":"sess' },
+        { "invalid JSON", "" },
+        { "unsupported or invalid format",
+            '{"version":2,"kind":"session","next_sequence":1,'
+                .. '"namespace":"x","operations":[]}' },
+        { "unsupported or invalid format",
+            '{"version":1,"kind":"vector","next_sequence":1,'
+                .. '"namespace":"x","operations":[]}' },
+        { "unsupported or invalid format", "[1,2]" },
+        { "invalid session arguments",
+            '{"version":1,"kind":"session","next_sequence":2,'
+                .. '"namespace":"x","operations":[{"sequence":1,'
+                .. '"attempts":0,"next_attempt_at":0,'
+                .. '"action":"append_turn","arguments":{},'
+                .. '"idempotency_key":"k"}]}' },
+        { "sequence is not greater",
+            '{"version":1,"kind":"session","next_sequence":1,'
+                .. '"namespace":"x","operations":[{"sequence":5,'
+                .. '"attempts":0,"next_attempt_at":0,"action":"clear",'
+                .. '"arguments":{"session_id":"s"},'
+                .. '"idempotency_key":"k"}]}' }
+    }
+    for _, case in ipairs(corrupt_cases) do
+        local path = new_path()
+        local file = assert(io.open(path, "wb"))
+        file:write(case[2])
+        file:close()
+        assert_error(function()
+            return OutboxStore.new("session", session_backend,
+                { path = path })
+        end, case[1])
+        -- The failed initialization released the lock: a retry reaches
+        -- the same corruption error instead of "already locked".
+        assert_error(function()
+            return OutboxStore.new("session", session_backend,
+                { path = path })
+        end, case[1])
+        remove_path(path)
+    end
+
+    -- A valid state written over the corrupted file recovers: the
+    -- pending operation is delivered once and the outbox drains.
+    local path = new_path()
+    local file = assert(io.open(path, "wb"))
+    file:write('{"version":1,"kind":"session","next_sequence":2,'
+        .. '"namespace":"recovered","operations":[{"sequence":1,'
+        .. '"attempts":1,"next_attempt_at":0,"action":"append_turn",'
+        .. '"arguments":{"session_id":"recovered-session",'
+        .. '"user_message":{"role":"user","content":"recovered q"},'
+        .. '"assistant_message":{"role":"assistant",'
+        .. '"content":"recovered a"},"options":{"max_turns":4}},'
+        .. '"idempotency_key":"recovered:1"}]}')
+    file:close()
+    session_backend.available = true
+    session_backend.history = {}
+    session_backend.applied_keys = {}
+    local recovered = OutboxStore.new("session", session_backend,
+        { path = path })
+    assert(recovered:status().pending == 1)
+    local delivered = recovered:retry_pending({ force = true })
+    assert(delivered.delivered == 1 and delivered.remaining == 0)
+    assert(#session_backend.history == 2)
+    assert(recovered:retry_pending({ force = true }).delivered == 0)
+    assert(#session_backend.history == 2)
+    recovered:close()
+    remove_path(path)
+end
+
 print("Persistence outbox tests passed")
