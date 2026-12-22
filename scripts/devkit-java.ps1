@@ -2,7 +2,7 @@
 # Stages the pinned native bundle into
 # build/native-platforms/windows-x86_64 (the layout Maven resources read) so the Java SDK tests run with only JDK 17+ and
 # Maven: no CMake, vcpkg or OpenSSL. Maven wrapper is a follow-up.
-# Sources are pinned in devkit.json; platforms in native/platforms.json.
+# Bundle source is derived from VERSION; platforms in native/platforms.json.
 # A local bundle directory or .jar/.zip archive can be passed instead:
 #   .\scripts\devkit-java.ps1 C:\path\to\bundle
 param([string]$Bundle = $env:AITHER_DEVKIT_BUNDLE)
@@ -37,9 +37,9 @@ try {
     elseif ($Bundle -match '\.(jar|zip)$') { Expand-BundleArchive $Bundle $work }
     else { throw "Unsupported bundle archive: $Bundle" }
   } else {
-    $coord = (Get-Content -Raw devkit.json | ConvertFrom-Json).sources.'win32-x64'.maven
-    $parts = $coord -split ":"
-    $url = "https://repo1.maven.org/maven2/$($parts[0] -replace '\.','/')/$($parts[1])/$($parts[2])/$($parts[1])-$($parts[2]).jar"
+    $version = (Get-Content -Raw VERSION).Trim()
+    $coord = "io.github.watashi-00:aither-sdk:$version"
+    $url = "https://repo1.maven.org/maven2/io/github/watashi-00/aither-sdk/$version/aither-sdk-$version.jar"
     Write-Host "Downloading pinned native bundle from Maven Central: $coord"
     Invoke-WebRequest -Uri $url -OutFile "$work\bundle.jar"
     Expand-BundleArchive "$work\bundle.jar" $work

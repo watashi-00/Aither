@@ -86,7 +86,7 @@ jobs:
           AWS_DEFAULT_REGION: auto
         run: |
           set -euo pipefail
-          version="$(node -p "require('./devkit.json').bundleVersion")"
+          version="$(cat VERSION)"
           src="$RUNNER_TEMP/r2-upload"
           find "$src" -type f | sort
           upload() { # file kind
@@ -101,4 +101,3 @@ jobs:
             < <(find "$src" -name '*.tgz' -type f)
           while IFS= read -r f; do upload "$f" java; done \
             < <(find "$src" \( -name '*.jar' -o -name '*.pom' \) -type f)
-          echo "Pin the SHA-256 values above in devkit.json via a reviewed PR."

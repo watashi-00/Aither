@@ -1,7 +1,7 @@
 # Devkit bootstrap for JavaScript SDK contributors (issue #169).
 # Stages the pinned native bundle into sdks/aither-js/prebuilds/win32-x64 so
 # the SDK tests run with only Node.js >= 22: no CMake, vcpkg or OpenSSL.
-# Sources are pinned in devkit.json; platforms in native/platforms.json.
+# Bundle source is derived from VERSION; platforms in native/platforms.json.
 # A local bundle directory or .tgz/.zip archive can be passed instead:
 #   .\scripts\devkit-js.ps1 C:\path\to\bundle
 #   $env:AITHER_DEVKIT_BUNDLE = "C:\path\to\bundle"; .\scripts\devkit-js.ps1
@@ -25,7 +25,7 @@ try {
     elseif ($Bundle -match '\.zip$') { Expand-Archive -Force $Bundle $work }
     else { throw "Unsupported bundle archive: $Bundle" }
   } else {
-    $pkg = node -p "require('./devkit.json').sources['$platform'].package"
+    $pkg = "@aither-runtime/sdk-js-$platform@$(Get-Content -Raw VERSION | ForEach-Object { $_.Trim() })"
     Write-Host "Downloading pinned native bundle from npm: $pkg"
     Push-Location $work; npm pack $pkg --silent | Out-Null; Pop-Location
     tar -xzf (Get-ChildItem "$work\*.tgz" | Select-Object -First 1).FullName -C $work
