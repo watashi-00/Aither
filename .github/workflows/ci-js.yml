@@ -18,11 +18,6 @@ on:
         required: false
         default: false
         type: boolean
-      include_macos:
-        description: Include the darwin-arm64 entries. Release and manual runs only; pull requests skip them because hosted macOS runners queue long enough to be cancelled before starting.
-        required: false
-        default: true
-        type: boolean
 
 permissions:
   contents: read
@@ -35,7 +30,13 @@ jobs:
       # One failing leg must not cancel the others and hide their state.
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.include_macos && '[{"os":"ubuntu-22.04","platform":"linux-x64"},{"os":"ubuntu-22.04-arm","platform":"linux-arm64"},{"os":"windows-2022","platform":"win32-x64"},{"os":"macos-15","platform":"darwin-arm64"}]' || '[{"os":"ubuntu-22.04","platform":"linux-x64"},{"os":"ubuntu-22.04-arm","platform":"linux-arm64"},{"os":"windows-2022","platform":"win32-x64"}]') }}
+        include:
+          - os: ubuntu-22.04
+            platform: linux-x64
+          - os: ubuntu-22.04-arm
+            platform: linux-arm64
+          - os: windows-2022
+            platform: win32-x64
     steps:
       - uses: actions/checkout@v7
 
@@ -46,12 +47,12 @@ jobs:
           cache-dependency-path: sdks/aither-js/package-lock.json
 
       - name: Cache Lua 5.5 runtime
-        if: runner.os == 'Linux' || runner.os == 'macOS'
+        if: runner.os == 'Linux'
         id: lua-cache
         uses: actions/cache@v4
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-5.5.1-${{ matrix.platform }}-${{ hashFiles('native/scripts/setup_lua_linux.sh', 'native/scripts/setup_lua_macos.sh') }}
+          key: lua-5.5.1-${{ matrix.platform }}-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
 
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
@@ -68,52 +69,6 @@ jobs:
             -DBUILD_TESTING=OFF \
             -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
             -DLUA_LIBRARIES:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
-
-      - name: Cache macOS vcpkg tree
-        if: runner.os == 'macOS'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ runner.temp }}/aither-vcpkg
-            !${{ runner.temp }}/aither-vcpkg/.git
-            !${{ runner.temp }}/aither-vcpkg/.git/**
-            !${{ runner.temp }}/aither-vcpkg/buildtrees
-            !${{ runner.temp }}/aither-vcpkg/buildtrees/**
-            !${{ runner.temp }}/aither-vcpkg/packages
-            !${{ runner.temp }}/aither-vcpkg/packages/**
-            !${{ runner.temp }}/aither-vcpkg/downloads
-            !${{ runner.temp }}/aither-vcpkg/downloads/**
-          key: macos-vcpkg-tree-0e54c56a29db185d784a3afeb864b8ca822c1866-arm64-osx-dynamic
-
-      - name: Install macOS native dependencies
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          LUA_CACHE_HIT: ${{ steps.lua-cache.outputs.cache-hit }}
-        run: |
-          set -euo pipefail
-          brew install cmake ninja
-          # Pinned vcpkg OpenSSL built for macOS 11, instead of the
-          # Homebrew bottle whose minimum version tracks the runner OS.
-          export VCPKG_ROOT="$RUNNER_TEMP/aither-vcpkg"
-          if [ ! -f "$VCPKG_ROOT/installed/arm64-osx-dynamic/lib/libssl.3.dylib" ]; then
-            git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
-            git -C "$VCPKG_ROOT" fetch --depth 1 origin 0e54c56a29db185d784a3afeb864b8ca822c1866
-            git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
-            "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-            MACOSX_DEPLOYMENT_TARGET=11.0 VCPKG_OSX_DEPLOYMENT_TARGET=11.0 \
-              "$VCPKG_ROOT/vcpkg" install openssl:arm64-osx-dynamic
-          fi
-          if [ "$LUA_CACHE_HIT" != "true" ]; then
-            bash native/scripts/setup_lua_macos.sh
-          fi
-          cmake -S native -B build/native -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
-            -DBUILD_TESTING=OFF \
-            -DOPENSSL_ROOT_DIR="$VCPKG_ROOT/installed/arm64-osx-dynamic" \
-            -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
-            -DLUA_LIBRARIES:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.dylib"
 
       - uses: step-security/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
@@ -207,30 +162,6 @@ jobs:
       - name: Build native Lua modules
         run: cmake --build build/native --target aither_transport_native aither_fs_native
 
-      - name: Rewrite macOS native references to @rpath
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          openssl_root="$RUNNER_TEMP/aither-vcpkg/installed/arm64-osx-dynamic"
-          cp "$openssl_root/lib/libssl.3.dylib" build/native/
-          cp "$openssl_root/lib/libcrypto.3.dylib" build/native/
-          for lib in libssl.3.dylib libcrypto.3.dylib; do
-            install_name_tool -id "@rpath/$lib" "build/native/$lib"
-          done
-          for binary in \
-            build/native/aither_napi.node \
-            build/native/libssl.3.dylib \
-            build/native/lua/aither/transport/_native.so \
-            build/native/lua/aither/fs/_native.so; do
-            for lib in libssl.3.dylib libcrypto.3.dylib; do
-              install_name_tool -change "$openssl_root/lib/$lib" "@rpath/$lib" "$binary" || true
-            done
-            codesign --force --sign - "$binary"
-          done
-          codesign --force --sign - build/native/libcrypto.3.dylib
-          otool -L build/native/aither_napi.node
-
       - name: Upload Linux native test build
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
@@ -242,22 +173,6 @@ jobs:
             build/native/lua/aither/transport/_native.so
             build/native/lua/aither/fs/_native.so
             native/.deps/lua-5.5.1/liblua5.5.so.0
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Upload macOS native test build
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v7
-        with:
-          name: js-native-${{ matrix.platform }}
-          path: |
-            build/native/aither_napi.node
-            build/native/libaither_shim.dylib
-            build/native/libssl.3.dylib
-            build/native/libcrypto.3.dylib
-            build/native/lua/aither/transport/_native.so
-            build/native/lua/aither/fs/_native.so
-            native/.deps/lua-5.5.1/liblua5.5.dylib
           if-no-files-found: error
           retention-days: 1
 
@@ -351,44 +266,6 @@ jobs:
           cp "/usr/lib/$multiarch/libcrypto.so.3" "$platform_root/"
           cp /usr/share/doc/libssl3/copyright "$platform_root/OPENSSL-LICENSE.txt"
 
-      - name: Stage macOS npm prebuild
-        if: inputs.package_prebuilds && runner.os == 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          platform_root="sdks/aither-js/platforms/darwin-arm64/prebuilds"
-          mkdir -p "$platform_root/lua/aither/transport" "$platform_root/lua/aither/fs"
-          cp build/native/aither_napi.node "$platform_root/"
-          cp build/native/libaither_shim.dylib "$platform_root/"
-          cp native/.deps/lua-5.5.1/liblua5.5.dylib "$platform_root/"
-          cp build/native/lua/aither/transport/_native.so "$platform_root/lua/aither/transport/"
-          cp build/native/lua/aither/fs/_native.so "$platform_root/lua/aither/fs/"
-          openssl_root="$RUNNER_TEMP/aither-vcpkg/installed/arm64-osx-dynamic"
-          cp "$openssl_root/lib/libssl.3.dylib" "$platform_root/"
-          cp "$openssl_root/lib/libcrypto.3.dylib" "$platform_root/"
-          cp "$openssl_root/share/openssl/copyright" "$platform_root/OPENSSL-LICENSE.txt"
-          # Point every bundled dylib reference at @rpath so the package
-          # loads from wherever npm installed it, then ad-hoc sign:
-          # install_name_tool invalidates the arm64 signature.
-          for lib in libssl.3.dylib libcrypto.3.dylib liblua5.5.dylib libaither_shim.dylib; do
-            install_name_tool -id "@rpath/$lib" "$platform_root/$lib"
-          done
-          for binary in \
-            "$platform_root/aither_napi.node" \
-            "$platform_root/libaither_shim.dylib" \
-            "$platform_root/libssl.3.dylib" \
-            "$platform_root/lua/aither/transport/_native.so" \
-            "$platform_root/lua/aither/fs/_native.so"; do
-            for lib in libssl.3.dylib libcrypto.3.dylib liblua5.5.dylib libaither_shim.dylib; do
-              install_name_tool -change "$openssl_root/lib/$lib" "@rpath/$lib" "$binary" || true
-              install_name_tool -change "@rpath/$lib" "@rpath/$lib" "$binary" || true
-            done
-            codesign --force --sign - "$binary"
-          done
-          codesign --force --sign - "$platform_root/liblua5.5.dylib" "$platform_root/libcrypto.3.dylib"
-          otool -L "$platform_root/aither_napi.node"
-          otool -L "$platform_root/lua/aither/transport/_native.so"
-
       - name: Smoke-test staged npm prebuild
         if: inputs.package_prebuilds && runner.os != 'Windows'
         working-directory: sdks/aither-js
@@ -458,7 +335,43 @@ jobs:
       # One failing leg must not cancel the others and hide their state.
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.include_macos && '[{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"24"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"24"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"bun","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"bun","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"deno","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"deno","node-version":"22"},{"os":"ubuntu-22.04-arm","native-artifact":"js-native-linux-arm64","runtime":"node","node-version":"22"},{"os":"macos-15","native-artifact":"js-native-darwin-arm64","runtime":"node","node-version":"22"}]' || '[{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"node","node-version":"24"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"node","node-version":"24"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"bun","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"bun","node-version":"22"},{"os":"ubuntu-22.04","native-artifact":"js-native-linux-x64","runtime":"deno","node-version":"22"},{"os":"windows-2022","native-artifact":"js-native-win32-x64","runtime":"deno","node-version":"22"},{"os":"ubuntu-22.04-arm","native-artifact":"js-native-linux-arm64","runtime":"node","node-version":"22"}]') }}
+        include:
+          - os: ubuntu-22.04
+            native-artifact: js-native-linux-x64
+            runtime: node
+            node-version: "22"
+          - os: ubuntu-22.04
+            native-artifact: js-native-linux-x64
+            runtime: node
+            node-version: "24"
+          - os: windows-2022
+            native-artifact: js-native-win32-x64
+            runtime: node
+            node-version: "22"
+          - os: windows-2022
+            native-artifact: js-native-win32-x64
+            runtime: node
+            node-version: "24"
+          - os: ubuntu-22.04
+            native-artifact: js-native-linux-x64
+            runtime: bun
+            node-version: "22"
+          - os: windows-2022
+            native-artifact: js-native-win32-x64
+            runtime: bun
+            node-version: "22"
+          - os: ubuntu-22.04
+            native-artifact: js-native-linux-x64
+            runtime: deno
+            node-version: "22"
+          - os: windows-2022
+            native-artifact: js-native-win32-x64
+            runtime: deno
+            node-version: "22"
+          - os: ubuntu-22.04-arm
+            native-artifact: js-native-linux-arm64
+            runtime: node
+            node-version: "22"
     steps:
       - uses: actions/checkout@v7
 
@@ -492,7 +405,6 @@ jobs:
         working-directory: sdks/aither-js
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
-          DYLD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
         run: npm test
 
       - name: Test with Bun
@@ -500,7 +412,6 @@ jobs:
         working-directory: sdks/aither-js
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
-          DYLD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
         run: bun test
 
       - name: Smoke-test Node-API addon with Deno
@@ -508,7 +419,6 @@ jobs:
         working-directory: sdks/aither-js
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
-          DYLD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
         run: deno eval --allow-ffi --allow-read --allow-env "import { NapiAdapter } from './bridge/napi/index.js'; new NapiAdapter(); console.log('Aither N-API loaded');"
 
       - name: Test with Deno
@@ -516,5 +426,4 @@ jobs:
         working-directory: sdks/aither-js
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
-          DYLD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
         run: deno test --no-check --allow-ffi --allow-read --allow-write --allow-env tests
