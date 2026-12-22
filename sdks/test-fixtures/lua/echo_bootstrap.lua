@@ -14,7 +14,6 @@ return function(config)
         aitherons_enabled = true,
         max_resident_aitherons = 1,
         max_aitheron_history_turns = config.max_aitheron_history_turns,
-        debug = false,
         timeout = 5,
         chat_provider = {
             chat = function(_, messages)

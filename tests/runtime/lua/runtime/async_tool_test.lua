@@ -28,7 +28,6 @@ end
 --------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -67,7 +66,6 @@ end
 --------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -105,7 +103,6 @@ end
 --------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 1,
@@ -148,7 +145,6 @@ end
 --------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -183,7 +179,6 @@ end
 --------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -218,7 +213,6 @@ end
 --------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 8,
@@ -265,7 +259,6 @@ end
 --------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -314,7 +307,6 @@ end
 --------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -359,7 +351,6 @@ end
 --------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 2,
@@ -419,7 +410,6 @@ end
 --------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -464,7 +454,6 @@ end
 
 local function new_runtime(concurrency)
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = concurrency
     })

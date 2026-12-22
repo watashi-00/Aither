@@ -500,7 +500,6 @@ end
 local function run_chat_conformance(name, provider_factory, model)
     local provider, observe = provider_factory(model)
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         aitherons_enabled = true,
         max_resident_aitherons = 1,
@@ -604,7 +603,6 @@ end
 local function run_embedding_conformance(name, provider_factory, model)
     local provider, observe, batch_mode = provider_factory(model)
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         embedding_provider = provider
     })
@@ -781,7 +779,6 @@ assert(anthropic_provider.supports_tools)
 assert(anthropic_provider.supports_structured_output)
 assert(not anthropic_provider.service_option_allowlist.temperature)
 local anthropic_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = anthropic_provider
 })
@@ -807,7 +804,6 @@ local anthropic_tool_provider, anthropic_tool_state =
     make_anthropic_chat_provider("anthropic-tool-model")
 anthropic_tool_state.force_tool_call = true
 local anthropic_tool_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = anthropic_tool_provider,
     tools = { allow = { "lookup" } }
@@ -964,7 +960,6 @@ local async_embedding_provider = OllamaEmbeddings.new({
     transport = async_transport
 })
 local async_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     embedding_provider = async_embedding_provider
 })
@@ -988,7 +983,6 @@ local async_openai_provider = OpenAIEmbeddings.new({
     transport = async_openai_transport
 })
 local async_openai_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     embedding_provider = async_openai_provider
 })
@@ -1022,7 +1016,6 @@ async_openai_runtime:stop()
 
 local non_streaming_provider = make_fake_chat_provider("no-stream-model")
 local non_streaming_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = non_streaming_provider
 })
@@ -1035,7 +1028,6 @@ end, "does not support streaming")
 non_streaming_runtime:stop()
 
 local invalid_embedding_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     embedding_provider = {
         embed = function()
@@ -1053,7 +1045,6 @@ end, "invalid vector shape")
 invalid_embedding_runtime:stop()
 
 local invalid_chat_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         chat = function()

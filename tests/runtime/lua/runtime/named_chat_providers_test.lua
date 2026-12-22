@@ -245,7 +245,6 @@ do
     local runtime = Aither.new({
         aitherons_enabled = true,
         max_resident_aitherons = 2,
-        debug = false,
         timeout = 5,
         total_timeout = 5,
         chat_provider = {
@@ -292,7 +291,6 @@ do
     local runtime = Aither.new({
         aitherons_enabled = true,
         max_resident_aitherons = 2,
-        debug = false,
         timeout = 5,
         total_timeout = 5,
         chat_provider = {

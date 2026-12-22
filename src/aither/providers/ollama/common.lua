@@ -70,26 +70,6 @@ function Ollama.post_json_async(config, path, payload, options, provider_name)
     )
 end
 
-function Ollama.get_json_async(config, path, options, provider_name)
-    options = options or {}
-    if type(options) ~= "table" then
-        error(provider_name .. " request options must be a table", 3)
-    end
-    if type(options._aither_transport) ~= "table" then
-        error(provider_name .. " asynchronous request requires a worker transport", 3)
-    end
-
-    return ProviderHTTP.request_json_async(
-        config,
-        "GET",
-        path,
-        nil,
-        options,
-        provider_name,
-        math.min(config.max_response_bytes or 65536, 65536)
-    )
-end
-
 function Ollama.post_json_stream(config, path, payload, options, provider_name)
     options = options or {}
     if type(options) ~= "table" then

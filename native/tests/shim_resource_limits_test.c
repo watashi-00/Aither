@@ -7,10 +7,6 @@
 #define TEST_MEMORY_LIMIT_BYTES (8u * 1024u * 1024u)
 #define TEST_INSTRUCTION_LIMIT 100000u
 
-static const aither_shim_value debug_mode = {
-    AITHER_SHIM_VALUE_BOOLEAN,
-    { .boolean = 0 }
-};
 static const aither_shim_value timeout = {
     AITHER_SHIM_VALUE_NUMBER,
     { .number = 1 }
@@ -76,14 +72,13 @@ static int create_test_shim(
         { .object = { limits_entries, 2 } }
     };
     const aither_shim_entry host_entries[] = {
-        { "debug", &debug_mode },
         { "timeout", &timeout },
         { "chat", &chat },
         { "limits", &limits }
     };
     const aither_shim_value host_config = {
         AITHER_SHIM_VALUE_OBJECT,
-        { .object = { host_entries, 4 } }
+        { .object = { host_entries, 3 } }
     };
     const aither_shim_options options = {
         sizeof(aither_shim_options),

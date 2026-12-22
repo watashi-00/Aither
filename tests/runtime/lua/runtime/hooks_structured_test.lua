@@ -41,7 +41,6 @@ local original_cpath = package.cpath
 package.cpath = ""
 package.loaded["aither.transport._native"] = nil
 local plain_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         chat = function()
@@ -90,7 +89,6 @@ local original_messages = {
 }
 local hook_order = {}
 local runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = provider
 })
@@ -143,7 +141,6 @@ runtime:stop()
 
 local blocked_calls = 0
 local blocked_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         chat = function()
@@ -164,7 +161,6 @@ blocked_runtime:stop()
 
 local limited_calls = 0
 local limited_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     limits = { max_instructions_per_call = 1000 },
     chat_provider = {
@@ -185,7 +181,6 @@ assert(limited_calls == 0)
 limited_runtime:stop()
 
 local unsupported_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         chat = function()
@@ -205,7 +200,6 @@ unsupported_runtime:stop()
 
 local invalid_output_calls = 0
 local invalid_output_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         supports_structured_output = true,
@@ -232,7 +226,6 @@ invalid_output_runtime:stop()
 
 local streamed = false
 local streaming_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         supports_structured_output = true,
@@ -291,7 +284,6 @@ streaming_runtime:stop()
 local tool_arguments
 local tool_provider_calls = 0
 local tool_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         supports_tools = true,
@@ -353,7 +345,6 @@ local aitheron_provider_content
 local history_runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 3,
     chat_provider = {
         chat = function(_, messages)
@@ -382,7 +373,6 @@ assert(history[2].content == "stored")
 history_runtime:stop()
 
 local extension_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         chat = function(_, messages)

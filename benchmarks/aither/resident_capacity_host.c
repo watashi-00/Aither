@@ -337,9 +337,6 @@ static int create_shim(const char *model, aither_shim **out_shim) {
     aither_shim_value chat = {
         AITHER_SHIM_VALUE_OBJECT, { .object = { chat_entries, 4 } }
     };
-    aither_shim_value debug_mode = {
-        AITHER_SHIM_VALUE_BOOLEAN, { .boolean = 0 }
-    };
     aither_shim_value timeout = {
         AITHER_SHIM_VALUE_NUMBER, { .number = 5 }
     };
@@ -349,15 +346,14 @@ static int create_shim(const char *model, aither_shim **out_shim) {
     aither_shim_value max_resident = {
         AITHER_SHIM_VALUE_NUMBER, { .number = (double)g_scale }
     };
-    aither_shim_entry config_entries[5] = {
+    aither_shim_entry config_entries[4] = {
         { "chat", &chat },
-        { "debug", &debug_mode },
         { "timeout", &timeout },
         { "aitherons_enabled", &aitherons_enabled },
         { "max_resident_aitherons", &max_resident }
     };
     aither_shim_value host_config = {
-        AITHER_SHIM_VALUE_OBJECT, { .object = { config_entries, 5 } }
+        AITHER_SHIM_VALUE_OBJECT, { .object = { config_entries, 4 } }
     };
 
 #ifdef _WIN32

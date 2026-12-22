@@ -346,7 +346,6 @@ local function run_round(round, seed)
         aitherons_enabled = true,
         max_resident_aitherons = aitheron_count,
         max_aitheron_history_turns = 10000,
-        debug = false,
         timeout = 30,
         total_timeout = 30,
         chat_provider = new_provider(stats),
@@ -899,7 +898,6 @@ local function run_shutdown(mode)
     local runtime = Aither.new({
         aitherons_enabled = true,
         max_resident_aitherons = 3,
-        debug = false,
         timeout = 30,
         total_timeout = 30,
         chat_provider = new_provider(stats),

@@ -443,7 +443,6 @@ export interface RuntimeHostConfiguration {
   max_tool_result_bytes?: number;
   token_counter?: string | { bytes_per_token: number };
   observability?: ObservabilityConfiguration;
-  debug?: boolean;
   timeout?: number;
   total_timeout?: number;
   concurrency?: {

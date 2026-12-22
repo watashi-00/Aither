@@ -1,14 +1,12 @@
 local Aither = require("aither")
 
 local runtime = Aither.new({
-    debug = false,
     timeout = 1
 })
 assert(runtime.config.limits.max_memory_bytes == 64 * 1024 * 1024)
 assert(runtime.config.limits.max_instructions_per_call == 10000000)
 
 local configured_runtime = Aither.new({
-    debug = false,
     timeout = 1,
     limits = {
         max_memory_bytes = 8 * 1024 * 1024,
@@ -31,7 +29,6 @@ for _, invalid_limits in ipairs({
 }) do
     local ok, err = pcall(function()
         Aither.new({
-            debug = false,
             timeout = 1,
             limits = invalid_limits
         })

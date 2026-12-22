@@ -210,7 +210,6 @@ local vector_store = OutboxStore.new("vector", vector_backend, {
     retry_max_delay = 7200
 })
 local vector_runtime = Aither.new({
-    debug = false,
     timeout = 2,
     vector_store = vector_store
 })
@@ -254,7 +253,6 @@ local runtime = HostBootstrap({
         write_policy = "outbox",
         outbox = { path = host_path }
     },
-    debug = false,
     timeout = 2
 })
 runtime:start()

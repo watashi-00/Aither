@@ -9,7 +9,6 @@ end
 
 local function fake_runtime(extra, script)
     local config = {
-        debug = false,
         timeout = 30,
         total_timeout = 30,
         provider_configs = {
@@ -369,10 +368,9 @@ do
     end, "duplicates")
     assert_error(function()
         fake_runtime({
-            events = { max_events = 10 },
-            observability = { max_events = 11 }
+            events = { max_events = 10 }
         })
-    end, "must agree")
+    end, "not a supported")
     assert_error(function()
         fake_runtime({ observability = { surprise = true } })
     end, "unsupported option")

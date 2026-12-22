@@ -11,7 +11,6 @@ local function new_runtime(extra)
     local config = {
         aitherons_enabled = true,
         max_resident_aitherons = 8,
-        debug = false,
         timeout = 3,
         total_timeout = 1,
         chat_provider = {

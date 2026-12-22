@@ -42,7 +42,6 @@ local provider = {
 }
 
 local runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = provider,
     tools = { allow = { "get_time" } }
@@ -105,7 +104,6 @@ local denied_provider = {
     end
 }
 local denied_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = denied_provider
 })
@@ -151,7 +149,6 @@ local truncated_provider = {
     end
 }
 local truncated_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = truncated_provider,
     max_tool_result_bytes = 4,
@@ -190,7 +187,6 @@ local limit_provider = {
     end
 }
 local limit_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = limit_provider,
     max_tool_steps = 2,
@@ -221,7 +217,6 @@ limit_runtime:stop()
 local batch_handler_calls = 0
 local batch_provider_calls = 0
 local batch_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         supports_tools = true,
@@ -294,7 +289,6 @@ local validation_provider = {
     end
 }
 local validation_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = validation_provider,
     tools = { allow = { "typed", "throws" } }
@@ -356,7 +350,6 @@ local limited_provider = {
     end
 }
 local limited_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = limited_provider,
     limits = { max_instructions_per_call = 1000 },
@@ -405,7 +398,6 @@ local timeout_handler_provider = {
     end
 }
 local tool_timeout_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = timeout_handler_provider,
     tools = { allow = { "short_timeout" } }
@@ -433,7 +425,6 @@ tool_timeout_runtime:stop()
 
 local unsupported_provider_ok, unsupported_provider_error = pcall(function()
     Aither.new({
-        debug = false,
         timeout = 3,
         chat_provider = {
             supports_tools = false,
@@ -513,7 +504,6 @@ local streaming_provider = {
     end
 }
 local streaming_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = streaming_provider,
     tools = { allow = { "stream_tool" } }
@@ -581,7 +571,6 @@ assert(not completed_frame:find("tool_call", 1, true))
 streaming_runtime:stop()
 
 local concurrent_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         supports_tools = true,
@@ -641,7 +630,6 @@ concurrent_stream_b:close()
 concurrent_runtime:stop()
 
 local host_concurrent_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         supports_tools = true,
@@ -776,7 +764,6 @@ local function new_session_runtime()
     local session_runtime = Aither.new({
         aitherons_enabled = true,
         max_resident_aitherons = 1,
-        debug = false,
         timeout = 3,
         chat_provider = persisted_provider,
         session_store = session_store,
@@ -826,7 +813,6 @@ local streamed_session_store = MemorySessionStore.new()
 local streamed_session_runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 3,
     chat_provider = persisted_provider,
     session_store = streamed_session_store,
@@ -867,7 +853,6 @@ streamed_session_runtime:stop()
 streamed_session_runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 3,
     chat_provider = persisted_provider,
     session_store = streamed_session_store,
@@ -919,7 +904,6 @@ local failed_provider = {
 local failed_session_runtime = Aither.new({
     aitherons_enabled = true,
     max_resident_aitherons = 1,
-    debug = false,
     timeout = 3,
     chat_provider = failed_provider,
     session_store = failed_session_store,
@@ -1010,7 +994,6 @@ local host_provider = {
 }
 
 local host_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = host_provider,
     tools = {
@@ -1061,7 +1044,6 @@ host_runtime:stop()
 local host_timeout_clock = 0
 local host_timeout_provider_calls = 0
 local host_timeout_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         supports_tools = true,
@@ -1150,7 +1132,6 @@ host_timeout_runtime:stop()
 
 local host_cancel_provider_calls = 0
 local host_cancel_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         supports_tools = true,
@@ -1216,7 +1197,6 @@ host_cancel_runtime:stop()
 
 assert_error(function()
     Aither.new({
-        debug = false,
         timeout = 3,
         chat_provider = host_provider,
         tools = {
@@ -1232,7 +1212,6 @@ assert_error(function()
 end, "unsupported option")
 
 local host_failure_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         supports_tools = true,
@@ -1323,7 +1302,6 @@ host_failure_stream:close()
 host_failure_runtime:stop()
 
 local host_mismatch_runtime = Aither.new({
-    debug = false,
     timeout = 3,
     chat_provider = {
         supports_tools = true,
@@ -1395,7 +1373,6 @@ for _, case in ipairs({
     local calls = 0
     local received
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         max_tool_result_bytes = case.maximum,
         tools = { allow = { "multibyte" } },
@@ -1443,7 +1420,6 @@ for _, invalid in ipairs({ "\xFF\xFE", { data = "\xFF" } }) do
     local calls = 0
     local received_error
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         aitherons_enabled = true,
         tools = { allow = { "binary" } },
@@ -1509,7 +1485,6 @@ do
     local received
     local runtime = Aither.new({
         aitherons_enabled = true,
-        debug = false,
         timeout = 3,
         chat_provider = {
             supports_tools = true,
@@ -1573,7 +1548,6 @@ end
 do
     local handler_calls = 0
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         chat_provider = {
             supports_tools = true,

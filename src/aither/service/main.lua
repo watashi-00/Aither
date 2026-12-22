@@ -196,7 +196,6 @@ local function default_config()
         ),
         worker_count = environment_integer("AITHER_SERVICE_WORKER_COUNT", 4, 1, 256),
         runtime = {
-            debug = false,
             timeout = environment_positive_number(
                 "AITHER_SERVICE_OPERATION_TIMEOUT_SECONDS",
                 30
@@ -245,7 +244,6 @@ local RUNTIME_CONFIG_KEYS = {
     aitherons_enabled = true,
     max_resident_aitherons = true,
     max_aitheron_history_turns = true,
-    debug = true,
     timeout = true,
     total_timeout = true,
     concurrency = true,
@@ -402,11 +400,6 @@ local function validate_config(config)
     config.runtime.timeout = config.runtime.timeout or 30
     config.runtime.total_timeout = config.runtime.total_timeout
         or config.runtime.timeout
-    if config.runtime.debug == nil then
-        config.runtime.debug = false
-    elseif type(config.runtime.debug) ~= "boolean" then
-        error("Service runtime debug setting must be a boolean", 3)
-    end
 
     local function validate_integer(value, minimum, maximum, name)
         if not Validation.is_integer_in_range(value, minimum, maximum) then

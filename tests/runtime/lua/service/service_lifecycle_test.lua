@@ -16,7 +16,6 @@ local ok, err = pcall(function()
         host = "127.0.0.1",
         port = 0,
         runtime = {
-            debug = false,
             timeout = 1,
             embedding = {
                 provider = "ollama",

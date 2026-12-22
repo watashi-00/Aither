@@ -71,7 +71,6 @@ end
 
 local function make_runtime(tool_steps)
     local runtime = Aither.new({
-        debug = false,
         timeout = 5,
         chat_provider = synthetic_provider(tool_steps),
         tools = { allow = { "echo" } }

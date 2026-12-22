@@ -538,7 +538,5 @@ end
 --- scripted attempts through the same policy so retry scenarios behave
 --- identically offline.
 ProviderHTTP.execute_with_retry = execute_with_retry
--- Backwards-compatible alias for existing tests.
-ProviderHTTP._execute_with_retry = execute_with_retry
 
 return ProviderHTTP

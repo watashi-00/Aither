@@ -43,7 +43,7 @@ local Validation = require("aither.utils.validation")
 ---@field complete fun(self: AitherScheduler, id: integer, result: any, failure: any?): AitherSchedulerTaskState?
 ---@field cancel fun(self: AitherScheduler, id: integer): boolean, string?
 ---@field acknowledge_cancel fun(self: AitherScheduler, id: integer)
----@field has_agent_task fun(self: AitherScheduler, agent_id: integer): boolean
+---@field has_aitheron_task fun(self: AitherScheduler, aitheron_id: integer): boolean
 ---@field has_task fun(self: AitherScheduler, id: integer): boolean
 ---@field task_ids fun(self: AitherScheduler): integer[]
 ---@field is_idle fun(self: AitherScheduler): boolean
@@ -425,12 +425,6 @@ function RuntimeScheduler:acknowledge_cancel(id)
     end
     finish_task(self, task, task.cancel_reason)
     dispatch(self, now_ms(self))
-end
-
----@param agent_id integer
----@return boolean
-function RuntimeScheduler:has_agent_task(agent_id)
-    return self.agent_tasks[agent_id] ~= nil
 end
 
 function RuntimeScheduler:has_aitheron_task(aitheron_id)

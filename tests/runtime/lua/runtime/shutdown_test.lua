@@ -43,7 +43,6 @@ end
 ----------------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -63,7 +62,6 @@ end
 ----------------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -83,7 +81,6 @@ end
 ----------------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -107,7 +104,6 @@ end
 ----------------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -149,7 +145,6 @@ end
 ----------------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -180,7 +175,6 @@ end
 ----------------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -220,7 +214,6 @@ end
 ----------------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -240,7 +233,6 @@ end
 ----------------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -261,7 +253,6 @@ end
 ----------------------------------------------------------------------
 do
     local runtime = Aither.new({
-        debug = false,
         timeout = 3,
         concurrency = {
             max_in_flight = 4,
@@ -281,7 +272,7 @@ end
 -- stop accepts a timeout when concurrency is not configured
 ----------------------------------------------------------------------
 do
-    local runtime = Aither.new({ debug = false, timeout = 3 })
+    local runtime = Aither.new({ timeout = 3 })
     runtime:start()
     runtime:stop({ timeout = 1 })
     assert(runtime:status() == "STOPPED", "runtime should be STOPPED")

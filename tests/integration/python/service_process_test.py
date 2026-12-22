@@ -172,7 +172,7 @@ class ExtensionCliTest(unittest.TestCase):
             self.assertTrue(installed_manifest.is_file())
 
             load_extension = (
-                "local runtime = require('aither').new({debug = false, timeout = 1})\n"
+                "local runtime = require('aither').new({timeout = 1})\n"
                 "runtime:start()\n"
                 "local loaded = runtime:load_extensions({\n"
                 f"  sources = {{{{type = 'luarocks', tree = {lua_quote(tree)}}}}},\n"
