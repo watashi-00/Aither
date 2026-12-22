@@ -108,24 +108,35 @@ and [retrieval guide](docs/retrieval.md).
 ## Measured baseline
 
 Resident Aitherons are logical state, not per-agent threads or model copies.
-The following local Windows run measured Lua-managed heap with a synthetic
-provider:
+The current comparison is the differential benchmark measured on
+2026-12-21: every contender held 10,000 resident conversations with unique
+256-character instructions and one seeded turn, then ran sequential and
+concurrent turns against the same loopback fake provider with a fixed 50 ms
+turn delay. Java contenders ran with `-Xms64m -Xmx512m`; the table reports
+the mean of two full runs.
 
-| Scenario | Aitherons | Retained Lua heap | Average per Aitheron |
-| --- | ---: | ---: | ---: |
-| Empty history, no instructions | 1,000 | 254.5 KiB | 261 B |
-| Empty history, no instructions | 10,000 | 2,599.6 KiB | 266 B |
-| Empty history, no instructions | 20,000 | 5,242.2 KiB | 268 B |
-| Unique 256-character instructions | 20,000 | 11,247.0 KiB | 576 B |
-| One short chat turn each | 20,000 | 10,429.0 KiB | 534 B |
+| Contender | Init (ms) | Create 10k residents (ms) | RSS with residents (MiB) | Heap delta/resident (B) | Seq p50 (ms) | Concurrent throughput (req/s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Aither (Java SDK) | 146 | 4,643 | 207.8 | 418 | 51.4 | 418 |
+| Spring AI 2.1.1 | 825 | 3,299 | 353.2 | 1,841 | 50.8 | 233 |
+| LangChain4j 1.25.0 | 407 | 3,959 | 295.6 | 1,116 | 50.8 | 314 |
+| LangChain (Python) | 86 | 11,086 | 151.4 | n/a | 51.7 | 793 |
 
-These are Lua heap measurements, not process RSS or a capacity guarantee. They
-exclude native allocations, active requests, and model memory. The benchmark
-command and limitations are documented in
-[concurrency and scale](docs/concurrency.md). A reproducible Linux
-differential benchmark against Spring AI and LangChain, with process RSS,
-throughput, and p50/p95/p99 latency for 10,000 resident conversations, is in
+Among the JVM contenders, Aither starts fastest, retains the least managed
+heap per resident (418 B), uses the least RSS with 10,000 residents loaded,
+and has the highest concurrent throughput in the default configurations
+measured. It is not ahead on every row: Spring AI and LangChain4j create and
+seed residents faster and have lower sequential turn overhead, and the
+Python process has lower RSS and higher throughput in this setup. These
+numbers measure resident-state cost and per-turn overhead against a fake
+loopback provider, not model quality or hosted-provider latency.
+
+The full table, environment, methodology, limitations, and one-command
+reproduction are in
 [performance measurements](docs/performance.md#differential-benchmark-spring-ai-and-langchain).
+The older per-Aitheron Lua heap table that used to appear here was measured
+on an earlier Runtime and no longer matches current resident state; it is
+kept only as a historical baseline in that document.
 
 ## Project status and roadmap
 
