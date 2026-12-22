@@ -16,10 +16,16 @@ focused are especially helpful.
 
 ## Development setup
 
+Contributing requires `git` configured with your identity and the GitHub
+CLI (`gh`) authenticated (`gh auth login`). Branches, pull requests, and
+workflow artifacts all go through GitHub, so both are declared
+prerequisites rather than optional helpers.
+
 Pick the path for the area you are changing. SDK contributors do not need
-the native toolchain: the devkit bootstrap stages the pinned native bundle
-(see `devkit.json`; platforms in `native/platforms.json`) so only the host
-language runtime is required.
+the native toolchain: the devkit bootstrap stages the published native
+bundle for the version in `VERSION` (platforms in
+`native/platforms.json`), so the host language runtime is the only other
+requirement.
 
 - **JavaScript SDK** (`sdks/aither-js/`): Node.js 22+ only.
 
@@ -44,10 +50,6 @@ language runtime is required.
   .\scripts\devkit-java.ps1
   mvn -f sdks\aither-java\runtime\pom.xml test
   ```
-
-  On linux-arm64 the bundle is a workflow artifact: the bootstrap uses the
-  GitHub CLI (`gh auth login`) or accepts a local bundle path, because
-  workflow artifacts are not public downloads.
 
 - **Lua/C core** (`src/`, `native/`): the full toolchain in
   [docs/BUILDING.md](docs/BUILDING.md) (CMake, Ninja, C compiler, Lua 5.5,

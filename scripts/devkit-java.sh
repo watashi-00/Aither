@@ -7,7 +7,8 @@
 # Maven installed: no CMake, no vcpkg, no local OpenSSL, no compiling the
 # C shim. A Maven wrapper is a documented follow-up; Maven is still needed.
 #
-# Bundle sources (pinned in devkit.json, platforms in native/platforms.json):
+# Bundle source is derived from VERSION (platforms in
+# native/platforms.json):
 #   all published platforms download the public Maven Central JAR and
 #   stage its native resources. New platform natives exist from the
 #   first release that ships them; until then pass a local bundle:
@@ -50,9 +51,9 @@ if [ -n "$bundle" ]; then
   echo "Using local bundle: $bundle"
   if [ -d "$bundle" ]; then cp -R "$bundle"/. "$work"/; else extract_archive "$bundle"; fi
 else
-  coord="$(node -p "require('./devkit.json').sources['$platform'].maven" 2>/dev/null || echo 'io.github.watashi-00:aither-sdk:0.7.0')"
-  group="${coord%%:*}"; rest="${coord#*:}"; artifact="${rest%%:*}"; version="${rest##*:}"
-  url="https://repo1.maven.org/maven2/${group//.//}/$artifact/$version/$artifact-$version.jar"
+  version="$(cat VERSION)"
+  coord="io.github.watashi-00:aither-sdk:$version"
+  url="https://repo1.maven.org/maven2/io/github/watashi-00/aither-sdk/$version/aither-sdk-$version.jar"
   echo "Downloading pinned native bundle from Maven Central: $coord"
   curl -fsSL "$url" -o "$work/bundle.jar"
   extract_archive "$work/bundle.jar"

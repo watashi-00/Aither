@@ -91,9 +91,9 @@ standalone HTTP client, also add:
 Between Maven Central releases, Java JARs and POMs are also mirrored to the
 public R2 package channel at https://packages.studiosync.com.br (layout
 `aither/<version>/java/<file>`); download the JAR and POM and install them
-with `mvn install:install-file -Dfile=<jar> -DpomFile=<pom>`, verifying the
-SHA-256 pinned in `devkit.json`. See `docs/packages-r2.md`. Maven Central
-remains the official channel when a version is published there.
+with `mvn install:install-file -Dfile=<jar> -DpomFile=<pom>`. Manual R2
+downloads are not verified by any script in this repository; see
+`docs/packages-r2.md`. Maven Central remains the official channel when a version is published there.
 
 Between Maven Central releases, the `Package artifacts` GitHub Actions
 workflow builds the complete npm tarball and all Java JARs (with the Windows
@@ -114,7 +114,7 @@ for artifact in aither-sdk aither-service-client \
 done
 ```
 
-Then depend on version `0.5.0` as usual; Maven resolves it from the local
+Then depend on version `0.7.0` as usual; Maven resolves it from the local
 repository. Only `aither-sdk` carries native assets. The npm tarball from
 the same run installs with `npm install ./aither-runtime-sdk-js-0.7.0.tgz`.
 

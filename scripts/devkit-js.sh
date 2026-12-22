@@ -5,7 +5,8 @@
 # so the SDK test suite runs with only Node.js >= 22 installed: no CMake,
 # no vcpkg, no local OpenSSL, no compiling the C shim.
 #
-# Bundle sources (pinned in devkit.json, platforms in native/platforms.json):
+# Bundle source is derived from VERSION and the platform id
+# (platforms in native/platforms.json):
 #   all published platforms download the public npm platform package
 #   @aither-runtime/sdk-js-<platform>. New platform packages exist from
 #   the first release that ships them; until then pass a local bundle:
@@ -49,7 +50,7 @@ if [ -n "$bundle" ]; then
   echo "Using local bundle: $bundle"
   if [ -d "$bundle" ]; then cp -R "$bundle"/. "$work"/; else extract_archive "$bundle"; fi
 else
-  pkg="$(node -p "require('./devkit.json').sources['$platform'].package")"
+  pkg="@aither-runtime/sdk-js-$platform@$(cat VERSION)"
   echo "Downloading pinned native bundle from npm: $pkg"
   (cd "$work" && npm pack "$pkg" --silent >/dev/null)
   extract_archive "$work"/*.tgz

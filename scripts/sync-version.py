@@ -21,18 +21,6 @@ SEMVER = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?"
 # Patterns are anchored to release-version contexts so historical version
 # mentions (for example "published 0.3.0") are left alone.
 TARGETS = {
-    "devkit.json": [
-        rf'("bundleVersion": ")({SEMVER})(")',
-        # Devkit pins must track the release or the helper scripts keep
-        # downloading stale artifacts (issue #205). The R2 object keys
-        # under "r2" are historical uploads and intentionally not synced.
-        rf'("@aither-runtime/sdk-js-(?:linux-x64|linux-arm64|win32-x64|darwin-arm64)@)({SEMVER})(")',
-        rf'("maven": "io\.github\.watashi-00:aither-sdk:)({SEMVER})(")',
-    ],
-    "scripts/devkit-java.sh": [
-        # Hardcoded fallback coordinate used when node is unavailable.
-        rf"(io\.github\.watashi-00:aither-sdk:)({SEMVER})(')",
-    ],
     "sdks/aither-js/package.json": [
         rf'("version": ")({SEMVER})(")',
         rf'("@aither-runtime/sdk-js-(?:linux-x64|linux-arm64|win32-x64|darwin-arm64)": ")({SEMVER})(")',

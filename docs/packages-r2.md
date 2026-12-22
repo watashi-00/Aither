@@ -15,10 +15,12 @@ published there.
 
 ## Trust model
 
-Trust comes from hashes pinned in this repository (`devkit.json`), not from
-the mirror. Devkit scripts verify SHA-256 whenever a hash is pinned and
-refuse a mismatched download. Always verify manually downloaded files
-against `devkit.json` / `index.json` before installing them.
+The mirror is a convenience channel, not a trust root. npm and Maven
+Central remain the official channels and carry their own artifact
+integrity; the devkit bootstraps download from those registries, never
+from R2. Files fetched from R2 by hand are not verified by any script in
+this repository, so treat a manual R2 download as unverified bytes and
+prefer the registry artifact or a workflow artifact whenever one exists.
 
 ## Java artifacts from R2
 
@@ -27,8 +29,8 @@ R2 and install them into the local Maven repository:
 
 ```bash
 base=https://packages.studiosync.com.br/aither/0.7.0/java
-curl -fsSLO "$base/aither-service-client-0.5.0.jar"
-curl -fsSLO "$base/aither-service-client-0.5.0.pom"
+curl -fsSLO "$base/aither-service-client-0.7.0.jar"
+curl -fsSLO "$base/aither-service-client-0.7.0.pom"
 mvn install:install-file \
   -Dfile=aither-service-client-0.7.0.jar \
   -DpomFile=aither-service-client-0.7.0.pom
@@ -49,6 +51,6 @@ workflow still succeeds:
 - `R2_ENDPOINT` — `https://<account-id>.r2.cloudflarestorage.com`
 
 Create the token in the Cloudflare dashboard under R2 -> Manage R2 API
-Tokens, then add the three secrets in GitHub repository settings. After an
-upload, pin the new objects and their SHA-256 in `devkit.json` in a reviewed
-pull request; do not edit hashes without verifying the uploaded bytes.
+Tokens, then add the three secrets in GitHub repository settings. The
+upload job prints the SHA-256 of every object it uploads in the workflow
+log; that log is the record, there is no hash file to maintain by hand.
