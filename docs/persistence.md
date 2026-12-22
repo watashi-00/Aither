@@ -217,10 +217,22 @@ traffic. When `ssl = true`, the client sends an SSLRequest, requires the
 server to accept TLS, and upgrades the channel with certificate-chain and
 server-hostname verification enabled by default; `ssl_verify = false` is
 an explicit opt-out for controlled environments, and `ssl_ca_file` adds a
-custom CA bundle. Cleartext, MD5, and SASL SCRAM-SHA-256 password
-authentication are supported, including verification of the SCRAM server
-signature. No Lua packages need to be installed for PostgreSQL; the
-optional `luaossl` dependency belongs to the Qdrant store only.
+custom CA bundle. TLS is opt-in: `ssl` defaults to `false`, so plaintext
+setups keep working, but the authentication policy guards the password.
+Cleartext and MD5 password authentication are refused on a plaintext
+connection, before any password material is sent, because a server or
+anything impersonating one could otherwise collect the password or an
+offline-attackable MD5 response; both work over TLS. SASL
+SCRAM-SHA-256 works with or without TLS and the SCRAM server signature
+is always verified, but without TLS there is no confidentiality for the
+session data and no server authentication beyond that signature. When
+TLS is active and the server offers `SCRAM-SHA-256-PLUS`, the client
+prefers it with RFC 5929 `tls-server-end-point` channel binding from
+the peer certificate; when the server offers only `SCRAM-SHA-256` over
+TLS, it falls back to plain SCRAM without channel binding. There is no
+plaintext password escape hatch: a server that only offers cleartext or
+MD5 requires `ssl = true`. No Lua packages need to be installed for
+PostgreSQL; the optional `luaossl` dependency belongs to the Qdrant store only.
 
 Configure the two stores independently:
 

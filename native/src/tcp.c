@@ -41,6 +41,8 @@ typedef int aither_socket;
 #define AITHER_POLL_WRITE POLLOUT
 #endif
 
+#include <openssl/evp.h>
+#include <openssl/objects.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
@@ -796,6 +798,47 @@ aither_transport_status aither_transport_tcp_open(
         NULL,
         out_channel
     );
+}
+
+aither_transport_status aither_transport_channel_tls_channel_binding(
+    aither_transport_channel *channel,
+    uint8_t *out,
+    size_t out_capacity,
+    size_t *out_size
+)
+{
+    if (channel == NULL || channel->tls_session == NULL) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    X509 *certificate = SSL_get1_peer_certificate(channel->tls_session);
+    if (certificate == NULL) {
+        return AITHER_TRANSPORT_TLS_ERROR;
+    }
+    int digest_nid = NID_undef;
+    int signature_nid = X509_get_signature_nid(certificate);
+    if (signature_nid == NID_undef
+        || OBJ_find_sigid_algs(signature_nid, &digest_nid, NULL) != 1
+        || digest_nid == NID_md5
+        || digest_nid == NID_sha1) {
+        digest_nid = NID_sha256;
+    }
+    const EVP_MD *digest = EVP_get_digestbynid(digest_nid);
+    unsigned char hash[EVP_MAX_MD_SIZE];
+    unsigned int hash_size = 0;
+    int hashed = digest != NULL
+        && X509_digest(certificate, digest, hash, &hash_size) == 1;
+    X509_free(certificate);
+    if (!hashed || hash_size == 0) {
+        return AITHER_TRANSPORT_TLS_ERROR;
+    }
+    if (out_size != NULL) {
+        *out_size = hash_size;
+    }
+    if (out == NULL || out_capacity < hash_size) {
+        return AITHER_TRANSPORT_INVALID_ARGUMENT;
+    }
+    memcpy(out, hash, hash_size);
+    return AITHER_TRANSPORT_OK;
 }
 
 aither_transport_status aither_transport_tcp_listen(

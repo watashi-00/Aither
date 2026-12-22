@@ -284,6 +284,26 @@ static int transport_channel_start_tls(lua_State *state)
     return 1;
 }
 
+static int transport_channel_tls_channel_binding(lua_State *state)
+{
+    lua_transport_channel *channel = check_channel(state, 1);
+    unsigned char binding[64];
+    size_t binding_size = 0;
+    aither_transport_status status =
+        aither_transport_channel_tls_channel_binding(
+            channel->channel, binding, sizeof(binding), &binding_size);
+    if (status == AITHER_TRANSPORT_INVALID_ARGUMENT) {
+        lua_pushnil(state);
+        return 1;
+    }
+    if (status != AITHER_TRANSPORT_OK) {
+        return luaL_error(state, "transport tls_channel_binding failed: %s",
+            aither_transport_status_name(status));
+    }
+    lua_pushlstring(state, (const char *)binding, binding_size);
+    return 1;
+}
+
 static int transport_channel_close(lua_State *state)
 {
     lua_transport_channel *channel = (lua_transport_channel *)luaL_checkudata(
@@ -1146,6 +1166,7 @@ static const luaL_Reg channel_methods[] = {
     { "receive", transport_channel_receive },
     { "try_receive", transport_channel_try_receive },
     { "start_tls", transport_channel_start_tls },
+    { "tls_channel_binding", transport_channel_tls_channel_binding },
     { "close", transport_channel_close },
     { NULL, NULL }
 };

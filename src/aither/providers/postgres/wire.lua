@@ -5,8 +5,12 @@
 -- external Lua packages. TLS upgrades go through channel:start_tls, which
 -- reuses the same native TLS stack as the rest of the runtime.
 --
--- Supported authentication: trust (AuthenticationOk), cleartext password,
--- MD5 password, and SASL SCRAM-SHA-256 with server signature verification.
+-- Supported authentication: trust (AuthenticationOk), cleartext password
+-- and MD5 password over TLS only, and SASL SCRAM-SHA-256 with server
+-- signature verification, preferring SCRAM-SHA-256-PLUS channel binding
+-- when TLS is active and the server offers it. Cleartext and MD5 are
+-- refused on a plaintext channel so a server, or anything impersonating
+-- one, cannot collect the password or an offline-attackable MD5 response.
 -- Queries without parameters use the simple query protocol; queries with
 -- parameters use the extended protocol with text-format parameters and
 -- text-format results. Row fields are returned as strings, SQL NULL is an
@@ -518,11 +522,22 @@ local function require_password(options, mechanism)
     return options.password
 end
 
+local function refuse_password_without_tls(tls_active, mechanism)
+    if tls_active then
+        return nil
+    end
+    return "PostgreSQL server requested " .. mechanism
+        .. " authentication without TLS; refusing to send password"
+        .. " material over a plaintext connection, set ssl = true"
+        .. " or configure SCRAM-SHA-256 or trust authentication"
+end
+
 -- Drives the startup phase: optional TLS upgrade, StartupMessage, and
 -- authentication until ReadyForQuery. Returns true or nil plus an error.
 local function startup(client, options)
     local transport = client._transport
     local channel = client._channel
+    local tls_active = false
 
     if options.ssl then
         local request = pack_i32(8) .. pack_i32(SSL_REQUEST_CODE)
@@ -550,6 +565,7 @@ local function startup(client, options)
         if not tls_ok then
             return nil, "PostgreSQL TLS upgrade failed: " .. tostring(tls_failure)
         end
+        tls_active = true
     end
 
     local startup_payload = pack_i32(PROTOCOL_VERSION)
@@ -590,6 +606,11 @@ local function startup(client, options)
             if code == 0 then
                 -- AuthenticationOk; ParameterStatus and ReadyForQuery follow.
             elseif code == 3 then
+                local refusal = refuse_password_without_tls(
+                    tls_active, "cleartext password")
+                if refusal then
+                    return nil, refusal
+                end
                 local password, password_error =
                     require_password(options, "cleartext password")
                 if not password then
@@ -601,6 +622,11 @@ local function startup(client, options)
                     return nil, tostring(send_failure)
                 end
             elseif code == 5 then
+                local refusal = refuse_password_without_tls(
+                    tls_active, "MD5 password")
+                if refusal then
+                    return nil, refusal
+                end
                 local password, password_error =
                     require_password(options, "MD5 password")
                 if not password then
@@ -634,25 +660,55 @@ local function startup(client, options)
                         payload:sub(offset, terminator - 1)
                     offset = terminator + 1
                 end
-                local supported = false
+                local offers_plain = false
+                local offers_plus = false
                 for _, mechanism in ipairs(mechanisms) do
                     if mechanism == "SCRAM-SHA-256" then
-                        supported = true
+                        offers_plain = true
+                    elseif mechanism == "SCRAM-SHA-256-PLUS" then
+                        offers_plus = true
                     end
                 end
-                if not supported then
+                -- Prefer channel binding when TLS is active and the
+                -- transport exposes the tls-server-end-point value.
+                -- Without it, fall back to plain SCRAM-SHA-256 when the
+                -- server offers it; PLUS alone is unusable without TLS.
+                local channel_binding = nil
+                if tls_active and offers_plus
+                    and channel.tls_channel_binding then
+                    local binding_ok, binding = pcall(
+                        channel.tls_channel_binding, channel)
+                    if binding_ok and type(binding) == "string"
+                        and #binding > 0 then
+                        channel_binding = binding
+                    end
+                end
+                local mechanism = nil
+                local gs2_header = "n,,"
+                if channel_binding then
+                    mechanism = "SCRAM-SHA-256-PLUS"
+                    gs2_header = "p=tls-server-end-point,,"
+                elseif offers_plain then
+                    mechanism = "SCRAM-SHA-256"
+                end
+                if not mechanism then
                     return nil, "PostgreSQL server does not offer the supported"
                         .. " SASL mechanism SCRAM-SHA-256"
+                        .. (offers_plus and not tls_active
+                            and " (SCRAM-SHA-256-PLUS requires ssl = true)"
+                            or "")
                 end
                 local client_nonce = base64_encode(transport.random_bytes(18))
                 local client_first_bare = "n=,r=" .. client_nonce
-                local client_first = "n,," .. client_first_bare
+                local client_first = gs2_header .. client_first_bare
                 scram = {
                     password = password,
                     client_nonce = client_nonce,
-                    client_first_bare = client_first_bare
+                    client_first_bare = client_first_bare,
+                    channel_binding_data = gs2_header
+                        .. (channel_binding or "")
                 }
-                local initial = "SCRAM-SHA-256\0"
+                local initial = mechanism .. "\0"
                     .. pack_i32(#client_first) .. client_first
                 local send_ok, send_failure = pcall(
                     client._send, client, frontend_message("p", initial))
@@ -680,7 +736,9 @@ local function startup(client, options)
                 end
                 local salted_password = transport.pbkdf2_sha256(
                     scram.password, salt, iterations, 32)
-                local client_final_without_proof = "c=biws,r=" .. server_nonce
+                local client_final_without_proof = "c="
+                    .. base64_encode(scram.channel_binding_data)
+                    .. ",r=" .. server_nonce
                 local auth_message = scram.client_first_bare .. ","
                     .. server_first .. "," .. client_final_without_proof
                 local client_key = transport.hmac_sha256(

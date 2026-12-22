@@ -34,6 +34,9 @@ local fake_state = {
     ssl_answer = "S",
     sasl_mechanisms = nil,
     corrupt_server_signature = false,
+    channel_binding = string.rep("\1", 32),
+    expected_channel_binding = string.rep("\1", 32),
+    sasl_mechanism_used = nil,
     scram_proof_verified = false,
     send_notice = false,
     oversized_response = false
@@ -392,7 +395,9 @@ local function new_fake_channel()
         elseif self.state == "auth_sasl_initial" then
             local terminator = payload:find("\0", 1, true)
             local mechanism = payload:sub(1, terminator - 1)
-            assert(mechanism == "SCRAM-SHA-256")
+            assert(mechanism == "SCRAM-SHA-256"
+                or mechanism == "SCRAM-SHA-256-PLUS")
+            fake_state.sasl_mechanism_used = mechanism
             local client_first = payload:sub(terminator + 5)
             local client_nonce = client_first:match("r=([^,]+)$")
             assert(client_nonce, "client-first must carry a nonce")
@@ -401,8 +406,11 @@ local function new_fake_channel()
             local iterations = 4096
             local server_first = "r=" .. server_nonce
                 .. ",s=" .. base64_encode(salt) .. ",i=" .. iterations
+            local bare_offset = client_first:find(",,n=", 1, true)
+            assert(bare_offset, "client-first must carry a GS2 header")
             self.scram = {
-                client_first_bare = client_first:sub(4),
+                mechanism = mechanism,
+                client_first_bare = client_first:sub(bare_offset + 2),
                 server_first = server_first,
                 server_nonce = server_nonce,
                 salt = salt,
@@ -413,7 +421,19 @@ local function new_fake_channel()
         elseif self.state == "auth_sasl_final" then
             local proof = base64_decode(payload:match(",p=([^,]+)$"))
             local client_final_without_proof =
-                payload:match("^(c=biws,r=[^,]+),p=")
+                payload:match("^(c=[^,]+,r=[^,]+),p=")
+            assert(client_final_without_proof)
+            local expected_binding = self.scram.mechanism
+                    == "SCRAM-SHA-256-PLUS"
+                and base64_encode("p=tls-server-end-point,,"
+                    .. fake_state.expected_channel_binding)
+                or "biws"
+            if payload:match("^c=([^,]+),") ~= expected_binding then
+                self.state = "dead"
+                self:_queue(error_response(
+                    "channel binding value does not match"))
+                return
+            end
             local auth_message = self.scram.client_first_bare .. ","
                 .. self.scram.server_first .. ","
                 .. client_final_without_proof
@@ -592,7 +612,15 @@ local function new_fake_channel()
         return chunk
     end
 
+    function channel:tls_channel_binding()
+        if not self.tls_active then
+            return nil
+        end
+        return fake_state.channel_binding
+    end
+
     function channel:start_tls(host, verify, ca_file, timeout_ms)
+        self.tls_active = true
         fake_state.tls_calls[#fake_state.tls_calls + 1] = {
             host = host,
             verify = verify,
@@ -1001,14 +1029,76 @@ assert(not tls_refused_ok)
 assert(tostring(tls_refused_error):find("does not support TLS", 1, true))
 fake_state.ssl_answer = "S"
 
--- Authentication mechanisms.
-for _, mode in ipairs({ "cleartext", "md5", "scram" }) do
+-- Authentication mechanisms. Cleartext and MD5 run over TLS; SCRAM
+-- also works on a plaintext channel.
+for _, mode in ipairs({ "cleartext", "md5" }) do
     fake_state.auth_mode = mode
-    Common.with_connection(direct_options, direct_call, function(client)
+    Common.with_connection({
+        database = "aither_test",
+        user = "aither_test",
+        password = "never-logged",
+        ssl = true
+    }, direct_call, function(client)
         assert(client:query("SELECT $1", "x")[1].value == "ok")
     end)
 end
+fake_state.auth_mode = "scram"
+Common.with_connection(direct_options, direct_call, function(client)
+    assert(client:query("SELECT $1", "x")[1].value == "ok")
+end)
 assert(fake_state.scram_proof_verified)
+assert(fake_state.sasl_mechanism_used == "SCRAM-SHA-256")
+fake_state.auth_mode = "trust"
+
+-- Cleartext and MD5 without TLS are refused before any password
+-- material is sent.
+for _, mode in ipairs({ "cleartext", "md5" }) do
+    fake_state.auth_mode = mode
+    local messages_before = fake_state.password_messages
+    local refused_ok, refused_error = pcall(function()
+        Common.with_connection(direct_options, direct_call, function() end)
+    end)
+    assert(not refused_ok)
+    assert(tostring(refused_error):find(
+        "without TLS; refusing to send password material", 1, true))
+    assert(tostring(refused_error):find("ssl = true", 1, true))
+    assert(fake_state.password_messages == messages_before)
+end
+fake_state.auth_mode = "trust"
+
+-- SCRAM-SHA-256-PLUS is preferred over TLS when offered, with the
+-- tls-server-end-point binding verified by the fake server. A binding
+-- value that does not match the server certificate fails startup.
+fake_state.auth_mode = "scram"
+fake_state.sasl_mechanisms = { "SCRAM-SHA-256-PLUS", "SCRAM-SHA-256" }
+local tls_scram_options = {
+    database = "aither_test",
+    user = "aither_test",
+    password = "never-logged",
+    ssl = true
+}
+Common.with_connection(tls_scram_options, direct_call, function(client)
+    assert(client:query("SELECT $1", "x")[1].value == "ok")
+end)
+assert(fake_state.sasl_mechanism_used == "SCRAM-SHA-256-PLUS")
+
+fake_state.channel_binding = string.rep("\2", 32)
+local tampered_ok, tampered_error = pcall(function()
+    Common.with_connection(tls_scram_options, direct_call, function() end)
+end)
+assert(not tampered_ok)
+assert(tostring(tampered_error):find(
+    "channel binding value does not match", 1, true))
+fake_state.channel_binding = fake_state.expected_channel_binding
+
+-- Over TLS with only plain SCRAM offered, authentication still works
+-- without channel binding.
+fake_state.sasl_mechanisms = { "SCRAM-SHA-256" }
+Common.with_connection(tls_scram_options, direct_call, function(client)
+    assert(client:query("SELECT $1", "x")[1].value == "ok")
+end)
+assert(fake_state.sasl_mechanism_used == "SCRAM-SHA-256")
+fake_state.sasl_mechanisms = nil
 fake_state.auth_mode = "trust"
 
 -- A store operation over SCRAM end to end.
@@ -1026,7 +1116,8 @@ local wrong_ok, wrong_error = pcall(function()
     Common.with_connection({
         database = "aither_test",
         user = "aither_test",
-        password = "wrong-password-value"
+        password = "wrong-password-value",
+        ssl = true
     }, direct_call, function() end)
 end)
 assert(not wrong_ok)
@@ -1038,7 +1129,8 @@ local password_messages_before = fake_state.password_messages
 local missing_ok, missing_error = pcall(function()
     Common.with_connection({
         database = "aither_test",
-        user = "aither_test"
+        user = "aither_test",
+        ssl = true
     }, direct_call, function() end)
 end)
 assert(not missing_ok)
@@ -1061,6 +1153,8 @@ local plus_ok, plus_error = pcall(function()
 end)
 assert(not plus_ok)
 assert(tostring(plus_error):find("does not offer", 1, true))
+assert(tostring(plus_error):find(
+    "SCRAM-SHA-256-PLUS requires ssl = true", 1, true))
 fake_state.sasl_mechanisms = nil
 
 -- A forged SCRAM server signature is rejected.

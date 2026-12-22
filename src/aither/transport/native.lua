@@ -3,6 +3,7 @@
 ---@field receive fun(self: AitherTransportChannel, capacity: integer|nil, timeout_ms: integer|nil): string|nil
 ---@field try_receive fun(self: AitherTransportChannel, capacity: integer|nil): string|nil, "pending"|nil
 ---@field start_tls fun(self: AitherTransportChannel, host: string, verify: boolean, ca_file: string|nil, timeout_ms: integer|nil): boolean
+---@field tls_channel_binding fun(self: AitherTransportChannel): string|nil
 ---@field close fun(self: AitherTransportChannel)
 
 ---@class AitherTransportListener

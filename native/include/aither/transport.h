@@ -88,6 +88,21 @@ aither_transport_status aither_transport_channel_start_tls(
     uint32_t timeout_ms
 );
 
+/*
+ * Writes the RFC 5929 tls-server-end-point channel binding value for the
+ * channel TLS session: the hash of the peer certificate with the
+ * certificate signature hash, or SHA-256 when that hash is MD5 or SHA-1.
+ * Returns AITHER_TRANSPORT_INVALID_ARGUMENT when the channel has no TLS
+ * session or the output buffer is too small; out_size always receives
+ * the binding length when it is non-NULL.
+ */
+aither_transport_status aither_transport_channel_tls_channel_binding(
+    aither_transport_channel *channel,
+    uint8_t *out,
+    size_t out_capacity,
+    size_t *out_size
+);
+
 /* Opens a TCP listener on the given host and port. Port zero selects an ephemeral port. */
 aither_transport_status aither_transport_tcp_listen(
     const char *host,
