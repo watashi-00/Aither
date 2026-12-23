@@ -48,6 +48,31 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
         public Type {
             Objects.requireNonNull(kind, "kind");
             fields = fields == null ? Map.of() : Map.copyOf(fields);
+            // Optional means the value may be absent, which only a
+            // parameter, a table field and the return value can
+            // represent. The transport has no absent array item (a
+            // null item becomes a hole in the Lua table, not a dense
+            // array) and no absent map value (a null value becomes a
+            // missing key), so the Runtime loader rejects optional on
+            // array items and map values. The same rejection applies
+            // here so a declaration built without the loader cannot
+            // promise values the transport silently drops.
+            if (items != null && items.optional()) {
+                throw new IllegalArgumentException(
+                    "Extension function declaration is invalid: optional"
+                        + " is not supported on array items: the transport"
+                        + " has no absent array item; declare optional on"
+                        + " the containing array itself, or wrap each item"
+                        + " in a table with optional fields");
+            }
+            if (values != null && values.optional()) {
+                throw new IllegalArgumentException(
+                    "Extension function declaration is invalid: optional"
+                        + " is not supported on map values: the transport"
+                        + " has no absent map value; declare optional on"
+                        + " the containing map itself, or wrap each value"
+                        + " in a table with optional fields");
+            }
         }
 
         /** Declared type kinds. */
@@ -103,20 +128,28 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
             Map<String, Type> params = new LinkedHashMap<>();
             if (function.get("params") instanceof Map<?, ?> paramMap) {
                 for (Map.Entry<?, ?> param : paramMap.entrySet()) {
+                    String field = String.valueOf(param.getKey());
                     params.put(
-                        String.valueOf(param.getKey()),
-                        parseType(param.getValue()));
+                        field,
+                        parseType(
+                            param.getValue(),
+                            name + ".params." + field,
+                            null));
                 }
             }
             Type returns = function.containsKey("returns")
-                ? parseType(function.get("returns"))
+                ? parseType(function.get("returns"), name + ".returns", null)
                 : null;
             parsed.put(name, new Function(name, description, params, returns));
         }
         return new ExtensionDeclaration(parsed);
     }
 
-    private static Type parseType(Object value) {
+    // container is null where an absent value has a representation (a
+    // parameter, a table field, the return value) and names the
+    // container ("array items" or "map values") where it does not, so
+    // optional can be rejected there naming the function and field.
+    private static Type parseType(Object value, String path, String container) {
         if (value instanceof String name) {
             return Type.scalar(kindOf(name), false);
         }
@@ -126,19 +159,34 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
         }
         Type.Kind kind = kindOf(String.valueOf(map.get("type")));
         boolean optional = Boolean.TRUE.equals(map.get("optional"));
+        if (optional && container != null) {
+            boolean arrayItems = container.equals("array items");
+            throw new IllegalArgumentException(
+                "Extension function declaration is invalid: " + path
+                    + " optional is not supported on " + container
+                    + ": the transport has no absent "
+                    + (arrayItems ? "array item" : "map value")
+                    + "; declare optional on the containing "
+                    + (arrayItems ? "array" : "map")
+                    + " itself, or wrap each "
+                    + (arrayItems ? "item" : "value")
+                    + " in a table with optional fields");
+        }
         Map<String, Type> fields = new LinkedHashMap<>();
         if (map.get("fields") instanceof Map<?, ?> fieldMap) {
             for (Map.Entry<?, ?> field : fieldMap.entrySet()) {
+                String fieldName = String.valueOf(field.getKey());
                 fields.put(
-                    String.valueOf(field.getKey()),
-                    parseType(field.getValue()));
+                    fieldName,
+                    parseType(
+                        field.getValue(), path + "." + fieldName, null));
             }
         }
         Type items = map.containsKey("items")
-            ? parseType(map.get("items"))
+            ? parseType(map.get("items"), path + "[]", "array items")
             : null;
         Type values = map.containsKey("values")
-            ? parseType(map.get("values"))
+            ? parseType(map.get("values"), path + "{}", "map values")
             : null;
         Double min = map.get("min") instanceof Number bound
             ? bound.doubleValue()

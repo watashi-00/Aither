@@ -207,6 +207,111 @@ test("optional return generates a nullable promise", () => {
   assert.match(types, /maybe\(\): Promise<string \| null>;/);
 });
 
+test("optional array items and map values are rejected, not dropped", () => {
+  // The transport has no absent array item or map value, so a
+  // declaration built without the Runtime loader fails here naming
+  // the function and field instead of generating a type that silently
+  // drops the optional marker.
+  assert.throws(
+    () => generateExtensionTypes(
+      "example.collect",
+      {
+        collect: {
+          params: {
+            tags: {
+              type: "array",
+              items: { type: "string", optional: true }
+            }
+          }
+        }
+      },
+      "CollectExtension"
+    ),
+    /collect\.params\.tags\[\] optional is not supported on array items/
+  );
+  assert.throws(
+    () => generateExtensionTypes(
+      "example.collect",
+      {
+        collect: {
+          params: {
+            labels: {
+              type: "map",
+              values: { type: "string", optional: true }
+            }
+          }
+        }
+      },
+      "CollectExtension"
+    ),
+    /collect\.params\.labels\{\} optional is not supported on map values/
+  );
+  assert.throws(
+    () => generateExtensionTypes(
+      "example.collect",
+      {
+        collect: {
+          returns: {
+            type: "array",
+            items: {
+              type: "array",
+              items: { type: "integer", optional: true }
+            }
+          }
+        }
+      },
+      "CollectExtension"
+    ),
+    /collect\.returns\[\]\[\] optional is not supported on array items/
+  );
+  assert.throws(
+    () => generateExtensionTypes(
+      "example.collect",
+      {
+        collect: {
+          returns: {
+            type: "table",
+            fields: {
+              labels: {
+                type: "map",
+                values: { type: "string", optional: true }
+              }
+            }
+          }
+        }
+      },
+      "CollectExtension"
+    ),
+    /collect\.returns\.labels\{\} optional is not supported on map values/
+  );
+  // Optional stays supported where absence has a representation: the
+  // array or map itself, and a field of a table inside items.
+  const types = generateExtensionTypes(
+    "example.collect",
+    {
+      collect: {
+        params: {
+          tags: { type: "array", optional: true, items: "string" },
+          rows: {
+            type: "array",
+            items: {
+              type: "table",
+              fields: { note: { type: "string", optional: true } }
+            }
+          }
+        },
+        returns: { type: "array", optional: true, items: "string" }
+      }
+    },
+    "CollectExtension"
+  );
+  assert.match(types, /tags\?: string\[\];/);
+  assert.match(types, /note\?: string;/);
+  assert.match(
+    types,
+    /collect\(params: CollectParams\): Promise<string\[\] \| null>;/);
+});
+
 test("interface name must be a valid, non-colliding identifier", () => {
   assert.throws(
     () => generateExtensionTypes("example.x", declaration, "not valid!"),
