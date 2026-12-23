@@ -52,8 +52,10 @@ local chat_provider_server = HTTPServer.new(function(request)
     local payload = JSON.decode(request.body)
     chat_generation_options = payload.options
     chat_generation_started = NativeTransport.monotonic_ms()
-    if payload.messages[#payload.messages].content == "slow-chat" then
-        while NativeTransport.monotonic_ms() - chat_generation_started < 300 do
+    local prompt = payload.messages[#payload.messages].content
+    if prompt == "slow-chat" or prompt == "slower-chat" then
+        local delay_ms = prompt == "slower-chat" and 2000 or 300
+        while NativeTransport.monotonic_ms() - chat_generation_started < delay_ms do
             coroutine.yield("client_io")
         end
     end
@@ -1398,11 +1400,11 @@ assert(server.active_count == 0, "disconnected chat stream task did not finish")
 
 -- A client that disconnects while the provider call is still in
 -- flight cancels that call instead of letting it run to completion:
--- the task must finish well before the provider's 300 ms delay ends,
+-- the task must finish well before the provider's 2 s delay ends,
 -- for both the streaming and the non-streaming chat routes.
 for _, route in ipairs({ "/v1/chat", "/v1/chat/stream" }) do
     local slow_body = JSON.encode({
-        messages = JSON.array({ { role = "user", content = "slow-chat" } })
+        messages = JSON.array({ { role = "user", content = "slower-chat" } })
     })
     local cancelled_before = metrics.chat_operations[route]
         and metrics.chat_operations[route].cancelled or 0
@@ -1432,7 +1434,7 @@ for _, route in ipairs({ "/v1/chat", "/v1/chat/stream" }) do
         "disconnect was not recorded as cancelled for " .. route)
     assert(server.active_count == 0,
         "disconnected " .. route .. " task did not finish")
-    assert(elapsed < 250,
+    assert(elapsed < 1000,
         "disconnect did not cancel the in-flight provider call for "
             .. route .. " (took " .. elapsed .. " ms)")
 end

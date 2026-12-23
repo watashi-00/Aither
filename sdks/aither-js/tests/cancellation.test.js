@@ -17,6 +17,24 @@ const bundledAddonPath = path.join(
   "aither_napi.node"
 );
 const hasNativeRuntime = existsSync(addonPath) || existsSync(bundledAddonPath);
+// These tests run a loopback provider server. The Deno CI leg runs
+// without --allow-net, where listen() never settles; skip there instead
+// of hanging. Node and Bun grant loopback access unconditionally.
+const hasNetworkAccess = globalThis.Deno?.permissions?.querySync
+  ? globalThis.Deno.permissions.querySync({ name: "net" }).state === "granted"
+  : true;
+const skipReason = !hasNativeRuntime || !hasNetworkAccess;
+
+// The provider socket close is observed asynchronously by the server
+// (notably under Bun), so poll briefly instead of asserting at once.
+async function waitForDisconnect(provider) {
+  const deadline = Date.now() + 2000;
+  while (provider.state.disconnects === 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(provider.state.disconnects, 1,
+    "provider socket was not closed on abort");
+}
 
 // A loopback OpenAI-compatible provider whose behavior is selected by
 // the last user message: "slow" answers after a long delay, "flaky"
@@ -94,7 +112,7 @@ function providerConfig(baseUrl, extra = {}) {
 }
 
 test("chat AbortSignal interrupts the in-flight provider call without retry or fallback", {
-  skip: !hasNativeRuntime
+  skip: skipReason
 }, async () => {
   const provider = await startProvider();
   const runtime = await createRuntime({
@@ -122,8 +140,7 @@ test("chat AbortSignal interrupts the in-flight provider call without retry or f
       "abort did not interrupt the provider call");
     assert.equal(provider.state.requests, 1,
       "cancelled chat was retried or fell back");
-    assert.equal(provider.state.disconnects, 1,
-      "provider socket was not closed on abort");
+    await waitForDisconnect(provider);
   } finally {
     await runtime.close();
     await provider.close();
@@ -131,7 +148,7 @@ test("chat AbortSignal interrupts the in-flight provider call without retry or f
 });
 
 test("chat AbortSignal during retry backoff stops before the next attempt", {
-  skip: !hasNativeRuntime
+  skip: skipReason
 }, async () => {
   const provider = await startProvider();
   const runtime = await createRuntime({
@@ -165,7 +182,7 @@ test("chat AbortSignal during retry backoff stops before the next attempt", {
 });
 
 test("chatStream AbortSignal interrupts while waiting for response headers", {
-  skip: !hasNativeRuntime
+  skip: skipReason
 }, async () => {
   const provider = await startProvider();
   const runtime = await createRuntime({
@@ -187,7 +204,7 @@ test("chatStream AbortSignal interrupts while waiting for response headers", {
     assert.ok(Date.now() - started < 2000,
       "abort did not interrupt stream opening");
     assert.equal(provider.state.requests, 1);
-    assert.equal(provider.state.disconnects, 1);
+    await waitForDisconnect(provider);
   } finally {
     await runtime.close();
     await provider.close();
@@ -195,7 +212,7 @@ test("chatStream AbortSignal interrupts while waiting for response headers", {
 });
 
 test("Aitheron chat AbortSignal discards the incomplete turn", {
-  skip: !hasNativeRuntime
+  skip: skipReason
 }, async () => {
   const provider = await startProvider();
   const runtime = await createRuntime({
@@ -233,7 +250,7 @@ test("Aitheron chat AbortSignal discards the incomplete turn", {
 });
 
 test("an already-aborted chat signal never reaches the provider", {
-  skip: !hasNativeRuntime
+  skip: skipReason
 }, async () => {
   const provider = await startProvider();
   const runtime = await createRuntime({
