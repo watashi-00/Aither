@@ -111,7 +111,9 @@ public final class JniBoundarySmokeTest {
                 }
             }
 
-            try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
+            // Load before start: extensions that register startup hooks,
+            // such as observability event callbacks, require this order.
+            try (AitherRuntime runtime = AitherRuntime.builder().build()) {
                 List<?> extensions = runtime.loadExtensions(
                     ExtensionLoadOptions.builder()
                         .localDirectory(extensionRoot)
@@ -129,6 +131,7 @@ public final class JniBoundarySmokeTest {
                     );
                 }
 
+                runtime.start();
                 Object extensionResponse = runtime.invokeExtension(
                     "example.java-second",
                     "echo",

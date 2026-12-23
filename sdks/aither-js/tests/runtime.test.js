@@ -1376,3 +1376,43 @@ test("close racing a pending operation settles both exactly once", async () => {
     );
   }
 });
+
+test("extensions load before start and invocation waits for running", async () => {
+  const { adapter, calls } = createAdapter({
+    invoke: async (_handle, method, args) => {
+      calls.push({ method, args });
+      if (method === "load_extension") {
+        return { name: "example.metrics", state: "STARTED" };
+      }
+      if (method === "load_extensions") {
+        return [{ name: "example.other", state: "STARTED" }];
+      }
+      if (method === "invoke_extension") {
+        return { registered: true };
+      }
+      return null;
+    }
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+
+  const loaded = await runtime.loadExtension("extensions/metrics/manifest.lua", {});
+  assert.equal(loaded.state, "STARTED");
+  const discovered = await runtime.loadExtensions({ sources: [] });
+  assert.equal(discovered[0].name, "example.other");
+  await assert.rejects(
+    runtime.invokeExtension("example.metrics", "config", {}),
+    /requires RUNNING state/
+  );
+  await runtime.start();
+  const config = await runtime.invokeExtension("example.metrics", "config", {});
+  assert.equal(config.registered, true);
+  await runtime.close();
+  await assert.rejects(
+    runtime.loadExtension("extensions/metrics/manifest.lua", {}),
+    /CREATED or RUNNING state/
+  );
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ["load_extension", "load_extensions", "start", "invoke_extension", "stop", "destroy"]
+  );
+});
