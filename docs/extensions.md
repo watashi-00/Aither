@@ -651,6 +651,42 @@ module name. LuaRocks sources require an explicit `enabled` list unless
 `load_all = true` is set. Only load trusted code: extensions execute in the
 Runtime's Lua state and are not sandboxed.
 
+LuaRocks installs only the files the rockspec lists, so every file the loader
+expects in the tree needs an entry in the rockspec's `build.modules`, keyed
+by its full module name: the manifest (installed where the source scan looks
+for it), the entrypoint and the typed function declaration named by the
+manifest `functions` field (both resolved by module name), and any internal
+module the entrypoint `require`s. A file that sits beside the manifest in
+the source directory but has no `build.modules` entry is not installed into
+the tree. In particular, omitting the declaration module means
+`functions.lua` never reaches the tree: the loader's `require` of the
+declaration fails and the extension does not load, even though the same
+extension loads from a local directory where the declaration is read by
+path. The official metrics extension lists all four kinds of file:
+
+```lua
+build = {
+    type = "builtin",
+    modules = {
+        -- entrypoint = "init" installs as the package module itself
+        ["aither.extensions.metrics"] = "init.lua",
+        ["aither.extensions.metrics.manifest"] = "manifest.lua",
+        -- functions = "functions" in manifest.lua
+        ["aither.extensions.metrics.functions"] = "functions.lua",
+        -- internal module required by init.lua
+        ["aither_metrics.config"] = "aither_metrics/config.lua"
+    }
+}
+```
+
+The module names follow the namespace and the manifest fields: under the
+default `aither.extensions` namespace, an extension installed as
+`aither.extensions.<module>` resolves its entrypoint as that module when
+`entrypoint = "init"` and as `aither.extensions.<module>.<entrypoint>`
+otherwise, and its declaration as
+`aither.extensions.<module>.<functions>`. Name the `build.modules` keys
+exactly those module names, whatever the source files are called.
+
 For a generated rockspec, install it into a local tree with
 `luarocks --lua-version 5.5 --tree .luarocks make aither-sample-search-1.0.0-1.rockspec`,
 then point the Runtime's LuaRocks source at `.luarocks`. LuaRocks is needed for
