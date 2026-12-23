@@ -116,7 +116,8 @@ normalize_spec = function(extension_name, path, spec, depth)
         items = true,
         values = true,
         min = true,
-        max = true
+        max = true,
+        name = true
     }
     for key in next, spec do
         if not allowed[key] then
@@ -143,6 +144,16 @@ normalize_spec = function(extension_name, path, spec, depth)
     local normalized = { type = type_name }
     if optional then
         normalized.optional = true
+    end
+    local explicit_name = rawget(spec, "name")
+    if explicit_name ~= nil then
+        if type_name ~= "table" or not is_identifier(explicit_name) then
+            declaration_error(
+                extension_name,
+                path .. " name must be an identifier on a table type"
+            )
+        end
+        normalized.name = explicit_name
     end
     local minimum = rawget(spec, "min")
     local maximum = rawget(spec, "max")

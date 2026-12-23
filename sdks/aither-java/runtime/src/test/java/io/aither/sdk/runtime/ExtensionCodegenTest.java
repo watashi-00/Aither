@@ -2,6 +2,7 @@ package io.aither.sdk.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -75,6 +76,11 @@ final class ExtensionCodegenTest {
         assertTrue(source.contains("RecordResult record(RecordParams params);"));
         assertTrue(source.contains(
             "record ConfigResult(int port, long recordedEvents)"));
+        // Nested records are named after their field alone, never by
+        // stacking the declaration path.
+        assertTrue(source.contains("record RecordParams(Event event)"));
+        assertTrue(source.contains("record Event("));
+        assertTrue(!source.contains("RecordParamsEvent"));
 
         Path sourceFile = directory.resolve(
             "generated/metrics/MetricsExtension.java");
@@ -130,7 +136,7 @@ final class ExtensionCodegenTest {
             Class<?> recordParams = loader.loadClass(
                 "generated.metrics.MetricsExtension$RecordParams");
             Class<?> recordParamsEvent = loader.loadClass(
-                "generated.metrics.MetricsExtension$RecordParamsEvent");
+                "generated.metrics.MetricsExtension$Event");
             Object event = recordParamsEvent
                 .getDeclaredConstructor(Double.class, String.class)
                 .newInstance(12.5d, "chat");
@@ -167,5 +173,53 @@ final class ExtensionCodegenTest {
                     .forEach(File::delete);
             }
         }
+    }
+
+    @Test
+    void generatedNameCollisionNamesBothDeclarations() {
+        ExtensionDeclaration declaration =
+            ExtensionDeclaration.fromLoadMetadata(Map.of(
+                "name", "example.colliding",
+                "functions", Map.of(
+                    "record", Map.of(
+                        "params", Map.of(
+                            "cost", Map.of(
+                                "type", "table",
+                                "fields", Map.of("amount", "float")))),
+                    "snapshot", Map.of(
+                        "params", Map.of(
+                            "cost", Map.of(
+                                "type", "table",
+                                "fields", Map.of("currency", "string")))))));
+        IllegalArgumentException failure = assertThrows(
+            IllegalArgumentException.class,
+            () -> ExtensionCodegen.javaSource(
+                "example.colliding", declaration, "generated", "Colliding"));
+        assertTrue(failure.getMessage().contains("Cost collides"));
+        assertTrue(failure.getMessage().contains("record.params.cost"));
+        assertTrue(failure.getMessage().contains("snapshot.params.cost"));
+    }
+
+    @Test
+    void explicitDeclarationNameOverridesFieldName() {
+        ExtensionDeclaration declaration =
+            ExtensionDeclaration.fromLoadMetadata(Map.of(
+                "name", "example.named",
+                "functions", Map.of(
+                    "record", Map.of(
+                        "params", Map.of(
+                            "cost", Map.of(
+                                "type", "table",
+                                "name", "EventCost",
+                                "fields", Map.of("amount", "float")))),
+                    "snapshot", Map.of(
+                        "params", Map.of(
+                            "cost", Map.of(
+                                "type", "table",
+                                "fields", Map.of("currency", "string")))))));
+        String source = ExtensionCodegen.javaSource(
+            "example.named", declaration, "generated", "Named");
+        assertTrue(source.contains("record RecordParams(EventCost cost)"));
+        assertTrue(source.contains("record SnapshotParams(Cost cost)"));
     }
 }

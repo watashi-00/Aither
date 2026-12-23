@@ -161,6 +161,16 @@ declared `params` takes no argument in the generated interface; a
 function with no declared `returns` returns nothing and its result is
 not validated.
 
+Generated type names are short and predictable. Params and result types
+are the function name plus `Params` or `Result`, such as `RenderParams`
+and `RenderResult`. A nested table type is named after its field alone,
+so the `event` field generates `Event` and its `cost` field generates
+`Cost`, never a stacked path name. A table declaration may carry an
+explicit `name` when the developer wants a different type name, for
+example `{ type = "table", name = "EventCost", fields = { ... } }`.
+When two declarations would generate the same type name, generation
+fails naming both declarations; rename one with an explicit `name`.
+
 Range and precision rules:
 
 - `integer` accepts a whole number within the signed 64-bit range. A

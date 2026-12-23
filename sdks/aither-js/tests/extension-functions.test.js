@@ -133,3 +133,87 @@ test("TypeScript declarations are generated from the declaration", () => {
   assert.match(types, /port: number;/);
   assert.match(types, /collectors: Record<string, boolean>;/);
 });
+
+test("generated names use the field name without stacking the path", () => {
+  const types = generateExtensionTypes(
+    "dev.aither.metrics",
+    {
+      record: {
+        params: {
+          event: {
+            type: "table",
+            fields: {
+              cost: {
+                type: "table",
+                optional: true,
+                fields: { amount: { type: "float", optional: true } }
+              },
+              usage: {
+                type: "table",
+                optional: true,
+                fields: { prompt_tokens: { type: "integer", optional: true } }
+              }
+            }
+          }
+        },
+        returns: {
+          type: "table",
+          fields: { recorded: { type: "boolean" } }
+        }
+      }
+    },
+    "MetricsExtension"
+  );
+  assert.match(types, /export interface RecordParams \{\n  event: Event;\n\}/);
+  assert.match(types, /export interface Event \{/);
+  assert.match(types, /cost\?: Cost;/);
+  assert.match(types, /usage\?: Usage;/);
+  assert.doesNotMatch(types, /RecordParamsEvent/);
+});
+
+test("generated name collision names both declarations", () => {
+  assert.throws(
+    () => generateExtensionTypes(
+      "example.colliding",
+      {
+        record: {
+          params: {
+            cost: { type: "table", fields: { amount: "float" } }
+          }
+        },
+        snapshot: {
+          params: {
+            cost: { type: "table", fields: { currency: "string" } }
+          }
+        }
+      },
+      "Colliding"
+    ),
+    /Cost collides: declared at record\.params\.cost and snapshot\.params\.cost/
+  );
+});
+
+test("explicit declaration name overrides the field name", () => {
+  const types = generateExtensionTypes(
+    "example.named",
+    {
+      record: {
+        params: {
+          cost: {
+            type: "table",
+            name: "EventCost",
+            fields: { amount: "float" }
+          }
+        }
+      },
+      snapshot: {
+        params: {
+          cost: { type: "table", fields: { currency: "string" } }
+        }
+      }
+    },
+    "Named"
+  );
+  assert.match(types, /export interface RecordParams \{\n  cost: EventCost;\n\}/);
+  assert.match(types, /export interface SnapshotParams \{\n  cost: Cost;\n\}/);
+});

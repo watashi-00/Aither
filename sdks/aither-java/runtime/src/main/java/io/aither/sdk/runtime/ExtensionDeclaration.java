@@ -42,7 +42,8 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
         Type items,
         Type values,
         Double min,
-        Double max
+        Double max,
+        String name
     ) {
         public Type {
             Objects.requireNonNull(kind, "kind");
@@ -62,7 +63,7 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
         }
 
         static Type scalar(Kind kind, boolean optional) {
-            return new Type(kind, optional, Map.of(), null, null, null, null);
+            return new Type(kind, optional, Map.of(), null, null, null, null, null);
         }
 
         /** Whether the declared bounds fit in a Java int. */
@@ -145,7 +146,8 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
         Double max = map.get("max") instanceof Number bound
             ? bound.doubleValue()
             : null;
-        return new Type(kind, optional, fields, items, values, min, max);
+        String name = map.get("name") instanceof String text ? text : null;
+        return new Type(kind, optional, fields, items, values, min, max, name);
     }
 
     private static Type.Kind kindOf(String name) {

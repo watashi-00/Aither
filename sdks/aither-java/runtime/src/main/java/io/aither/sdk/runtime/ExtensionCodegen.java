@@ -18,6 +18,13 @@ import java.util.Objects;
  * tables become records, arrays become lists and maps become maps, so
  * no extension call returns {@code Object} or an untyped map for a
  * declared function.
+ *
+ * <p>Generated names stay short and predictable: params and result
+ * records are the function name plus {@code Params} or {@code Result},
+ * and a nested table record is named after its field alone, never by
+ * stacking the declaration path. A table declaration may carry an
+ * explicit {@code name} to override the field name. Two declarations
+ * generating the same type name fail generation, naming both.
  */
 public final class ExtensionCodegen {
 
@@ -44,6 +51,7 @@ public final class ExtensionCodegen {
         Objects.requireNonNull(interfaceName, "interfaceName");
 
         List<String> records = new ArrayList<>();
+        Map<String, String> generatedNames = new LinkedHashMap<>();
         List<String> methods = new ArrayList<>();
         List<String> names = new ArrayList<>(declaration.functions().keySet());
         names.sort(String::compareTo);
@@ -58,14 +66,17 @@ public final class ExtensionCodegen {
                     paramsType,
                     function.params(),
                     records,
-                    base + "Params"));
+                    generatedNames,
+                    name + ".params"));
             }
             String returnType = "void";
             if (function.returns() != null) {
                 returnType = javaType(
                     function.returns(),
                     base + "Result",
-                    records);
+                    name + ".returns",
+                    records,
+                    generatedNames);
             }
             StringBuilder method = new StringBuilder();
             if (function.description() != null) {
@@ -111,8 +122,10 @@ public final class ExtensionCodegen {
         String recordName,
         Map<String, ExtensionDeclaration.Type> fields,
         List<String> records,
-        String path
+        Map<String, String> generatedNames,
+        String origin
     ) {
+        registerName(recordName, origin, generatedNames);
         List<String> fieldNames = new ArrayList<>(fields.keySet());
         fieldNames.sort(String::compareTo);
         StringBuilder record = new StringBuilder();
@@ -121,17 +134,43 @@ public final class ExtensionCodegen {
         for (String field : fieldNames) {
             ExtensionDeclaration.Type type = fields.get(field);
             components.add(
-                javaType(type, path + pascalCase(field), records)
+                javaType(
+                    type,
+                    pascalCase(field),
+                    origin + "." + field,
+                    records,
+                    generatedNames)
                     + " " + camelCase(field));
         }
         record.append(String.join(", ", components)).append(") {}");
         return record.toString();
     }
 
+    private static void registerName(
+        String recordName,
+        String origin,
+        Map<String, String> generatedNames
+    ) {
+        if (!recordName.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+            throw new IllegalArgumentException(
+                "Generated type name is not a valid identifier: "
+                    + recordName + " declared at " + origin);
+        }
+        String previous = generatedNames.putIfAbsent(recordName, origin);
+        if (previous != null) {
+            throw new IllegalArgumentException(
+                "Generated type name " + recordName + " collides: declared at "
+                    + previous + " and " + origin
+                    + "; rename one with an explicit name in the declaration");
+        }
+    }
+
     private static String javaType(
         ExtensionDeclaration.Type type,
-        String nestedName,
-        List<String> records
+        String suggestedName,
+        String origin,
+        List<String> records,
+        Map<String, String> generatedNames
     ) {
         return switch (type.kind()) {
             case STRING -> "String";
@@ -144,23 +183,30 @@ public final class ExtensionCodegen {
                 if (type.fields().isEmpty()) {
                     yield "Map<String, Object>";
                 }
+                String recordName =
+                    type.name() != null ? type.name() : suggestedName;
                 records.add(recordSource(
-                    nestedName, type.fields(), records, nestedName));
-                yield nestedName;
+                    recordName, type.fields(), records, generatedNames, origin));
+                yield recordName;
             }
             case ARRAY -> "List<" + boxedType(
-                type.items(), nestedName + "Item", records) + ">";
+                type.items(), suggestedName, origin + "[]",
+                records, generatedNames) + ">";
             case MAP -> "Map<String, " + boxedType(
-                type.values(), nestedName + "Value", records) + ">";
+                type.values(), suggestedName, origin + "{}",
+                records, generatedNames) + ">";
         };
     }
 
     private static String boxedType(
         ExtensionDeclaration.Type type,
-        String nestedName,
-        List<String> records
+        String suggestedName,
+        String origin,
+        List<String> records,
+        Map<String, String> generatedNames
     ) {
-        String java = javaType(type, nestedName, records);
+        String java = javaType(
+            type, suggestedName, origin, records, generatedNames);
         return switch (java) {
             case "double" -> "Double";
             case "boolean" -> "Boolean";
