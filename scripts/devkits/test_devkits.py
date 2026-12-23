@@ -361,6 +361,22 @@ class RetentionTest(unittest.TestCase):
         ]
         self.assertEqual(retention.plan(entries, self.now), [])
 
+    def test_unknown_state_superseded_builds_are_kept(self):
+        entries = [
+            entry("java", 12, "unknown", self.now - timedelta(days=30), 1),
+            entry("java", 12, "unknown", self.now - timedelta(days=20), 2),
+        ]
+        self.assertEqual(retention.plan(entries, self.now), [])
+
+    def test_same_instant_builds_age_from_the_newer_entry(self):
+        published = self.now - timedelta(days=8)
+        entries = [
+            entry("java", 12, "open", published, 1),
+            entry("java", 12, "open", published, 2),
+        ]
+        candidates = retention.plan(entries, self.now)
+        self.assertEqual(len(candidates), 1)
+
     def test_entries_list_versions_per_catalog_package(self):
         class FakeGitHub(retention.GitHub):
             def request(self, method, path):
