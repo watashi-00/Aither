@@ -15,8 +15,23 @@ function Invoke-External {
         [string[]]$Arguments = @()
     )
 
-    & $Executable @Arguments
+    # Capture output so a failure can be surfaced as a workflow
+    # annotation; the step log alone is not always reachable.
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $output = & $Executable @Arguments 2>&1
+    } finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    $output | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0) {
+        $tail = ($output | Select-Object -Last 30) -join "`n"
+        if ($tail.Length -gt 3000) {
+            $tail = $tail.Substring($tail.Length - 3000)
+        }
+        $escaped = $tail.Replace("%", "%25").Replace("`r", "").Replace("`n", "%0A")
+        Write-Host "::error::$Executable $($Arguments -join ' ') failed: $escaped"
         throw "$Executable exited with code $LASTEXITCODE"
     }
 }
