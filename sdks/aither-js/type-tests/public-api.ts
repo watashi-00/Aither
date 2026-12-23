@@ -2,8 +2,10 @@ import {
   AitherRuntime,
   createRuntime,
   fakeProvider,
+  generateExtensionTypes,
   replayProvider,
   type ChatMessage,
+  type ExtensionFunctionDeclaration,
   type RuntimeAdapter
 } from "@aither-runtime/sdk-js";
 
@@ -157,5 +159,26 @@ async function verifyPublicTypes() {
   await explicitCoreRuntime.close();
   return response.model;
 }
+
+const extensionDeclaration: ExtensionFunctionDeclaration = {
+  greet: {
+    description: "Greets by name",
+    params: {
+      event: {
+        type: "table",
+        name: "EventCost",
+        fields: { amount: { type: "float", optional: true } }
+      },
+      count: { type: "integer", min: 0, max: 10 }
+    },
+    returns: { type: "string", optional: true }
+  }
+};
+const generatedTypes: string = generateExtensionTypes(
+  "example.greeting",
+  extensionDeclaration,
+  "GreetingExtension"
+);
+void generatedTypes;
 
 void verifyPublicTypes;

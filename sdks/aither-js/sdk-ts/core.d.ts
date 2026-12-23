@@ -779,6 +779,8 @@ export type ExtensionDeclaredType =
   | {
       type: "table";
       optional?: boolean;
+      /** Explicit generated type name, overriding the field name. */
+      name?: string;
       fields?: Record<string, ExtensionDeclaredType>;
     }
   | {

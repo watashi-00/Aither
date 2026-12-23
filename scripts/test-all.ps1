@@ -310,7 +310,7 @@ try {
         $testPython = Join-Path $pythonEnvironment "Scripts\python.exe"
         Invoke-External $testPython @(
             "-m", "pip", "install", "--disable-pip-version-check",
-            "-r", "benchmarks\requirements.txt"
+            "-r", "benchmarks\langchain\requirements.txt"
         )
         $env:PYTHONDONTWRITEBYTECODE = "1"
         Write-Host "Running GPU-free benchmark integration tests..."

@@ -79,13 +79,15 @@ def plan(entries: list[dict], now: datetime) -> list[dict]:
         ordered = sorted(group, key=lambda entry: entry["published_at"],
                          reverse=True)
         newest = ordered[0]
-        for entry in ordered[1:]:
+        for index, entry in enumerate(ordered[1:], start=1):
+            if entry["pr_state"] == "unknown":
+                continue
             # The 7 day clock starts when the newer build exists,
-            # not when the superseded build was published.
-            newer = min(
-                (other for other in ordered
-                 if other["published_at"] > entry["published_at"]),
-                key=lambda other: other["published_at"])
+            # not when the superseded build was published. The entry
+            # directly above this one in newest-first order is the
+            # earliest build that superseded it, including a build
+            # published at the same instant.
+            newer = ordered[index - 1]
             if now >= newer["published_at"] + SUPERSEDED_AFTER:
                 candidates.append({
                     **entry,
