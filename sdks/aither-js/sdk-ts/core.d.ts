@@ -735,7 +735,11 @@ export class Aitheron {
   readonly tokenCounter?: TokenCounter;
   readonly compaction?: AitheronCompactionConfiguration;
   readonly memory?: AitheronMemoryConfiguration;
-  chat(message: ChatMessage, options?: Record<string, JsonValue>): Promise<ChatResponse>;
+  chat(
+    message: ChatMessage,
+    options?: Record<string, JsonValue>,
+    chatOptions?: { signal?: AbortSignal }
+  ): Promise<ChatResponse>;
   /** Run a bounded agent loop; history commits only on completion. */
   run(message: ChatMessage, options?: AgentRunOptions): Promise<AgentRunResult>;
   agentStream(
@@ -850,7 +854,11 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
     dropped: number;
   }>;
   usageSnapshot(): Promise<UsageSnapshot>;
-  chat(messages: ChatMessage[], options?: Record<string, JsonValue>): Promise<ChatResponse>;
+  chat(
+    messages: ChatMessage[],
+    options?: Record<string, JsonValue>,
+    chatOptions?: { signal?: AbortSignal }
+  ): Promise<ChatResponse>;
   /** Run a bounded agent loop to its typed stop reason. */
   runAgent(
     messages: ChatMessage[],

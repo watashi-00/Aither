@@ -400,6 +400,8 @@ public final class JniBoundarySmokeTest {
         verifyChatStreamTotalDeadline();
         verifyAsyncChatConcurrency();
         verifyAsyncChatCancellation();
+        verifySyncChatInterruptedByRuntimeClose();
+        verifyAsyncChatWithHostToolsCancellation();
         verifyNativeLifecycleStress();
 
         System.out.println(
@@ -860,6 +862,157 @@ public final class JniBoundarySmokeTest {
                 executor.shutdownNow();
             }
             awaitServerTask(serverTask, "Fake cancellation provider did not stop");
+        }
+    }
+
+    private static void verifySyncChatInterruptedByRuntimeClose() throws IOException {
+        try (ServerSocket server = new ServerSocket(0)) {
+            CountDownLatch requestReceived = new CountDownLatch(1);
+            CountDownLatch connectionClosed = new CountDownLatch(1);
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            Future<?> serverTask = executor.submit(() -> {
+                try (Socket client = server.accept()) {
+                    readHttpRequestHeaders(client.getInputStream());
+                    requestReceived.countDown();
+                    while (client.getInputStream().read() >= 0) {
+                    }
+                } catch (IOException expectedAfterCancellation) {
+                    // Closing the provider socket is the expected cancellation signal.
+                } finally {
+                    connectionClosed.countDown();
+                }
+            });
+
+            AitherRuntime runtime = AitherRuntime.builder()
+                .chatProvider(ChatProviderConfig.builder("ollama").options(Map.of(
+                    "model", "sync-close-cancellation-test",
+                    "base_url", "http://127.0.0.1:" + server.getLocalPort()
+                )).build())
+                .timeoutSeconds(10)
+                .build()
+                .start();
+            try {
+                Future<?> chatTask = executor.submit(() -> {
+                    runtime.chat(List.of(ChatMessage.user("wait for the provider")));
+                    return null;
+                });
+                if (!requestReceived.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError("Sync request did not reach the fake provider");
+                }
+                long closeStarted = System.nanoTime();
+                runtime.close();
+                long closeMillis = TimeUnit.NANOSECONDS.toMillis(
+                    System.nanoTime() - closeStarted
+                );
+                if (closeMillis > 3000) {
+                    throw new AssertionError(
+                        "Runtime.close waited for the in-flight provider call: "
+                            + closeMillis + " ms"
+                    );
+                }
+                try {
+                    chatTask.get(3, TimeUnit.SECONDS);
+                    throw new AssertionError(
+                        "Interrupted sync chat unexpectedly succeeded"
+                    );
+                } catch (ExecutionException expected) {
+                    // The cancelled provider call surfaces as a Runtime failure.
+                } catch (TimeoutException error) {
+                    throw new AssertionError(
+                        "Sync chat did not return after Runtime.close", error
+                    );
+                }
+                if (!connectionClosed.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError(
+                        "Runtime.close did not close the provider connection"
+                    );
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException(
+                    "Interrupted while testing sync chat cancellation", error
+                );
+            } finally {
+                runtime.close();
+                server.close();
+                executor.shutdownNow();
+            }
+            awaitServerTask(serverTask, "Fake sync cancellation provider did not stop");
+        }
+    }
+
+    private static void verifyAsyncChatWithHostToolsCancellation() throws IOException {
+        try (ServerSocket server = new ServerSocket(0)) {
+            CountDownLatch requestReceived = new CountDownLatch(1);
+            CountDownLatch connectionClosed = new CountDownLatch(1);
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            Future<?> serverTask = executor.submit(() -> {
+                try (Socket client = server.accept()) {
+                    readHttpRequestHeaders(client.getInputStream());
+                    requestReceived.countDown();
+                    while (client.getInputStream().read() >= 0) {
+                    }
+                } catch (IOException expectedAfterCancellation) {
+                    // Closing the provider socket is the expected cancellation signal.
+                } finally {
+                    connectionClosed.countDown();
+                }
+            });
+
+            try (AitherRuntime runtime = AitherRuntime.builder()
+                .chatProvider(ChatProviderConfig.builder("ollama").options(Map.of(
+                    "model", "async-host-tools-cancellation-test",
+                    "base_url", "http://127.0.0.1:" + server.getLocalPort()
+                )).build())
+                .tool(AitherTool.builder("lookup_value")
+                    .description("Look up a value")
+                    .inputSchema(Map.of(
+                        "type", "object",
+                        "properties", Map.of(),
+                        "required", List.of()
+                    ))
+                    .handler(arguments -> Map.of("value", "found"))
+                    .build())
+                .enableAitherons()
+                .timeoutSeconds(10)
+                .concurrency(1, 0, 1)
+                .build()
+                .start()) {
+                Aitheron agent = runtime.createAitheron(
+                    AitheronConfig.builder().name("host-tools-cancellation").build()
+                );
+                CompletableFuture<ChatResponse> response = agent.chatAsync(
+                    ChatMessage.user("cancel this request")
+                );
+                if (!requestReceived.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError(
+                        "Async host-tools request did not reach the fake provider"
+                    );
+                }
+                if (!response.cancel(true)) {
+                    throw new AssertionError(
+                        "Async host-tools chat future did not accept cancellation"
+                    );
+                }
+                if (!connectionClosed.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError(
+                        "Cancelling the host-tools future did not close "
+                            + "the provider connection"
+                    );
+                }
+                agent.close();
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException(
+                    "Interrupted while testing async host-tools cancellation", error
+                );
+            } finally {
+                server.close();
+                executor.shutdownNow();
+            }
+            awaitServerTask(
+                serverTask, "Fake host-tools cancellation provider did not stop"
+            );
         }
     }
 

@@ -56,6 +56,9 @@ function HTTP.request(transport, url, method, headers, body, options)
     if not Validation.is_positive_integer(max_response_bytes) then
         error("HTTP max_response_bytes must be a positive integer", 2)
     end
+    if options.cancel_token ~= nil and transport.supports_cancellation ~= true then
+        error("The selected transport does not support cancellation", 2)
+    end
 
     if type(transport.monotonic_ms) ~= "function" then
         error("The selected transport must provide monotonic_ms for request deadlines", 2)
@@ -85,7 +88,7 @@ function HTTP.request(transport, url, method, headers, body, options)
         target.port,
         timeout_ms,
         total_timeout_ms,
-        nil,
+        options.cancel_token,
         max_response_bytes
     )
     local ok, response = pcall(function()

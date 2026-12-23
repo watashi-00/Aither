@@ -251,6 +251,27 @@ See the [Java SDK guide](../sdks/aither-java/README.md),
   Closing a stream requests cancellation and discards an incomplete
   Aitheron turn. Prompt cancellation depends on the active provider transport
   honoring cancellation.
+- **Cancelling an in-flight provider call:** with the built-in providers on
+  the native transport, cancelling closes the provider socket instead of
+  waiting for the response, for streaming and non-streaming chat alike. The
+  JavaScript SDK accepts an `AbortSignal` for `chat` and `Aitheron.chat` in
+  addition to streams and agent runs, including while a stream is still
+  opening; an aborted call rejects with an `AbortError`, is never retried,
+  and never falls back to another provider. Retry backoff is interrupted as
+  well when the call carries a cancellation signal. In Java, cancelling the
+  `chatAsync` future cancels the underlying provider call (with or without
+  host tools), and closing the Runtime from another thread interrupts a
+  synchronous chat that is waiting on the provider. The standalone HTTP
+  service cancels the provider call when the client disconnects, for both
+  `/v1/chat` and `/v1/chat/stream`; a client half-close counts as a
+  disconnect. Cancellation is not supported for embedding, retrieval, or
+  indexing calls, there is no public cancellation handle for a synchronous
+  Java stateless chat or for direct Lua/C Shim calls, and a custom Lua
+  provider that ignores cancellation, a host tool already executing, an
+  approval wait, and DNS resolution cannot be interrupted mid-step; those
+  stop at the next provider attempt or step boundary. Retry backoff inside
+  asynchronous worker-pool executions has no cancellation token, so it runs
+  to the end of the backoff before cancellation takes effect.
 - `timeout` limits an individual transport operation. `total_timeout` limits
   the whole provider request and defaults to `timeout`; both are expressed in
   seconds in the Lua and Java configurations.

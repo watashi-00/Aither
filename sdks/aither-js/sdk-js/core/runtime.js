@@ -74,6 +74,7 @@ export class AitherRuntime {
   #state = "created";
   #queue = Promise.resolve();
   #streams = new Set();
+  #activeTokens = new Set();
   #retainedTokens = new Set();
   #closing = false;
   #eventHandlers = new Set();
@@ -212,6 +213,9 @@ export class AitherRuntime {
         }
         this.#ensureRunning();
         this.#state = "stopping";
+        if (options.mode === "cancel") {
+          this.#cancelActiveTokens();
+        }
         const cleanupErrors = await this.#closeStreams();
         let stopError;
         try {
@@ -245,6 +249,9 @@ export class AitherRuntime {
 
     this.#closing = true;
     this.#closePromise = (async () => {
+      if (options.mode !== "drain") {
+        this.#cancelActiveTokens();
+      }
       const errors = await this.#closeStreams();
       await this.#queue;
       errors.push(...await this.#closeStreams());
@@ -352,9 +359,15 @@ export class AitherRuntime {
     return result;
   }
 
-  async chat(messages, options = {}) {
+  /**
+   * Send a stateless chat request. The optional `signal` mirrors
+   * chatStream: aborting it interrupts the in-flight provider call and
+   * rejects with an AbortError; a cancelled call is never retried or
+   * fallen back.
+   */
+  async chat(messages, options = {}, { signal } = {}) {
     if (this.#hostTools.size > 0) {
-      const stream = await this.chatStream(messages, options);
+      const stream = await this.chatStream(messages, options, { signal });
       try {
         for await (const event of stream) {
           if (event.type === "completed") {
@@ -366,7 +379,7 @@ export class AitherRuntime {
         await stream.return();
       }
     }
-    return this.#call(methods.chat, [messages, options]);
+    return this.#invokeChat(methods.chat, [messages, options], signal, 0);
   }
 
   async embed(input) {
@@ -403,14 +416,22 @@ export class AitherRuntime {
       throw new Error("Runtime returned an invalid Aitheron identifier");
     }
     return new Aitheron(id, publicConfiguration, {
-      chat: async (aitheronId, message, options) => {
+      chat: async (aitheronId, message, options, signal) => {
         if (this.#hostTools.size === 0) {
-          return this.#call(methods.aitheronChat, [aitheronId, message, options]);
+          return this.#invokeChat(
+            methods.aitheronChat,
+            [aitheronId, message, options],
+            signal,
+            aitheronId
+          );
         }
         const stream = await this.#openChatStream(
           "open_aitheron_chat_stream",
           [aitheronId, message, options],
-          {}
+          { signal },
+          undefined,
+          undefined,
+          aitheronId
         );
         try {
           for await (const event of stream) {
@@ -428,7 +449,9 @@ export class AitherRuntime {
           "open_aitheron_chat_stream",
           [aitheronId, message, options],
           streamOptions,
-          onClose
+          onClose,
+          undefined,
+          aitheronId
         ),
       agentStream: (aitheronId, message, options, onClose) => {
         const agent = normalizeAgentOptions(options);
@@ -439,9 +462,11 @@ export class AitherRuntime {
           onClose,
           (streamId, token, signal, closeCallback) => new AgentStream(
             this, streamId, token, signal, closeCallback, agent
-          )
+          ),
+          aitheronId
         );
       },
+      cancelActive: (aitheronId) => this.#cancelActiveTokens(aitheronId),
       remember: async (aitheronId, text) => {
         const result = await this.#call(methods.aitheronRemember, [
           aitheronId,
@@ -530,20 +555,144 @@ export class AitherRuntime {
     );
   }
 
-  async #openChatStream(method, args, { signal } = {}, onClose, createStream) {
+  #supportsCancellation() {
+    return typeof this.#adapter.createCancellationToken === "function"
+      && typeof this.#adapter.registerCancellationToken === "function"
+      && typeof this.#adapter.unregisterCancellationToken === "function"
+      && typeof this.#adapter.cancelCancellationToken === "function"
+      && typeof this.#adapter.destroyCancellationToken === "function";
+  }
+
+  // Interrupt every tracked in-flight chat call and stream opening,
+  // optionally only those owned by one Aitheron. Open streams cancel
+  // through their own close path and are not tracked here.
+  #cancelActiveTokens(ownerId) {
+    for (const entry of this.#activeTokens) {
+      if (ownerId === undefined || entry.ownerId === ownerId) {
+        try {
+          this.#adapter.cancelCancellationToken(entry.token);
+        } catch {
+          // Cancellation is best effort during shutdown; the queued
+          // operation still settles through the Runtime queue.
+        }
+      }
+    }
+  }
+
+  /**
+   * Run one non-streaming chat invocation under a native cancellation
+   * token. The abort listener is attached before the invocation is
+   * queued, so aborting while it waits or while the provider call is
+   * in flight interrupts the transport instead of waiting for the
+   * provider to answer. Runtime/Aitheron close cancels the same token.
+   */
+  async #invokeChat(method, args, signal, ownerId) {
     this.#ensureRunning();
+    assertAbortSignal(signal);
     if (signal?.aborted) {
       throw createAbortError(signal.reason);
     }
-    if (typeof this.#adapter.createCancellationToken !== "function"
-        || typeof this.#adapter.registerCancellationToken !== "function"
-        || typeof this.#adapter.unregisterCancellationToken !== "function"
-        || typeof this.#adapter.cancelCancellationToken !== "function"
-        || typeof this.#adapter.destroyCancellationToken !== "function") {
+    if (!this.#supportsCancellation()) {
+      if (signal) {
+        throw new TypeError(
+          "The selected adapter does not support chat cancellation");
+      }
+      return this.#call(method, args);
+    }
+
+    const token = this.#adapter.createCancellationToken(this.#handle);
+    const entry = { token, ownerId };
+    this.#activeTokens.add(entry);
+    const abortListener = () => {
+      try {
+        this.#adapter.cancelCancellationToken(token);
+      } catch {
+        // The invocation settles through the Runtime queue either way.
+      }
+    };
+    signal?.addEventListener("abort", abortListener, { once: true });
+    let registered = false;
+    let result;
+    let failure;
+    try {
+      result = await this.#enqueue(async () => {
+        if (signal?.aborted) {
+          throw createAbortError(signal.reason);
+        }
+        await this.#adapter.registerCancellationToken(this.#handle, token);
+        registered = true;
+        try {
+          this.#ensureRunning();
+          const chatArguments = [...args];
+          const optionsIndex = chatArguments.length - 1;
+          chatArguments[optionsIndex] = {
+            ...chatArguments[optionsIndex],
+            _aither_cancel_token: token.id
+          };
+          return await this.#adapter.invoke(
+            this.#handle, method, chatArguments);
+        } finally {
+          await this.#adapter.unregisterCancellationToken(
+            this.#handle, token);
+          registered = false;
+        }
+      });
+    } catch (error) {
+      failure = error;
+    } finally {
+      signal?.removeEventListener("abort", abortListener);
+      this.#activeTokens.delete(entry);
+      if (registered) {
+        this.#retainedTokens.add(token);
+      } else {
+        try {
+          this.#adapter.destroyCancellationToken(token);
+        } catch (cleanupError) {
+          failure = failure
+            ? new AggregateError(
+              [normalizeError(failure), normalizeError(cleanupError)],
+              "Chat failed and its cancellation token could not be released")
+            : cleanupError;
+        }
+      }
+    }
+    await this.#drainEvents();
+    if (failure) {
+      if (signal?.aborted
+          && !(failure instanceof AggregateError)) {
+        throw createAbortError(signal.reason);
+      }
+      throw normalizeError(failure);
+    }
+    return result;
+  }
+
+  async #openChatStream(
+    method, args, { signal } = {}, onClose, createStream, ownerId = 0
+  ) {
+    this.#ensureRunning();
+    assertAbortSignal(signal);
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason);
+    }
+    if (!this.#supportsCancellation()) {
       throw new TypeError("The selected adapter does not support stream cancellation");
     }
 
     const token = this.#adapter.createCancellationToken(this.#handle);
+    const entry = { token, ownerId };
+    this.#activeTokens.add(entry);
+    // Opening a stream already waits on the provider (response
+    // headers), so the abort listener must be live before the stream
+    // object exists; the stream attaches its own listener afterwards.
+    const abortListener = () => {
+      try {
+        this.#adapter.cancelCancellationToken(token);
+      } catch {
+        // The opening settles through the Runtime queue either way.
+      }
+    };
+    signal?.addEventListener("abort", abortListener, { once: true });
     let registered = false;
     try {
       return await this.#enqueue(async () => {
@@ -616,7 +765,13 @@ export class AitherRuntime {
           "Could not open chat stream or release its cancellation token"
         );
       }
+      if (signal?.aborted) {
+        throw createAbortError(signal.reason);
+      }
       throw normalizeError(error);
+    } finally {
+      signal?.removeEventListener("abort", abortListener);
+      this.#activeTokens.delete(entry);
     }
   }
 
@@ -1096,9 +1251,14 @@ export class Aitheron {
     return this.#dispatch.contextUsageSnapshot(this.#id);
   }
 
-  async chat(message, options = {}) {
+  /**
+   * Send one chat turn. The optional `signal` mirrors chatStream:
+   * aborting it interrupts the in-flight provider call, rejects with
+   * an AbortError, and discards the incomplete turn.
+   */
+  async chat(message, options = {}, { signal } = {}) {
     this.#ensureOpen();
-    return this.#dispatch.chat(this.#id, message, options);
+    return this.#dispatch.chat(this.#id, message, options, signal);
   }
 
   async chatStream(message, options = {}, streamOptions = {}) {
@@ -1194,6 +1354,7 @@ export class Aitheron {
 
     this.#closing = true;
     this.#closePromise = (async () => {
+      this.#dispatch.cancelActive?.(this.#id);
       const pendingResults = await Promise.allSettled([...this.#pendingStreams]);
       const results = await Promise.allSettled(
         [...this.#streams].map((stream) => stream.return())
@@ -1652,6 +1813,16 @@ function throwCollectedErrors(errors, message) {
   }
   if (failures.length > 1) {
     throw new AggregateError(failures, message);
+  }
+}
+
+function assertAbortSignal(signal) {
+  if (signal !== undefined
+      && (signal === null
+        || typeof signal.addEventListener !== "function"
+        || typeof signal.removeEventListener !== "function"
+        || typeof signal.aborted !== "boolean")) {
+    throw new TypeError("signal must be an AbortSignal");
   }
 }
 

@@ -52,8 +52,10 @@ local chat_provider_server = HTTPServer.new(function(request)
     local payload = JSON.decode(request.body)
     chat_generation_options = payload.options
     chat_generation_started = NativeTransport.monotonic_ms()
-    if payload.messages[#payload.messages].content == "slow-chat" then
-        while NativeTransport.monotonic_ms() - chat_generation_started < 300 do
+    local prompt = payload.messages[#payload.messages].content
+    if prompt == "slow-chat" or prompt == "slower-chat" then
+        local delay_ms = prompt == "slower-chat" and 2000 or 300
+        while NativeTransport.monotonic_ms() - chat_generation_started < delay_ms do
             coroutine.yield("client_io")
         end
     end
@@ -1395,6 +1397,47 @@ server.listener = disconnect_listener
 assert(disconnect_channel.closed, "disconnected response channel was not closed")
 assert(chat_disconnect_closed, "chat stream was not closed after client disconnect")
 assert(server.active_count == 0, "disconnected chat stream task did not finish")
+
+-- A client that disconnects while the provider call is still in
+-- flight cancels that call instead of letting it run to completion:
+-- the task must finish well before the provider's 2 s delay ends,
+-- for both the streaming and the non-streaming chat routes.
+for _, route in ipairs({ "/v1/chat", "/v1/chat/stream" }) do
+    local slow_body = JSON.encode({
+        messages = JSON.array({ { role = "user", content = "slower-chat" } })
+    })
+    local cancelled_before = metrics.chat_operations[route]
+        and metrics.chat_operations[route].cancelled or 0
+    local client = NativeTransport.open_tcp("127.0.0.1", port, 1000)
+    client:send(
+        "POST " .. route .. " HTTP/1.1\r\n"
+            .. "Host: 127.0.0.1:" .. port .. "\r\n"
+            .. "Content-Type: application/json\r\n"
+            .. "Content-Length: " .. #slow_body .. "\r\n\r\n"
+            .. slow_body,
+        1000
+    )
+    local disconnect_started = NativeTransport.monotonic_ms()
+    client:close()
+    local deadline = disconnect_started + 2000
+    local cancelled_after = cancelled_before
+    while cancelled_after == cancelled_before
+        and NativeTransport.monotonic_ms() < deadline do
+        server:serve_once()
+        chat_provider_server:serve_once()
+        NativeTransport.sleep_ms(5)
+        cancelled_after = metrics.chat_operations[route]
+            and metrics.chat_operations[route].cancelled or 0
+    end
+    local elapsed = NativeTransport.monotonic_ms() - disconnect_started
+    assert(cancelled_after == cancelled_before + 1,
+        "disconnect was not recorded as cancelled for " .. route)
+    assert(server.active_count == 0,
+        "disconnected " .. route .. " task did not finish")
+    assert(elapsed < 1500,
+        "disconnect did not cancel the in-flight provider call for "
+            .. route .. " (took " .. elapsed .. " ms)")
+end
 
 local all_service_logs = captured_json_logs .. captured_keyvalue_logs
 assert(not all_service_logs:find("service%-chat%-prompt"))

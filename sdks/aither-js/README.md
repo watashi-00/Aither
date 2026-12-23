@@ -216,6 +216,17 @@ The provider names and models above are examples; configure providers that are
 available to the host. Chat is stateless: each call receives the conversation
 messages it should use. It does not create or retain an Aitheron conversation.
 
+`chat(messages, options, { signal })` and
+`aitheron.chat(message, options, { signal })` accept an `AbortSignal`, like
+streaming. Aborting interrupts the in-flight provider request (the provider
+socket is closed), interrupts retry backoff, and rejects with an
+`AbortError`; a cancelled call is never retried and never falls back to
+another provider, and a cancelled Aitheron turn is not committed to history.
+An already-aborted signal rejects before the provider is called. Closing the
+Runtime, or `stop({ mode: "cancel" })`, also cancels in-flight chats.
+Embedding, retrieval, and indexing calls do not accept a signal yet, and a
+host tool that is already executing cannot be interrupted.
+
 Application-owned tools can be registered separately from the host
 configuration:
 
@@ -527,8 +538,12 @@ for await (const event of stream) {
 ```
 
 The first options object is passed to the chat provider; the third argument
-contains stream controls. Provider support for streaming and prompt
-cancellation depends on the configured provider and transport.
+contains stream controls. Aborting the signal while the stream is still
+opening (waiting for provider response headers) also interrupts the
+provider request and rejects with an `AbortError`. Provider support for
+streaming and prompt cancellation depends on the configured provider and
+transport; a custom Lua provider that ignores cancellation stops only at
+the next step boundary.
 
 ### Cross-provider chat options
 

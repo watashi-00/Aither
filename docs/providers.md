@@ -174,6 +174,12 @@ Semantics:
   circuit is open, or its local rate limit rejects the attempt.
   Non-retryable failures such as authentication or invalid-request errors
   surface immediately and never fall back.
+- **Cancellation** is never retryable and never falls back. When the call
+  carries a cancellation signal (for example a JavaScript `AbortSignal` or a
+  cancelled Java future), cancelling closes the in-flight provider socket,
+  interrupts retry backoff, and prevents any further attempt. Retry backoff
+  inside asynchronous worker-pool executions carries no cancellation token,
+  so cancellation there takes effect after the backoff ends.
 - **Circuit breaker** state is per configured provider. Consecutive
   retryable failures open it at `failure_threshold`; after `reset_timeout`
   seconds it becomes half-open and admits `half_open_max_calls` probes. A
