@@ -1,7 +1,7 @@
 # Java quickstart
 
 Run the complete Aither workspace application with the Java SDK
-`io.github.watashi-00:aither-sdk:0.7.0` and the shared React interface.
+`io.github.watashi-00:aither-sdk:0.8.0` and the shared React interface.
 
 To run this quickstart against a repository checkout instead of Maven
 Central, build
