@@ -6,6 +6,7 @@ local JSON = require("aither.codecs.json")
 local OllamaChat = require("aither.providers.ollama.chat")
 local OllamaEmbeddings = require("aither.providers.ollama.embeddings")
 local Extensions = require("aither.core.extensions")
+local ExtensionFunctions = require("aither.core.extensions.functions")
 
 local function assert_error(callback, expected_message)
     local ok, err = pcall(callback)
@@ -1130,6 +1131,28 @@ assert_error(function()
     typed_runtime:invoke_extension(
         "example.typed-base", "count", { n = 11 })
 end, "function count argument n must be at most 10, got 11")
+assert_error(function()
+    typed_runtime:invoke_extension(
+        "example.typed-base", "count", { n = 1e30 })
+end, "function count argument n must be integer within the signed 64-bit range")
+-- Declaration bounds outside the signed 64-bit range and an empty
+-- fields table are declaration errors, not loadable declarations.
+assert_error(function()
+    ExtensionFunctions.validate_declaration({
+        count = {
+            params = {
+                n = { type = "integer", min = 0, max = 1e30 }
+            }
+        }
+    }, "example.invalid")
+end, "integer bounds must fit the signed 64-bit range")
+assert_error(function()
+    ExtensionFunctions.validate_declaration({
+        render = {
+            returns = { type = "table", fields = {} }
+        }
+    }, "example.invalid")
+end, "fields must declare at least one field")
 local dependent_result = typed_runtime:invoke_extension(
     "example.typed-dependent",
     "greet_via_base",

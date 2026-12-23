@@ -179,10 +179,12 @@ Range and precision rules:
   be integer, got fractional number 3.5`. Declared `min` and `max`
   bounds are enforced the same way, and Java narrows to `int` only when
   both bounds are declared and fit in 32 bits.
-- JavaScript numbers are IEEE 754 doubles, so an `integer` beyond
-  2^53 in magnitude loses exactness in JavaScript and TypeScript even
-  though Lua and Java carry it exactly. Declare `min` and `max` within
-  the safe range when JavaScript hosts must read the value exactly.
+- Transport numbers are IEEE 754 doubles, so an `integer` beyond
+  2^53 in magnitude loses exactness when it crosses between an SDK
+  host and the Runtime, in Java as well as in JavaScript and
+  TypeScript. Declare `min` and `max` within the safe range when
+  hosts must read the value exactly. A Lua host calling
+  `runtime:invoke_extension` directly keeps native Lua integers.
 - `float` and `number` must be finite. NaN and infinities fail at the
   boundary in both directions.
 - `optional = true` means the field may be absent. Absent optional
@@ -191,7 +193,8 @@ Range and precision rules:
 - A table with declared `fields` rejects undeclared fields in both
   directions, so declaration drift fails loudly instead of passing
   silently. Use an open `table` only when keys are genuinely dynamic,
-  such as label sets.
+  such as label sets. `fields` must declare at least one field; omit
+  it for an open table.
 - `array` values must be dense, with no holes and no extra keys. `map`
   keys must be strings.
 

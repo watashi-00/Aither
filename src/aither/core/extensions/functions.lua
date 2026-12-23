@@ -65,11 +65,28 @@ end
 
 local normalize_spec
 
-local function normalize_fields(extension_name, path, fields, depth)
+local function normalize_fields(
+    extension_name,
+    path,
+    fields,
+    depth,
+    allow_empty
+)
     if type(fields) ~= "table" then
         declaration_error(
             extension_name,
             path .. " fields must be a table of field types"
+        )
+    end
+    if not allow_empty and next(fields) == nil then
+        -- An empty fields table cannot cross the transport distinctly
+        -- from an open table, so generated SDK types would promise an
+        -- open map while validation rejected every field. Omit fields
+        -- for an open table instead.
+        declaration_error(
+            extension_name,
+            path .. " fields must declare at least one field; "
+                .. "omit fields for an open table"
         )
     end
     local normalized = {}
@@ -181,6 +198,14 @@ normalize_spec = function(extension_name, path, spec, depth)
                     declaration_error(
                         extension_name,
                         path .. " integer bounds must be whole numbers"
+                    )
+                end
+                if bound ~= nil and (bound < math.mininteger
+                    or bound > math.maxinteger) then
+                    declaration_error(
+                        extension_name,
+                        path .. " integer bounds must fit the signed"
+                            .. " 64-bit range"
                     )
                 end
             end
@@ -314,7 +339,8 @@ function Functions.validate_declaration(declaration, extension_name)
                 extension_name,
                 name .. " params",
                 params,
-                1
+                1,
+                true
             )
         else
             normalized_entry.params = {}
@@ -364,6 +390,15 @@ validate_value = function(context, path, spec, value)
                 context,
                 path,
                 "must be integer, got fractional number " .. tostring(value)
+            )
+        end
+        if type_name == "integer"
+            and (value < math.mininteger or value > math.maxinteger) then
+            value_error(
+                context,
+                path,
+                "must be integer within the signed 64-bit range, got "
+                    .. tostring(value)
             )
         end
         if spec.min ~= nil and value < spec.min then
