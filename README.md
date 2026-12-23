@@ -18,10 +18,13 @@ Aither connects to local or cloud model providers. It does not ship model
 weights, require a Python sidecar, or replace your model server.
 
 The Java and JavaScript SDKs bundle their native Runtime dependencies for
-Windows and Linux x86_64. App developers do not need to install Lua, OpenSSL,
-CMake, or a compiler. The first-party PostgreSQL store works from the same
-clean install: it speaks the PostgreSQL wire protocol itself over the
-bundled native transport, with no external Lua packages; see the
+Windows x86_64, Linux x86_64 and ARM64, and macOS arm64 (Apple Silicon,
+macOS 11 or newer); macOS Intel is not built. The JavaScript SDK ships on
+npm as the main package plus one package per platform, and the Java SDK JAR
+carries the native Runtime for all four platforms. App developers do not
+need to install Lua, OpenSSL, CMake, or a compiler. The first-party
+PostgreSQL store works from the same clean install: it speaks the
+PostgreSQL wire protocol itself over the bundled native transport, with no external Lua packages; see the
 [persistence guide](docs/persistence.md). See the
 [Java and JavaScript quickstarts](examples/quickstart/README.md),
 the [SDK guides](#documentation), and the
@@ -29,8 +32,9 @@ the [SDK guides](#documentation), and the
 
 ## Quickstart (JavaScript/TypeScript)
 
-Prerequisites: Node.js 22+, Windows or Linux x86_64, and a model provider —
-for example [Ollama](https://ollama.com) with `ollama pull llama3.2`.
+Prerequisites: Node.js 22+, Windows x86_64, Linux x86_64 or ARM64, or
+macOS arm64 (Apple Silicon, macOS 11 or newer), and a model provider, for
+example [Ollama](https://ollama.com) with `ollama pull llama3.2`.
 
 ```bash
 npm install @aither-runtime/sdk-js
@@ -81,7 +85,7 @@ consistent Runtime API while the host chooses models, credentials, and storage.
 | Embeddings | Ollama and OpenAI |
 | Retrieval | In-memory, PostgreSQL, and Qdrant VectorStores |
 | Conversation persistence | In-memory and PostgreSQL SessionStores |
-| Extensions | Trusted Lua extensions, loaded by the Runtime |
+| Extensions | Trusted Lua extensions, with typed function declarations on `main`, loaded by the Runtime |
 | Host integration | Java and JavaScript/TypeScript SDKs; generic native C ABI |
 
 Memory stores are volatile. The PostgreSQL store is usable from a clean
@@ -95,6 +99,26 @@ server offers it. The Qdrant store still uses the optional `luaossl`
 package for stable UUIDv5 point IDs. PostgreSQL and Qdrant setup, provider contracts,
 and security requirements are in the [persistence guide](docs/persistence.md)
 and [retrieval guide](docs/retrieval.md).
+
+Extensions are trusted Lua packages. On `main`, after the 0.7.0 release, an
+extension can declare its operations in `functions.lua`, and the Java and
+TypeScript/JavaScript SDKs generate a typed interface or class from that
+declaration, so declared calls return generated types instead of `Object`
+or untyped maps. The declaration types keep `integer` distinct from
+`float`, because `number` is ambiguous in typed languages. Known
+limitation: Java still requires an initial generation and compilation step
+from the declaration before the typed interface exists on the classpath;
+linking the Lua extension alone does not create the Java types. The
+extension manifest declares three versions: the extension's own version,
+the Aither version it targets, and an integer compatibility level. The
+current Runtime compatibility level is `COMPATIBILITY_VERSION = 1`. An
+extension declaring a lower level still loads, with an explicit deprecation
+warning; an extension declaring a higher level is rejected with an explicit
+error naming both levels. Official extensions are distributed by name from
+the [aither-extensions](https://github.com/watashi-00/aither-extensions)
+repository, where the `metrics` extension is published at version 0.2.1.
+See the [extension guide](docs/extensions.md) for the manifest, the
+declaration types, and the loading rules.
 
 ## Why Aither?
 
@@ -142,10 +166,24 @@ kept only as a historical baseline in that document.
 
 ## Project status and roadmap
 
-Aither is in early development. The 0.7.0 release includes the Java SDK,
-service client, Spring Boot and Spring AI modules, and the JavaScript SDK
-with per-platform npm packages. The Java artifacts are published to Maven
-Central and the JavaScript SDK to npm.
+Aither is in early development. The latest published release is 0.7.0. It
+includes the Java SDK, service client, Spring Boot and Spring AI modules,
+and the JavaScript SDK with per-platform npm packages, for Windows x86_64,
+Linux x86_64 and ARM64, and macOS arm64 (Apple Silicon, macOS 11 or
+newer); macOS Intel is not built. The Java artifacts are published to Maven
+Central, with the native Runtime for all four platforms in the JAR, and the
+JavaScript SDK is published to npm as five packages: the main package plus
+one per platform.
+
+Work merged to `main` after 0.7.0 is not in the published 0.7.0 packages
+yet. That includes the typed extension declarations and the three-version
+extension manifest described above, and the development CLI, which lives
+in its own repository, [aither-cli](https://github.com/watashi-00/aither-cli),
+with Devkits, Extensions, Service, and Doctor; see that repository for how
+to build and install it. Official extensions are distributed by name from
+[aither-extensions](https://github.com/watashi-00/aither-extensions),
+where `metrics` 0.2.1 is published.
+
 Public 0.x APIs may change incompatibly before 1.0. The scheduler
 control-plane prototype is experimental; see the
 [concurrency guide](docs/concurrency.md) for its limits.
