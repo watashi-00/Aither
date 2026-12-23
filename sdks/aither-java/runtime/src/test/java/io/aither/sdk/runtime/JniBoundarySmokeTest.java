@@ -177,7 +177,7 @@ public final class JniBoundarySmokeTest {
                     || !(extensions.get(1) instanceof Map<?, ?> secondMetadata)
                     || !"example.java-second".equals(secondMetadata.get("name"))) {
                     throw new AssertionError(
-                        "Multiple Lua extensions were not discovered through generic invocation"
+                        "Multiple Lua extensions were not discovered through the typed API"
                     );
                 }
 

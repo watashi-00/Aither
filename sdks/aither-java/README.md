@@ -1045,7 +1045,7 @@ List<?> loaded = runtime.loadExtensions(
 GreetingExtension greeting = runtime.extensionInterface(
     "com.acme.greeting", GreetingExtension.class);
 GreetingExtension.GreetResult result = greeting.greet(
-    new GreetingExtension.GreetParams("Ada"));
+    new GreetingExtension.GreetParams(null, "Ada"));
 ```
 
 Declared functions only run through the typed handle. Operations

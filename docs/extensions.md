@@ -170,6 +170,9 @@ explicit `name` when the developer wants a different type name, for
 example `{ type = "table", name = "EventCost", fields = { ... } }`.
 When two declarations would generate the same type name, generation
 fails naming both declarations; rename one with an explicit `name`.
+Generated Java record components are ordered alphabetically by field
+name, so the `greet` params above generate
+`record GreetParams(Boolean excited, String name)`.
 
 Range and precision rules:
 
@@ -676,7 +679,7 @@ List<?> loaded = runtime.loadExtensions(
 GreetingExtension greeting = runtime.extensionInterface(
     "com.acme.greeting", GreetingExtension.class);
 GreetingExtension.GreetResult result = greeting.greet(
-    new GreetingExtension.GreetParams("Ada"));
+    new GreetingExtension.GreetParams(null, "Ada"));
 ```
 
 Operations without a declaration use the named escape hatch instead:
