@@ -33,6 +33,10 @@ if [[ ! -f "${lua_include}/lua.h" || ! -f "${lua_runtime}" ]]; then
     echo "Preparing Lua 5.5.1 development files..."
     bash native/scripts/setup_lua_linux.sh
 fi
+# The native modules are built against Lua 5.5, so the Lua test suite and
+# the Python integration tests must run the prepared interpreter, not a
+# system lua of another version that happens to be on PATH.
+export PATH="${lua_dependency_root}:${PATH}"
 
 vcpkg_revision="0e54c56a29db185d784a3afeb864b8ca822c1866"
 vcpkg_root="${repo_root}/native/.deps/vcpkg"
