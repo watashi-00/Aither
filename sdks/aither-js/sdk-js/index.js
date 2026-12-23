@@ -9,6 +9,7 @@ export {
   ChatStream,
   contentParts,
   fakeProvider,
+  generateExtensionTypes,
   replayProvider,
   textContent
 } from "./core/index.js";

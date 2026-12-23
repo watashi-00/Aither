@@ -108,6 +108,112 @@ of arguments, making the same contract usable from Lua, C, and Java hosts.
 An optional `start(instance, runtime)` hook runs after initialization; an
 optional `shutdown(instance, runtime)` hook runs in reverse start order.
 
+## Typed function declarations
+
+An extension may declare its operations in a Lua file beside the manifest,
+named by the manifest `functions` field. The developer only writes the
+declaration; SDKs read it from the load metadata and build typed interfaces
+from it automatically, with no manual step in host code:
+
+```lua
+-- manifest.lua gains: functions = "functions"
+-- functions.lua
+return {
+    greet = {
+        description = "Greets by name",
+        params = {
+            name = "string",
+            excited = { type = "boolean", optional = true }
+        },
+        returns = {
+            type = "table",
+            fields = {
+                greeting = "string",
+                tags = { type = "array", items = "string" }
+            }
+        }
+    }
+}
+```
+
+Types come from the closed set the transport already carries. `integer`
+and `float` are explicit because `number` is ambiguous in typed
+languages; `number` remains only for values that genuinely accept both.
+Any type may declare `optional = true`, and numeric types may declare
+`min` and `max` bounds.
+
+| Declared type | Lua value | Java | JavaScript | TypeScript |
+| --- | --- | --- | --- | --- |
+| `string` | string | `String` | string | `string` |
+| `integer` | whole number | `long`, or `int` when declared `min` and `max` both fit in 32 bits; boxed `Long` or `Integer` when optional | number, validated whole at the boundary | `number` |
+| `float` | number, whole values accepted | `double`, boxed `Double` when optional | number | `number` |
+| `number` | number, whole or fractional | `double`, boxed `Double` when optional | number | `number` |
+| `boolean` | boolean | `boolean`, boxed `Boolean` when optional | boolean | `boolean` |
+| `table` with `fields` | table with exactly the declared fields | generated record, one component per field | plain object with the declared fields | generated interface |
+| `table` without `fields` | any table, open | `Map<String, Object>` | plain object | `Record<string, unknown>` |
+| `array` with `items` | dense array of the item type | `List` of the item type, boxed | array of the item type | item type followed by `[]` |
+| `map` with `values` | table with string keys | `Map<String, V>` of the value type | plain object | `Record<string, V>` |
+
+Field names keep their declared spelling on the wire. Generated Java
+record components and methods convert `snake_case` to `camelCase`;
+JavaScript and TypeScript keep the declared names. A function with no
+declared `params` takes no argument in the generated interface; a
+function with no declared `returns` returns nothing and its result is
+not validated.
+
+Range and precision rules:
+
+- `integer` accepts a whole number within the signed 64-bit range. A
+  fractional value fails at the boundary naming the extension, the
+  function and the field, for example `function count argument n must
+  be integer, got fractional number 3.5`. Declared `min` and `max`
+  bounds are enforced the same way, and Java narrows to `int` only when
+  both bounds are declared and fit in 32 bits.
+- JavaScript numbers are IEEE 754 doubles, so an `integer` beyond
+  2^53 in magnitude loses exactness in JavaScript and TypeScript even
+  though Lua and Java carry it exactly. Declare `min` and `max` within
+  the safe range when JavaScript hosts must read the value exactly.
+- `float` and `number` must be finite. NaN and infinities fail at the
+  boundary in both directions.
+- `optional = true` means the field may be absent. Absent optional
+  fields arrive as `null` in Java records and `undefined` in
+  JavaScript. A required field that is absent fails naming the field.
+- A table with declared `fields` rejects undeclared fields in both
+  directions, so declaration drift fails loudly instead of passing
+  silently. Use an open `table` only when keys are genuinely dynamic,
+  such as label sets.
+- `array` values must be dense, with no holes and no extra keys. `map`
+  keys must be strings.
+
+The loader validates the declaration once, fails loading when a declared
+function is not provided, and carries the normalized declaration in the load
+metadata under `functions`. Every declared call is validated at the
+boundary: unknown or missing arguments and wrong argument types fail before
+the operation runs, and a result that violates the declared return fails
+before it reaches the host. Errors name the extension, the function and the
+field. Undeclared operations remain callable without validation.
+
+The declaration is part of the extension compatibility contract: adding a
+function does not raise the manifest `compatibility` level, changing or
+removing an existing function signature does.
+
+In Java, `ExtensionCodegen.javaSource` generates the typed interface and
+records from the declaration, and `runtime.extensionInterface(name, type)`
+creates the handle, so calls return generated records instead of `Object`
+or untyped maps. In JavaScript, `runtime.extensionInterface(name)` builds
+the handle from the declaration and `generateExtensionTypes` emits the
+matching TypeScript declarations.
+
+An extension may be split across several files: the loader puts the
+extension directory on `package.path`, so the entrypoint can `require`
+internal modules, and declared functions may be implemented in those
+modules. Namespace internal module names, because Lua caches modules by
+name across extensions. An extension may also use another extension from
+inside its own operations through `runtime:invoke_extension`, declaring
+the dependency in the manifest `requires` list so loading order and
+version checks apply; a missing or incompatible dependency fails loading
+explicitly instead of failing at call time.
+
 ## Accessing the Runtime and Lua utilities
 
 The `runtime` passed to `initialize(runtime, config)` is the same Runtime

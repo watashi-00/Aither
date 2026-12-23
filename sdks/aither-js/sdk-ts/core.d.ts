@@ -759,6 +759,60 @@ export class Aitheron {
   close(): Promise<void>;
 }
 
+/** One declared extension function parameter or return type. */
+export type ExtensionDeclaredType =
+  | "string"
+  | "integer"
+  | "float"
+  | "number"
+  | "boolean"
+  | {
+      type: "string" | "boolean";
+      optional?: boolean;
+    }
+  | {
+      type: "integer" | "float" | "number";
+      optional?: boolean;
+      min?: number;
+      max?: number;
+    }
+  | {
+      type: "table";
+      optional?: boolean;
+      fields?: Record<string, ExtensionDeclaredType>;
+    }
+  | {
+      type: "array";
+      optional?: boolean;
+      items: ExtensionDeclaredType;
+    }
+  | {
+      type: "map";
+      optional?: boolean;
+      values: ExtensionDeclaredType;
+    };
+
+/** One function declared by an extension in its Lua declaration file. */
+export interface ExtensionDeclaredFunction {
+  description?: string;
+  params: Record<string, ExtensionDeclaredType>;
+  returns?: ExtensionDeclaredType;
+}
+
+/** Typed function declaration of a loaded extension. */
+export type ExtensionFunctionDeclaration =
+  Record<string, ExtensionDeclaredFunction>;
+
+/**
+ * Generates TypeScript declarations for a typed extension interface
+ * from the declaration read from the load metadata.
+ */
+export function generateExtensionTypes(
+  extensionName: string,
+  declaration: ExtensionFunctionDeclaration,
+  interfaceName: string
+): string;
+
 export class AitherRuntime<Handle = unknown, Token = unknown> {
   static create<Handle, Token>(
     hostConfiguration: RuntimeHostConfiguration,
@@ -816,6 +870,8 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   ): Promise<ChatStream>;
   loadExtension(manifestPath: string, configuration?: Record<string, JsonValue>): Promise<JsonValue>;
   loadExtensions(options: Record<string, JsonValue>): Promise<JsonValue[]>;
+  extensionDeclaration(name: string): ExtensionFunctionDeclaration | null;
+  extensionInterface<T extends object>(name: string): T;
   invokeExtension(name: string, method: string, arguments?: Record<string, JsonValue>): Promise<JsonValue>;
   extensionCapabilities(): Promise<JsonValue>;
   invokeExtensionCapability(
