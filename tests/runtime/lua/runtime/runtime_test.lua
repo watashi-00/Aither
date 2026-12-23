@@ -1140,8 +1140,8 @@ assert(dependent_result.greeting == "Hello, base!")
 -- undeclared escape hatch rejects them, and declared dispatch
 -- rejects operations without a declaration.
 assert(typed_runtime:invoke_declared_extension(
-    "example.typed-base", "greet", { name = "typed" }
-).greeting == "Hello, typed")
+    "example.typed-base", "greet", { name = "typed", excited = true }
+).greeting == "Hello, typed!")
 assert_error(function()
     typed_runtime:invoke_undeclared_extension(
         "example.typed-base", "greet", { name = "generic" })
