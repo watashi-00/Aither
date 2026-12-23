@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Generates Java source for a typed extension interface from the
@@ -28,6 +29,23 @@ import java.util.Objects;
  */
 public final class ExtensionCodegen {
 
+    // Java keywords and literals cannot name a generated method or
+    // record component. A Lua declaration may use them as function or
+    // field names, so generation rejects them naming the declaration
+    // instead of emitting source that does not compile.
+    private static final Set<String> JAVA_RESERVED =
+        Set.of(
+            "abstract", "assert", "boolean", "break", "byte", "case",
+            "catch", "char", "class", "const", "continue", "default",
+            "do", "double", "else", "enum", "extends", "false",
+            "final", "finally", "float", "for", "goto", "if",
+            "implements", "import", "instanceof", "int", "interface",
+            "long", "native", "new", "null", "package", "private",
+            "protected", "public", "return", "short", "static",
+            "strictfp", "super", "switch", "synchronized", "this",
+            "throw", "throws", "transient", "true", "try", "void",
+            "volatile", "while", "_");
+
     private ExtensionCodegen() {}
 
     /**
@@ -49,9 +67,12 @@ public final class ExtensionCodegen {
         Objects.requireNonNull(declaration, "declaration");
         Objects.requireNonNull(packageName, "packageName");
         Objects.requireNonNull(interfaceName, "interfaceName");
+        validatePackageName(packageName);
 
         List<String> records = new ArrayList<>();
         Map<String, String> generatedNames = new LinkedHashMap<>();
+        registerName(interfaceName, "the interface name", generatedNames);
+        Map<String, String> methodNames = new LinkedHashMap<>();
         List<String> methods = new ArrayList<>();
         List<String> names = new ArrayList<>(declaration.functions().keySet());
         names.sort(String::compareTo);
@@ -78,6 +99,16 @@ public final class ExtensionCodegen {
                     records,
                     generatedNames);
             }
+            String methodName = camelCase(name);
+            validateMemberName(methodName, name);
+            String previousMethod = methodNames.putIfAbsent(methodName, name);
+            if (previousMethod != null) {
+                throw new IllegalArgumentException(
+                    "Generated method name " + methodName + " collides: "
+                        + "declared by functions " + previousMethod
+                        + " and " + name
+                        + "; rename one function in the declaration");
+            }
             StringBuilder method = new StringBuilder();
             if (function.description() != null) {
                 method.append("    /** ")
@@ -87,7 +118,7 @@ public final class ExtensionCodegen {
             method.append("    ")
                 .append(returnType)
                 .append(' ')
-                .append(camelCase(name))
+                .append(methodName)
                 .append('(');
             if (paramsType != null) {
                 method.append(paramsType).append(" params");
@@ -131,8 +162,21 @@ public final class ExtensionCodegen {
         StringBuilder record = new StringBuilder();
         record.append("    record ").append(recordName).append('(');
         List<String> components = new ArrayList<>();
+        Map<String, String> componentNames = new LinkedHashMap<>();
         for (String field : fieldNames) {
             ExtensionDeclaration.Type type = fields.get(field);
+            String componentName = camelCase(field);
+            validateMemberName(componentName, origin + "." + field);
+            String previousField =
+                componentNames.putIfAbsent(componentName, field);
+            if (previousField != null) {
+                throw new IllegalArgumentException(
+                    "Generated component name " + componentName
+                        + " collides in " + recordName + ": declared by "
+                        + "fields " + previousField + " and " + field
+                        + " at " + origin
+                        + "; rename one field in the declaration");
+            }
             components.add(
                 javaType(
                     type,
@@ -140,7 +184,7 @@ public final class ExtensionCodegen {
                     origin + "." + field,
                     records,
                     generatedNames)
-                    + " " + camelCase(field));
+                    + " " + componentName);
         }
         record.append(String.join(", ", components)).append(") {}");
         return record.toString();
@@ -151,7 +195,8 @@ public final class ExtensionCodegen {
         String origin,
         Map<String, String> generatedNames
     ) {
-        if (!recordName.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+        if (!recordName.matches("[A-Za-z_][A-Za-z0-9_]*")
+            || JAVA_RESERVED.contains(recordName)) {
             throw new IllegalArgumentException(
                 "Generated type name is not a valid identifier: "
                     + recordName + " declared at " + origin);
@@ -162,6 +207,26 @@ public final class ExtensionCodegen {
                 "Generated type name " + recordName + " collides: declared at "
                     + previous + " and " + origin
                     + "; rename one with an explicit name in the declaration");
+        }
+    }
+
+    private static void validateMemberName(String memberName, String origin) {
+        if (!memberName.matches("[A-Za-z_$][A-Za-z0-9_$]*")
+            || JAVA_RESERVED.contains(memberName)) {
+            throw new IllegalArgumentException(
+                "Generated member name is not a valid Java identifier: "
+                    + memberName + " declared at " + origin
+                    + "; rename it in the declaration");
+        }
+    }
+
+    private static void validatePackageName(String packageName) {
+        for (String segment : packageName.split("\\.", -1)) {
+            if (!segment.matches("[A-Za-z_$][A-Za-z0-9_$]*")
+                || JAVA_RESERVED.contains(segment)) {
+                throw new IllegalArgumentException(
+                    "Generated package name is not valid: " + packageName);
+            }
         }
     }
 

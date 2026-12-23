@@ -236,6 +236,12 @@ public final class ExtensionInterfaces {
                 yield mapToRecord(type.fields(), (Map<?, ?>) value, target);
             }
             case ARRAY -> {
+                // An empty Lua table crosses the transport as an empty
+                // map, so a declared array that came back empty is
+                // restored to an empty list here.
+                if (value instanceof Map<?, ?> map && map.isEmpty()) {
+                    yield List.of();
+                }
                 List<Object> items = new ArrayList<>();
                 java.lang.reflect.Type itemTarget =
                     typeArgument(targetType, 0);
