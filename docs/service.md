@@ -268,7 +268,12 @@ If provider setup fails before the response starts, the service returns a
 normal JSON error. A provider failure or deadline after SSE begins is emitted
 as a terminal `event: error` with a redacted error object. Closing the response
 or disconnecting the client closes the Runtime chat stream and requests
-transport cancellation.
+transport cancellation. The same applies to non-streaming `/v1/chat`: when
+the client disconnects while the provider call is still in flight, the
+service cancels that call (closing the provider socket) instead of waiting
+for the response, records the operation as `cancelled` in metrics, and does
+not retry it. A client half-close (write side shut down) counts as a
+disconnect.
 
 Batch input:
 

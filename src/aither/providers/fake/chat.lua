@@ -1,3 +1,4 @@
+local Cancellation = require("aither.transport.cancellation")
 local Content = require("aither.core.chat.content")
 local Contract = require("aither.core.chat.contract")
 local Errors = require("aither.errors")
@@ -415,19 +416,23 @@ function FakeChat.new(options)
     return setmetatable(provider, FakeChat)
 end
 
-function FakeChat:_sleep(milliseconds)
+function FakeChat:_sleep(milliseconds, call_options)
     if milliseconds <= 0 then
         return
     end
-    if self.sleep_ms then
-        self.sleep_ms(milliseconds)
-        return
-    end
-    local deadline = self.transport.monotonic_ms() + milliseconds
-    while self.transport.monotonic_ms() < deadline do
-        -- Simulated latency without an injected sleep: busy-wait on the
-        -- monotonic clock, like the shared provider retry policy.
-    end
+    -- Simulated latency honors the caller's cancellation token, like a
+    -- real provider call interrupted in flight.
+    Cancellation.sleep(call_options, PROVIDER_NAME, milliseconds, function(slice_ms)
+        if self.sleep_ms then
+            self.sleep_ms(slice_ms)
+            return
+        end
+        local deadline = self.transport.monotonic_ms() + slice_ms
+        while self.transport.monotonic_ms() < deadline do
+            -- Simulated latency without an injected sleep: busy-wait on
+            -- the monotonic clock, like the shared provider retry policy.
+        end
+    end)
 end
 
 function FakeChat:_take_step(messages, call_options)
@@ -691,7 +696,7 @@ end
 
 function FakeChat:_attempt(messages, call_options)
     local step, index = self:_take_step(messages, call_options)
-    self:_sleep(step.latency_ms or self.latency_ms)
+    self:_sleep(step.latency_ms or self.latency_ms, call_options)
     if step.error ~= nil then
         error(step_failure(step), 0)
     end
@@ -768,7 +773,7 @@ function FakeChat:chat_stream(messages, options)
     local resolved = ProviderHTTP.execute_with_retry(
         function()
             local step, index = self:_take_step(messages, options)
-            self:_sleep(step.latency_ms or self.latency_ms)
+            self:_sleep(step.latency_ms or self.latency_ms, options)
             if step.error ~= nil
                 and (step.deltas == nil or #step.deltas == 0)
                 and (step.reasoning_deltas == nil

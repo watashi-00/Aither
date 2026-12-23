@@ -381,6 +381,23 @@ static aither_transport_cancel_token *get_cancel_token(
     return token;
 }
 
+static int transport_cancel_token_cancelled(lua_State *state)
+{
+    lua_Integer token_id = luaL_checkinteger(state, 1);
+    if (token_id <= 0) {
+        return luaL_argerror(state, 1, "cancellation token id must be positive");
+    }
+    aither_transport_cancel_token *token = get_cancel_token(state, token_id);
+    /* An unregistered token belongs to an operation that already ended;
+     * treat it as cancelled so retry loops stop instead of starting
+     * another attempt for a caller that is gone. */
+    lua_pushboolean(
+        state,
+        token == NULL || aither_transport_cancel_token_is_cancelled(token)
+    );
+    return 1;
+}
+
 static int transport_open_channel(lua_State *state, int use_tls)
 {
     size_t host_size = 0;
@@ -1193,6 +1210,7 @@ static const luaL_Reg native_functions[] = {
     { "open_tls", transport_open_tls },
     { "register_cancel_token", transport_register_cancel_token },
     { "unregister_cancel_token", transport_unregister_cancel_token },
+    { "cancel_token_cancelled", transport_cancel_token_cancelled },
     { "listen_tcp", transport_listen_tcp },
     { "new_worker_pool", transport_pool_new },
     { "monotonic_ms", transport_monotonic_ms },

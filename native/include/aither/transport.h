@@ -168,6 +168,11 @@ void aither_transport_cancel_token_request(
     aither_transport_cancel_token *cancel_token
 );
 
+/* Returns whether cancellation was requested for the token. */
+int aither_transport_cancel_token_is_cancelled(
+    aither_transport_cancel_token *cancel_token
+);
+
 /* Returns monotonic time in milliseconds. */
 uint64_t aither_transport_monotonic_ms(void);
 

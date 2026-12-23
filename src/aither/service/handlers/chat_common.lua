@@ -155,6 +155,9 @@ function ChatCommon.traceback_error(failure)
 end
 
 function ChatCommon.classify_failure(failure)
+    if Errors.is(failure, "cancelled") then
+        return "cancelled"
+    end
     if Errors.is(failure, "timeout") then
         return "timed_out"
     end

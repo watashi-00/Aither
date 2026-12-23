@@ -34,6 +34,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 
@@ -328,7 +329,8 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         return RuntimeValueMapper.readChatResponse(
-            invokeInternal("chat", new Object[] { request, options }, true)
+            invokeCancellableChat(
+                "chat", new Object[] { request, options }, 1, 0)
         );
     }
 
@@ -1115,12 +1117,22 @@ public final class AitherRuntime implements AutoCloseable {
         ChatMessage message,
         Map<String, ?> options
     ) {
+        return chatAitheron(id, message, options, 0);
+    }
+
+    private ChatResponse chatAitheron(
+        long id,
+        ChatMessage message,
+        Map<String, ?> options,
+        long cancelToken
+    ) {
         ensureStarted();
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
         ProviderConfiguration.rejectInternalOptions(options);
         if (!hostTools.isEmpty()) {
-            try (ChatStream stream = openAitheronChatStream(id, message, options)) {
+            try (ChatStream stream =
+                    openAitheronChatStream(id, message, options, cancelToken)) {
                 while (stream.hasNext()) {
                     ChatStreamEvent event = stream.next();
                     if ("completed".equals(event.type())) {
@@ -1133,10 +1145,11 @@ public final class AitherRuntime implements AutoCloseable {
             }
         }
         return RuntimeValueMapper.readChatResponse(
-            invokeInternal(
+            invokeCancellableChat(
                 "aitheron_chat",
                 new Object[] { id, chatMessageMap(message), options },
-                true
+                2,
+                id
             )
         );
     }
@@ -1150,10 +1163,42 @@ public final class AitherRuntime implements AutoCloseable {
         Objects.requireNonNull(options, "options");
         ProviderConfiguration.rejectInternalOptions(options);
         if (!hostTools.isEmpty()) {
-            return CompletableFuture.supplyAsync(
-                () -> chatAitheron(id, message, options),
-                ownerExecutor
-            );
+            // Host-tool chat runs over a stream on the owner thread, so
+            // future cancellation must reach that stream's native token;
+            // cancelling the supplyAsync future alone would leave the
+            // provider call running to completion.
+            final long cancelToken;
+            try {
+                cancelToken = createStreamCancellationToken(id);
+            } catch (RuntimeException | Error error) {
+                return CompletableFuture.failedFuture(error);
+            }
+            CompletableFuture<ChatResponse> future;
+            try {
+                future = CompletableFuture.supplyAsync(
+                    () -> {
+                        try {
+                            return chatAitheron(id, message, options, cancelToken);
+                        } catch (RuntimeException | Error error) {
+                            // The stream owns the token once it exists and
+                            // releases it on close; this only reclaims a
+                            // token whose stream never opened.
+                            releaseStreamCancellationToken(cancelToken);
+                            throw error;
+                        }
+                    },
+                    ownerExecutor
+                );
+            } catch (RuntimeException | Error error) {
+                streamCancellation.finish(cancelToken);
+                throw error;
+            }
+            future.whenComplete((response, failure) -> {
+                if (future.isCancelled()) {
+                    streamCancellation.cancel(cancelToken);
+                }
+            });
+            return future;
         }
         return asyncAgentChats.submit(id, chatMessageMap(message), options);
     }
@@ -1163,11 +1208,22 @@ public final class AitherRuntime implements AutoCloseable {
         ChatMessage message,
         Map<String, ?> options
     ) {
+        return openAitheronChatStream(id, message, options, 0);
+    }
+
+    private ChatStream openAitheronChatStream(
+        long id,
+        ChatMessage message,
+        Map<String, ?> options,
+        long existingCancelToken
+    ) {
         ensureStarted();
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(options, "options");
         ProviderConfiguration.rejectInternalOptions(options);
-        long cancelToken = createStreamCancellationToken(id);
+        long cancelToken = existingCancelToken != 0
+            ? existingCancelToken
+            : createStreamCancellationToken(id);
         try {
             registerStreamCancellationToken(cancelToken);
             Object result = invokeInternal(
@@ -1800,6 +1856,91 @@ public final class AitherRuntime implements AutoCloseable {
             && !method.equals("usage_snapshot")) {
             drainObservabilityEvents();
         }
+        if (failure instanceof RuntimeException runtimeError) {
+            throw runtimeError;
+        }
+        if (failure instanceof Error fatalError) {
+            throw fatalError;
+        }
+        return result;
+    }
+
+    /**
+     * Invoke one non-streaming chat under a native cancellation token,
+     * registered and unregistered in the same owner-thread operation as
+     * the invocation. Runtime close (and Aitheron close, through the
+     * agent association) cancels the token, which shuts down the
+     * provider socket instead of waiting for the provider to answer.
+     * A synchronous chat has no other cancellation handle; cancelling
+     * work the caller still controls goes through
+     * {@link Aitheron#chatAsync} or a stream.
+     */
+    private Object invokeCancellableChat(
+        String method,
+        Object[] arguments,
+        int optionsIndex,
+        long agentId
+    ) {
+        @SuppressWarnings("unchecked")
+        Map<String, ?> options = (Map<String, ?>) arguments[optionsIndex];
+        long cancelToken = createStreamCancellationToken(agentId);
+        Object[] chatArguments = arguments.clone();
+        chatArguments[optionsIndex] = withCancellationToken(options, cancelToken);
+        AtomicBoolean started = new AtomicBoolean();
+        AtomicBoolean unregistered = new AtomicBoolean();
+        AtomicLong capturedHandle = new AtomicLong();
+        Callable<Object> operation = () -> {
+            started.set(true);
+            long currentHandle = capturedHandle.get();
+            long nativeToken = streamCancellation.nativeHandle(cancelToken);
+            nativeRegisterStreamCancelToken(currentHandle, cancelToken, nativeToken);
+            try {
+                return nativeInvoke(currentHandle, method, chatArguments, true);
+            } finally {
+                nativeUnregisterStreamCancelToken(currentHandle, cancelToken);
+                unregistered.set(true);
+            }
+        };
+        Object result = null;
+        Throwable failure = null;
+        try {
+            Future<Object> queued;
+            synchronized (lifecycleLock) {
+                ensureOpen();
+                capturedHandle.set(handle);
+                if (Thread.currentThread() == ownerThread.get()) {
+                    queued = null;
+                } else {
+                    queued = ownerExecutor.submit(operation);
+                }
+            }
+            if (queued == null) {
+                try {
+                    result = operation.call();
+                } catch (RuntimeException | Error error) {
+                    failure = error;
+                } catch (Exception error) {
+                    failure = new IllegalStateException(
+                        "Could not invoke Runtime method " + method, error);
+                }
+            } else {
+                try {
+                    result = awaitOperation(
+                        queued, "Could not invoke Runtime method " + method);
+                } catch (RuntimeException | Error error) {
+                    failure = error;
+                }
+            }
+        } catch (RuntimeException | Error error) {
+            failure = error;
+        } finally {
+            // A token whose operation never ran was never registered,
+            // so it can be released here instead of retained to close.
+            if (unregistered.get() || !started.get()) {
+                streamCancellation.finish(cancelToken);
+            }
+        }
+        drainObservabilityEvents();
         if (failure instanceof RuntimeException runtimeError) {
             throw runtimeError;
         }

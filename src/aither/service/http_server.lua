@@ -714,6 +714,11 @@ local function process_request(self, task)
 
     local handler_ok, response_status, response_body, response_headers =
         pcall(self.handler, request, WorkerTransport.new(self.worker_pool, task))
+    if task.client_disconnected then
+        -- The provider call was cancelled because the client went
+        -- away; there is nobody left to answer or to log an error for.
+        return
+    end
     if not handler_ok then
         local handler_error = response_status
         local handler_error_message = tostring(handler_error)
@@ -756,12 +761,17 @@ local function resume_task(self, task)
     end
     if not ok then
         local failure = tostring(yielded)
-        if task.request and is_chat_route(task.request) then
+        if task.client_disconnected then
+            -- Expected: the client went away and the provider call was
+            -- cancelled; nothing to log or answer.
+        elseif task.request and is_chat_route(task.request) then
             io.stderr:write("Aither HTTP chat response connection failed [", task.request_id, "]\n")
         else
             io.stderr:write("Aither HTTP connection failed: ", failure, "\n")
         end
-        if not task.responded and task.inbound_channel then
+        if not task.responded
+            and not task.client_disconnected
+            and task.inbound_channel then
             pcall(function()
                 send_task_response(
                     self,
@@ -893,6 +903,37 @@ local function admit_channel(self, channel)
     end
 end
 
+-- A task waiting on provider I/O is only resumed by worker-pool
+-- events, so a client that disconnects mid-request would otherwise
+-- keep the provider call running until it answers. Probe the client
+-- socket without blocking: EOF or a receive error means the client is
+-- gone (a half-close is treated as a disconnect, matching the
+-- connection-close contract), and cancelling the worker channel
+-- interrupts the in-flight provider request. Extra bytes from a
+-- still-connected client are discarded; responses close the
+-- connection, so pipelined input has no meaning here.
+local function cancel_disconnected_task(task)
+    if task.client_disconnected
+        or not task.inbound_channel
+        or type(task.inbound_channel.try_receive) ~= "function" then
+        return
+    end
+    local ok, chunk, status = pcall(
+        task.inbound_channel.try_receive,
+        task.inbound_channel,
+        8192
+    )
+    if ok and (chunk ~= nil or status == "pending") then
+        return
+    end
+    task.client_disconnected = true
+    if task.channel then
+        pcall(function()
+            task.channel:close()
+        end)
+    end
+end
+
 function HTTPServer:serve_once()
     if not self.listener then
         error("HTTP server is closed", 2)
@@ -940,6 +981,12 @@ function HTTPServer:serve_once()
         if self.tasks[id] == task then
             completed = resume_task(self, task) or completed
             ready_tasks[id] = nil
+        end
+    end
+
+    for _, task in pairs(self.tasks) do
+        if task.state == "io" then
+            cancel_disconnected_task(task)
         end
     end
 

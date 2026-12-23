@@ -787,7 +787,15 @@ test("close cancels stream setup that has not finished opening", async () => {
 
   assert.equal(streamResult.status, "rejected");
   assert.equal(closeResult.status, "fulfilled");
-  assert.deepEqual(cleanup, ["register", "close-stream", "unregister", "destroy"]);
+  // Close cancels the active token first so the in-flight provider
+  // request is interrupted instead of waiting for stream setup.
+  assert.deepEqual(cleanup, [
+    "register",
+    "cancel",
+    "close-stream",
+    "unregister",
+    "destroy"
+  ]);
 });
 
 test("failed token unregister retains the token until native Runtime destruction", async () => {

@@ -1,4 +1,5 @@
 local HTTP = require("aither.protocols.http")
+local Cancellation = require("aither.transport.cancellation")
 local JSON = require("aither.codecs.json")
 local Errors = require("aither.errors")
 local Validation = require("aither.utils.validation")
@@ -270,6 +271,9 @@ local function execute_with_retry(fn, config, options, provider_name, on_retry)
     local attempt = 0
     local last_error = nil
     while true do
+        -- A caller that cancelled during the previous attempt or its
+        -- backoff must not start another attempt.
+        Cancellation.check(options, provider_name)
         attempt = attempt + 1
         local ok, result = pcall(fn)
         if ok then
@@ -321,11 +325,13 @@ local function execute_with_retry(fn, config, options, provider_name, on_retry)
             delay_ms = remaining_ms
         end
         local transport = transport_of(config)
-        if transport and type(transport.sleep_ms) == "function" then
-            transport.sleep_ms(delay_ms)
-        else
-            sleep_ms(transport, delay_ms)
-        end
+        Cancellation.sleep(options, provider_name, delay_ms, function(slice_ms)
+            if transport and type(transport.sleep_ms) == "function" then
+                transport.sleep_ms(slice_ms)
+            else
+                sleep_ms(transport, slice_ms)
+            end
+        end)
         if type(on_retry) == "function" then
             local ok_cb, err_cb = pcall(on_retry, attempt, delay_ms, last_error)
             if not ok_cb then

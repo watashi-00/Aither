@@ -915,11 +915,19 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 For non-blocking Aitheron calls, `chatAsync(...)` returns a
 `CompletableFuture<ChatResponse>`. Async calls use the Runtime's bounded worker
 pool; configure it with `concurrency(maxInFlight, maxQueued)` and optionally
-provide a worker count and event limit. Cancelling the future requests
-cancellation of the native execution. Async chat currently requires a provider
-that supports the native worker transport, such as the built-in Ollama chat
-provider. The future completes with the final response; use `chatStream(...)`
-when the caller needs incremental deltas.
+provide a worker count and event limit. Cancelling the future cancels the
+underlying provider call, including when host tools are registered; the
+provider socket is closed instead of waiting for the response, and the
+cancelled call is never retried or sent to a fallback provider. Async chat
+currently requires a provider that supports the native worker transport, such
+as the built-in Ollama chat provider. The future completes with the final
+response; use `chatStream(...)` when the caller needs incremental deltas.
+
+Closing the Runtime from another thread interrupts a synchronous `chat(...)`
+or Aitheron `chat(...)` that is waiting on the provider. There is no public
+cancellation handle for a synchronous stateless chat, and embedding,
+retrieval, and indexing calls cannot be cancelled yet; a host tool that is
+already executing cannot be interrupted either.
 
 ```java
 import io.aither.sdk.chat.ChatMessage;

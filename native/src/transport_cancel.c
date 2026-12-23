@@ -35,3 +35,16 @@ void aither_transport_cancel_token_request(
     }
     aither_transport_cancel_token_unlock(cancel_token);
 }
+
+int aither_transport_cancel_token_is_cancelled(
+    aither_transport_cancel_token *cancel_token
+)
+{
+    if (cancel_token == NULL) {
+        return 0;
+    }
+    aither_transport_cancel_token_lock(cancel_token);
+    int cancelled = cancel_token->cancelled;
+    aither_transport_cancel_token_unlock(cancel_token);
+    return cancelled;
+}

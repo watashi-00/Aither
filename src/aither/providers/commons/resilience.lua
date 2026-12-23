@@ -1,3 +1,4 @@
+local Cancellation = require("aither.transport.cancellation")
 local Errors = require("aither.errors")
 local Validation = require("aither.utils.validation")
 
@@ -714,6 +715,20 @@ function Resilience:_execute(options, invoke)
         local rejected = false
 
         while entry_attempts < retry.max_attempts do
+            -- Cancellation is not retryable and never falls back: a
+            -- caller that cancelled during an attempt or its backoff
+            -- must not start another attempt on any provider.
+            if Cancellation.is_cancelled(options) then
+                error(
+                    enrich_error(
+                        Cancellation.error(entry.name),
+                        entry,
+                        history,
+                        attempt_count
+                    ),
+                    0
+                )
+            end
             local now_ms = self:_now_ms()
             if deadline_ms and now_ms >= deadline_ms then
                 if entry_attempts == 0 and last_failure == nil then
@@ -819,7 +834,30 @@ function Resilience:_execute(options, invoke)
                 break
             end
             if delay_ms > 0 then
-                self.sleep(delay_ms)
+                local sleep_ok, sleep_error = pcall(function()
+                    Cancellation.sleep(
+                        options,
+                        entry.name,
+                        delay_ms,
+                        function(slice_ms)
+                            self.sleep(slice_ms)
+                        end
+                    )
+                end)
+                if not sleep_ok then
+                    if Errors.is(sleep_error, "cancelled") then
+                        error(
+                            enrich_error(
+                                sleep_error,
+                                entry,
+                                history,
+                                attempt_count
+                            ),
+                            0
+                        )
+                    end
+                    error(sleep_error, 0)
+                end
             end
             if type(options.on_retry) == "function" then
                 pcall(options.on_retry, entry_attempts, delay_ms, result)
