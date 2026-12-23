@@ -43,8 +43,11 @@ test("typed extension handle is built from the load declaration", async () => {
           functions: declaration
         };
       }
-      if (method === "invoke_extension") {
+      if (method === "invoke_declared_extension") {
         return { body: "aither_events_total 1\n", registered: true };
+      }
+      if (method === "invoke_undeclared_extension") {
+        return { pong: true };
       }
       return null;
     },
@@ -61,7 +64,7 @@ test("typed extension handle is built from the load declaration", async () => {
   const rendered = await metrics.render({ now: 123 });
   assert.equal(rendered.registered, true);
   assert.match(rendered.body, /aither_events_total/);
-  const invokeCall = calls.find((call) => call.method === "invoke_extension");
+  const invokeCall = calls.find((call) => call.method === "invoke_declared_extension");
   assert.deepEqual(invokeCall.args, [
     "dev.aither.metrics",
     "render",
@@ -71,6 +74,47 @@ test("typed extension handle is built from the load declaration", async () => {
     () => runtime.extensionInterface("example.missing"),
     /no typed function declaration/
   );
+  // Declared functions have no generic path: the undeclared escape
+  // hatch and the generic invoke both reject them.
+  await assert.rejects(
+    runtime.invokeUndeclaredExtensionOperation(
+      "dev.aither.metrics",
+      "config",
+      {}
+    ),
+    /declared function; call it through extensionInterface/
+  );
+  await assert.rejects(
+    runtime.invokeUndeclaredExtensionCapabilityOperation(
+      "metrics",
+      "dev.aither.metrics",
+      "config",
+      {}
+    ),
+    /declared function; call it through extensionInterface/
+  );
+  await assert.rejects(
+    runtime.invoke("invoke_extension", ["dev.aither.metrics", "config", {}]),
+    /managed by the SDK/
+  );
+  await assert.rejects(
+    runtime.invoke("invoke_declared_extension", [
+      "dev.aither.metrics",
+      "config",
+      {}
+    ]),
+    /managed by the SDK/
+  );
+  await assert.rejects(
+    runtime.invoke("load_extension", ["extensions/metrics/manifest.lua", {}]),
+    /managed by the SDK/
+  );
+  const pong = await runtime.invokeUndeclaredExtensionOperation(
+    "dev.aither.metrics",
+    "ping",
+    {}
+  );
+  assert.equal(pong.pong, true);
   await runtime.close();
 });
 
@@ -88,4 +132,88 @@ test("TypeScript declarations are generated from the declaration", () => {
   assert.match(types, /labels: Record<string, string>;/);
   assert.match(types, /port: number;/);
   assert.match(types, /collectors: Record<string, boolean>;/);
+});
+
+test("generated names use the field name without stacking the path", () => {
+  const types = generateExtensionTypes(
+    "dev.aither.metrics",
+    {
+      record: {
+        params: {
+          event: {
+            type: "table",
+            fields: {
+              cost: {
+                type: "table",
+                optional: true,
+                fields: { amount: { type: "float", optional: true } }
+              },
+              usage: {
+                type: "table",
+                optional: true,
+                fields: { prompt_tokens: { type: "integer", optional: true } }
+              }
+            }
+          }
+        },
+        returns: {
+          type: "table",
+          fields: { recorded: { type: "boolean" } }
+        }
+      }
+    },
+    "MetricsExtension"
+  );
+  assert.match(types, /export interface RecordParams \{\n  event: Event;\n\}/);
+  assert.match(types, /export interface Event \{/);
+  assert.match(types, /cost\?: Cost;/);
+  assert.match(types, /usage\?: Usage;/);
+  assert.doesNotMatch(types, /RecordParamsEvent/);
+});
+
+test("generated name collision names both declarations", () => {
+  assert.throws(
+    () => generateExtensionTypes(
+      "example.colliding",
+      {
+        record: {
+          params: {
+            cost: { type: "table", fields: { amount: "float" } }
+          }
+        },
+        snapshot: {
+          params: {
+            cost: { type: "table", fields: { currency: "string" } }
+          }
+        }
+      },
+      "Colliding"
+    ),
+    /Cost collides: declared at record\.params\.cost and snapshot\.params\.cost/
+  );
+});
+
+test("explicit declaration name overrides the field name", () => {
+  const types = generateExtensionTypes(
+    "example.named",
+    {
+      record: {
+        params: {
+          cost: {
+            type: "table",
+            name: "EventCost",
+            fields: { amount: "float" }
+          }
+        }
+      },
+      snapshot: {
+        params: {
+          cost: { type: "table", fields: { currency: "string" } }
+        }
+      }
+    },
+    "Named"
+  );
+  assert.match(types, /export interface RecordParams \{\n  cost: EventCost;\n\}/);
+  assert.match(types, /export interface SnapshotParams \{\n  cost: Cost;\n\}/);
 });

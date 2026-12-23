@@ -746,8 +746,12 @@ an `AbortError` whose code is `ABORT_ERR`. Errors are not converted into empty
 results.
 
 The SDK also exposes `loadExtension`, `loadExtensions`,
-`invokeExtension`, `extensionCapabilities`, and
-`invokeExtensionCapability`. Extensions are trusted Lua code, not sandboxed;
+`extensionInterface`, `extensionCapabilities`, and the named escape
+hatches `invokeUndeclaredExtensionOperation` and
+`invokeUndeclaredExtensionCapabilityOperation` for operations without a
+declaration. Declared functions only run through `extensionInterface`;
+the escape hatches and the generic `invoke` reject them. Extensions are
+trusted Lua code, not sandboxed;
 only load code from sources the host trusts. See the
 [extensions guide](https://github.com/watashi-00/Aither/blob/main/docs/extensions.md).
 

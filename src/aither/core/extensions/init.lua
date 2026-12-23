@@ -1020,11 +1020,15 @@ function ExtensionManager:load_all(options)
     return setmetatable(results, { __aither_array = true })
 end
 
+-- The mode keeps declared functions on the typed SDK path: "declared"
+-- requires a declaration, "undeclared" rejects one, and nil is the Lua
+-- host and extension-to-extension path, where values stay native tables.
 ---@param name string
 ---@param method string
 ---@param arguments table?
+---@param mode string?
 ---@return any
-function ExtensionManager:invoke(name, method, arguments)
+function ExtensionManager:invoke(name, method, arguments, mode)
     if not Validation.is_non_empty_string(name) then
         error("Extension name must be a non-empty string", 2)
     end
@@ -1046,6 +1050,21 @@ function ExtensionManager:invoke(name, method, arguments)
 
     local declaration = loaded.functions
         and loaded.functions[method]
+    if mode == "declared" and not declaration then
+        error(
+            "Extension operation is not a declared function: "
+                .. name .. "." .. method,
+            2
+        )
+    end
+    if mode == "undeclared" and declaration then
+        error(
+            "Extension operation " .. name .. "." .. method
+                .. " is declared; call it through the typed"
+                .. " extension interface",
+            2
+        )
+    end
     if declaration then
         Functions.validate_arguments(
             name,
@@ -1104,7 +1123,8 @@ function ExtensionManager:invoke_capability(
     capability,
     provided_name,
     operation,
-    arguments
+    arguments,
+    mode
 )
     if not Validation.is_non_empty_string(capability)
         or not Validation.is_non_empty_string(provided_name) then
@@ -1122,7 +1142,7 @@ function ExtensionManager:invoke_capability(
             2
         )
     end
-    return self:invoke(entry.extension, operation, arguments)
+    return self:invoke(entry.extension, operation, arguments, mode)
 end
 
 ---@return string?

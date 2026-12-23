@@ -161,6 +161,16 @@ declared `params` takes no argument in the generated interface; a
 function with no declared `returns` returns nothing and its result is
 not validated.
 
+Generated type names are short and predictable. Params and result types
+are the function name plus `Params` or `Result`, such as `RenderParams`
+and `RenderResult`. A nested table type is named after its field alone,
+so the `event` field generates `Event` and its `cost` field generates
+`Cost`, never a stacked path name. A table declaration may carry an
+explicit `name` when the developer wants a different type name, for
+example `{ type = "table", name = "EventCost", fields = { ... } }`.
+When two declarations would generate the same type name, generation
+fails naming both declarations; rename one with an explicit `name`.
+
 Range and precision rules:
 
 - `integer` accepts a whole number within the signed 64-bit range. A
@@ -203,6 +213,25 @@ creates the handle, so calls return generated records instead of `Object`
 or untyped maps. In JavaScript, `runtime.extensionInterface(name)` builds
 the handle from the declaration and `generateExtensionTypes` emits the
 matching TypeScript declarations.
+
+Known limitation in Java: the generated class is the design, but it is
+not fully automatic yet. Java requires an initial generation and
+compilation step from the declaration before the typed interface exists
+on the classpath; linking the Lua extension alone does not create the
+Java types. Removing that step is future work. A runtime dynamic proxy
+was evaluated as the alternative and was not adopted as the main path,
+because the generated interface and records are what give compile-time
+checking and named result types.
+
+Declared functions only run through that typed handle in the Java and
+JavaScript SDKs. The generic escape hatch is named for what it is,
+`invokeUndeclaredExtensionOperation`, and it rejects declared functions
+by name, as does `invokeUndeclaredExtensionCapabilityOperation`. The
+generic `invoke` method also refuses extension loading and dispatch, so
+there is no untyped path around the declaration. The escape hatch exists
+for operations of extensions that ship no declaration. The Lua Runtime
+keeps `runtime:invoke_extension` for Lua hosts and for an extension
+calling another extension, where values stay native Lua tables.
 
 An extension may be split across several files: the loader puts the
 extension directory on `package.path`, so the entrypoint can `require`
@@ -632,7 +661,6 @@ fluent options for extension discovery and calls:
 ```java
 import java.nio.file.Path;
 import java.util.List;
-import io.aither.sdk.runtime.ExtensionArguments;
 import io.aither.sdk.runtime.ExtensionLoadOptions;
 
 List<?> loaded = runtime.loadExtensions(
@@ -643,12 +671,17 @@ List<?> loaded = runtime.loadExtensions(
         .build()
 );
 
-Object result = runtime.invokeExtension(
-    "com.acme.greeting",
-    "greet",
-    ExtensionArguments.builder().put("name", "Ada").build()
-);
+// GreetingExtension and its records are generated from the extension
+// declaration with ExtensionCodegen.
+GreetingExtension greeting = runtime.extensionInterface(
+    "com.acme.greeting", GreetingExtension.class);
+GreetingExtension.GreetResult result = greeting.greet(
+    new GreetingExtension.GreetParams("Ada"));
 ```
+
+Operations without a declaration use the named escape hatch instead:
+`runtime.invokeUndeclaredExtensionOperation(name, operation, arguments)`
+returns `Object` and rejects declared functions.
 
 Load extensions before `runtime.start()` when they register startup hooks
 such as observability event callbacks; the Java and JavaScript SDKs accept
@@ -659,7 +692,7 @@ operation still requires a started Runtime.
 For an installed LuaRocks tree, replace `localDirectory(...)` with
 `luaRocksTree(Path.of(".luarocks"))` and explicitly enable the extension with
 `enable(...)`. The generic `invoke` method remains available for custom Runtime
-operations.
+operations, but not for extension loading or dispatch.
 
 Source paths are relative to the host process's current working directory. To
 load one extension with custom configuration, call `load_extension` with its

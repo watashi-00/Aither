@@ -58,8 +58,11 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
 ---@field load_extensions fun(self: AitherRuntime, options: table): table[]
 ---@field invoke_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
+---@field invoke_declared_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
+---@field invoke_undeclared_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
 ---@field extension_capabilities fun(self: AitherRuntime): table
 ---@field invoke_extension_capability fun(self: AitherRuntime, capability: string, name: string, operation: string, arguments: table?): any
+---@field invoke_undeclared_extension_capability fun(self: AitherRuntime, capability: string, name: string, operation: string, arguments: table?): any
 ---@field register_token_counter fun(self: AitherRuntime, name: string, counter: fun(text: string): number): table
 ---@field list_token_counters fun(self: AitherRuntime): string[]
 ---@field create_aitheron fun(self: AitherRuntime, config: AitheronConfig): integer
@@ -1145,6 +1148,31 @@ function Runtime:invoke_extension(name, method, arguments)
     return self.extensions:invoke(name, method, arguments)
 end
 
+-- Typed SDK dispatch: the operation must be a declared function.
+---@param name string
+---@param method string
+---@param arguments table?
+---@return any
+function Runtime:invoke_declared_extension(name, method, arguments)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to invoke an extension", 2)
+    end
+    return self.extensions:invoke(name, method, arguments, "declared")
+end
+
+-- Generic SDK escape hatch: declared functions are rejected here so
+-- they only run through the typed extension interface.
+---@param name string
+---@param method string
+---@param arguments table?
+---@return any
+function Runtime:invoke_undeclared_extension(name, method, arguments)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to invoke an extension", 2)
+    end
+    return self.extensions:invoke(name, method, arguments, "undeclared")
+end
+
 function Runtime:extension_capabilities()
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to inspect extension capabilities", 2)
@@ -1166,6 +1194,24 @@ function Runtime:invoke_extension_capability(
         name,
         operation,
         arguments
+    )
+end
+
+function Runtime:invoke_undeclared_extension_capability(
+    capability,
+    name,
+    operation,
+    arguments
+)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to invoke an extension capability", 2)
+    end
+    return self.extensions:invoke_capability(
+        capability,
+        name,
+        operation,
+        arguments,
+        "undeclared"
     )
 end
 

@@ -23,9 +23,11 @@ const methods = {
   destroyAitheron: "destroy_aitheron",
   loadExtension: "load_extension",
   loadExtensions: "load_extensions",
-  invokeExtension: "invoke_extension",
+  invokeDeclaredExtension: "invoke_declared_extension",
+  invokeUndeclaredExtension: "invoke_undeclared_extension",
   extensionCapabilities: "extension_capabilities",
-  invokeExtensionCapability: "invoke_extension_capability",
+  invokeUndeclaredExtensionCapability:
+    "invoke_undeclared_extension_capability",
   submitAsyncTool: "submit_async_tool",
   submitAsyncStorage: "submit_async_storage",
   cancelAsyncTool: "cancel_async_tool",
@@ -35,6 +37,16 @@ const methods = {
   pollObservabilityEvents: "poll_observability_events",
   usageSnapshot: "usage_snapshot"
 };
+
+const extensionDispatchMethods = new Set([
+  "load_extension",
+  "load_extensions",
+  "invoke_extension",
+  "invoke_declared_extension",
+  "invoke_undeclared_extension",
+  "invoke_extension_capability",
+  "invoke_undeclared_extension_capability"
+]);
 
 const hostConfigurationKeys = new Set([
   "chat",
@@ -270,10 +282,20 @@ export class AitherRuntime {
     return this.#closePromise;
   }
 
+  // Advanced escape hatch for Runtime methods by name. Extension
+  // loading and invocation are managed by the SDK, so declared
+  // extension functions cannot bypass the typed interface here.
   async invoke(method, args = []) {
     this.#ensureRunning();
     if (typeof method !== "string" || method.length === 0 || !Array.isArray(args)) {
       throw new TypeError("invoke requires a method name and argument array");
+    }
+    if (extensionDispatchMethods.has(method)) {
+      throw new Error(
+        "Extension loading and invocation are managed by the SDK; " +
+          "use loadExtension, loadExtensions, extensionInterface, " +
+          "or invokeUndeclaredExtensionOperation"
+      );
     }
     return this.#invoke(method, args);
   }
@@ -644,22 +666,56 @@ export class AitherRuntime {
     }
     return createExtensionInterface(
       (extensionName, method, params) =>
-        this.invokeExtension(extensionName, method, params),
+        this.#call(methods.invokeDeclaredExtension, [
+          extensionName,
+          method,
+          params
+        ]),
       name,
       declaration
     );
   }
 
-  async invokeExtension(...args) {
-    return this.#call(methods.invokeExtension, args);
+  // Escape hatch for extension operations that are not declared
+  // functions, such as operations of an extension that ships no
+  // declaration. Declared functions are rejected here and in the
+  // Runtime; call them through extensionInterface.
+  async invokeUndeclaredExtensionOperation(name, method, args = {}) {
+    this.#rejectDeclaredFunction(name, method);
+    return this.#call(methods.invokeUndeclaredExtension, [name, method, args]);
   }
 
   async extensionCapabilities() {
     return this.#call(methods.extensionCapabilities, []);
   }
 
-  async invokeExtensionCapability(...args) {
-    return this.#call(methods.invokeExtensionCapability, args);
+  // Escape hatch for capability operations that are not declared
+  // functions. Declared functions are rejected; call them through
+  // extensionInterface.
+  async invokeUndeclaredExtensionCapabilityOperation(
+    capability,
+    name,
+    operation,
+    args = {}
+  ) {
+    this.#rejectDeclaredFunction(name, operation);
+    return this.#call(methods.invokeUndeclaredExtensionCapability, [
+      capability,
+      name,
+      operation,
+      args
+    ]);
+  }
+
+  #rejectDeclaredFunction(name, method) {
+    const declaration = this.#extensionDeclarations.get(name);
+    if (declaration && Object.hasOwn(declaration, method)) {
+      throw new Error(
+        `Extension operation ${name}.${method} is a declared function; ` +
+          "call it through extensionInterface instead of the " +
+          "undeclared operation escape hatch"
+      );
+    }
   }
 
   async submitAsyncTool(request) {

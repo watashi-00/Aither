@@ -872,9 +872,13 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   loadExtensions(options: Record<string, JsonValue>): Promise<JsonValue[]>;
   extensionDeclaration(name: string): ExtensionFunctionDeclaration | null;
   extensionInterface<T extends object>(name: string): T;
-  invokeExtension(name: string, method: string, arguments?: Record<string, JsonValue>): Promise<JsonValue>;
+  invokeUndeclaredExtensionOperation(
+    name: string,
+    method: string,
+    arguments?: Record<string, JsonValue>
+  ): Promise<JsonValue>;
   extensionCapabilities(): Promise<JsonValue>;
-  invokeExtensionCapability(
+  invokeUndeclaredExtensionCapabilityOperation(
     capability: string,
     name: string,
     operation: string,

@@ -83,31 +83,81 @@ public final class JniBoundarySmokeTest {
             createTemporaryExtension(secondExtension, "example.java-second");
 
             try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
-                Object extensionInfo = runtime.invoke(
-                    "load_extension",
+                Map<String, Object> metadata = runtime.loadExtension(
                     firstExtension.resolve("manifest.lua").toString(),
                     Map.of("prefix", "jni:")
                 );
-                if (!(extensionInfo instanceof Map<?, ?> metadata)
-                    || !"example.java-first".equals(metadata.get("name"))
+                if (!"example.java-first".equals(metadata.get("name"))
                     || !"STARTED".equals(metadata.get("state"))) {
                     throw new AssertionError(
-                        "Lua extension did not load through generic invocation"
+                        "Lua extension did not load through the typed API"
                     );
                 }
 
-                Object extensionResponse = runtime.invoke(
-                    "invoke_extension",
-                    "example.java-first",
-                    "echo",
-                    Map.of("message", input)
-                );
+                Object extensionResponse =
+                    runtime.invokeUndeclaredExtensionOperation(
+                        "example.java-first",
+                        "echo",
+                        ExtensionArguments.builder()
+                            .put("message", input)
+                            .build()
+                    );
                 if (!(extensionResponse instanceof Map<?, ?> response)
                     || !("jni:" + input).equals(response.get("message"))
                     || !"RUNNING".equals(response.get("runtime_state"))) {
                     throw new AssertionError(
-                        "Lua extension call did not cross the generic JNI boundary"
+                        "Undeclared Lua extension call did not cross the JNI boundary"
                     );
+                }
+
+                // Extension dispatch cannot bypass the typed API through
+                // the generic invoke escape hatch.
+                for (String method : List.of(
+                    "load_extension",
+                    "load_extensions",
+                    "invoke_extension",
+                    "invoke_declared_extension",
+                    "invoke_undeclared_extension",
+                    "invoke_extension_capability",
+                    "invoke_undeclared_extension_capability"
+                )) {
+                    try {
+                        runtime.invoke(method);
+                        throw new AssertionError(
+                            "Generic invoke accepted extension dispatch: "
+                                + method);
+                    } catch (IllegalArgumentException error) {
+                        if (!error.getMessage().contains("managed by the SDK")) {
+                            throw error;
+                        }
+                    }
+                }
+            }
+
+            // Declared functions have no generic Object path: the
+            // undeclared escape hatch rejects them by name.
+            Path declaredExtension = extensionRoot.resolve("declared");
+            createTemporaryDeclaredExtension(declaredExtension);
+            try (AitherRuntime runtime = AitherRuntime.builder().build().start()) {
+                runtime.loadExtension(
+                    declaredExtension.resolve("manifest.lua").toString());
+                try {
+                    runtime.invokeUndeclaredExtensionOperation(
+                        "example.java-declared", "config");
+                    throw new AssertionError(
+                        "Declared function ran through the generic path");
+                } catch (IllegalStateException error) {
+                    if (!error.getMessage().contains("declared function")
+                        || !error.getMessage().contains("extensionInterface")) {
+                        throw error;
+                    }
+                }
+                Object pong = runtime.invokeUndeclaredExtensionOperation(
+                    "example.java-declared", "ping");
+                if (!(pong instanceof Map<?, ?> pongMap)
+                    || !Boolean.TRUE.equals(pongMap.get("pong"))) {
+                    throw new AssertionError(
+                        "Undeclared operation did not run through the escape hatch");
                 }
             }
 
@@ -132,7 +182,7 @@ public final class JniBoundarySmokeTest {
                 }
 
                 runtime.start();
-                Object extensionResponse = runtime.invokeExtension(
+                Object extensionResponse = runtime.invokeUndeclaredExtensionOperation(
                     "example.java-second",
                     "echo",
                     ExtensionArguments.builder().put("message", input).build()
@@ -160,7 +210,7 @@ public final class JniBoundarySmokeTest {
                     );
                 }
 
-                Object extensionResponse = runtime.invokeExtension(
+                Object extensionResponse = runtime.invokeUndeclaredExtensionOperation(
                     "example.rock-echo",
                     "echo",
                     ExtensionArguments.builder().put("message", input).build()
@@ -175,6 +225,7 @@ public final class JniBoundarySmokeTest {
         } finally {
             deleteTemporaryExtension(firstExtension);
             deleteTemporaryExtension(secondExtension);
+            deleteTemporaryExtension(extensionRoot.resolve("declared"));
             Files.deleteIfExists(extensionRoot);
         }
 
@@ -1079,6 +1130,50 @@ public final class JniBoundarySmokeTest {
         );
     }
 
+    private static void createTemporaryDeclaredExtension(Path extensionPath)
+        throws IOException {
+        Files.createDirectories(extensionPath);
+        Files.writeString(
+            extensionPath.resolve("manifest.lua"),
+            "return {\n"
+                + "    name = \"example.java-declared\",\n"
+                + "    version = \"1.0.0\",\n"
+                + "    aither_version = \"0.7.0\",\n"
+                + "    compatibility = 1,\n"
+                + "    entrypoint = \"init\",\n"
+                + "    functions = \"functions\"\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            extensionPath.resolve("functions.lua"),
+            "return {\n"
+                + "    config = {\n"
+                + "        params = {},\n"
+                + "        returns = { type = \"table\", fields = {"
+                + " port = { type = \"integer\", min = 1, max = 65535 } } }\n"
+                + "    }\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            extensionPath.resolve("init.lua"),
+            "return {\n"
+                + "    initialize = function(runtime, config)\n"
+                + "        return {\n"
+                + "            config = function(arguments)\n"
+                + "                return { port = 9464 }\n"
+                + "            end,\n"
+                + "            ping = function(arguments)\n"
+                + "                return { pong = true }\n"
+                + "            end\n"
+                + "        }\n"
+                + "    end\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+    }
+
     private static void verifyNativeRuntimeDirectoryCleanup() throws IOException {
         Path tempDirectory = Files.createTempDirectory("aither-loader-cleanup-test-");
         Path staleDirectory = tempDirectory.resolve(
@@ -1130,6 +1225,7 @@ public final class JniBoundarySmokeTest {
     private static void deleteTemporaryExtension(Path extensionPath) throws IOException {
         Files.deleteIfExists(extensionPath.resolve("init.lua"));
         Files.deleteIfExists(extensionPath.resolve("manifest.lua"));
+        Files.deleteIfExists(extensionPath.resolve("functions.lua"));
         Files.deleteIfExists(extensionPath);
     }
 

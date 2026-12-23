@@ -9,6 +9,9 @@ return {
             end,
             mismatch = function(arguments)
                 return { count = "not a number" }
+            end,
+            ping = function(arguments)
+                return { pong = true }
             end
         }
     end

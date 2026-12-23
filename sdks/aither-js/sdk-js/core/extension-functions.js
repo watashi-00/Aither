@@ -49,7 +49,30 @@ function pascalCase(name) {
     .join("");
 }
 
-function typeScriptType(spec, nestedName, declarations) {
+// Generated names stay short and predictable: params and result
+// interfaces are the function name plus Params or Result, and a nested
+// table interface is named after its field alone, never by stacking
+// the declaration path. A table declaration may carry an explicit name
+// to override the field name. Two declarations generating the same
+// type name fail generation, naming both.
+function registerName(name, origin, generatedNames) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+    throw new TypeError(
+      `Generated type name is not a valid identifier: ${name} ` +
+        `declared at ${origin}`
+    );
+  }
+  const previous = generatedNames.get(name);
+  if (previous !== undefined) {
+    throw new TypeError(
+      `Generated type name ${name} collides: declared at ${previous} ` +
+        `and ${origin}; rename one with an explicit name in the declaration`
+    );
+  }
+  generatedNames.set(name, origin);
+}
+
+function typeScriptType(spec, suggestedName, origin, declarations, generatedNames) {
   if (typeof spec === "string") {
     spec = { type: spec };
   }
@@ -68,28 +91,36 @@ function typeScriptType(spec, nestedName, declarations) {
       if (!spec.fields || Object.keys(spec.fields).length === 0) {
         return "Record<string, unknown>";
       }
-      declarations.push(interfaceSource(nestedName, spec.fields, declarations));
-      return nestedName;
+      const name = spec.name ?? suggestedName;
+      declarations.push(
+        interfaceSource(name, spec.fields, declarations, generatedNames, origin));
+      return name;
     }
     case "array":
-      return `${typeScriptType(spec.items, `${nestedName}Item`, declarations)}[]`;
+      return `${typeScriptType(
+        spec.items, suggestedName, `${origin}[]`,
+        declarations, generatedNames)}[]`;
     case "map":
       return `Record<string, ${typeScriptType(
-        spec.values, `${nestedName}Value`, declarations)}>`;
+        spec.values, suggestedName, `${origin}{}`,
+        declarations, generatedNames)}>`;
     default:
       throw new TypeError(`Unknown extension declared type: ${spec.type}`);
   }
 }
 
-function interfaceSource(name, fields, declarations) {
+function interfaceSource(name, fields, declarations, generatedNames, origin) {
+  registerName(name, origin, generatedNames);
   const lines = [`export interface ${name} {`];
   for (const field of Object.keys(fields).sort()) {
     const spec = fields[field];
     const optional = typeof spec === "object" && spec.optional ? "?" : "";
     const type = typeScriptType(
       spec,
-      `${name}${pascalCase(field)}`,
-      declarations
+      pascalCase(field),
+      `${origin}.${field}`,
+      declarations,
+      generatedNames
     );
     lines.push(`  ${field}${optional}: ${type};`);
   }
@@ -107,6 +138,7 @@ export function generateExtensionTypes(
   interfaceName
 ) {
   const declarations = [];
+  const generatedNames = new Map();
   const methods = [];
   for (const name of Object.keys(declaration).sort()) {
     const entry = declaration[name];
@@ -114,12 +146,15 @@ export function generateExtensionTypes(
     let params = "";
     if (entry.params && Object.keys(entry.params).length > 0) {
       const paramsName = `${base}Params`;
-      declarations.push(
-        interfaceSource(paramsName, entry.params, declarations));
+      declarations.push(interfaceSource(
+        paramsName, entry.params, declarations, generatedNames,
+        `${name}.params`));
       params = `params: ${paramsName}`;
     }
     const returns = entry.returns
-      ? typeScriptType(entry.returns, `${base}Result`, declarations)
+      ? typeScriptType(
+          entry.returns, `${base}Result`, `${name}.returns`,
+          declarations, generatedNames)
       : "void";
     if (entry.description) {
       methods.push(`  /** ${String(entry.description).replace(/\*\//g, "* /")} */`);
