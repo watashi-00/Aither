@@ -22,8 +22,12 @@
 -- one item type, and map from string keys to one value type. Integer
 -- and float are explicit because number is ambiguous in typed
 -- languages; number remains for values that genuinely accept both.
--- Numeric types may declare min and max bounds. Any type may be
--- optional.
+-- Numeric types may declare min and max bounds. A parameter, a table
+-- field or the return value may be optional, meaning it may be absent.
+-- Array items and map values may not: the transport has no absent
+-- array item (a nil item is a hole, not a dense array) and no absent
+-- map value (a nil value is a missing key), so declaring optional
+-- there is rejected instead of silently dropping values.
 --
 -- The loader validates the declaration once, exposes it in the load
 -- metadata so SDKs can build typed interfaces from it without a manual
@@ -107,7 +111,11 @@ local function normalize_fields(
     return normalized
 end
 
-normalize_spec = function(extension_name, path, spec, depth)
+-- container is nil where an absent value has a representation (a
+-- parameter, a table field, the return value) and names the container
+-- ("array items" or "map values") where it does not, so optional can
+-- be rejected there instead of silently dropping values.
+normalize_spec = function(extension_name, path, spec, depth, container)
     if depth > MAX_DEPTH then
         declaration_error(extension_name, path .. " is nested too deeply")
     end
@@ -156,6 +164,20 @@ normalize_spec = function(extension_name, path, spec, depth)
         declaration_error(
             extension_name,
             path .. " optional must be a boolean"
+        )
+    end
+    if optional and container ~= nil then
+        declaration_error(
+            extension_name,
+            path .. " optional is not supported on " .. container
+                .. ": the transport has no absent "
+                .. (container == "array items" and "array item"
+                    or "map value")
+                .. "; declare optional on the containing "
+                .. (container == "array items" and "array" or "map")
+                .. " itself, or wrap each "
+                .. (container == "array items" and "item" or "value")
+                .. " in a table with optional fields"
         )
     end
     local normalized = { type = type_name }
@@ -255,7 +277,8 @@ normalize_spec = function(extension_name, path, spec, depth)
             extension_name,
             path .. "[]",
             items,
-            depth + 1
+            depth + 1,
+            "array items"
         )
     elseif type_name == "map" then
         if fields ~= nil or items ~= nil then
@@ -274,7 +297,8 @@ normalize_spec = function(extension_name, path, spec, depth)
             extension_name,
             path .. "{}",
             values,
-            depth + 1
+            depth + 1,
+            "map values"
         )
     else
         if fields ~= nil or items ~= nil or values ~= nil then

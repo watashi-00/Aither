@@ -24,12 +24,68 @@ export function declarationFromLoadMetadata(metadata) {
   return metadata.functions;
 }
 
+// Optional means the value may be absent, which only a parameter, a
+// table field and the return value can represent. The transport has
+// no absent array item (a null item becomes a hole in the Lua table,
+// not a dense array) and no absent map value (a null value becomes a
+// missing key), so the Runtime loader rejects optional on array items
+// and map values. Declarations that reach this module without the
+// loader (hand-built, or from an older Runtime) get the same explicit
+// rejection here instead of a generated type that silently drops the
+// optional marker.
+function validateDeclaration(extensionName, declaration) {
+  for (const name of Object.keys(declaration)) {
+    const entry = declaration[name];
+    if (isRecord(entry?.params)) {
+      for (const field of Object.keys(entry.params)) {
+        validateDeclaredType(
+          extensionName, `${name}.params.${field}`, entry.params[field], null);
+      }
+    }
+    if (entry?.returns !== undefined) {
+      validateDeclaredType(
+        extensionName, `${name}.returns`, entry.returns, null);
+    }
+  }
+}
+
+function validateDeclaredType(extensionName, path, spec, container) {
+  if (!isRecord(spec)) {
+    return;
+  }
+  if (spec.optional && container !== null) {
+    const absent = container === "array items" ? "array item" : "map value";
+    const containing = container === "array items" ? "array" : "map";
+    const element = container === "array items" ? "item" : "value";
+    throw new TypeError(
+      `Extension ${extensionName} function declaration is invalid: ` +
+        `${path} optional is not supported on ${container}: the ` +
+        `transport has no absent ${absent}; declare optional on the ` +
+        `containing ${containing} itself, or wrap each ${element} in ` +
+        "a table with optional fields"
+    );
+  }
+  if (spec.type === "array") {
+    validateDeclaredType(
+      extensionName, `${path}[]`, spec.items, "array items");
+  } else if (spec.type === "map") {
+    validateDeclaredType(
+      extensionName, `${path}{}`, spec.values, "map values");
+  } else if (spec.type === "table" && isRecord(spec.fields)) {
+    for (const field of Object.keys(spec.fields)) {
+      validateDeclaredType(
+        extensionName, `${path}.${field}`, spec.fields[field], null);
+    }
+  }
+}
+
 /**
  * Builds a handle whose methods are the declared extension functions.
  * Arguments and results keep the declared field names; the Runtime
  * validates both against the declaration at the boundary.
  */
 export function createExtensionInterface(invoke, extensionName, declaration) {
+  validateDeclaration(extensionName, declaration);
   const handle = {};
   for (const name of Object.keys(declaration)) {
     handle[name] = async (params) => normalizeResult(
@@ -179,6 +235,7 @@ export function generateExtensionTypes(
   declaration,
   interfaceName
 ) {
+  validateDeclaration(extensionName, declaration);
   const declarations = [];
   const generatedNames = new Map();
   registerName(interfaceName, "the interface name", generatedNames);

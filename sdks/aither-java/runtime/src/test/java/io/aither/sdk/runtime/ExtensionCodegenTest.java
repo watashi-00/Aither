@@ -322,6 +322,127 @@ final class ExtensionCodegenTest {
     }
 
     @Test
+    void optionalArrayItemsAndMapValuesAreRejected() {
+        // The transport has no absent array item or map value, so a
+        // declaration built without the Runtime loader fails here
+        // naming the function and field instead of generating a type
+        // that silently drops the optional marker.
+        IllegalArgumentException arrayFailure = assertThrows(
+            IllegalArgumentException.class,
+            () -> ExtensionDeclaration.fromLoadMetadata(Map.of(
+                "name", "example.collect",
+                "functions", Map.of(
+                    "collect", Map.of(
+                        "params", Map.of(
+                            "tags", Map.of(
+                                "type", "array",
+                                "items", Map.of(
+                                    "type", "string",
+                                    "optional", true))))))));
+        assertTrue(arrayFailure.getMessage().contains(
+            "collect.params.tags[] optional is not supported"
+                + " on array items"));
+
+        IllegalArgumentException mapFailure = assertThrows(
+            IllegalArgumentException.class,
+            () -> ExtensionDeclaration.fromLoadMetadata(Map.of(
+                "name", "example.collect",
+                "functions", Map.of(
+                    "collect", Map.of(
+                        "params", Map.of(
+                            "labels", Map.of(
+                                "type", "map",
+                                "values", Map.of(
+                                    "type", "string",
+                                    "optional", true))))))));
+        assertTrue(mapFailure.getMessage().contains(
+            "collect.params.labels{} optional is not supported"
+                + " on map values"));
+
+        IllegalArgumentException nestedFailure = assertThrows(
+            IllegalArgumentException.class,
+            () -> ExtensionDeclaration.fromLoadMetadata(Map.of(
+                "name", "example.collect",
+                "functions", Map.of(
+                    "collect", Map.of(
+                        "returns", Map.of(
+                            "type", "array",
+                            "items", Map.of(
+                                "type", "array",
+                                "items", Map.of(
+                                    "type", "integer",
+                                    "optional", true))))))));
+        assertTrue(nestedFailure.getMessage().contains(
+            "collect.returns[][] optional is not supported"
+                + " on array items"));
+
+        IllegalArgumentException tableFieldFailure = assertThrows(
+            IllegalArgumentException.class,
+            () -> ExtensionDeclaration.fromLoadMetadata(Map.of(
+                "name", "example.collect",
+                "functions", Map.of(
+                    "collect", Map.of(
+                        "returns", Map.of(
+                            "type", "table",
+                            "fields", Map.of(
+                                "labels", Map.of(
+                                    "type", "map",
+                                    "values", Map.of(
+                                        "type", "string",
+                                        "optional", true)))))))));
+        assertTrue(tableFieldFailure.getMessage().contains(
+            "collect.returns.labels{} optional is not supported"
+                + " on map values"));
+
+        // A hand-built declaration gets the same rejection from the
+        // Type record itself.
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new ExtensionDeclaration.Type(
+                ExtensionDeclaration.Type.Kind.ARRAY,
+                false,
+                Map.of(),
+                ExtensionDeclaration.Type.scalar(
+                    ExtensionDeclaration.Type.Kind.STRING, true),
+                null,
+                null,
+                null,
+                null));
+
+        // Optional stays supported where absence has a
+        // representation: the array or map itself, and a field of a
+        // table inside items.
+        ExtensionDeclaration declaration =
+            ExtensionDeclaration.fromLoadMetadata(Map.of(
+                "name", "example.collect",
+                "functions", Map.of(
+                    "collect", Map.of(
+                        "params", Map.of(
+                            "tags", Map.of(
+                                "type", "array",
+                                "optional", true,
+                                "items", Map.of("type", "string")),
+                            "rows", Map.of(
+                                "type", "array",
+                                "items", Map.of(
+                                    "type", "table",
+                                    "fields", Map.of(
+                                        "note", Map.of(
+                                            "type", "string",
+                                            "optional", true))))),
+                        "returns", Map.of(
+                            "type", "array",
+                            "optional", true,
+                            "items", Map.of("type", "string"))))));
+        String source = ExtensionCodegen.javaSource(
+            "example.collect", declaration, "generated", "Collect");
+        assertTrue(source.contains("List<String> tags"));
+        assertTrue(source.contains("record Rows(String note)"));
+        assertTrue(source.contains(
+            "List<String> collect(CollectParams params);"));
+    }
+
+    @Test
     void explicitDeclarationNameOverridesFieldName() {
         ExtensionDeclaration declaration =
             ExtensionDeclaration.fromLoadMetadata(Map.of(

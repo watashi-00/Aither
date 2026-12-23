@@ -139,8 +139,14 @@ return {
 Types come from the closed set the transport already carries. `integer`
 and `float` are explicit because `number` is ambiguous in typed
 languages; `number` remains only for values that genuinely accept both.
-Any type may declare `optional = true`, and numeric types may declare
-`min` and `max` bounds.
+A parameter, a table field or the return value may declare
+`optional = true`, and numeric types may declare `min` and `max`
+bounds. Array `items` and map `values` may not declare `optional`:
+the transport has no absent array item or map value to carry, so the
+declaration is rejected at load naming the function and field instead
+of silently dropping values. Declare `optional` on the containing
+array or map itself, or wrap each item or value in a table with
+optional fields.
 
 | Declared type | Lua value | Java | JavaScript | TypeScript |
 | --- | --- | --- | --- | --- |
@@ -190,9 +196,16 @@ Range and precision rules:
   `runtime:invoke_extension` directly keeps native Lua integers.
 - `float` and `number` must be finite. NaN and infinities fail at the
   boundary in both directions.
-- `optional = true` means the field may be absent. Absent optional
+- `optional = true` means the value may be absent, and is supported
+  on parameters, table fields and the return value. Absent optional
   fields arrive as `null` in Java records and `undefined` in
   JavaScript. A required field that is absent fails naming the field.
+  `optional` on array `items` or map `values` is a declaration error:
+  an absent item would be a hole in the Lua table rather than a dense
+  array, and an absent map value would be a missing key, so neither
+  can cross the transport. The SDK declaration parsers and code
+  generators reject the same declarations when they are built without
+  the loader.
 - A table with declared `fields` rejects undeclared fields in both
   directions, so declaration drift fails loudly instead of passing
   silently. Use an open `table` only when keys are genuinely dynamic,

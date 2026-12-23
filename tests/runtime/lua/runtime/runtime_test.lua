@@ -1153,6 +1153,115 @@ assert_error(function()
         }
     }, "example.invalid")
 end, "fields must declare at least one field")
+-- Optional on array items or map values has no transport
+-- representation (an absent item is a hole, an absent map value is a
+-- missing key), so the declaration is rejected naming the function
+-- and field, at any nesting depth, instead of silently dropping
+-- values.
+assert_error(function()
+    ExtensionFunctions.validate_declaration({
+        collect = {
+            params = {
+                tags = {
+                    type = "array",
+                    items = { type = "string", optional = true }
+                }
+            }
+        }
+    }, "example.invalid")
+end, "collect params.tags[] optional is not supported on array items")
+assert_error(function()
+    ExtensionFunctions.validate_declaration({
+        collect = {
+            params = {
+                labels = {
+                    type = "map",
+                    values = { type = "string", optional = true }
+                }
+            }
+        }
+    }, "example.invalid")
+end, "collect params.labels{} optional is not supported on map values")
+assert_error(function()
+    ExtensionFunctions.validate_declaration({
+        collect = {
+            returns = {
+                type = "array",
+                items = {
+                    type = "array",
+                    items = { type = "integer", optional = true }
+                }
+            }
+        }
+    }, "example.invalid")
+end, "collect returns[][] optional is not supported on array items")
+assert_error(function()
+    ExtensionFunctions.validate_declaration({
+        collect = {
+            params = {
+                groups = {
+                    type = "map",
+                    values = {
+                        type = "array",
+                        items = { type = "string", optional = true }
+                    }
+                }
+            }
+        }
+    }, "example.invalid")
+end, "collect params.groups{}[] optional is not supported on array items")
+assert_error(function()
+    ExtensionFunctions.validate_declaration({
+        collect = {
+            returns = {
+                type = "table",
+                fields = {
+                    labels = {
+                        type = "map",
+                        values = { type = "string", optional = true }
+                    }
+                }
+            }
+        }
+    }, "example.invalid")
+end, "collect returns.labels{} optional is not supported on map values")
+-- Optional stays supported where absence has a representation: the
+-- array or map itself as a parameter, a field of a table inside
+-- items or values, and the return value.
+local optional_containers = ExtensionFunctions.validate_declaration({
+    collect = {
+        params = {
+            tags = { type = "array", optional = true, items = "string" },
+            labels = { type = "map", optional = true, values = "string" },
+            rows = {
+                type = "array",
+                items = {
+                    type = "table",
+                    fields = {
+                        note = { type = "string", optional = true }
+                    }
+                }
+            },
+            by_name = {
+                type = "map",
+                values = {
+                    type = "table",
+                    fields = {
+                        note = { type = "string", optional = true }
+                    }
+                }
+            },
+            plain = {
+                type = "array",
+                items = { type = "string", optional = false }
+            }
+        },
+        returns = { type = "array", optional = true, items = "string" }
+    }
+}, "example.valid")
+assert(optional_containers.collect.params.tags.optional == true)
+assert(optional_containers.collect.params.rows.items.fields.note.optional)
+assert(optional_containers.collect.returns.optional == true)
 local dependent_result = typed_runtime:invoke_extension(
     "example.typed-dependent",
     "greet_via_base",

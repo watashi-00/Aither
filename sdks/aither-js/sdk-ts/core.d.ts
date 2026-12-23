@@ -759,7 +759,14 @@ export class Aitheron {
   close(): Promise<void>;
 }
 
-/** One declared extension function parameter or return type. */
+/**
+ * One declared extension function parameter or return type.
+ *
+ * `optional` means the value may be absent and is supported on a
+ * parameter, a table field and the return value. It is rejected on
+ * array `items` and map `values`, where the transport has no absent
+ * item or value to carry.
+ */
 export type ExtensionDeclaredType =
   | "string"
   | "integer"
