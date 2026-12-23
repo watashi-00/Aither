@@ -225,6 +225,7 @@ public final class JniBoundarySmokeTest {
         } finally {
             deleteTemporaryExtension(firstExtension);
             deleteTemporaryExtension(secondExtension);
+            deleteTemporaryExtension(extensionRoot.resolve("declared"));
             Files.deleteIfExists(extensionRoot);
         }
 
@@ -1224,6 +1225,7 @@ public final class JniBoundarySmokeTest {
     private static void deleteTemporaryExtension(Path extensionPath) throws IOException {
         Files.deleteIfExists(extensionPath.resolve("init.lua"));
         Files.deleteIfExists(extensionPath.resolve("manifest.lua"));
+        Files.deleteIfExists(extensionPath.resolve("functions.lua"));
         Files.deleteIfExists(extensionPath);
     }
 
