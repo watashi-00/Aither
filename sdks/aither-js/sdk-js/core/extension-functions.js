@@ -32,13 +32,55 @@ export function declarationFromLoadMetadata(metadata) {
 export function createExtensionInterface(invoke, extensionName, declaration) {
   const handle = {};
   for (const name of Object.keys(declaration)) {
-    handle[name] = async (params) => invoke(
-      extensionName,
-      name,
-      params ?? {}
+    handle[name] = async (params) => normalizeResult(
+      declaration[name].returns,
+      await invoke(extensionName, name, params ?? {})
     );
   }
   return Object.freeze(handle);
+}
+
+// An empty Lua table crosses the transport as an empty object, so a
+// declared array result that came back empty is restored to an array
+// here, where the declaration says what it is. Nested declared arrays
+// inside tables and maps get the same treatment.
+function normalizeResult(spec, value) {
+  if (value === null || value === undefined
+      || typeof spec !== "object" || spec === null) {
+    return value;
+  }
+  switch (spec.type) {
+    case "array":
+      if (Array.isArray(value)) {
+        return value.map((item) => normalizeResult(spec.items, item));
+      }
+      if (isRecord(value) && Object.keys(value).length === 0) {
+        return [];
+      }
+      return value;
+    case "map":
+      if (!isRecord(value)) {
+        return value;
+      }
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [
+          key,
+          normalizeResult(spec.values, item)
+        ]));
+    case "table":
+      if (!isRecord(value) || !spec.fields) {
+        return value;
+      }
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [
+          key,
+          key in spec.fields
+            ? normalizeResult(spec.fields[key], item)
+            : item
+        ]));
+    default:
+      return value;
+  }
 }
 
 function pascalCase(name) {
@@ -139,6 +181,7 @@ export function generateExtensionTypes(
 ) {
   const declarations = [];
   const generatedNames = new Map();
+  registerName(interfaceName, "the interface name", generatedNames);
   const methods = [];
   for (const name of Object.keys(declaration).sort()) {
     const entry = declaration[name];
@@ -151,11 +194,15 @@ export function generateExtensionTypes(
         `${name}.params`));
       params = `params: ${paramsName}`;
     }
-    const returns = entry.returns
+    let returns = entry.returns
       ? typeScriptType(
           entry.returns, `${base}Result`, `${name}.returns`,
           declarations, generatedNames)
       : "void";
+    if (typeof entry.returns === "object" && entry.returns?.optional) {
+      // An absent optional return crosses the transport as null.
+      returns = `${returns} | null`;
+    }
     if (entry.description) {
       methods.push(`  /** ${String(entry.description).replace(/\*\//g, "* /")} */`);
     }
