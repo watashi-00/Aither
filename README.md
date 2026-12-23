@@ -100,8 +100,8 @@ package for stable UUIDv5 point IDs. PostgreSQL and Qdrant setup, provider contr
 and security requirements are in the [persistence guide](docs/persistence.md)
 and [retrieval guide](docs/retrieval.md).
 
-Extensions are trusted Lua packages. On `main`, after the 0.7.0 release, an
-extension can declare its operations in `functions.lua`, and the Java and
+Extensions are trusted Lua packages. An extension can declare its
+operations in `functions.lua`, and the Java and
 TypeScript/JavaScript SDKs generate a typed interface or class from that
 declaration, so declared calls return generated types instead of `Object`
 or untyped maps. The declaration types keep `integer` distinct from
@@ -166,7 +166,7 @@ kept only as a historical baseline in that document.
 
 ## Project status and roadmap
 
-Aither is in early development. The latest published release is 0.7.0. It
+Aither is in early development. The latest published release is 0.8.0. It
 includes the Java SDK, service client, Spring Boot and Spring AI modules,
 and the JavaScript SDK with per-platform npm packages, for Windows x86_64,
 Linux x86_64 and ARM64, and macOS arm64 (Apple Silicon, macOS 11 or
@@ -175,12 +175,12 @@ Central, with the native Runtime for all four platforms in the JAR, and the
 JavaScript SDK is published to npm as five packages: the main package plus
 one per platform.
 
-Work merged to `main` after 0.7.0 is not in the published 0.7.0 packages
-yet. That includes the typed extension declarations and the three-version
-extension manifest described above, and the development CLI, which lives
-in its own repository, [aither-cli](https://github.com/watashi-00/aither-cli),
-with Devkits, Extensions, Service, and Doctor; binaries for Linux, macOS,
-and Windows are published in its
+The 0.8.0 release includes the typed extension declarations and the
+three-version extension manifest described above. The development CLI
+lives in its own repository,
+[aither-cli](https://github.com/watashi-00/aither-cli), with Devkits,
+Extensions, Service, and Doctor; binaries for Linux, macOS, and Windows
+are published in its
 [releases](https://github.com/watashi-00/aither-cli/releases). Official
 extensions are distributed by name from
 [aither-extensions](https://github.com/watashi-00/aither-extensions),
