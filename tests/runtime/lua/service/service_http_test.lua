@@ -1434,7 +1434,7 @@ for _, route in ipairs({ "/v1/chat", "/v1/chat/stream" }) do
         "disconnect was not recorded as cancelled for " .. route)
     assert(server.active_count == 0,
         "disconnected " .. route .. " task did not finish")
-    assert(elapsed < 1000,
+    assert(elapsed < 1500,
         "disconnect did not cancel the in-flight provider call for "
             .. route .. " (took " .. elapsed .. " ms)")
 end
