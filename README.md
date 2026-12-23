@@ -179,8 +179,10 @@ Work merged to `main` after 0.7.0 is not in the published 0.7.0 packages
 yet. That includes the typed extension declarations and the three-version
 extension manifest described above, and the development CLI, which lives
 in its own repository, [aither-cli](https://github.com/watashi-00/aither-cli),
-with Devkits, Extensions, Service, and Doctor; see that repository for how
-to build and install it. Official extensions are distributed by name from
+with Devkits, Extensions, Service, and Doctor; binaries for Linux, macOS,
+and Windows are published in its
+[releases](https://github.com/watashi-00/aither-cli/releases). Official
+extensions are distributed by name from
 [aither-extensions](https://github.com/watashi-00/aither-extensions),
 where `metrics` 0.2.1 is published.
 
