@@ -193,6 +193,77 @@ test("generated name collision names both declarations", () => {
   );
 });
 
+test("optional return generates a nullable promise", () => {
+  const types = generateExtensionTypes(
+    "example.maybe",
+    {
+      maybe: {
+        params: {},
+        returns: { type: "string", optional: true }
+      }
+    },
+    "MaybeExtension"
+  );
+  assert.match(types, /maybe\(\): Promise<string \| null>;/);
+});
+
+test("interface name must be a valid, non-colliding identifier", () => {
+  assert.throws(
+    () => generateExtensionTypes("example.x", declaration, "not valid!"),
+    /not a valid identifier/
+  );
+  assert.throws(
+    () => generateExtensionTypes(
+      "example.x",
+      {
+        greet: {
+          params: { name: { type: "string" } },
+          returns: { type: "string" }
+        }
+      },
+      "GreetParams"
+    ),
+    /GreetParams collides/
+  );
+});
+
+test("empty declared array results come back as arrays", async () => {
+  const adapter = {
+    create: async () => ({ id: "handle" }),
+    invoke: async (_handle, method) => {
+      if (method === "load_extension") {
+        return {
+          name: "example.tags",
+          state: "STARTED",
+          functions: {
+            list: {
+              params: {},
+              returns: {
+                type: "table",
+                fields: {
+                  tags: { type: "array", items: { type: "string" } }
+                }
+              }
+            }
+          }
+        };
+      }
+      if (method === "invoke_declared_extension") {
+        // An empty Lua table crosses the transport as an empty object.
+        return { tags: {} };
+      }
+      return null;
+    },
+    close: async () => {}
+  };
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.loadExtension("extensions/tags/manifest.lua", {});
+  await runtime.start();
+  const tags = runtime.extensionInterface("example.tags");
+  assert.deepEqual(await tags.list(), { tags: [] });
+  await runtime.close();
+});
+
 test("explicit declaration name overrides the field name", () => {
   const types = generateExtensionTypes(
     "example.named",
