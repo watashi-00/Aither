@@ -1,6 +1,6 @@
 {
   "name": "@aither-runtime/sdk-js-darwin-arm64",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "macOS arm64 native binaries for @aither-runtime/sdk-js.",
   "license": "Apache-2.0",
   "repository": {
