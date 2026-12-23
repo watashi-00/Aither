@@ -204,6 +204,15 @@ or untyped maps. In JavaScript, `runtime.extensionInterface(name)` builds
 the handle from the declaration and `generateExtensionTypes` emits the
 matching TypeScript declarations.
 
+Known limitation in Java: the generated class is the design, but it is
+not fully automatic yet. Java requires an initial generation and
+compilation step from the declaration before the typed interface exists
+on the classpath; linking the Lua extension alone does not create the
+Java types. Removing that step is future work. A runtime dynamic proxy
+was evaluated as the alternative and was not adopted as the main path,
+because the generated interface and records are what give compile-time
+checking and named result types.
+
 Declared functions only run through that typed handle in the Java and
 JavaScript SDKs. The generic escape hatch is named for what it is,
 `invokeUndeclaredExtensionOperation`, and it rejects declared functions
