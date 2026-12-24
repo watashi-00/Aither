@@ -156,7 +156,8 @@ public class GenerateExtensionInterfacesMojo extends AbstractMojo {
             : defaultInterfaceName(document.name());
         String source = ExtensionCodegen.javaSource(
             document.name(), document.version(), document.compatibility(),
-            document.declaration(), packageName, interfaceName);
+            document.declaration(), packageName, interfaceName,
+            extension.getManifest().getPath().replace('\\', '/'));
         Path directory = output.resolve(packageName.replace('.', '/'));
         Files.createDirectories(directory);
         Path file = directory.resolve(interfaceName + ".java");

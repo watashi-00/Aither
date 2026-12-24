@@ -886,7 +886,7 @@ public final class AitherRuntime implements AutoCloseable {
      * <p>Static extensions are known at build time: the build
      * generates the interface from the declaration document before
      * the application compiles, and
-     * {@link #loadExtension(String, Class)} returns this handle ready
+     * {@link #loadExtension(Class)} returns this handle ready
      * at load. This method covers the same handle for an extension
      * loaded through discovery, and the dynamic path: a
      * developer-written interface for an extension only discovered at
@@ -921,15 +921,60 @@ public final class AitherRuntime implements AutoCloseable {
     /**
      * Loads one static extension and returns its typed handle ready.
      *
-     * <p>The interface was generated at build time from the
-     * extension package declared as a build dependency and compiled
-     * with the application, so nothing is generated or compiled
-     * after this load. The loaded extension is validated against the
-     * identity embedded in the generated interface; loading a
-     * different version or declaration than the application was built
-     * against fails explicitly. May be called before {@link #start()}
-     * so the extension can register startup hooks; invoking its
-     * functions still requires a started Runtime.
+     * <p>One declaration is the whole flow: the interface generated
+     * from {@code @AitherExtensions("metrics")} embeds the
+     * conventional manifest path resolved at build time, and this
+     * load uses it, so the load site repeats no path. The loaded
+     * extension is validated against the identity embedded in the
+     * generated interface; loading a different version or
+     * declaration than the application was built against fails
+     * explicitly. May be called before {@link #start()} so the
+     * extension can register startup hooks; invoking its functions
+     * still requires a started Runtime.
+     *
+     * @param interfaceType interface generated at build time
+     * @param <T> generated interface type
+     * @return typed handle for the loaded extension
+     */
+    public <T> T loadExtension(Class<T> interfaceType) {
+        return loadExtension(Map.of(), interfaceType);
+    }
+
+    /**
+     * Loads one static extension with configuration by the
+     * conventional manifest path embedded in its generated
+     * interface. See {@link #loadExtension(Class)}.
+     *
+     * @param configuration extension configuration values
+     * @param interfaceType interface generated at build time
+     * @param <T> generated interface type
+     * @return typed handle for the loaded extension
+     */
+    public <T> T loadExtension(
+        Map<String, ?> configuration,
+        Class<T> interfaceType
+    ) {
+        Objects.requireNonNull(interfaceType, "interfaceType");
+        String manifestPath = ExtensionInterfaces.manifestPath(interfaceType);
+        if (manifestPath == null) {
+            throw new IllegalArgumentException(
+                "Interface " + interfaceType.getName()
+                    + " carries no embedded manifest path; it was not"
+                    + " generated from a static extension declaration,"
+                    + " so load it with the explicit"
+                    + " loadExtension(String, Class) form");
+        }
+        return loadExtension(manifestPath, configuration, interfaceType);
+    }
+
+    /**
+     * Loads one static extension from an explicit manifest path and
+     * returns its typed handle ready. Both forms are valid and
+     * neither is deprecated: {@link #loadExtension(Class)} loads by
+     * the conventional path embedded in the generated interface, and
+     * this form loads from the stated path, for an extension
+     * installed outside the conventional location or when the call
+     * site prefers stating it.
      *
      * @param manifestPath path to the extension manifest.lua
      * @param interfaceType interface generated at build time
@@ -944,8 +989,9 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     /**
-     * Loads one static extension with configuration and returns its
-     * typed handle ready. See {@link #loadExtension(String, Class)}.
+     * Loads one static extension from an explicit manifest path with
+     * configuration and returns its typed handle ready. See
+     * {@link #loadExtension(String, Class)}.
      *
      * @param manifestPath path to the extension manifest.lua
      * @param configuration extension configuration values

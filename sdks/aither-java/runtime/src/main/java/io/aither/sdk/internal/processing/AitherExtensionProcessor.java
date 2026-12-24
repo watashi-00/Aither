@@ -110,7 +110,7 @@ public final class AitherExtensionProcessor extends AbstractProcessor {
             String source = ExtensionCodegen.javaSource(
                 name, version, compatibility.intValue(), declaration,
                 packageName.isEmpty() ? "generated" : packageName,
-                interfaceName);
+                interfaceName, embeddedManifestPath(value));
             if (packageName.isEmpty()) {
                 // The generated type lives beside the annotated code,
                 // which may be in the default package.
@@ -129,6 +129,26 @@ public final class AitherExtensionProcessor extends AbstractProcessor {
                     + "\": " + failure.getMessage(),
                 element);
         }
+    }
+
+    /**
+     * The path embedded in the generated interface: one declaration
+     * in the annotation is the whole flow, so loadExtension(Class)
+     * loads by the same convention. A plain name embeds the
+     * conventional installed path; an explicit directory or manifest
+     * path embeds itself. A compile-time extensions directory only
+     * changes where the processor reads, not where the application
+     * loads from; a different runtime location uses the explicit
+     * loadExtension(String, Class) form, equally valid.
+     */
+    private static String embeddedManifestPath(String value) {
+        String normalized = value.replace('\\', '/');
+        if (!normalized.contains("/")) {
+            return "extensions/" + normalized + "/manifest.lua";
+        }
+        return normalized.endsWith("manifest.lua")
+            ? normalized
+            : normalized + "/manifest.lua";
     }
 
     private Path resolveManifest(String value) {

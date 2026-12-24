@@ -1051,7 +1051,7 @@ List<?> loaded = runtime.loadExtensions(
 // GreetingExtension and its records were generated during the build
 // by the aither-maven-plugin from the static extension dependency,
 // before this code compiled. For one static extension,
-// runtime.loadExtension(manifestPath, GreetingExtension.class)
+// runtime.loadExtension(GreetingExtension.class)
 // loads it and returns this handle ready, validating the loaded
 // extension against the identity embedded in the generated
 // interface. An extension only discovered at runtime uses a
