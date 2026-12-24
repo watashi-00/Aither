@@ -17,7 +17,24 @@ exist.
   path; the explicit-path overload remains valid and is not deprecated.
 - `aither-maven-plugin` ships as the explicit alternative for builds
   that prefer generation as a build step, or for an extension whose
-  declaration is computed rather than literal.
+  declaration is computed rather than literal. The annotation processor
+  also finds installed extensions from the build output locations
+  under Gradle, whose compile worker runs outside the project
+  directory, so Gradle consumers need no plugin and no manual path
+  wiring (#304).
+- Persistence status and retry results are typed in both SDKs,
+  closing #111. Java returns `PersistenceStatus` and the new
+  `PersistenceRetryResult` records keyed by capability, and
+  JavaScript and TypeScript return `PersistenceStatus` and
+  `PersistenceRetryResult` values with the same fields, including the
+  optional `last_error` diagnostic (Java: `lastError`) that the Lua
+  Runtime already produced. The generic map and `JsonValue` shapes are
+  gone; see the breaking changes below (#305).
+- The Qdrant VectorStore no longer needs the optional `luaossl`
+  package: stable UUIDv5 point IDs are derived in Lua, so Qdrant works
+  from a clean SDK-only install with no external Lua packages, like
+  PostgreSQL already did. Point IDs for existing document IDs are
+  unchanged (#302).
 - Cancellation interrupts an in-flight provider call instead of only
   taking effect between steps. A cancelled call is not retried and does
   not fall back to another provider.
@@ -33,6 +50,12 @@ exist.
   `aither-metrics` 0.2.2-1, in addition to the GitHub release. It only
   works loaded as an extension inside Aither and needs LuaRocks 3.13 or
   newer for a Lua 5.5 tree.
+- Repository maintenance, not shipped behavior: Dependabot now watches
+  GitHub Actions, Maven, and npm dependencies (#303), and the manual
+  publish workflows resolve the commit of an explicit `darwin_tag`
+  instead of pinning the workflow run commit, so a manual
+  `fetch-darwin` rehearsal fetches the artifact of the tag it names
+  (#315).
 
 ## Breaking changes and removed APIs
 
@@ -53,6 +76,25 @@ exist.
   in-flight provider request. Code that relied on a cancelled call
   completing in the background, or on retry or fallback after abort,
   must treat cancellation as terminal for that call.
+- Persistence status and retry results changed shape in both SDKs
+  (#305, closing #111). Java `retryPersistence()` and
+  `retryPersistence(boolean)` now return
+  `Map<String, PersistenceRetryResult>` instead of
+  `Map<String, Map<String, Object>>`, and the `PersistenceStatus`
+  record gained a `lastError` component between
+  `oldestPendingSequence` and `bytes`, so direct construction and
+  pattern matching over its components must be updated. JavaScript
+  `retryPersistence()` now resolves to
+  `Record<string, PersistenceRetryResult>` instead of
+  `Record<string, JsonValue>`, and `PersistenceStatus` gained the
+  optional `last_error` field. In Lua, `Runtime:retry_persistence()`
+  returns only `attempted`, `delivered`, `remaining`, and the
+  optional `last_error` per capability; the internal
+  `last_delivered_*` flush fields no longer leak into the public
+  result. Migration: read the typed fields (`attempted`, `delivered`,
+  `remaining`, `lastError` in Java, `last_error` in JavaScript and
+  Lua) instead of indexing generic maps, and pass `lastError` when
+  constructing `PersistenceStatus` directly.
 
 No public API was removed in this release. The explicit-path
 `loadExtension(String, Class)` overload and the dynamic proxy path for
@@ -69,15 +111,17 @@ The Java publish is one reactor deploy producing one deployment bundle
 with all five components: `aither-sdk`, `aither-service-client`,
 `aither-spring-boot-starter`, `aither-spring-ai`, and
 `aither-maven-plugin`. The unsigned bundle is gated in CI at 60 files
-and 16 MiB; the signed release bundle carries 16 files per component,
-80 files total, with signatures adding only small files. Measured
-published 0.8.0 deployment measured at the destination is
-13,453,289 bytes across 64 files for four components. The 0.9.0
-deployment adds the fifth component, `aither-maven-plugin`, at 16
-files, and the annotation processor classes inside `aither-sdk`, which
-keeps the signed bundle near 14 MB and 80 files. That fits the
-remaining December quota of one release, 37.9 MB, and 544 files with
-wide margin, so a December release does not need the grace period.
+and 16 MiB. A signed rehearsal bundle measured 80 files and
+13,648,359 bytes, against the published 0.8.0 deployment measured at
+the destination at 13,453,289 bytes across 64 files for four
+components; the fifth component and the annotation processor classes
+inside `aither-sdk` account for the difference. That fits the
+remaining December quota of one release, about 37.9 MB, and 544 files,
+so a December release does not need the grace period. The margin is
+in bytes and files, not in releases: only one December release
+remains, so there is no room for an extra failed deployment in
+December. A failed deployment means waiting for the January reset or
+spending the grace period deliberately, not retrying blindly.
 
 ## Validation before tag
 
@@ -87,7 +131,10 @@ wide margin, so a December release does not need the grace period.
   merge. The only accepted red is `docker-service` failing on a Docker
   Hub 429, rerun on that job only.
 - Central bundle measured from the CI artifact against the quota
-  above.
+  above: signed rehearsal bundle at 80 files and 13,648,359 bytes.
+- The Windows Lua build cache keyed by the pinned Umbra commit was
+  proven to hit in the workflow log, so the Windows `lua55.dll` path
+  does not rebuild Lua from scratch on every run.
 - No tag, no registry publish, and no Maven Central deployment from
   the preparation pull request.
 - Candidate validation triage resolved: the Node 26 abort during retry

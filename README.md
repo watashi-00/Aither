@@ -85,7 +85,7 @@ consistent Runtime API while the host chooses models, credentials, and storage.
 | Embeddings | Ollama and OpenAI |
 | Retrieval | In-memory, PostgreSQL, and Qdrant VectorStores |
 | Conversation persistence | In-memory and PostgreSQL SessionStores |
-| Extensions | Trusted Lua extensions, with typed function declarations on `main`, loaded by the Runtime |
+| Extensions | Trusted Lua extensions, with typed function declarations, loaded by the Runtime |
 | Host integration | Java and JavaScript/TypeScript SDKs; generic native C ABI |
 
 Memory stores are volatile. The PostgreSQL and Qdrant stores are usable
@@ -105,8 +105,8 @@ operations in `functions.lua`, and the Java and
 TypeScript/JavaScript SDKs generate a typed interface or class from that
 declaration, so declared calls return generated types instead of `Object`
 or untyped maps. The declaration types keep `integer` distinct from
-`float`, because `number` is ambiguous in typed languages. In Java on
-`main`, annotating a type with `@AitherExtensions("metrics")` is enough:
+`float`, because `number` is ambiguous in typed languages. In Java,
+annotating a type with `@AitherExtensions("metrics")` is enough:
 the Aither Extension Processor shipped in the SDK generates the typed
 interface during the normal build, in the same `javac` invocation, with
 no separate generation or compilation step. Gradle consumers declare the
