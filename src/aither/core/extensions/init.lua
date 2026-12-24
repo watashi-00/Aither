@@ -1172,6 +1172,55 @@ function ExtensionManager:shutdown_all()
     end
 end
 
+
+-- Reads and validates an extension manifest and its typed function
+-- declaration without loading or executing the extension: the
+-- entrypoint is never evaluated, initialize/start never run, and
+-- nothing is registered in any Runtime. The manifest and declaration
+-- chunks are evaluated in an empty environment, exactly as the
+-- loader evaluates them, so this is not static parsing and the files
+-- remain trusted code.
+--
+-- The returned document is the normalized declaration contract every
+-- SDK and build tool consumes: manifest identity and version fields,
+-- the compatibility gate result, and the normalized functions table
+-- (absent when the extension declares none). SDKs must not re-read
+-- the Lua files themselves; a new SDK implements its typed surface
+-- from this document alone.
+---@param manifest_path string
+---@return table document
+function Extensions.read_declaration(manifest_path)
+    if not Validation.is_non_empty_string(manifest_path) then
+        error("Extension manifest path must be a non-empty string", 2)
+    end
+    local directory = extension_directory(manifest_path)
+    local manifest = load_lua_file(manifest_path, "extension manifest", {})
+    local _, compatibility_info, functions_module =
+        validate_manifest(manifest)
+    local name = rawget(manifest, "name")
+    local functions_declaration
+    if functions_module then
+        local functions_path =
+            functions_module:gsub("%.", "/") .. ".lua"
+        local raw_declaration = load_lua_file(
+            join_path(directory, functions_path),
+            "extension function declaration",
+            {}
+        )
+        functions_declaration =
+            Functions.validate_declaration(raw_declaration, name)
+    end
+    return {
+        name = name,
+        version = rawget(manifest, "version"),
+        aither_version = compatibility_info.aither_version,
+        compatibility = compatibility_info.compatibility,
+        deprecated = compatibility_info.deprecated,
+        warning = compatibility_info.warning,
+        functions = functions_declaration
+    }
+end
+
 Extensions.COMPATIBILITY_VERSION = COMPATIBILITY_VERSION
 ---@param manifest table
 ---@return boolean valid

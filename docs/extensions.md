@@ -226,21 +226,77 @@ The declaration is part of the extension compatibility contract: adding a
 function does not raise the manifest `compatibility` level, changing or
 removing an existing function signature does.
 
-In Java, `ExtensionCodegen.javaSource` generates the typed interface and
-records from the declaration, and `runtime.extensionInterface(name, type)`
-creates the handle, so calls return generated records instead of `Object`
-or untyped maps. In JavaScript, `runtime.extensionInterface(name)` builds
-the handle from the declaration and `generateExtensionTypes` emits the
-matching TypeScript declarations.
+### The declaration document
 
-Known limitation in Java: the generated class is the design, but it is
-not fully automatic yet. Java requires an initial generation and
-compilation step from the declaration before the typed interface exists
-on the classpath; linking the Lua extension alone does not create the
-Java types. Removing that step is future work. A runtime dynamic proxy
-was evaluated as the alternative and was not adopted as the main path,
-because the generated interface and records are what give compile-time
-checking and named result types.
+Every SDK and build tool builds its typed surface from one normalized
+document, produced by the Lua Runtime: the manifest identity and
+version fields, the compatibility gate result, and the normalized
+`functions` table. `runtime:read_extension_declaration(manifest_path)`
+in Lua, `runtime.readExtensionDeclaration(manifestPath)` in Java and
+JavaScript, returns that document without loading or executing the
+extension: the entrypoint is never evaluated, `initialize`/`start`
+never run, and nothing is registered in the Runtime. The manifest and
+declaration chunks are evaluated in an empty environment, exactly as
+the loader evaluates them, so reading is not static parsing and not a
+sandbox; the files remain trusted code. The same normalized
+`functions` table is carried in load metadata when the extension is
+loaded, so build-time and load-time declarations cannot drift.
+
+SDKs must not re-read the extension's Lua files themselves. A new SDK
+implements its typed interface generation from this document alone, in
+whatever build tool that language uses, the same way the Java Maven
+plugin and the JavaScript type generator do today. That is the
+contract future SDKs consume; the declaration format is versioned by
+the manifest compatibility level, not by each SDK.
+
+In Java, declare the `aither-maven-plugin` in the build and the typed
+interface is generated in `generate-sources`, under
+`target/generated-sources/aither-extensions`, and compiled with the
+rest of the project. No generation program and no manual compilation
+step: writing the Lua extension, declaring the plugin with the
+manifest path, and building is the whole flow.
+`runtime.extensionInterface(name, type)` then creates the handle, so
+calls return generated records instead of `Object` or untyped maps.
+The generated package defaults to `${project.groupId}.extensions` and
+the interface name to the extension name in PascalCase plus
+`Extension` (`metrics` becomes `MetricsExtension`); both can be
+overridden per extension in the plugin configuration. Gradle is not
+covered by a plugin yet: a Gradle build generates the same source
+from the declaration document with `ExtensionCodegen.javaSource` in a
+build task. A runtime dynamic proxy was evaluated as the alternative
+and was not adopted as the main path, because the generated interface
+and records are what give compile-time checking and named result
+types.
+
+```xml
+<plugin>
+  <groupId>io.github.watashi-00</groupId>
+  <artifactId>aither-maven-plugin</artifactId>
+  <version>0.8.0</version>
+  <executions>
+    <execution>
+      <goals>
+        <goal>generate-extension-interfaces</goal>
+      </goals>
+    </execution>
+  </executions>
+  <configuration>
+    <extensions>
+      <extension>
+        <manifest>extensions/metrics/manifest.lua</manifest>
+      </extension>
+    </extensions>
+  </configuration>
+</plugin>
+```
+
+In JavaScript, `runtime.extensionInterface(name)` builds the handle
+from the declaration captured at load, and `generateExtensionTypes`
+emits the matching TypeScript declarations. Because the declaration
+document can be read without loading, a build script can also
+generate those types before the application ever runs:
+`generateExtensionTypes(document.name, document.functions, interfaceName)`
+with the document from `readExtensionDeclaration`.
 
 Declared functions only run through that typed handle in the Java and
 JavaScript SDKs. The generic escape hatch is named for what it is,
@@ -687,6 +743,27 @@ otherwise, and its declaration as
 `aither.extensions.<module>.<functions>`. Name the `build.modules` keys
 exactly those module names, whatever the source files are called.
 
+LuaRocks has no declarative post-install message. The only hook is
+`hooks.post_install`, a shell command the rock runs during
+installation; official Aither extensions do not use it to print text,
+because executing a shell command for a message is a supply-chain
+smell and quoting differs across platforms. The standardized
+next-step message therefore lives where the official installation
+path can print it: the `aither extension install` command of the
+[aither-cli](https://github.com/watashi-00/aither-cli) prints it after
+installing an official extension by name, and extension
+documentation carries the same text. The message names the extension
+and version and gives the next step per SDK:
+
+```text
+Installed <name> <version>.
+Java: declare io.github.watashi-00:aither-maven-plugin in your build
+with this extension's manifest path; the typed interface is generated
+during the build.
+JavaScript: load the extension and call runtime.extensionInterface,
+or generate types at build time from readExtensionDeclaration.
+```
+
 For a generated rockspec, install it into a local tree with
 `luarocks --lua-version 5.5 --tree .luarocks make aither-sample-search-1.0.0-1.rockspec`,
 then point the Runtime's LuaRocks source at `.luarocks`. LuaRocks is needed for
@@ -726,8 +803,8 @@ List<?> loaded = runtime.loadExtensions(
         .build()
 );
 
-// GreetingExtension and its records are generated from the extension
-// declaration with ExtensionCodegen.
+// GreetingExtension and its records are generated during the build
+// by the aither-maven-plugin from the extension declaration.
 GreetingExtension greeting = runtime.extensionInterface(
     "com.acme.greeting", GreetingExtension.class);
 GreetingExtension.GreetResult result = greeting.greet(

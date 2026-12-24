@@ -5,6 +5,7 @@ import {
   generateExtensionTypes,
   replayProvider,
   type ChatMessage,
+  type ExtensionDeclarationDocument,
   type ExtensionFunctionDeclaration,
   type RuntimeAdapter
 } from "@aither-runtime/sdk-js";
@@ -180,5 +181,15 @@ const generatedTypes: string = generateExtensionTypes(
   "GreetingExtension"
 );
 void generatedTypes;
+
+const declarationDocument: ExtensionDeclarationDocument = {
+  name: "example.greeting",
+  version: "1.0.0",
+  aither_version: "0.8.0",
+  compatibility: 1,
+  deprecated: false,
+  functions: extensionDeclaration
+};
+void declarationDocument.functions?.greet;
 
 void verifyPublicTypes;

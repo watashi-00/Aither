@@ -105,7 +105,7 @@ local Maven repository with its POM:
 
 ```bash
 for artifact in aither-sdk aither-service-client \
-    aither-spring-boot-starter aither-spring-ai; do
+    aither-spring-boot-starter aither-spring-ai aither-maven-plugin; do
   mvn install:install-file \
     -Dfile="${artifact}-0.8.0.jar" \
     -DpomFile="${artifact}-0.8.0.pom"
@@ -1048,8 +1048,8 @@ List<?> loaded = runtime.loadExtensions(
         .configure("com.acme.greeting", "prefix", "Hello, ")
         .build()
 );
-// GreetingExtension and its records are generated from the extension
-// declaration with ExtensionCodegen.
+// GreetingExtension and its records are generated during the build
+// by the aither-maven-plugin from the extension declaration.
 GreetingExtension greeting = runtime.extensionInterface(
     "com.acme.greeting", GreetingExtension.class);
 GreetingExtension.GreetResult result = greeting.greet(
@@ -1136,8 +1136,8 @@ builds and installs the Java artifacts. It also runs the repository test suite
 and recreates selected generated build directories.
 
 The local Windows build produces the `aither-sdk`,
-`aither-service-client`, `aither-spring-boot-starter`, and `aither-spring-ai`
-JARs at version `0.8.0`. Only the core SDK JAR contains native Runtime assets;
+`aither-service-client`, `aither-spring-boot-starter`, `aither-spring-ai`,
+and `aither-maven-plugin` JARs at version `0.8.0`. Only the core SDK JAR contains native Runtime assets;
 the other artifacts depend on it without duplicating those assets. The release
 workflow combines the Windows and Linux native bundles in the core JAR.
 Examples and test fixtures stay outside the published JARs.

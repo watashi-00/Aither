@@ -1,8 +1,9 @@
 # Artifact Publishing (Maintainers)
 
-The Java release includes four Maven Central artifacts:
+The Java release includes five Maven Central artifacts:
 `io.github.watashi-00:aither-sdk`, `aither-service-client`,
-`aither-spring-boot-starter`, and `aither-spring-ai`. The Spring modules are
+`aither-spring-boot-starter`, `aither-spring-ai`, and
+`aither-maven-plugin`. The Spring modules are
 first included in the `0.3.0` release. The JavaScript/TypeScript SDK is
 published to npm as `@aither-runtime/sdk-js`. Publishing is a maintainer-only
 operation; public SDK READMEs contain consumer installation and usage
@@ -31,12 +32,12 @@ build the Windows and Linux native bundles, package and smoke-test the
 artifacts. Native build artifacts exchanged between GitHub Actions jobs expire
 after one day.
 The Java validation job also compiles the published-artifact Java quickstart
-and inventories the unsigned Central bundle (four components, no aggregator,
+and inventories the unsigned Central bundle (five components, no aggregator,
 at most 48 files and 7 MiB; a signed release adds one `.asc` per file, for
 64 files total).
 
 Maven Central receives final releases only, as one reactor deployment bundle
-containing the four artifacts. Intermediate builds and snapshots are not
+containing the five artifacts. Intermediate builds and snapshots are not
 published to Central. Pull request builds are published as devkits to
 GitHub Packages (see `docs/devkits.md`), and the manual **Package
 artifacts** workflow keeps release-tag packages as downloadable run
@@ -86,7 +87,7 @@ To publish manually from the Actions interface, select the Java, npm, or Docker
 publish workflow and set `publish_release` to `true`. Enter the package/image
 version as `MAJOR.MINOR.PATCH` without a `v` prefix. Java publication still
 requires approval in the `maven-central` environment. Select `all` to publish
-the four Java artifacts in one deployment bundle, or `spring-only` to recover
+the five Java artifacts in one deployment bundle, or `spring-only` to recover
 a release where `aither-sdk` and `aither-service-client` were already
 published; that scope bundles only the two Spring modules and resolves the
 core and client of the same version from Maven Central. Check registry

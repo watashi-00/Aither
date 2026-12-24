@@ -447,7 +447,7 @@ jobs:
       - name: Set Maven version
         if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
         run: |
-          for pom in build runtime service-client spring-boot-starter spring-ai; do
+          for pom in build runtime service-client spring-boot-starter spring-ai maven-plugin; do
             mvn -B -f "sdks/aither-java/$pom/pom.xml" \
               org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
               -DnewVersion=${{ steps.release.outputs.version }} \
@@ -551,8 +551,8 @@ jobs:
             exit 1
           }
           python3 scripts/check-maven-bundle.py "$bundle" \
-            --components aither-sdk,aither-service-client,aither-spring-boot-starter,aither-spring-ai \
-            --max-files 48 \
+            --components aither-sdk,aither-service-client,aither-spring-boot-starter,aither-spring-ai,aither-maven-plugin \
+            --max-files 60 \
             --max-bytes 16777216
           cp "$bundle" "$RUNNER_TEMP/central-bundle.zip"
 
@@ -689,7 +689,7 @@ jobs:
             echo "Release version must use MAJOR.MINOR.PATCH."
             exit 1
           fi
-          for pom in build runtime service-client spring-boot-starter spring-ai; do
+          for pom in build runtime service-client spring-boot-starter spring-ai maven-plugin; do
             mvn -B -f "sdks/aither-java/$pom/pom.xml" \
               org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
               "-DnewVersion=$version" \

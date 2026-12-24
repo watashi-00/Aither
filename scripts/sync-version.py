@@ -65,10 +65,16 @@ POM_FILES = [
     "sdks/aither-java/service-client/pom.xml",
     "sdks/aither-java/spring-ai/pom.xml",
     "sdks/aither-java/spring-boot-starter/pom.xml",
+    "sdks/aither-java/maven-plugin/pom.xml",
 ]
 for pom in POM_FILES:
     # Project version is the first <version> in each module POM.
     TARGETS[pom] = [rf"(<version>)({SEMVER})(</version>)"]
+
+TARGETS["sdks/aither-java/maven-plugin/src/main/resources/META-INF/maven/plugin.xml"] = [
+    rf"(<artifactId>aither-maven-plugin</artifactId>\s*<version>)({SEMVER})(</version>)",
+    rf"(<artifactId>aither-sdk</artifactId>\s*<type>jar</type>\s*<version>)({SEMVER})(</version>)",
+]
 
 DOC_PATTERNS = [
     rf"(Version )({SEMVER})( is prepared)",

@@ -30,6 +30,51 @@ const declaration = {
   }
 };
 
+test("declaration document is read without loading the extension", async () => {
+  const calls = [];
+  const adapter = {
+    create: async () => ({ id: "handle" }),
+    invoke: async (_handle, method, args) => {
+      calls.push({ method, args });
+      if (method === "read_extension_declaration") {
+        return {
+          name: "dev.aither.metrics",
+          version: "0.2.2",
+          aither_version: "0.8.0",
+          compatibility: 1,
+          deprecated: false,
+          functions: declaration
+        };
+      }
+      return null;
+    },
+    close: async () => {}
+  };
+  const runtime = await AitherRuntime.create({}, { adapter });
+  const document = await runtime.readExtensionDeclaration(
+    "extensions/metrics/manifest.lua"
+  );
+  assert.equal(document.name, "dev.aither.metrics");
+  assert.equal(document.version, "0.2.2");
+  assert.deepEqual(calls, [{
+    method: "read_extension_declaration",
+    args: ["extensions/metrics/manifest.lua"]
+  }]);
+  // Reading registers nothing as loaded.
+  assert.equal(runtime.extensionDeclaration("dev.aither.metrics"), null);
+  // The document feeds build-time type generation directly.
+  const types = generateExtensionTypes(
+    document.name, document.functions, "MetricsExtension");
+  assert.match(types, /MetricsExtension/);
+  await runtime.start();
+  await assert.rejects(
+    runtime.invoke("read_extension_declaration", [
+      "extensions/metrics/manifest.lua"
+    ]),
+    /managed by the SDK/
+  );
+});
+
 test("typed extension handle is built from the load declaration", async () => {
   const calls = [];
   const adapter = {

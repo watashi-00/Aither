@@ -86,7 +86,7 @@ jobs:
               "https://registry.npmjs.org/@aither-runtime/${package}/-/${package}-${VERSION}.tgz"
           done
 
-          for artifact in aither-sdk aither-service-client aither-spring-boot-starter aither-spring-ai; do
+          for artifact in aither-sdk aither-service-client aither-spring-boot-starter aither-spring-ai aither-maven-plugin; do
             download "${artifact}-${VERSION}.jar" \
               "https://repo1.maven.org/maven2/io/github/watashi-00/${artifact}/${VERSION}/${artifact}-${VERSION}.jar"
           done

@@ -12,6 +12,7 @@
         <module>../service-client</module>
         <module>../spring-boot-starter</module>
         <module>../spring-ai</module>
+        <module>../maven-plugin</module>
     </modules>
     <build>
         <plugins>
@@ -22,7 +23,7 @@
                 <extensions>true</extensions>
                 <configuration>
                     <publishingServerId>central</publishingServerId>
-                    <!-- The aggregator only groups the reactor; the four
+                    <!-- The aggregator only groups the reactor; the five
                          modules publish as one bundle without it. -->
                     <skipPublishing>true</skipPublishing>
                 </configuration>
