@@ -13,7 +13,7 @@ $luaCommit = "7579fc9d7ed90240487251dfb69168f8e64e9294"
 $luaSourceUrl = if ($env:AITHER_LUA_SOURCE_URL) {
     $env:AITHER_LUA_SOURCE_URL
 } else {
-    "https://github.com/watashi-00/lua.git"
+    "https://github.com/watashi-00/umbra.git"
 }
 
 $compiler = Get-Command cl.exe -ErrorAction SilentlyContinue

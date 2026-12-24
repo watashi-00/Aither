@@ -20,7 +20,7 @@ Helpers prepare Lua 5.5.1 development files when they are not already
 available.
 
 Lua sources come from the project fork at
-<https://github.com/watashi-00/lua>, pinned to commit
+<https://github.com/watashi-00/umbra>, pinned to commit
 `7579fc9d7ed90240487251dfb69168f8e64e9294`, which is the exact upstream
 v5.5.1 commit. The fork carries no language changes; it exists so
 measured, optional optimizations can land there later without becoming a
