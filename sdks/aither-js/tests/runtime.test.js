@@ -74,14 +74,30 @@ function createAdapter(overrides = {}) {
       if (method === "persistence_status") {
         return {
           session_store: {
+            pending: 2,
+            failed: 1,
+            oldest_pending_sequence: 8,
+            last_error: "connection lost",
+            bytes: 4096,
+            max_bytes: 16777216
+          },
+          vector_store: {
             pending: 0,
             failed: 0,
-            bytes: 0
+            bytes: 128
           }
         };
       }
       if (method === "retry_persistence") {
-        return { session_store: { delivered: 1, remaining: 0 } };
+        return {
+          session_store: {
+            attempted: 1,
+            delivered: 0,
+            remaining: 2,
+            last_error: "connection lost"
+          },
+          vector_store: { attempted: 0, delivered: 0, remaining: 0 }
+        };
       }
       if (method === "next_chat_stream") {
         return { type: "completed", response: { model: "fake" } };
@@ -209,9 +225,27 @@ test("runtime exposes typed Aitheron and persistence operations", async () => {
   assert.equal(response.message.content, "remembered");
   await aitheron.clearHistory();
   const statuses = await runtime.persistenceStatus();
-  assert.equal(statuses.session_store.pending, 0);
+  assert.deepEqual(statuses, {
+    session_store: {
+      pending: 2,
+      failed: 1,
+      oldest_pending_sequence: 8,
+      last_error: "connection lost",
+      bytes: 4096,
+      max_bytes: 16777216
+    },
+    vector_store: { pending: 0, failed: 0, bytes: 128 }
+  });
   const retry = await runtime.retryPersistence({ force: true });
-  assert.equal(retry.session_store.delivered, 1);
+  assert.deepEqual(retry, {
+    session_store: {
+      attempted: 1,
+      delivered: 0,
+      remaining: 2,
+      last_error: "connection lost"
+    },
+    vector_store: { attempted: 0, delivered: 0, remaining: 0 }
+  });
   await aitheron.close();
   await runtime.deleteAitheronSession("conversation-1");
   await runtime.close();

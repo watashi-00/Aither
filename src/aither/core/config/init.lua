@@ -667,7 +667,7 @@ end
 ---@field oldest_pending_sequence integer?
 ---@field last_error string?
 ---@field bytes integer
----@field max_bytes integer
+---@field max_bytes integer?
 
 ---@class AitherChatModel
 ---@field supports_worker_transport? boolean

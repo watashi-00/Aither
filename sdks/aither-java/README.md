@@ -32,7 +32,7 @@ handles, capability values, configuration, and the optional service client:
 
 | Package | Types | Role |
 | --- | --- | --- |
-| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream`, `ProviderResilience`, `SessionStoreConfig`, `PersistenceStatus` | Embedded runtime lifecycle, persistence, and live handles |
+| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream`, `ProviderResilience`, `SessionStoreConfig`, `PersistenceStatus`, `PersistenceRetryResult` | Embedded runtime lifecycle, persistence, and live handles |
 | `io.aither.sdk.chat` | `ChatEventStream`, `ChatMessage`, `ChatOptions`, `ChatProviderConfig`, `ChatResponse`, `ChatStreamEvent`, `ChatUsage`, `ContentPart` | Chat inputs, options, streams, and immutable response values |
 | `io.aither.sdk.embedding` | `Embedding`, `EmbeddingProviderConfig` | Embedding values and provider configuration |
 | `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values, document deletion, and VectorStore configuration |
@@ -668,9 +668,11 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 `deleteDocuments(...)` returns the number of deletions confirmed by the
 configured VectorStore. For an outbox-backed store, a queued deletion returns
 zero until the remote store confirms it. `persistenceStatus()` returns
-`PersistenceStatus` values keyed by store capability; `retryPersistence()`
-returns provider retry results for stores that support the outbox API. These
-maps are empty when no configured store exposes the corresponding operation.
+`PersistenceStatus` values keyed by store capability, including the optional
+`lastError` diagnostic; `retryPersistence()` and `retryPersistence(force)`
+return typed `PersistenceRetryResult` values for stores that support the
+outbox API. These maps are
+empty when no configured store exposes the corresponding operation.
 
 Option keys beginning with `_aither_` are reserved for Runtime internals and
 are rejected by the typed Java option APIs.
