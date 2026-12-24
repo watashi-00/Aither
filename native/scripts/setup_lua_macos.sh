@@ -22,7 +22,7 @@ export MACOSX_DEPLOYMENT_TARGET="${deployment_target}"
 # tarball is https://www.lua.org/ftp/lua-5.5.1.tar.gz with SHA-256
 # 1c4b4068d67061f2a2231ad2b5422e77acea1487ea9890f6320af614f4373dce.
 lua_commit="7579fc9d7ed90240487251dfb69168f8e64e9294"
-lua_source_url="${AITHER_LUA_SOURCE_URL:-https://github.com/watashi-00/lua.git}"
+lua_source_url="${AITHER_LUA_SOURCE_URL:-https://github.com/watashi-00/umbra.git}"
 
 mkdir -p "${build_root}" "${dependency_root}/include" "${object_directory}"
 git init --quiet "${source_directory}"
