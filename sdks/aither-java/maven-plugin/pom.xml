@@ -4,7 +4,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-maven-plugin</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
     <packaging>maven-plugin</packaging>
     <name>Aither Maven Plugin</name>
     <description>Generates typed Java interfaces for Aither extensions during the build.</description>

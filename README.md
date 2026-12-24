@@ -116,7 +116,7 @@ extension declaring a lower level still loads, with an explicit deprecation
 warning; an extension declaring a higher level is rejected with an explicit
 error naming both levels. Official extensions are distributed by name from
 the [aither-extensions](https://github.com/watashi-00/aither-extensions)
-repository, where the `metrics` extension is published at version 0.2.1.
+repository, where the `metrics` extension is published at version 0.2.2, also on LuaRocks as `aither-metrics`.
 See the [extension guide](docs/extensions.md) for the manifest, the
 declaration types, and the loading rules.
 
@@ -175,8 +175,15 @@ Central, with the native Runtime for all four platforms in the JAR, and the
 JavaScript SDK is published to npm as five packages: the main package plus
 one per platform.
 
-The 0.8.0 release includes the typed extension declarations and the
-three-version extension manifest described above. The development CLI
+The source tree is being prepared for version `0.9.0`. It adds the
+Aither Extension Processor for Java, so `@AitherExtensions` generates the
+typed extension interface during the normal build, the
+`aither-maven-plugin` as the explicit generation alternative, and
+cancellation that interrupts an in-flight provider call. Native builds
+now compile the bundled Lua 5.5.1 sources from the pinned Umbra fork
+commit, byte-identical to the upstream v5.5.1 tag, on every platform
+including the Windows `lua55.dll`. Umbra stays stock in these builds;
+language changes are planned only after 1.0.0. The development CLI
 lives in its own repository,
 [aither-cli](https://github.com/watashi-00/aither-cli), with Devkits,
 Extensions, Service, and Doctor; binaries for Linux, macOS, and Windows
@@ -184,7 +191,7 @@ are published in its
 [releases](https://github.com/watashi-00/aither-cli/releases). Official
 extensions are distributed by name from
 [aither-extensions](https://github.com/watashi-00/aither-extensions),
-where `metrics` 0.2.1 is published.
+where `metrics` 0.2.2 is published, also on LuaRocks as `aither-metrics`.
 
 Public 0.x APIs may change incompatibly before 1.0. The scheduler
 control-plane prototype is experimental; see the
