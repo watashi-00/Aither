@@ -71,10 +71,13 @@ with all five components: `aither-sdk`, `aither-service-client`,
 `aither-maven-plugin`. The unsigned bundle is gated in CI at 60 files
 and 16 MiB; the signed release bundle carries 16 files per component,
 80 files total, with signatures adding only small files. Measured
-candidate bundle size and file count are recorded in the preparation
-pull request from the CI artifact before any tag is created. The
-release fits the remaining December quota only if that measurement
-stays within 37.9 MB and 544 files; otherwise it waits for January.
+published 0.8.0 deployment measured at the destination is
+13,453,289 bytes across 64 files for four components. The 0.9.0
+deployment adds the fifth component, `aither-maven-plugin`, at 16
+files, and the annotation processor classes inside `aither-sdk`, which
+keeps the signed bundle near 14 MB and 80 files. That fits the
+remaining December quota of one release, 37.9 MB, and 544 files with
+wide margin, so a December release does not need the grace period.
 
 ## Validation before tag
 
@@ -87,6 +90,11 @@ stays within 37.9 MB and 544 files; otherwise it waits for January.
   above.
 - No tag, no registry publish, and no Maven Central deployment from
   the preparation pull request.
+- Known triage item from candidate validation: on Node 26, aborting
+  during retry backoff does not interrupt the backoff sleep, reproduced
+  consistently on the maintainer machine, while CI on Node 22 and 24
+  is green. `engines` declares Node 22 or newer, so this needs a fix
+  or an explicit supported-range decision before the tag.
 
 ## 1.0.0 stability checklist
 
