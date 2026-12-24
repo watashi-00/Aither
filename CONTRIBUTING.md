@@ -135,6 +135,25 @@ aither-cli. Fork pull requests do not publish. See
 metadata contract, why darwin-arm64 is absent from pull request
 builds, and the retention policy.
 
+## Dependency updates
+
+Dependabot (`.github/dependabot.yml`) checks GitHub Actions, Maven
+and npm weekly, staggered across Monday to Wednesday so the three
+ecosystems never land on the same day. Minor and patch updates are
+grouped, major updates get their own pull requests, and a seven day
+cooldown keeps a version from being adopted the week it publishes.
+Maven updates group by dependency name across the module POMs, since
+the same dependency is pinned in several of them; npm batches per
+directory, since its dependencies barely overlap. Nothing
+auto-merges: a Dependabot pull request runs the same `ci-gate` as
+any other and waits for review like any other.
+
+Aither's own packages are excluded because their versions derive
+from `VERSION` through `scripts/sync-version.py`.
+`benchmarks/differential` is excluded on purpose: it pins the
+competitor versions the published comparison was measured against,
+and moving those pins means re-measuring, not routine maintenance.
+
 ## Release pipeline
 
 Releases are split across two systems. CircleCI builds and tests

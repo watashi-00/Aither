@@ -672,17 +672,21 @@ public final class JniBoundarySmokeTest {
                     || status.pending() != 0
                     || status.failed() != 0
                     || status.oldestPendingSequence() != null
+                    || status.lastError() != null
                     || status.bytes() < 0
                     || status.maxBytes() == null
                     || status.maxBytes() <= 0) {
                     throw new AssertionError("Persistence status was not mapped correctly");
                 }
 
-                Map<String, Map<String, Object>> retryResults = runtime.retryPersistence();
-                Map<String, Object> retryResult = retryResults.get("session_store");
+                Map<String, PersistenceRetryResult> retryResults =
+                    runtime.retryPersistence(true);
+                PersistenceRetryResult retryResult = retryResults.get("session_store");
                 if (retryResult == null
-                    || !(retryResult.get("remaining") instanceof Number remaining)
-                    || remaining.longValue() != 0) {
+                    || retryResult.attempted() != 0
+                    || retryResult.delivered() != 0
+                    || retryResult.remaining() != 0
+                    || retryResult.lastError() != null) {
                     throw new AssertionError("Persistence retry results were not mapped");
                 }
 

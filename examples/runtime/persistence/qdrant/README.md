@@ -6,10 +6,10 @@ persistent volume.
 
 ## Run
 
-Install the optional Lua dependencies into the same environment as Aither:
+The adapter itself needs no Lua packages. This example's own socket
+transport uses LuaSocket, plus LuaSec for HTTPS targets:
 
 ```text
-luarocks install luaossl
 luarocks install luasocket
 luarocks install luasec
 ```
@@ -51,6 +51,7 @@ local runtime = HostBootstrap({
 The provider creates a missing collection using cosine distance and checks
 that an existing collection has the configured dimension. Arbitrary Aither
 document IDs are mapped to deterministic UUIDv5 point IDs and stored in the
-Qdrant payload with their text, metadata, model, and dimensions. `luaossl`
-provides SHA-1 for this standard UUID mapping; the API key is sent in Qdrant's
+Qdrant payload with their text, metadata, model, and dimensions. The
+SHA-1 behind this standard UUID mapping is implemented in the adapter, so
+no optional Lua package is required; the API key is sent in Qdrant's
 `api-key` header and is never logged.

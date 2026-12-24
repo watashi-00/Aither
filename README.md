@@ -88,16 +88,16 @@ consistent Runtime API while the host chooses models, credentials, and storage.
 | Extensions | Trusted Lua extensions, with typed function declarations on `main`, loaded by the Runtime |
 | Host integration | Java and JavaScript/TypeScript SDKs; generic native C ABI |
 
-Memory stores are volatile. The PostgreSQL store is usable from a clean
-SDK-only install: its wire protocol client runs in Lua over the bundled
-native transport, so no external Lua packages are required. TLS is
+Memory stores are volatile. The PostgreSQL and Qdrant stores are usable
+from a clean SDK-only install with no external Lua packages: the
+PostgreSQL wire protocol client runs in Lua over the bundled native
+transport, and Qdrant point IDs are UUIDv5 values derived in Lua. TLS is
 verified by default when `ssl = true`, with `ssl_verify = false` as an
 explicit opt-out. Cleartext and MD5 password authentication are refused
 without TLS; SCRAM-SHA-256 works either way, and
 `SCRAM-SHA-256-PLUS` channel binding is preferred over TLS when the
-server offers it. The Qdrant store still uses the optional `luaossl`
-package for stable UUIDv5 point IDs. PostgreSQL and Qdrant setup, provider contracts,
-and security requirements are in the [persistence guide](docs/persistence.md)
+server offers it. PostgreSQL and Qdrant setup, provider contracts, and
+security requirements are in the [persistence guide](docs/persistence.md)
 and [retrieval guide](docs/retrieval.md).
 
 Extensions are trusted Lua packages. An extension can declare its
@@ -105,12 +105,19 @@ operations in `functions.lua`, and the Java and
 TypeScript/JavaScript SDKs generate a typed interface or class from that
 declaration, so declared calls return generated types instead of `Object`
 or untyped maps. The declaration types keep `integer` distinct from
-`float`, because `number` is ambiguous in typed languages. Known
-limitation: Java still requires an initial generation and compilation step
-from the declaration before the typed interface exists on the classpath;
-linking the Lua extension alone does not create the Java types. The
-extension manifest declares three versions: the extension's own version,
-the Aither version it targets, and an integer compatibility level. The
+`float`, because `number` is ambiguous in typed languages. In Java on
+`main`, annotating a type with `@AitherExtensions("metrics")` is enough:
+the Aither Extension Processor shipped in the SDK generates the typed
+interface during the normal build, in the same `javac` invocation, with
+no separate generation or compilation step. Gradle consumers declare the
+same SDK artifact on `annotationProcessor` as well as `implementation`,
+and need no Gradle plugin; the `aither-maven-plugin` remains the explicit
+generation alternative for Maven builds that prefer a build step. An
+extension only discovered at runtime uses a developer-written interface
+instead, because no generated type can exist for already compiled code.
+The extension manifest declares three versions: the extension's own
+version, the Aither version it targets, and an integer compatibility
+level. The
 current Runtime compatibility level is `COMPATIBILITY_VERSION = 1`. An
 extension declaring a lower level still loads, with an explicit deprecation
 warning; an extension declaring a higher level is rejected with an explicit

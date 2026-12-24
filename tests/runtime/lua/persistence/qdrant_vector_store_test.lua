@@ -1,25 +1,5 @@
 local JSON = require("aither.codecs.json")
 
-local digest_state = {}
-package.preload["openssl.digest"] = function()
-    return {
-        new = function(algorithm)
-            assert(algorithm == "sha1")
-            local state = { hash = 0 }
-            function state:update(value)
-                for index = 1, #value do
-                    state.hash = (state.hash * 33 + value:byte(index)) % 256
-                end
-            end
-            function state:final()
-                digest_state[#digest_state + 1] = state.hash
-                return string.rep(string.char(state.hash), 20)
-            end
-            return state
-        end
-    }
-end
-
 local function make_transport(options)
     options = options or {}
     local state = {
@@ -253,7 +233,10 @@ assert(state.requests[4].body.points[1].payload.embedding_model == "embedding-mo
 assert(state.requests[1].headers:find("api-key: test-api-key", 1, true))
 assert(state.tls_opens > 0)
 local point_id = state.requests[4].body.points[1].id
-assert(point_id:match("^[0-9a-f]+%-[0-9a-f]+%-5[0-9a-f]+%-[89ab][0-9a-f]+%-[0-9a-f]+$"))
+-- Known UUIDv5 vector: DNS namespace plus "doc-1". Point IDs must stay
+-- byte-identical to the mapping existing collections already use.
+assert(point_id == "eea9cb72-744e-5814-a929-652d970d86ac", point_id)
+assert(package.loaded["openssl.digest"] == nil)
 
 assert(store:upsert({ entry }) == true)
 assert(state.requests[5].body.points[1].id == point_id)
@@ -271,6 +254,21 @@ assert(results[1].document.text == "first document")
 assert(results[1].document.metadata.source == "unit")
 assert(results[1].score == 0.875)
 assert(state.requests[6].body.filter.must[1].key == "embedding_model")
+
+-- A 100-byte ID crosses the SHA-1 padding boundary into a second block;
+-- known UUIDv5 vector for the DNS namespace plus 100 "a" bytes.
+local long_id = string.rep("a", 100)
+assert(store:upsert({
+    {
+        document = { id = long_id, text = "long id document" },
+        vector = { 0, 1, 0 },
+        model = "embedding-model",
+        dimensions = 3
+    }
+}) == true)
+local long_point_id = state.requests[#state.requests].body.points[1].id
+assert(long_point_id == "56596f37-716c-57a9-a735-2561f8608390", long_point_id)
+assert(store:delete({ long_id }) == 1)
 
 assert(store:delete({ "missing" }) == 0)
 assert(store:delete({ "doc-1" }) == 1)

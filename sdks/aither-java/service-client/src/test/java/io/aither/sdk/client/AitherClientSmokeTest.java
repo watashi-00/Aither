@@ -86,8 +86,15 @@ public final class AitherClientSmokeTest {
                             "pending", 2,
                             "failed", 1,
                             "oldest_pending_sequence", 8,
+                            "last_error", "connection lost",
                             "bytes", 4096,
                             "max_bytes", 16777216
+                        ),
+                        "session_store",
+                        Map.of(
+                            "pending", 0,
+                            "failed", 0,
+                            "bytes", 128
                         )
                     )
                 );
@@ -262,6 +269,16 @@ public final class AitherClientSmokeTest {
             check(persistenceStatus.bytes() == 4096, "persistence byte size");
             check(persistenceStatus.maxBytes() == 16777216,
                 "persistence maximum byte size");
+            check("connection lost".equals(persistenceStatus.lastError()),
+                "persistence last error");
+            PersistenceStatus sessionStatus = statuses.get("session_store");
+            check(sessionStatus != null, "service session persistence status");
+            check(sessionStatus.oldestPendingSequence() == null,
+                "persistence omitted oldest pending sequence");
+            check(sessionStatus.lastError() == null,
+                "persistence omitted last error");
+            check(sessionStatus.maxBytes() == null,
+                "persistence omitted maximum byte size");
             check("client-trace-123".equals(requestIdHeader.get()),
                 "service request includes optional request ID");
 

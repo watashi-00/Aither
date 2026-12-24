@@ -5,11 +5,14 @@ import io.aither.sdk.runtime.ExtensionCodegen;
 import io.aither.sdk.runtime.ExtensionDeclaration;
 import java.io.IOException;
 import java.io.Writer;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.processing.AbstractProcessor;
@@ -21,7 +24,9 @@ import javax.lang.model.element.Element;
 import javax.lang.model.element.PackageElement;
 import javax.lang.model.element.TypeElement;
 import javax.tools.Diagnostic;
+import javax.tools.FileObject;
 import javax.tools.JavaFileObject;
+import javax.tools.StandardLocation;
 
 /**
  * Generates typed extension interfaces during compilation, in the
@@ -160,17 +165,6 @@ public final class AitherExtensionProcessor extends AbstractProcessor {
         if (Files.isRegularFile(directoryManifest)) {
             return directoryManifest;
         }
-        // Installed extensions live at the project root, which may be
-        // an ancestor of the module being compiled.
-        Path installed = Path.of("extensions", value, "manifest.lua");
-        Path ancestor = Path.of("").toAbsolutePath();
-        while (ancestor != null) {
-            Path candidate = ancestor.resolve(installed);
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            ancestor = ancestor.getParent();
-        }
         String extensionsDir = processingEnv.getOptions()
             .get("aither.extensions.dir");
         if (extensionsDir != null) {
@@ -178,12 +172,60 @@ public final class AitherExtensionProcessor extends AbstractProcessor {
             if (Files.isRegularFile(configured)) {
                 return configured;
             }
-            installed = configured;
+        }
+        // Installed extensions live at the project root, which may be
+        // an ancestor of the module being compiled. The compiler
+        // working directory is not that root under Gradle, whose
+        // compile worker runs outside the project directory, so the
+        // build output locations anchor the search as well: generated
+        // sources and classes land under the project in both Gradle
+        // (build/...) and Maven (target/...).
+        Path installed = Path.of("extensions", value, "manifest.lua");
+        for (Path root : searchRoots()) {
+            Path ancestor = root;
+            while (ancestor != null) {
+                Path candidate = ancestor.resolve(installed);
+                if (Files.isRegularFile(candidate)) {
+                    return candidate;
+                }
+                Path relative = ancestor.resolve(directoryManifest);
+                if (Files.isRegularFile(relative)) {
+                    return relative;
+                }
+                ancestor = ancestor.getParent();
+            }
         }
         throw new IllegalArgumentException(
             "extension \"" + value + "\" not found: looked for "
                 + direct + ", " + directoryManifest + " and " + installed
+                + " under the build output and working directories"
                 + "; install the extension or pass its manifest path");
+    }
+
+    private List<Path> searchRoots() {
+        List<Path> roots = new ArrayList<>();
+        for (StandardLocation location : List.of(
+            StandardLocation.SOURCE_OUTPUT,
+            StandardLocation.CLASS_OUTPUT
+        )) {
+            try {
+                FileObject probe = processingEnv.getFiler()
+                    .getResource(location, "", "aither-extension-probe");
+                URI uri = probe.toUri();
+                if ("file".equals(uri.getScheme())) {
+                    Path parent = Path.of(uri).getParent();
+                    if (parent != null) {
+                        roots.add(parent);
+                    }
+                }
+            } catch (IOException | RuntimeException unavailable) {
+                // A location the build tool does not expose simply
+                // contributes no root; the working directory below
+                // still covers a manual javac invocation.
+            }
+        }
+        roots.add(Path.of("").toAbsolutePath());
+        return roots;
     }
 
     private static String requiredString(

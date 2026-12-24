@@ -5,11 +5,10 @@ documents. Configure each capability independently: `session_store` stores
 conversation history, while `vector_store` stores documents and embeddings.
 Choosing one does not select or enable the other.
 
-> The first-party PostgreSQL store works from a clean Java or JavaScript
-> SDK install: it speaks the PostgreSQL wire protocol itself in Lua over
-> the bundled native transport, so it needs no external Lua packages. The
-> Qdrant store is the one with an optional Lua dependency (`luaossl` for
-> UUIDv5 point IDs). See
+> The first-party PostgreSQL and Qdrant stores work from a clean Java or
+> JavaScript SDK install with no external Lua packages: PostgreSQL speaks
+> its wire protocol itself in Lua over the bundled native transport, and
+> Qdrant point IDs are UUIDv5 values derived in Lua. See
 > [First-party SQL decision](#first-party-sql-decision) for the client
 > route and its rationale.
 
@@ -129,7 +128,14 @@ are replayed in order. `Runtime:start()` attempts to recover due work after a
 restart. Hosts should call `Runtime:retry_persistence()` periodically to keep
 retrying while idle; the core does not create a background thread. Retry
 results and pending/failure state are available through
-`Runtime:retry_persistence()` and `Runtime:persistence_status()`.
+`Runtime:retry_persistence()` and `Runtime:persistence_status()`. Both return
+a table keyed by capability (`vector_store`, `session_store`). A status entry
+carries `pending`, `failed`, `bytes`, and the optional
+`oldest_pending_sequence`, `last_error`, and `max_bytes`. A retry entry
+carries `attempted`, `delivered`, `remaining`, and the optional `last_error`;
+optional fields are absent when they have no value. The Java and JavaScript
+SDKs expose the same fields as typed `PersistenceStatus` and
+`PersistenceRetryResult` values.
 
 The outbox is not a local read fallback. Session loads still go to the
 configured remote store and fail while that session has undelivered writes.
@@ -170,7 +176,7 @@ embedding dimension; a missing collection is created with cosine distance,
 while an existing collection with a different vector configuration is
 rejected. The adapter stores document text, metadata, model, and dimensions in
 the payload. It maps arbitrary Aither document IDs to stable UUIDv5 point IDs,
-which requires the optional `luaossl` dependency.
+derived in Lua with no optional dependency.
 
 ```lua
 vector_store = {
@@ -231,8 +237,8 @@ prefers it with RFC 5929 `tls-server-end-point` channel binding from
 the peer certificate; when the server offers only `SCRAM-SHA-256` over
 TLS, it falls back to plain SCRAM without channel binding. There is no
 plaintext password escape hatch: a server that only offers cleartext or
-MD5 requires `ssl = true`. No Lua packages need to be installed for
-PostgreSQL; the optional `luaossl` dependency belongs to the Qdrant store only.
+MD5 requires `ssl = true`. No Lua packages need to be installed for either
+store.
 
 Configure the two stores independently:
 
@@ -317,5 +323,4 @@ docker compose -f examples/runtime/persistence/qdrant/compose.yaml down
 Each store is skipped with a clear message when its connection
 environment is absent. CI sets `AITHER_REQUIRE_LIVE_INTEGRATION=1`,
 which turns a missing service into a failure instead of a skip. The
-PostgreSQL live test runs with no Lua PostgreSQL packages installed; only
-the Qdrant part needs `luaossl`, as described above.
+live tests run with no Lua packages installed for either store.
