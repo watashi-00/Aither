@@ -40,10 +40,21 @@ jobs:
           sudo apt-get install --no-install-recommends -y libssl-dev
           python -m pip install --disable-pip-version-check "cmake>=4.3,<5" ninja
 
+      - name: Cache stock Lua 5.5.1
+        id: lua-cache
+        uses: actions/cache@v4
+        with:
+          path: native/.deps/lua-5.5.1
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-ubuntu2204-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+
       - name: Build Lua and the native runtime (Release)
         shell: bash
+        env:
+          LUA_CACHE_HIT: ${{ steps.lua-cache.outputs.cache-hit }}
         run: |
-          bash native/scripts/setup_lua_linux.sh
+          if [ "$LUA_CACHE_HIT" != "true" ]; then
+            bash native/scripts/setup_lua_linux.sh
+          fi
           cmake -S native -B build/native -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DLUA_INCLUDE_DIR="$PWD/native/.deps/lua-5.5.1/include" \

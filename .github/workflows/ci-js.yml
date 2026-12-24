@@ -59,7 +59,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-5.5.1-${{ matrix.platform }}-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-${{ matrix.platform }}-ubuntu2204-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
 
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'

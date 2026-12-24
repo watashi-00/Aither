@@ -206,6 +206,14 @@ jobs:
         with:
           ref: ${{ inputs.checkout_ref }}
 
+      # Same key as the runtime layer: stock Lua commit, platform,
+      # compiler and flags, plus the setup script hash.
+      - name: Cache Lua built against manylinux2014
+        uses: actions/cache@v4
+        with:
+          path: native/.deps/lua-5.5.1
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-manylinux2014-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -231,7 +239,9 @@ jobs:
               git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
               "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
               "$VCPKG_ROOT/vcpkg" install openssl:x64-linux
-              bash native/scripts/setup_lua_linux.sh
+              if [ ! -f native/.deps/lua-5.5.1/include/lua.h ]; then
+                bash native/scripts/setup_lua_linux.sh
+              fi
               cmake -S native -B build/native -G Ninja \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_C_COMPILER=gcc \
@@ -289,10 +299,20 @@ jobs:
         with:
           ref: ${{ inputs.checkout_ref }}
 
+      - name: Cache Lua built against manylinux2014
+        uses: actions/cache@v4
+        with:
+          path: native/.deps/lua-5.5.1
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-arm64-manylinux2014-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+
+      # Microsoft OpenJDK on ARM64: no cached Temurin on this runner
+      # image and the Adoptium API is its download path. Same Java
+      # version, JNI headers only.
       - uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: "17"
+          verify-signature: true
 
       - name: Build Linux ARM64 native libraries against glibc 2.17
         shell: bash
@@ -314,7 +334,9 @@ jobs:
               git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
               "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
               "$VCPKG_ROOT/vcpkg" install openssl:arm64-linux
-              bash native/scripts/setup_lua_linux.sh
+              if [ ! -f native/.deps/lua-5.5.1/include/lua.h ]; then
+                bash native/scripts/setup_lua_linux.sh
+              fi
               cmake -S native -B build/native -G Ninja \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_C_COMPILER=gcc \

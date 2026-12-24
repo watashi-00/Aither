@@ -30,10 +30,19 @@ jobs:
     steps:
       - checkout
       - restore-vcpkg-cache
+      # Stock Lua cache keyed by pinned commit, platform, deployment
+      # target and setup script checksum.
+      - restore_cache:
+          keys:
+            - lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-macos-arm64-macos11-clang-release-{{ checksum "native/scripts/setup_lua_macos.sh" }}
       - run:
           name: Build and test macOS arm64 native libraries
           command: bash scripts/ci/macos-release.sh runtime
           no_output_timeout: 30m
+      - save_cache:
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-macos-arm64-macos11-clang-release-{{ checksum "native/scripts/setup_lua_macos.sh" }}
+          paths:
+            - native/.deps/lua-5.5.1
       - save_cache:
           key: vcpkg-openssl-0e54c56a29db185d784a3afeb864b8ca822c1866-arm64-osx-dynamic
           paths:

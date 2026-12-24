@@ -15,6 +15,7 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
         ca-certificates \
         cmake \
         curl \
+        git \
         libssl-dev \
         ninja-build \
     && rm -rf /var/lib/apt/lists/*
