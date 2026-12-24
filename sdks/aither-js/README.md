@@ -864,9 +864,9 @@ Lua filesystem and transport modules used by the embedded Runtime.
 
 ### Windows
 
-Use a Visual Studio Developer PowerShell with the x64 C++ tools, CMake, Ninja,
-and LLVM's `llvm-readobj` and `llvm-dlltool` on `PATH`. Install Lua 5.5.1 with
-`lua.exe` and `lua55.dll` on `PATH`, and bootstrap vcpkg with OpenSSL:
+Use a Visual Studio Developer PowerShell with the x64 C++ tools, CMake, and
+Ninja on `PATH`. The Lua setup script builds `lua55.dll` and `lua.exe` from
+the pinned project fork. Bootstrap vcpkg with OpenSSL:
 
 ```powershell
 $env:VCPKG_ROOT = Join-Path $PWD "native\.deps\vcpkg"

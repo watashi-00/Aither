@@ -72,9 +72,12 @@ jobs:
 
       - uses: step-security/msvc-dev-cmd@v1
 
-      - uses: leafo/gh-actions-lua@v13
+      - name: Cache Lua 5.5 Windows runtime
+        id: lua-windows-cache
+        uses: actions/cache@v4
         with:
-          luaVersion: "5.5.1"
+          path: native/.deps/lua-5.5.1
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-windows-x64-windows2022-msvc-release-md-o2-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
 
       - name: Build Windows native libraries
         shell: pwsh
@@ -104,10 +107,16 @@ jobs:
           $pythonScripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
           $env:PATH = "$pythonScripts;$env:PATH"
           cmake --version
-          $luaRoot = Join-Path $env:GITHUB_WORKSPACE ".lua"
+          if ("${{ steps.lua-windows-cache.outputs.cache-hit }}" -ne "true") {
+            & (Join-Path $env:GITHUB_WORKSPACE "native\scripts\setup_lua_dev.ps1")
+            if ($LASTEXITCODE -ne 0) {
+              throw "Lua Windows runtime build failed."
+            }
+          }
+          $luaRoot = Join-Path $env:GITHUB_WORKSPACE "native\.deps\lua-5.5.1"
           $luaIncludeDir = Join-Path $luaRoot "include"
-          $luaLibrary = Join-Path (Join-Path $luaRoot "lib") "lua55.lib"
-          $luaRuntime = Join-Path (Join-Path $luaRoot "bin") "lua55.dll"
+          $luaLibrary = Join-Path $luaRoot "lua55.lib"
+          $luaRuntime = Join-Path $luaRoot "lua55.dll"
           foreach ($file in @(
             (Join-Path $luaIncludeDir "lua.h"),
             $luaLibrary,
@@ -153,10 +162,10 @@ jobs:
           if (-not $opensslDlls -or -not $cryptoDlls) {
             throw "OpenSSL runtime DLLs were not copied to the native output."
           }
-          $env:PATH = "$(Join-Path $env:VCPKG_ROOT 'installed/x64-windows/bin');$env:PATH"
+          $env:PATH = "$luaRoot;$(Join-Path $env:VCPKG_ROOT 'installed/x64-windows/bin');$env:PATH"
           $env:LUA_PATH = "./src/?.lua;./src/?/init.lua;./tests/?.lua;./tests/?/init.lua;;"
           $env:LUA_CPATH = "./build/native/lua/?.dll;;"
-          $env:LUA_EXECUTABLE = (Get-Command lua.exe -ErrorAction Stop).Source
+          $env:LUA_EXECUTABLE = Join-Path $luaRoot "lua.exe"
           $env:OPENSSL_EXECUTABLE = Join-Path `
             $env:VCPKG_ROOT `
             "installed/x64-windows/tools/openssl/openssl.exe"

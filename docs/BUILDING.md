@@ -51,9 +51,10 @@ Required tools:
 - OpenSSL 1.1.1 or newer development libraries for manual native builds.
 - JDK 17 or newer, Maven, Python 3, and pip for the full repository test suite.
 
-On Windows, `setup_lua_dev.ps1` also needs `lua.exe` with `lua55.dll`, LLVM's
-`llvm-readobj`, and `llvm-dlltool` on `PATH`. On Linux and macOS, the Lua
-setup scripts use `git` and the C compiler.
+On Windows, `setup_lua_dev.ps1` builds `lua55.dll`, its import library, and
+`lua.exe` from the pinned fork sources with MSVC x64, so it needs a Visual
+Studio Developer PowerShell with the x64 C++ tools on `PATH`. On Linux and
+macOS, the Lua setup scripts use `git` and the C compiler.
 
 ## Build the native Runtime
 
