@@ -437,19 +437,9 @@ jobs:
         with:
           luaVersion: "5.5.1"
 
-      - uses: leafo/gh-actions-luarocks@v5
-        with:
-          luaRocksVersion: "3.13.0"
-
-      # The PostgreSQL store runs its own wire protocol client over the
-      # native transport and needs no Lua packages. luaossl remains only
-      # for the Qdrant store, which uses it for UUIDv5 point IDs.
-      - name: Install Lua persistence dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libssl-dev
-          luarocks install luaossl
-
+      # Neither store needs Lua packages: PostgreSQL runs its own wire
+      # protocol client over the native transport and Qdrant derives its
+      # UUIDv5 point IDs in Lua.
       - name: Wait for Qdrant
         run: |
           for attempt in $(seq 1 30); do
@@ -474,9 +464,7 @@ jobs:
           AITHER_PG_USER: aither
           AITHER_PG_PASSWORD: aither-ci-disposable
           AITHER_QDRANT_URL: http://127.0.0.1:6333
-        run: |
-          eval "$(luarocks path)"
-          lua tests/integration/lua/live_persistence_integration_test.lua
+        run: lua tests/integration/lua/live_persistence_integration_test.lua
 
   native-sanitizers:
     if: inputs.native_changed
