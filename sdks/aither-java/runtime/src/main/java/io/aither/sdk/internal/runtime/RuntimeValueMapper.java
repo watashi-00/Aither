@@ -15,6 +15,7 @@ import io.aither.sdk.runtime.AgentStopReason;
 import io.aither.sdk.runtime.AsyncToolResult;
 import io.aither.sdk.runtime.ObservabilityEvent;
 import io.aither.sdk.runtime.ObservabilityEventBatch;
+import io.aither.sdk.runtime.PersistenceRetryResult;
 import io.aither.sdk.runtime.PersistenceStatus;
 import java.util.ArrayList;
 import java.util.List;
@@ -170,6 +171,7 @@ public final class RuntimeValueMapper {
                         status.get("oldest_pending_sequence"),
                         "oldest pending sequence"
                     ),
+                    optionalString(status.get("last_error"), "persistence last error"),
                     requireNonNegativeLong(status.get("bytes"), "persistence byte size"),
                     optionalLong(status.get("max_bytes"), "maximum persistence bytes")
                 )
@@ -178,23 +180,24 @@ public final class RuntimeValueMapper {
         return Map.copyOf(statuses);
     }
 
-    /** Converts retry result maps while validating their public string-keyed shape. */
-    public static Map<String, Map<String, Object>> readPersistenceRetryResults(
+    /** Converts persistence retry results returned by the Lua Runtime. */
+    public static Map<String, PersistenceRetryResult> readPersistenceRetryResults(
         Object value
     ) {
         Map<?, ?> rawResults = requireMap(value, "persistence retry results");
-        Map<String, Map<String, Object>> results = new java.util.LinkedHashMap<>();
+        Map<String, PersistenceRetryResult> results = new java.util.LinkedHashMap<>();
         for (Map.Entry<?, ?> entry : rawResults.entrySet()) {
             String capability = requireString(entry.getKey(), "persistence capability");
-            Map<?, ?> rawResult = requireMap(entry.getValue(), "persistence retry result");
-            Map<String, Object> fields = new java.util.LinkedHashMap<>();
-            for (Map.Entry<?, ?> field : rawResult.entrySet()) {
-                fields.put(
-                    requireString(field.getKey(), "persistence retry result field"),
-                    field.getValue()
-                );
-            }
-            results.put(capability, Map.copyOf(fields));
+            Map<?, ?> result = requireMap(entry.getValue(), "persistence retry result");
+            results.put(
+                capability,
+                new PersistenceRetryResult(
+                    requireNonNegativeLong(result.get("attempted"), "attempted count"),
+                    requireNonNegativeLong(result.get("delivered"), "delivered count"),
+                    requireNonNegativeLong(result.get("remaining"), "remaining count"),
+                    optionalString(result.get("last_error"), "persistence last error")
+                )
+            );
         }
         return Map.copyOf(results);
     }

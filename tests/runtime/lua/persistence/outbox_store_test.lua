@@ -127,8 +127,12 @@ local recovered_session_store = OutboxStore.new("session", session_backend, {
     retry_max_delay = 7200
 })
 local retry_result = recovered_session_store:retry_pending({ force = true })
+assert(retry_result.attempted == 1)
 assert(retry_result.delivered == 1)
 assert(retry_result.remaining == 0)
+assert(retry_result.last_error == nil)
+assert(retry_result.last_delivered_sequence == nil)
+assert(retry_result.last_delivered_result == nil)
 assert(#session_backend.history == 2)
 assert(#session_backend.tool_messages == 2)
 assert(recovered_session_store:status().pending == 0)

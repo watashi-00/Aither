@@ -569,7 +569,15 @@ function OutboxStore.new(kind, remote, options)
             and type(retry_options.force) ~= "boolean" then
             error("Outbox retry force must be a boolean", 2)
         end
-        return flush(retry_options and retry_options.force == true)
+        local result = flush(retry_options and retry_options.force == true)
+        -- last_delivered_* is internal flush plumbing for enqueue callers;
+        -- the public retry contract is AitherPersistenceRetryResult.
+        return {
+            attempted = result.attempted,
+            delivered = result.delivered,
+            remaining = result.remaining,
+            last_error = result.last_error
+        }
     end
 
     store.status = function()
