@@ -1,5 +1,10 @@
 package io.aither.sdk.runtime;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -211,6 +216,84 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
             default -> throw new IllegalArgumentException(
                 "Unknown extension declared type: " + name);
         };
+    }
+
+    /**
+     * Stable fingerprint of the declared signatures, as
+     * {@code sha256:<hex>}. Build-time generation embeds it in the
+     * generated interface and the Runtime recomputes it from the
+     * declaration captured at load, so a generated interface built
+     * against a different declaration fails explicitly instead of
+     * calling through a stale contract. Descriptions are excluded:
+     * rewording one does not change the typed surface.
+     */
+    public String fingerprint() {
+        StringBuilder canonical = new StringBuilder();
+        List<String> names = new ArrayList<>(functions.keySet());
+        names.sort(String::compareTo);
+        for (String name : names) {
+            Function function = functions.get(name);
+            canonical.append("function ").append(name).append('\n');
+            List<String> params = new ArrayList<>(function.params().keySet());
+            params.sort(String::compareTo);
+            for (String param : params) {
+                canonical.append("param ").append(param).append(' ');
+                appendType(canonical, function.params().get(param));
+                canonical.append('\n');
+            }
+            canonical.append("returns ");
+            if (function.returns() == null) {
+                canonical.append("void");
+            } else {
+                appendType(canonical, function.returns());
+            }
+            canonical.append('\n');
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(
+                canonical.toString().getBytes(StandardCharsets.UTF_8));
+            return "sha256:" + HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException failure) {
+            throw new IllegalStateException(
+                "SHA-256 is required by the Java platform", failure);
+        }
+    }
+
+    private static void appendType(StringBuilder canonical, Type type) {
+        canonical.append(type.kind().name().toLowerCase(java.util.Locale.ROOT));
+        if (type.optional()) {
+            canonical.append('?');
+        }
+        if (type.name() != null) {
+            canonical.append(" name=").append(type.name());
+        }
+        if (type.min() != null) {
+            canonical.append(" min=").append(type.min());
+        }
+        if (type.max() != null) {
+            canonical.append(" max=").append(type.max());
+        }
+        if (!type.fields().isEmpty()) {
+            canonical.append(" {");
+            List<String> fields = new ArrayList<>(type.fields().keySet());
+            fields.sort(String::compareTo);
+            for (String field : fields) {
+                canonical.append(field).append(':');
+                appendType(canonical, type.fields().get(field));
+                canonical.append(';');
+            }
+            canonical.append('}');
+        }
+        if (type.items() != null) {
+            canonical.append(" [");
+            appendType(canonical, type.items());
+            canonical.append(']');
+        }
+        if (type.values() != null) {
+            canonical.append(" <");
+            appendType(canonical, type.values());
+            canonical.append('>');
+        }
     }
 
     /** Declared function names in declaration order. */

@@ -12,10 +12,15 @@ import java.util.Set;
  * extension's Lua function declaration.
  *
  * <p>The extension developer only writes the declaration. Generating
- * the interface is automatic: feed the declaration read from the load
- * metadata, compile the generated source with the host application, and
- * create the typed handle with
- * {@link AitherRuntime#extensionInterface(String, Class)}. Declared
+ * the interface is automatic and happens at build time, before the
+ * host application compiles: the build reads the declaration document
+ * of a static extension dependency, generates this source into the
+ * build's generated-sources, and it compiles with the rest of the
+ * project. At runtime
+ * {@link AitherRuntime#loadExtension(String, Class)} loads the
+ * extension and returns the typed handle ready, validating that the
+ * loaded declaration matches the one this interface was generated
+ * from. Declared
  * tables become records, arrays become lists and maps become maps, so
  * no extension call returns {@code Object} or an untyped map for a
  * declared function.
@@ -57,8 +62,50 @@ public final class ExtensionCodegen {
      * @param interfaceName simple name of the generated interface
      * @return complete Java source file content
      */
+    /**
+     * Generates the Java source of one typed extension interface,
+     * embedding the extension identity the interface was generated
+     * from. The Runtime validates those constants against the loaded
+     * extension, so a stale generated interface fails at load naming
+     * the divergence instead of calling through an old contract.
+     *
+     * @param extensionName declared extension name
+     * @param extensionVersion extension version from the manifest, or
+     *     null when the caller only has a declaration
+     * @param compatibility declared compatibility level, or a
+     *     negative value when unknown
+     * @param declaration declaration from the declaration document
+     * @param packageName package of the generated interface
+     * @param interfaceName simple name of the generated interface
+     * @return complete Java source file content
+     */
     public static String javaSource(
         String extensionName,
+        String extensionVersion,
+        int compatibility,
+        ExtensionDeclaration declaration,
+        String packageName,
+        String interfaceName
+    ) {
+        return generate(
+            extensionName, extensionVersion, compatibility,
+            declaration, packageName, interfaceName);
+    }
+
+    public static String javaSource(
+        String extensionName,
+        ExtensionDeclaration declaration,
+        String packageName,
+        String interfaceName
+    ) {
+        return generate(
+            extensionName, null, -1, declaration, packageName, interfaceName);
+    }
+
+    private static String generate(
+        String extensionName,
+        String extensionVersion,
+        int compatibility,
         ExtensionDeclaration declaration,
         String packageName,
         String interfaceName
@@ -139,6 +186,26 @@ public final class ExtensionCodegen {
         source.append(" */\n");
         source.append("public interface ").append(interfaceName)
             .append(" {\n\n");
+        source.append("    /** Declared extension name. */\n");
+        source.append("    String EXTENSION_NAME = ")
+            .append(stringLiteral(extensionName)).append(";\n\n");
+        if (extensionVersion != null) {
+            source.append("    /** Extension version this interface was"
+                + " generated from. */\n");
+            source.append("    String EXTENSION_VERSION = ")
+                .append(stringLiteral(extensionVersion)).append(";\n\n");
+        }
+        if (compatibility >= 0) {
+            source.append("    /** Compatibility level this interface was"
+                + " generated from. */\n");
+            source.append("    int EXTENSION_COMPATIBILITY = ")
+                .append(compatibility).append(";\n\n");
+        }
+        source.append("    /** Fingerprint of the declared signatures"
+            + " this interface was generated from. */\n");
+        source.append("    String DECLARATION_FINGERPRINT = ")
+            .append(stringLiteral(declaration.fingerprint()))
+            .append(";\n\n");
         for (String method : methods) {
             source.append(method).append("\n\n");
         }
@@ -303,6 +370,14 @@ public final class ExtensionCodegen {
             return camel;
         }
         return Character.toUpperCase(camel.charAt(0)) + camel.substring(1);
+    }
+
+    private static String stringLiteral(String text) {
+        return "\"" + text
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r") + "\"";
     }
 
     private static String escapeJavadoc(String text) {

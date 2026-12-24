@@ -26,6 +26,131 @@ public final class ExtensionInterfaces {
     private ExtensionInterfaces() {}
 
     /**
+     * Identity of a loaded extension, captured from its load metadata:
+     * the values a build-time generated interface is validated
+     * against when the handle is created.
+     */
+    public record Identity(
+        String name,
+        String version,
+        int compatibility,
+        ExtensionDeclaration declaration
+    ) {}
+
+    /**
+     * Validates an interface against the loaded extension identity.
+     *
+     * <p>A generated interface carries the extension name, version,
+     * compatibility level and declaration fingerprint it was
+     * generated from; every one present must match the loaded
+     * extension, so loading a different build of the extension than
+     * the one the application was compiled against fails here naming
+     * the divergence, not at call time through a stale contract.
+     *
+     * <p>An interface without those constants is the dynamic path: a
+     * developer-written interface for an extension discovered at
+     * runtime. Its methods must name declared functions; it may cover
+     * a subset. No generated type is promised for code that was
+     * already compiled when the extension was discovered.
+     */
+    static void validate(Class<?> interfaceType, Identity identity) {
+        String generatedName = stringConstant(interfaceType, "EXTENSION_NAME");
+        if (generatedName != null && !generatedName.equals(identity.name())) {
+            throw divergence(
+                interfaceType, identity, "extension name",
+                generatedName, identity.name());
+        }
+        String generatedVersion =
+            stringConstant(interfaceType, "EXTENSION_VERSION");
+        if (generatedVersion != null
+            && !generatedVersion.equals(identity.version())) {
+            throw divergence(
+                interfaceType, identity, "extension version",
+                generatedVersion, String.valueOf(identity.version()));
+        }
+        Integer generatedCompatibility =
+            intConstant(interfaceType, "EXTENSION_COMPATIBILITY");
+        if (generatedCompatibility != null
+            && generatedCompatibility != identity.compatibility()) {
+            throw divergence(
+                interfaceType, identity, "compatibility level",
+                String.valueOf(generatedCompatibility),
+                String.valueOf(identity.compatibility()));
+        }
+        String generatedFingerprint =
+            stringConstant(interfaceType, "DECLARATION_FINGERPRINT");
+        if (generatedFingerprint != null
+            && !generatedFingerprint.equals(
+                identity.declaration().fingerprint())) {
+            throw divergence(
+                interfaceType, identity, "declaration fingerprint",
+                generatedFingerprint, identity.declaration().fingerprint());
+        }
+        for (Method method : interfaceType.getMethods()) {
+            if (method.isDefault() || java.lang.reflect.Modifier.isStatic(
+                    method.getModifiers())) {
+                continue;
+            }
+            boolean declared = identity.declaration().functions().values()
+                .stream()
+                .anyMatch(function -> ExtensionCodegen.camelCase(
+                    function.name()).equals(method.getName()));
+            if (!declared) {
+                throw new IllegalArgumentException(
+                    "Extension " + identity.name()
+                        + " does not declare function " + method.getName()
+                        + " required by interface "
+                        + interfaceType.getName()
+                        + "; declared functions are "
+                        + identity.declaration().functionNames());
+            }
+        }
+    }
+
+    private static IllegalStateException divergence(
+        Class<?> interfaceType,
+        Identity identity,
+        String field,
+        String generated,
+        String loaded
+    ) {
+        return new IllegalStateException(
+            "Generated interface " + interfaceType.getName()
+                + " was generated from a different extension declaration"
+                + " than the loaded extension " + identity.name()
+                + ": " + field + " is " + generated
+                + " in the generated interface but " + loaded
+                + " in the loaded extension; rebuild against the"
+                + " extension package that will be loaded");
+    }
+
+    private static String stringConstant(Class<?> type, String field) {
+        try {
+            Object value = type.getField(field).get(null);
+            return value instanceof String text ? text : null;
+        } catch (NoSuchFieldException absent) {
+            return null;
+        } catch (IllegalAccessException failure) {
+            throw new IllegalStateException(
+                "Could not read generated interface constant " + field
+                    + " of " + type.getName(), failure);
+        }
+    }
+
+    private static Integer intConstant(Class<?> type, String field) {
+        try {
+            Object value = type.getField(field).get(null);
+            return value instanceof Number number ? number.intValue() : null;
+        } catch (NoSuchFieldException absent) {
+            return null;
+        } catch (IllegalAccessException failure) {
+            throw new IllegalStateException(
+                "Could not read generated interface constant " + field
+                    + " of " + type.getName(), failure);
+        }
+    }
+
+    /**
      * Creates a typed handle for one loaded extension.
      *
      * @param runtime started Runtime with the extension loaded
