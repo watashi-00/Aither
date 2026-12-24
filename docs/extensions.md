@@ -294,8 +294,8 @@ the `annotationProcessor` configuration as well as `implementation`:
 
 ```groovy
 dependencies {
-    implementation 'io.github.watashi-00:aither-sdk:0.8.0'
-    annotationProcessor 'io.github.watashi-00:aither-sdk:0.8.0'
+    implementation 'io.github.watashi-00:aither-sdk:0.9.0'
+    annotationProcessor 'io.github.watashi-00:aither-sdk:0.9.0'
 }
 ```
 
@@ -334,7 +334,7 @@ below.
 <plugin>
   <groupId>io.github.watashi-00</groupId>
   <artifactId>aither-maven-plugin</artifactId>
-  <version>0.8.0</version>
+  <version>0.9.0</version>
   <executions>
     <execution>
       <goals>

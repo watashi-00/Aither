@@ -39,9 +39,9 @@ npm run build
 Choose a backend:
 
 - [Java with Maven Central](java/README.md), using
-  `io.github.watashi-00:aither-sdk:0.8.0`.
+  `io.github.watashi-00:aither-sdk:0.9.0`.
 - [JavaScript with npm](javascript/README.md), using
-  `@aither-runtime/sdk-js@0.8.0`.
+  `@aither-runtime/sdk-js@0.9.0`.
 
 The Java and JavaScript SDK releases include native runtime binaries for
 Windows and Linux x86_64. Other operating systems and architectures are not

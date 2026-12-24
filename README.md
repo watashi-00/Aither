@@ -85,7 +85,7 @@ consistent Runtime API while the host chooses models, credentials, and storage.
 | Embeddings | Ollama and OpenAI |
 | Retrieval | In-memory, PostgreSQL, and Qdrant VectorStores |
 | Conversation persistence | In-memory and PostgreSQL SessionStores |
-| Extensions | Trusted Lua extensions, with typed function declarations on `main`, loaded by the Runtime |
+| Extensions | Trusted Lua extensions, with typed function declarations, loaded by the Runtime |
 | Host integration | Java and JavaScript/TypeScript SDKs; generic native C ABI |
 
 Memory stores are volatile. The PostgreSQL and Qdrant stores are usable
@@ -105,8 +105,8 @@ operations in `functions.lua`, and the Java and
 TypeScript/JavaScript SDKs generate a typed interface or class from that
 declaration, so declared calls return generated types instead of `Object`
 or untyped maps. The declaration types keep `integer` distinct from
-`float`, because `number` is ambiguous in typed languages. In Java on
-`main`, annotating a type with `@AitherExtensions("metrics")` is enough:
+`float`, because `number` is ambiguous in typed languages. In Java,
+annotating a type with `@AitherExtensions("metrics")` is enough:
 the Aither Extension Processor shipped in the SDK generates the typed
 interface during the normal build, in the same `javac` invocation, with
 no separate generation or compilation step. Gradle consumers declare the
@@ -182,8 +182,15 @@ Central, with the native Runtime for all four platforms in the JAR, and the
 JavaScript SDK is published to npm as five packages: the main package plus
 one per platform.
 
-The 0.8.0 release includes the typed extension declarations and the
-three-version extension manifest described above. The development CLI
+The source tree is being prepared for version `0.9.0`. It adds the
+Aither Extension Processor for Java, so `@AitherExtensions` generates the
+typed extension interface during the normal build, the
+`aither-maven-plugin` as the explicit generation alternative, and
+cancellation that interrupts an in-flight provider call. Native builds
+now compile the bundled Lua 5.5.1 sources from the pinned Umbra fork
+commit, byte-identical to the upstream v5.5.1 tag, on every platform
+including the Windows `lua55.dll`. Umbra stays stock in these builds;
+language changes are planned only after 1.0.0. The development CLI
 lives in its own repository,
 [aither-cli](https://github.com/watashi-00/aither-cli), with Devkits,
 Extensions, Service, and Doctor; binaries for Linux, macOS, and Windows

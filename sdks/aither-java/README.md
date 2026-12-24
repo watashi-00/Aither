@@ -62,14 +62,14 @@ as `hasNext()` may block while waiting for provider output. `isStarted()` and
 
 ## Maven dependency
 
-Version `0.8.0` of the core SDK is published on Maven Central. Add this
+Version `0.9.0` of the core SDK is published on Maven Central. Add this
 dependency to a Maven project:
 
 ```xml
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
 
@@ -82,7 +82,7 @@ standalone HTTP client, also add:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
 
@@ -107,14 +107,14 @@ local Maven repository with its POM:
 for artifact in aither-sdk aither-service-client \
     aither-spring-boot-starter aither-spring-ai aither-maven-plugin; do
   mvn install:install-file \
-    -Dfile="${artifact}-0.8.0.jar" \
-    -DpomFile="${artifact}-0.8.0.pom"
+    -Dfile="${artifact}-0.9.0.jar" \
+    -DpomFile="${artifact}-0.9.0.pom"
 done
 ```
 
-Then depend on version `0.7.0` as usual; Maven resolves it from the local
+Then depend on version `0.9.0` as usual; Maven resolves it from the local
 repository. Only `aither-sdk` carries native assets. The npm tarball from
-the same run installs with `npm install ./aither-runtime-sdk-js-0.8.0.tgz`.
+the same run installs with `npm install ./aither-runtime-sdk-js-0.9.0.tgz`.
 
 ## Spring Boot integration
 
@@ -129,12 +129,12 @@ use Spring Boot:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-spring-boot-starter</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
 
@@ -1148,7 +1148,7 @@ and recreates selected generated build directories.
 
 The local Windows build produces the `aither-sdk`,
 `aither-service-client`, `aither-spring-boot-starter`, `aither-spring-ai`,
-and `aither-maven-plugin` JARs at version `0.8.0`. Only the core SDK JAR contains native Runtime assets;
+and `aither-maven-plugin` JARs at version `0.9.0`. Only the core SDK JAR contains native Runtime assets;
 the other artifacts depend on it without duplicating those assets. The release
 workflow combines the Windows and Linux native bundles in the core JAR.
 Examples and test fixtures stay outside the published JARs.
