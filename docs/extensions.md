@@ -687,6 +687,26 @@ Install rocks into a tree, then pass that tree to Aither. The embedded Runtime
 loads Lua modules directly; the host does not need a system Lua or LuaRocks
 installation.
 
+Installing an extension into the Lua 5.5 tree Aither scans requires
+LuaRocks 3.13 or newer, the first release with Lua 5.5 support. Older
+distribution packages may not be able to build a Lua 5.5 tree. LuaRocks is
+needed for this install step, not to run the host.
+
+The official metrics extension is published on
+[luarocks.org](https://luarocks.org/modules/watashi-00/aither-metrics) as
+`aither-metrics`. It only works when loaded as an extension inside Aither;
+it is not a standalone Lua library and does not serve metrics by itself.
+Install it into a local tree and enable `dev.aither.metrics`:
+
+```sh
+luarocks --lua-version 5.5 --tree .luarocks install aither-metrics 0.2.2-1
+```
+
+Java users then generate the typed interface during the build with the
+Aither Maven plugin. JavaScript users load the extension and call
+`runtime.extensionInterface`, or generate types at build time from
+`readExtensionDeclaration`.
+
 ```lua
 local loaded = runtime:load_extensions({
     sources = {
@@ -766,8 +786,7 @@ or generate types at build time from readExtensionDeclaration.
 
 For a generated rockspec, install it into a local tree with
 `luarocks --lua-version 5.5 --tree .luarocks make aither-sample-search-1.0.0-1.rockspec`,
-then point the Runtime's LuaRocks source at `.luarocks`. LuaRocks is needed for
-this build/install step, not to run the host.
+then point the Runtime's LuaRocks source at `.luarocks`.
 
 ## Scaffolding an extension
 
