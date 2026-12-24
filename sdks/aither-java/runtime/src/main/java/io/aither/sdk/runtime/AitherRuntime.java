@@ -64,6 +64,7 @@ public final class AitherRuntime implements AutoCloseable {
         Set.of(
             "load_extension",
             "load_extensions",
+            "read_extension_declaration",
             "invoke_extension",
             "invoke_declared_extension",
             "invoke_undeclared_extension",
@@ -835,6 +836,31 @@ public final class AitherRuntime implements AutoCloseable {
         }
         throw new IllegalStateException(
             "Extension loader did not return metadata");
+    }
+
+    /**
+     * Reads the normalized declaration document of an extension
+     * without loading or executing it: the entrypoint is never
+     * evaluated and nothing is registered in this Runtime. Build
+     * tools and code generators consume the document; the Maven
+     * plugin uses it to generate the typed interface during the
+     * build, so no manual generation program is needed.
+     *
+     * <p>May be called before {@link #start()} or after it.
+     *
+     * @param manifestPath path to the extension manifest.lua
+     * @return the declaration document
+     */
+    public ExtensionDeclarationDocument readExtensionDeclaration(
+        String manifestPath
+    ) {
+        Objects.requireNonNull(manifestPath, "manifestPath");
+        ensureCanLoadExtensions();
+        Object result = invokeInternal(
+            "read_extension_declaration",
+            new Object[] { manifestPath },
+            true);
+        return ExtensionDeclarationDocument.fromDocument(result);
     }
 
     /** Loads one extension with no configuration. */

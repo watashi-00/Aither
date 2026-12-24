@@ -1077,6 +1077,29 @@ assert_error(function()
 end, "requires Aither compatibility 2")
 deprecated_single_runtime:stop()
 
+-- Declaration reading: the normalized document is available without
+-- loading or executing the extension. The fixture entrypoint errors
+-- if it is evaluated, so a successful read proves it never ran.
+local declaration_runtime = Aither.new({ timeout = 1 })
+local declaration_document = declaration_runtime:read_extension_declaration(
+    "tests/fixtures/extensions-declaration-read/manifest.lua"
+)
+assert(declaration_document.name == "example.declaration-read")
+assert(declaration_document.version == "2.0.0")
+assert(declaration_document.compatibility == 1)
+assert(declaration_document.deprecated == false)
+assert(declaration_document.functions.ping.params.count.type == "integer")
+assert(declaration_document.functions.ping.params.count.min == 0)
+assert(declaration_document.functions.ping.returns.fields.pong.type
+    == "boolean")
+-- Reading registers nothing: loading afterwards still works as the
+-- first load, and fails only at the entrypoint the read skipped.
+assert_error(function()
+    declaration_runtime:load_extension(
+        "tests/fixtures/extensions-declaration-read/manifest.lua"
+    )
+end, "entrypoint must not be evaluated")
+
 -- Typed function declarations: multi-module extension, boundary
 -- validation, and an extension using another extension.
 local typed_runtime = Aither.new({

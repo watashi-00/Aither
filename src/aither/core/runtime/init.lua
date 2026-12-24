@@ -56,6 +56,7 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field register_stream_cancel_token fun(self: AitherRuntime, token_id: integer, token: userdata)
 ---@field unregister_stream_cancel_token fun(self: AitherRuntime, token_id: integer)
 ---@field load_extension fun(self: AitherRuntime, manifest_path: string, config: table?): table
+---@field read_extension_declaration fun(self: AitherRuntime, manifest_path: string): table
 ---@field load_extensions fun(self: AitherRuntime, options: table): table[]
 ---@field invoke_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
 ---@field invoke_declared_extension fun(self: AitherRuntime, name: string, method: string, arguments: table?): any
@@ -1126,6 +1127,19 @@ function Runtime:load_extension(manifest_path, config)
         error("Runtime must be CREATED or RUNNING to load an extension", 2)
     end
     return self.extensions:load(manifest_path, config)
+end
+
+-- Reads the normalized extension declaration document without
+-- loading or executing the extension. Build tools and SDK code
+-- generators consume this document; see
+-- Extensions.read_declaration for the contract.
+---@param manifest_path string
+---@return table
+function Runtime:read_extension_declaration(manifest_path)
+    if self.state ~= RuntimeState.CREATED and self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be CREATED or RUNNING to read an extension declaration", 2)
+    end
+    return Extensions.read_declaration(manifest_path)
 end
 
 ---@param options table

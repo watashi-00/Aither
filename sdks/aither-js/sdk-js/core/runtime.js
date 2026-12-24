@@ -23,6 +23,7 @@ const methods = {
   destroyAitheron: "destroy_aitheron",
   loadExtension: "load_extension",
   loadExtensions: "load_extensions",
+  readExtensionDeclaration: "read_extension_declaration",
   invokeDeclaredExtension: "invoke_declared_extension",
   invokeUndeclaredExtension: "invoke_undeclared_extension",
   extensionCapabilities: "extension_capabilities",
@@ -41,6 +42,7 @@ const methods = {
 const extensionDispatchMethods = new Set([
   "load_extension",
   "load_extensions",
+  "read_extension_declaration",
   "invoke_extension",
   "invoke_declared_extension",
   "invoke_undeclared_extension",
@@ -783,6 +785,18 @@ export class AitherRuntime {
     const metadata = await this.#invoke(methods.loadExtension, args);
     this.#rememberExtensionDeclaration(metadata);
     return metadata;
+  }
+
+  // Reads the normalized declaration document of an extension
+  // without loading or executing it: the entrypoint is never
+  // evaluated and nothing is registered in this Runtime. This is
+  // the same document every SDK and build tool consumes to build
+  // its typed surface; generateExtensionTypes takes
+  // document.functions directly, so TypeScript declarations can be
+  // generated at build time without loading the extension first.
+  async readExtensionDeclaration(manifestPath) {
+    this.#ensureCanLoadExtensions();
+    return this.#invoke(methods.readExtensionDeclaration, [manifestPath]);
   }
 
   async loadExtensions(...args) {

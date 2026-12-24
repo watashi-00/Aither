@@ -817,6 +817,28 @@ export type ExtensionFunctionDeclaration =
   Record<string, ExtensionDeclaredFunction>;
 
 /**
+ * Normalized extension declaration document, read from an extension
+ * manifest without loading or executing the extension.
+ *
+ * This document is the contract every SDK and build tool consumes to
+ * build its typed surface: manifest identity and version fields, the
+ * compatibility gate result, and the normalized typed function
+ * declaration. The Lua Runtime produces it; SDKs do not re-read the
+ * extension's Lua files. A future SDK implements its typed interface
+ * generation from this document alone, in whatever build tool that
+ * language uses.
+ */
+export interface ExtensionDeclarationDocument {
+  name: string;
+  version: string;
+  aither_version: string;
+  compatibility: number;
+  deprecated: boolean;
+  warning?: string;
+  functions?: ExtensionFunctionDeclaration;
+}
+
+/**
  * Generates TypeScript declarations for a typed extension interface
  * from the declaration read from the load metadata.
  */
@@ -887,6 +909,9 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   ): Promise<ChatStream>;
   loadExtension(manifestPath: string, configuration?: Record<string, JsonValue>): Promise<JsonValue>;
   loadExtensions(options: Record<string, JsonValue>): Promise<JsonValue[]>;
+  readExtensionDeclaration(
+    manifestPath: string
+  ): Promise<ExtensionDeclarationDocument>;
   extensionDeclaration(name: string): ExtensionFunctionDeclaration | null;
   extensionInterface<T extends object>(name: string): T;
   invokeUndeclaredExtensionOperation(
