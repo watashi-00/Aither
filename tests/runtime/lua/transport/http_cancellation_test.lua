@@ -101,4 +101,18 @@ do
     assert(attempts == 0, "cancelled call started a provider attempt")
 end
 
+-- A native build without the cancellation check must fail explicitly
+-- when a token is present, instead of reporting not cancelled and
+-- letting retry backoff sleep through to another attempt.
+do
+    local original_native = package.loaded["aither.transport.native"]
+    package.loaded["aither.transport.native"] = {}
+    local ok, err = pcall(Cancellation.is_cancelled,
+        { _aither_cancel_token = 42 })
+    package.loaded["aither.transport.native"] = original_native
+    assert(not ok)
+    assert(tostring(err):find(
+        "does not support cancellation checks", 1, true))
+end
+
 print("http cancellation tests passed")
