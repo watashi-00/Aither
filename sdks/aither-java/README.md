@@ -1049,8 +1049,10 @@ List<?> loaded = runtime.loadExtensions(
         .build()
 );
 // GreetingExtension and its records were generated during the build
-// by the aither-maven-plugin from the static extension dependency,
-// before this code compiled. For one static extension,
+// by the Aither Extension Processor from the static extension
+// dependency declared with @AitherExtensions, in the same javac
+// invocation that compiled this code; the aither-maven-plugin is the
+// explicit generation alternative. For one static extension,
 // runtime.loadExtension(GreetingExtension.class)
 // loads it and returns this handle ready, validating the loaded
 // extension against the identity embedded in the generated

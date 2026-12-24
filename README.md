@@ -105,18 +105,25 @@ operations in `functions.lua`, and the Java and
 TypeScript/JavaScript SDKs generate a typed interface or class from that
 declaration, so declared calls return generated types instead of `Object`
 or untyped maps. The declaration types keep `integer` distinct from
-`float`, because `number` is ambiguous in typed languages. Known
-limitation: Java still requires an initial generation and compilation step
-from the declaration before the typed interface exists on the classpath;
-linking the Lua extension alone does not create the Java types. The
-extension manifest declares three versions: the extension's own version,
-the Aither version it targets, and an integer compatibility level. The
+`float`, because `number` is ambiguous in typed languages. In Java on
+`main`, annotating a type with `@AitherExtensions("metrics")` is enough:
+the Aither Extension Processor shipped in the SDK generates the typed
+interface during the normal build, in the same `javac` invocation, with
+no separate generation or compilation step. Gradle consumers declare the
+same SDK artifact on `annotationProcessor` as well as `implementation`,
+and need no Gradle plugin; the `aither-maven-plugin` remains the explicit
+generation alternative for Maven builds that prefer a build step. An
+extension only discovered at runtime uses a developer-written interface
+instead, because no generated type can exist for already compiled code.
+The extension manifest declares three versions: the extension's own
+version, the Aither version it targets, and an integer compatibility
+level. The
 current Runtime compatibility level is `COMPATIBILITY_VERSION = 1`. An
 extension declaring a lower level still loads, with an explicit deprecation
 warning; an extension declaring a higher level is rejected with an explicit
 error naming both levels. Official extensions are distributed by name from
 the [aither-extensions](https://github.com/watashi-00/aither-extensions)
-repository, where the `metrics` extension is published at version 0.2.1.
+repository, where the `metrics` extension is published at version 0.2.2, also on LuaRocks as `aither-metrics`.
 See the [extension guide](docs/extensions.md) for the manifest, the
 declaration types, and the loading rules.
 
@@ -184,7 +191,7 @@ are published in its
 [releases](https://github.com/watashi-00/aither-cli/releases). Official
 extensions are distributed by name from
 [aither-extensions](https://github.com/watashi-00/aither-extensions),
-where `metrics` 0.2.1 is published.
+where `metrics` 0.2.2 is published, also on LuaRocks as `aither-metrics`.
 
 Public 0.x APIs may change incompatibly before 1.0. The scheduler
 control-plane prototype is experimental; see the
