@@ -27,7 +27,16 @@ function Cancellation.is_cancelled(options)
     end
     local ok, native = pcall(require, "aither.transport.native")
     if not ok or type(native.cancel_token_cancelled) ~= "function" then
-        return false
+        -- A token was registered against a native build that cannot
+        -- report its state. Returning false would silently sleep
+        -- through the backoff and start another attempt, so fail
+        -- explicitly like the HTTP transport without cancellation
+        -- support.
+        error(
+            "The native transport does not support cancellation checks; "
+                .. "rebuild the native transport to match the Runtime",
+            2
+        )
     end
     return native.cancel_token_cancelled(token_id) == true
 end
