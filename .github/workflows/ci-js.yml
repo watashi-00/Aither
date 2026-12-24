@@ -80,10 +80,13 @@ jobs:
       - uses: step-security/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
 
-      - uses: leafo/gh-actions-lua@v13
+      - name: Cache Lua 5.5 Windows runtime
         if: runner.os == 'Windows'
+        id: lua-windows-cache
+        uses: actions/cache@v4
         with:
-          luaVersion: "5.5.1"
+          path: native/.deps/lua-5.5.1
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-win32-x64-windows2022-msvc-release-md-o2-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
 
       # Prepared vcpkg tree with OpenSSL already installed. The binary
       # cache alone still recompiled OpenSSL on cache hits, so cache
@@ -134,13 +137,21 @@ jobs:
             }
           }
 
-          $luaRoot = Join-Path $env:GITHUB_WORKSPACE ".lua"
-          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $luaRoot "bin")
+          if ("${{ steps.lua-windows-cache.outputs.cache-hit }}" -ne "true") {
+            & (Join-Path $env:GITHUB_WORKSPACE "native\scripts\setup_lua_dev.ps1")
+            if ($LASTEXITCODE -ne 0) {
+              throw "Lua Windows runtime build failed."
+            }
+          }
+          $luaRoot = Join-Path $env:GITHUB_WORKSPACE "native\.deps\lua-5.5.1"
+          Add-Content -Path $env:GITHUB_PATH -Value $luaRoot
           $luaIncludeDir = Join-Path $luaRoot "include"
-          $luaLibrary = Join-Path (Join-Path $luaRoot "lib") "lua55.lib"
+          $luaLibrary = Join-Path $luaRoot "lua55.lib"
+          $luaRuntime = Join-Path $luaRoot "lua55.dll"
           foreach ($file in @(
             (Join-Path $luaIncludeDir "lua.h"),
-            $luaLibrary
+            $luaLibrary,
+            $luaRuntime
           )) {
             if (-not (Test-Path -LiteralPath $file)) {
               throw "Lua setup did not produce required file: $file"
@@ -153,7 +164,8 @@ jobs:
             -DVCPKG_TARGET_TRIPLET=x64-windows `
             -DBUILD_TESTING=OFF `
             "-DLUA_INCLUDE_DIR:PATH=$luaIncludeDir" `
-            "-DLUA_LIBRARY:FILEPATH=$luaLibrary"
+            "-DLUA_LIBRARY:FILEPATH=$luaLibrary" `
+            "-DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH=$luaRuntime"
           if ($LASTEXITCODE -ne 0) {
             throw "Native CMake configuration failed."
           }
@@ -195,7 +207,7 @@ jobs:
             build/native/lua/aither/fs/_native.dll
             build/native/libssl*.dll
             build/native/libcrypto*.dll
-            .lua/bin/lua55.dll
+            native/.deps/lua-5.5.1/lua55.dll
           if-no-files-found: error
           retention-days: 1
 
@@ -222,7 +234,7 @@ jobs:
             Copy-Item -LiteralPath $source -Destination (Join-Path $platformRoot $file)
           }
 
-          $luaRuntime = Join-Path $env:GITHUB_WORKSPACE ".lua\bin\lua55.dll"
+          $luaRuntime = Join-Path $env:GITHUB_WORKSPACE "native\.deps\lua-5.5.1\lua55.dll"
           if (-not (Test-Path -LiteralPath $luaRuntime)) {
             throw "Missing Lua runtime DLL: $luaRuntime"
           }
@@ -409,7 +421,7 @@ jobs:
         shell: pwsh
         run: |
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:GITHUB_WORKSPACE "build\native")
-          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:GITHUB_WORKSPACE ".lua\bin")
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:GITHUB_WORKSPACE "native\.deps\lua-5.5.1")
 
       - name: Test with Node.js
         if: matrix.runtime == 'node'

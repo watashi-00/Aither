@@ -100,7 +100,6 @@ try {
         $java = Get-Command java.exe -ErrorAction Stop
         $maven = Get-Command mvn.cmd -ErrorAction Stop
     }
-    $lua = Get-Command lua.exe -ErrorAction Stop
     $python = Get-Command python.exe -ErrorAction Stop
     $git = Get-Command git.exe -ErrorAction Stop
 
@@ -108,26 +107,25 @@ try {
         $env:JAVA_HOME = Split-Path (Split-Path $javac.Source -Parent) -Parent
     }
 
-    $luaDirectory = Split-Path $lua.Source -Parent
-    $luaRuntime = Join-Path $luaDirectory "lua55.dll"
-    if (-not (Test-Path -LiteralPath $luaRuntime)) {
-        throw "Could not find lua55.dll next to $($lua.Source)"
-    }
+    Import-VisualStudioEnvironment
 
     $luaDependencyRoot = Join-Path $repoRoot "native\.deps\lua-5.5.1"
     $luaInclude = Join-Path $luaDependencyRoot "include"
     $luaImportLibrary = Join-Path $luaDependencyRoot "lua55.lib"
-    $hasLuaHeaders = Test-Path -LiteralPath (Join-Path $luaInclude "lua.h")
-    $hasLuaImportLibrary = Test-Path -LiteralPath $luaImportLibrary
-    if (-not $hasLuaHeaders -or -not $hasLuaImportLibrary) {
-        Write-Host "Preparing Lua 5.5.1 development files..."
+    $luaRuntime = Join-Path $luaDependencyRoot "lua55.dll"
+    $luaExecutable = Join-Path $luaDependencyRoot "lua.exe"
+    $hasLuaRuntime = (Test-Path -LiteralPath (Join-Path $luaInclude "lua.h")) -and
+        (Test-Path -LiteralPath $luaImportLibrary) -and
+        (Test-Path -LiteralPath $luaRuntime) -and
+        (Test-Path -LiteralPath $luaExecutable)
+    if (-not $hasLuaRuntime) {
+        Write-Host "Building Lua 5.5.1 Windows runtime from the project fork..."
         & (Join-Path $repoRoot "native\scripts\setup_lua_dev.ps1")
         if ($LASTEXITCODE -ne 0) {
             throw "Lua development setup failed with code $LASTEXITCODE"
         }
     }
-
-    Import-VisualStudioEnvironment
+    $lua = Get-Item -LiteralPath $luaExecutable
 
     $vcpkgRoot = Join-Path $repoRoot "native\.deps\vcpkg"
     $vcpkgExecutable = Join-Path $vcpkgRoot "vcpkg.exe"
@@ -237,7 +235,7 @@ try {
         }
     }
 
-    $env:PATH = "$nativeBuild;$luaDirectory;$env:PATH"
+    $env:PATH = "$nativeBuild;$luaDependencyRoot;$env:PATH"
     $env:LUA_PATH = "$(Join-Path $repoRoot 'src\?.lua');$(Join-Path $repoRoot 'src\?\init.lua');$(Join-Path $repoRoot 'tests\?.lua');$(Join-Path $repoRoot 'tests\?\init.lua');;"
     $env:LUA_CPATH = "$(Join-Path $nativeBuild 'lua\?.dll');;"
 
@@ -260,7 +258,7 @@ try {
     }
     foreach ($test in $luaTests) {
         Write-Host "Running $($test.Name)..."
-        Invoke-External $lua.Source @($test.FullName)
+        Invoke-External $lua.FullName @($test.FullName)
     }
 
     Write-Host "Running native worker-pool integration tests against a local fake provider..."

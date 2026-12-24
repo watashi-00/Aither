@@ -704,7 +704,7 @@ jobs:
           path: ${{ runner.temp }}/aither-vcpkg-binary-cache
           key: vcpkg-Windows-X64-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-windows-tools
 
-      # Prepared Lua development files and the vcpkg tree with OpenSSL
+      # Prepared Lua Windows runtime built from the fork and the vcpkg tree with OpenSSL
       # already installed. test-all.ps1 skips clone, bootstrap, and
       # install when these are present; the key pins both revisions.
       - name: Cache Windows native dependencies
@@ -721,7 +721,7 @@ jobs:
             !native/.deps/vcpkg/packages/**
             !native/.deps/vcpkg/downloads
             !native/.deps/vcpkg/downloads/**
-          key: windows-native-deps-vcpkg-0e54c56a29db185d784a3afeb864b8ca822c1866-lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-windows-x64-headers-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
+          key: windows-native-deps-vcpkg-0e54c56a29db185d784a3afeb864b8ca822c1866-lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-windows-x64-windows2022-msvc-release-md-o2-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
 
       # JDK only for the JNI headers of the native artifact; no Maven
       # and no Java suite here. The Java SDK matrix in ci-java.yml
@@ -732,10 +732,6 @@ jobs:
           java-version: "17"
 
       - uses: step-security/msvc-dev-cmd@v1
-
-      - uses: leafo/gh-actions-lua@v13
-        with:
-          luaVersion: "5.5.1"
 
       - name: Build native libraries and run core tests on Windows
         shell: pwsh
