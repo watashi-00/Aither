@@ -595,9 +595,7 @@ final class ExtensionCodegenTest {
             public class Main {
                 MetricsExtension metrics;
                 MetricsExtension load(AitherRuntime runtime) {
-                    return runtime.loadExtension(
-                        "extensions/metrics/manifest.lua",
-                        MetricsExtension.class);
+                    return runtime.loadExtension(MetricsExtension.class);
                 }
                 int port() {
                     return metrics.config().port();
@@ -628,5 +626,8 @@ final class ExtensionCodegenTest {
         assertTrue(source.contains("ConfigResult config();"));
         assertTrue(source.contains(
             "String EXTENSION_NAME = \"dev.aither.metrics\";"));
+        assertTrue(source.contains(
+            "String EXTENSION_MANIFEST_PATH ="
+                + " \"extensions/metrics/manifest.lua\";"));
     }
 }

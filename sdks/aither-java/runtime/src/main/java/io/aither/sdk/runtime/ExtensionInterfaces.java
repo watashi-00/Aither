@@ -124,6 +124,14 @@ public final class ExtensionInterfaces {
                 + " extension package that will be loaded");
     }
 
+    /**
+     * Conventional manifest path embedded in a generated interface,
+     * or null when the interface carries none.
+     */
+    static String manifestPath(Class<?> interfaceType) {
+        return stringConstant(interfaceType, "EXTENSION_MANIFEST_PATH");
+    }
+
     private static String stringConstant(Class<?> type, String field) {
         try {
             Object value = type.getField(field).get(null);

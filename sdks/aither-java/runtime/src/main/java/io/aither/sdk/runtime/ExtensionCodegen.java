@@ -17,7 +17,7 @@ import java.util.Set;
  * of a static extension dependency, generates this source into the
  * build's generated-sources, and it compiles with the rest of the
  * project. At runtime
- * {@link AitherRuntime#loadExtension(String, Class)} loads the
+ * {@link AitherRuntime#loadExtension(Class)} loads the
  * extension and returns the typed handle ready, validating that the
  * loaded declaration matches the one this interface was generated
  * from. Declared
@@ -89,7 +89,31 @@ public final class ExtensionCodegen {
     ) {
         return generate(
             extensionName, extensionVersion, compatibility,
-            declaration, packageName, interfaceName);
+            declaration, packageName, interfaceName, null);
+    }
+
+    /**
+     * Generates the Java source of one typed extension interface,
+     * embedding the extension identity and the conventional manifest
+     * path it was generated from, so
+     * {@link AitherRuntime#loadExtension(Class)} needs no second path
+     * declaration at the load site.
+     *
+     * @param manifestPath conventional manifest path resolved at
+     *     build time, or null when the caller has none
+     */
+    public static String javaSource(
+        String extensionName,
+        String extensionVersion,
+        int compatibility,
+        ExtensionDeclaration declaration,
+        String packageName,
+        String interfaceName,
+        String manifestPath
+    ) {
+        return generate(
+            extensionName, extensionVersion, compatibility,
+            declaration, packageName, interfaceName, manifestPath);
     }
 
     public static String javaSource(
@@ -99,7 +123,8 @@ public final class ExtensionCodegen {
         String interfaceName
     ) {
         return generate(
-            extensionName, null, -1, declaration, packageName, interfaceName);
+            extensionName, null, -1, declaration, packageName, interfaceName,
+            null);
     }
 
     private static String generate(
@@ -108,7 +133,8 @@ public final class ExtensionCodegen {
         int compatibility,
         ExtensionDeclaration declaration,
         String packageName,
-        String interfaceName
+        String interfaceName,
+        String manifestPath
     ) {
         Objects.requireNonNull(extensionName, "extensionName");
         Objects.requireNonNull(declaration, "declaration");
@@ -200,6 +226,13 @@ public final class ExtensionCodegen {
                 + " generated from. */\n");
             source.append("    int EXTENSION_COMPATIBILITY = ")
                 .append(compatibility).append(";\n\n");
+        }
+        if (manifestPath != null) {
+            source.append("    /** Conventional manifest path this"
+                + " interface was generated from; the single"
+                + " declaration loadExtension(Class) loads by. */\n");
+            source.append("    String EXTENSION_MANIFEST_PATH = ")
+                .append(stringLiteral(manifestPath)).append(";\n\n");
         }
         source.append("    /** Fingerprint of the declared signatures"
             + " this interface was generated from. */\n");

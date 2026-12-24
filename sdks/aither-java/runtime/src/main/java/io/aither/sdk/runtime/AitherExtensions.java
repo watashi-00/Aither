@@ -22,15 +22,17 @@ import java.lang.annotation.Target;
  * <pre>{@code
  * @AitherExtensions("metrics")
  * public class Main {
- *     MetricsExtension metrics = runtime.loadExtension(
- *         "extensions/metrics/manifest.lua", MetricsExtension.class);
+ *     MetricsExtension metrics =
+ *         runtime.loadExtension(MetricsExtension.class);
  * }
  * }</pre>
  *
  * <p>An IDE without annotation processing enabled for this project
  * may mark the generated type unresolved until a build or a project
  * synchronization runs the processor. The build itself needs no IDE
- * plugin and no build plugin.
+ * plugin and no build plugin. The generated interface embeds the
+ * conventional manifest path, so the annotation is the single
+ * declaration and the load site repeats no path.
  */
 @Retention(RetentionPolicy.SOURCE)
 @Target({ElementType.TYPE, ElementType.PACKAGE})
