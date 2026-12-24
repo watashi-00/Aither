@@ -71,7 +71,12 @@ sign_binaries() {
 cmd_runtime() {
   setup_toolchain
   setup_openssl
-  bash native/scripts/setup_lua_macos.sh
+  if [ -f native/.deps/lua-5.5.1/include/lua.h ] && \
+      [ -f native/.deps/lua-5.5.1/liblua5.5.dylib ]; then
+    echo "Reusing cached stock Lua 5.5.1 build"
+  else
+    bash native/scripts/setup_lua_macos.sh
+  fi
   cmake -S native -B build/native -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \

@@ -52,7 +52,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-5.5.1-asan-gcc-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-ubuntu2204-gcc-apicheck-asan-ubasan-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
 
       - name: Build Lua with API checks and sanitizers
         if: steps.lua-cache.outputs.cache-hit != 'true'
@@ -114,7 +114,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-5.5.1-asan-clang-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-ubuntu2204-clang-apicheck-asan-ubasan-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
 
       - name: Build Lua with API checks and sanitizers
         if: steps.lua-cache.outputs.cache-hit != 'true'
@@ -184,7 +184,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-5.5.1-manylinux2014-x64-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-manylinux2014-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
 
       - uses: actions/setup-java@v6
         with:
@@ -265,19 +265,43 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Cache Linux ARM64 vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/aither-vcpkg-binary-cache
+          key: vcpkg-linux-manylinux2014-arm64-0e54c56a29db185d784a3afeb864b8ca822c1866-arm64-linux-core
+
+      # Cache keys pin the stock Lua commit, platform, compiler and
+      # flags, plus the setup script hash. An altered Lua build gets a
+      # different commit or script hash and can never restore the stock
+      # artifact under the stock key.
+      - name: Cache Lua built against manylinux2014
+        uses: actions/cache@v4
+        with:
+          path: native/.deps/lua-5.5.1
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-arm64-manylinux2014-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+
+      # The ARM64 runner image carries no cached Temurin and the
+      # Adoptium API is the download path, so this leg uses the
+      # Microsoft OpenJDK build of the same Java version. Only the
+      # JNI headers and the Java version are under test here.
       - uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: microsoft
           java-version: "17"
+          verify-signature: true
 
       - name: Build native libraries against glibc 2.17
         shell: bash
         run: |
+          mkdir -p "${RUNNER_TEMP}/aither-vcpkg-binary-cache"
           docker run --rm \
             --volume "${GITHUB_WORKSPACE}:/workspace" \
             --volume "${JAVA_HOME}:/opt/aither-jdk:ro" \
+            --volume "${RUNNER_TEMP}/aither-vcpkg-binary-cache:/vcpkg-binary-cache" \
             --workdir /workspace \
             --env JAVA_HOME=/opt/aither-jdk \
+            --env VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-binary-cache \
             quay.io/pypa/manylinux2014_aarch64 \
             bash -lc '
               set -euo pipefail
@@ -290,7 +314,9 @@ jobs:
               git -C "$VCPKG_ROOT" checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
               "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
               "$VCPKG_ROOT/vcpkg" install openssl:arm64-linux
-              bash native/scripts/setup_lua_linux.sh
+              if [ ! -f native/.deps/lua-5.5.1/include/lua.h ]; then
+                bash native/scripts/setup_lua_linux.sh
+              fi
               cmake -S native -B build/native -G Ninja \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_C_COMPILER=gcc \
@@ -478,7 +504,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-5.5.1-ubuntu2204-x64-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-ubuntu2204-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
 
       - name: Build Lua 5.5 runtime
         if: steps.lua-cache.outputs.cache-hit != 'true'
@@ -695,7 +721,7 @@ jobs:
             !native/.deps/vcpkg/packages/**
             !native/.deps/vcpkg/downloads
             !native/.deps/vcpkg/downloads/**
-          key: windows-native-deps-vcpkg-0e54c56a29db185d784a3afeb864b8ca822c1866-lua-5.5.1-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
+          key: windows-native-deps-vcpkg-0e54c56a29db185d784a3afeb864b8ca822c1866-lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-windows-x64-headers-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
 
       # JDK only for the JNI headers of the native artifact; no Maven
       # and no Java suite here. The Java SDK matrix in ci-java.yml
