@@ -98,6 +98,7 @@ DOC_PATTERNS = [
 ]
 DOC_FILES = [
     "README.md",
+    "docs/extensions.md",
     "sdks/aither-js/README.md",
     "sdks/aither-java/README.md",
     "docs/sdk-contract.md",

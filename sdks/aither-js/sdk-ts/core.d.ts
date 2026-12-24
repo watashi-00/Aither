@@ -476,8 +476,16 @@ export interface PersistenceStatus {
   pending: number;
   failed: number;
   oldest_pending_sequence?: number | null;
+  last_error?: string | null;
   bytes: number;
   max_bytes?: number | null;
+}
+
+export interface PersistenceRetryResult {
+  attempted: number;
+  delivered: number;
+  remaining: number;
+  last_error?: string | null;
 }
 
 export interface AsyncToolResult {
@@ -895,7 +903,9 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   indexDocuments(documents: Document[], options?: IndexDocumentsOptions): Promise<number>;
   deleteDocuments(documentIds: string[]): Promise<number>;
   persistenceStatus(): Promise<Record<string, PersistenceStatus>>;
-  retryPersistence(options?: { force?: boolean }): Promise<Record<string, JsonValue>>;
+  retryPersistence(
+    options?: { force?: boolean }
+  ): Promise<Record<string, PersistenceRetryResult>>;
   createAitheron(configuration: AitheronConfiguration): Promise<Aitheron>;
   deleteAitheronSession(sessionId: string): Promise<void>;
   retrieve(

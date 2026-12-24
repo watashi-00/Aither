@@ -7,6 +7,8 @@ import {
   type ChatMessage,
   type ExtensionDeclarationDocument,
   type ExtensionFunctionDeclaration,
+  type PersistenceRetryResult,
+  type PersistenceStatus,
   type RuntimeAdapter
 } from "@aither-runtime/sdk-js";
 
@@ -148,6 +150,37 @@ async function verifyPublicTypes() {
     if (event.type === "memory_write") void event.document_id;
   }
   void snapshot.usage?.total_tokens;
+  const persistenceStatuses: Record<string, PersistenceStatus> =
+    await runtime.persistenceStatus();
+  const sessionStatus: PersistenceStatus | undefined =
+    persistenceStatuses.session_store;
+  const statusLastError: string | null | undefined = sessionStatus?.last_error;
+  void statusLastError;
+  const minimalStatus: PersistenceStatus = { pending: 0, failed: 0, bytes: 0 };
+  const nullOptionalStatus: PersistenceStatus = {
+    pending: 1,
+    failed: 1,
+    oldest_pending_sequence: null,
+    last_error: null,
+    bytes: 64,
+    max_bytes: null
+  };
+  void minimalStatus;
+  void nullOptionalStatus;
+  const retryResults: Record<string, PersistenceRetryResult> =
+    await runtime.retryPersistence({ force: true });
+  const sessionRetry: PersistenceRetryResult | undefined =
+    retryResults.session_store;
+  const retryAttempted: number | undefined = sessionRetry?.attempted;
+  const retryLastError: string | null | undefined = sessionRetry?.last_error;
+  void retryAttempted;
+  void retryLastError;
+  const minimalRetry: PersistenceRetryResult = {
+    attempted: 0,
+    delivered: 0,
+    remaining: 0
+  };
+  void minimalRetry;
   const unsubscribe = runtime.onEvent((event) => void event.cost?.amount);
   unsubscribe();
   const drained = await runtime.pollObservabilityEvents();

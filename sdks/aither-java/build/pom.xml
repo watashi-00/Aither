@@ -4,7 +4,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-java-build</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
     <packaging>pom</packaging>
     <name>Aither Java SDK build</name>
     <modules>

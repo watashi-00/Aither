@@ -32,7 +32,7 @@ handles, capability values, configuration, and the optional service client:
 
 | Package | Types | Role |
 | --- | --- | --- |
-| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream`, `ProviderResilience`, `SessionStoreConfig`, `PersistenceStatus` | Embedded runtime lifecycle, persistence, and live handles |
+| `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream`, `ProviderResilience`, `SessionStoreConfig`, `PersistenceStatus`, `PersistenceRetryResult` | Embedded runtime lifecycle, persistence, and live handles |
 | `io.aither.sdk.chat` | `ChatEventStream`, `ChatMessage`, `ChatOptions`, `ChatProviderConfig`, `ChatResponse`, `ChatStreamEvent`, `ChatUsage`, `ContentPart` | Chat inputs, options, streams, and immutable response values |
 | `io.aither.sdk.embedding` | `Embedding`, `EmbeddingProviderConfig` | Embedding values and provider configuration |
 | `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values, document deletion, and VectorStore configuration |
@@ -62,14 +62,14 @@ as `hasNext()` may block while waiting for provider output. `isStarted()` and
 
 ## Maven dependency
 
-Version `0.8.0` of the core SDK is published on Maven Central. Add this
+Version `0.9.0` of the core SDK is published on Maven Central. Add this
 dependency to a Maven project:
 
 ```xml
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
 
@@ -82,7 +82,7 @@ standalone HTTP client, also add:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
 
@@ -107,14 +107,14 @@ local Maven repository with its POM:
 for artifact in aither-sdk aither-service-client \
     aither-spring-boot-starter aither-spring-ai aither-maven-plugin; do
   mvn install:install-file \
-    -Dfile="${artifact}-0.8.0.jar" \
-    -DpomFile="${artifact}-0.8.0.pom"
+    -Dfile="${artifact}-0.9.0.jar" \
+    -DpomFile="${artifact}-0.9.0.pom"
 done
 ```
 
-Then depend on version `0.7.0` as usual; Maven resolves it from the local
+Then depend on version `0.9.0` as usual; Maven resolves it from the local
 repository. Only `aither-sdk` carries native assets. The npm tarball from
-the same run installs with `npm install ./aither-runtime-sdk-js-0.8.0.tgz`.
+the same run installs with `npm install ./aither-runtime-sdk-js-0.9.0.tgz`.
 
 ## Spring Boot integration
 
@@ -129,12 +129,12 @@ use Spring Boot:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-spring-boot-starter</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
 
@@ -668,9 +668,11 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 `deleteDocuments(...)` returns the number of deletions confirmed by the
 configured VectorStore. For an outbox-backed store, a queued deletion returns
 zero until the remote store confirms it. `persistenceStatus()` returns
-`PersistenceStatus` values keyed by store capability; `retryPersistence()`
-returns provider retry results for stores that support the outbox API. These
-maps are empty when no configured store exposes the corresponding operation.
+`PersistenceStatus` values keyed by store capability, including the optional
+`lastError` diagnostic; `retryPersistence()` and `retryPersistence(force)`
+return typed `PersistenceRetryResult` values for stores that support the
+outbox API. These maps are
+empty when no configured store exposes the corresponding operation.
 
 Option keys beginning with `_aither_` are reserved for Runtime internals and
 are rejected by the typed Java option APIs.
@@ -1049,8 +1051,10 @@ List<?> loaded = runtime.loadExtensions(
         .build()
 );
 // GreetingExtension and its records were generated during the build
-// by the aither-maven-plugin from the static extension dependency,
-// before this code compiled. For one static extension,
+// by the Aither Extension Processor from the static extension
+// dependency declared with @AitherExtensions, in the same javac
+// invocation that compiled this code; the aither-maven-plugin is the
+// explicit generation alternative. For one static extension,
 // runtime.loadExtension(GreetingExtension.class)
 // loads it and returns this handle ready, validating the loaded
 // extension against the identity embedded in the generated
@@ -1144,7 +1148,7 @@ and recreates selected generated build directories.
 
 The local Windows build produces the `aither-sdk`,
 `aither-service-client`, `aither-spring-boot-starter`, `aither-spring-ai`,
-and `aither-maven-plugin` JARs at version `0.8.0`. Only the core SDK JAR contains native Runtime assets;
+and `aither-maven-plugin` JARs at version `0.9.0`. Only the core SDK JAR contains native Runtime assets;
 the other artifacts depend on it without duplicating those assets. The release
 workflow combines the Windows and Linux native bundles in the core JAR.
 Examples and test fixtures stay outside the published JARs.

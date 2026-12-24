@@ -31,7 +31,7 @@ extension contract is in [extensions.md](extensions.md).
 | Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Typed Aitheron lifecycle and session operations | Calls documented Runtime methods | Not exposed |
 | Context budget token counting | Function, registered-name, or fixed-ratio counter, per Runtime or per Aitheron | Generic Runtime dispatch | Named or fixed-ratio `TokenCounter`, per Runtime or per Aitheron | Named or fixed-ratio `tokenCounter`, per Runtime or per Aitheron | Registers named counters before start | Not exposed |
 | History compaction and long-term memory | Yes; per-Aitheron `compaction` and `memory` config, `aitheron_remember`, accounting in the context usage snapshot | Generic Runtime dispatch | Yes; `AitheronCompactionConfig` and `AitheronMemoryConfig` on `AitheronConfig`, `Aitheron.remember`, accounting in `contextUsageSnapshot()` | Yes; `compaction` and `memory` on `AitheronConfiguration`, `remember`, accounting in `contextUsageSnapshot()` | Calls documented Runtime methods | Not exposed |
-| Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Typed status and retry operations | Calls documented Runtime methods | Status route; no retry route |
+| Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Typed status and retry result records | Calls documented Runtime methods | Status route; no retry route |
 | Extensions | Load, read declaration documents, inspect capabilities, and invoke operations | Generic Runtime dispatch | Load, read declaration documents, and invoke operations | Load, read declaration documents, and invoke operations | Declared operations and capabilities are invocable through the Runtime | No extension invocation route |
 | Testing tooling | Fake provider, record/replay, and eval harness | Generic Runtime dispatch | `io.aither.sdk.testing.FakeProvider` configuration helper | `fakeProvider` / `replayProvider` configuration helpers | Uses documented Lua Runtime methods | Not exposed; the fake provider has no worker transport |
 
@@ -90,7 +90,7 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   providers independently. Provider-specific options are passed through to
   their providers; a `SessionStore` and `VectorStore` are independent
   capabilities. Java requires a stable `sessionId` when its `SessionStore` is
-  configured. Java's upcoming 0.8.0 builder adds `maxInstructionsPerCall` for
+  configured. Java's upcoming 0.9.0 builder adds `maxInstructionsPerCall` for
   configuring the per-call Lua instruction budget. Both SDKs expose the
   tool-loop limits with the Runtime defaults and bounds: Java through
   `maxToolSteps(...)` (default 8, maximum 65536) and
@@ -156,8 +156,9 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   Java's `deleteDocuments` returns the count confirmed by the VectorStore; a
   queued outbox delete returns zero until remote confirmation. Invalid data
   and adapter failures are errors, not empty-result fallbacks.
-- **Persistence:** Java exposes immutable `PersistenceStatus` records keyed by
-  capability and provider retry result maps. A store appears only when it
+- **Persistence:** Java and JavaScript expose typed `PersistenceStatus` and
+  `PersistenceRetryResult` values keyed by capability, including the optional
+  `last_error` diagnostic (Java: `lastError`). A store appears only when it
   implements the relevant status or retry operation. The Java service client
   returns typed persistence status from either its embedded Runtime or the
   standalone service.

@@ -630,4 +630,83 @@ final class ExtensionCodegenTest {
             "String EXTENSION_MANIFEST_PATH ="
                 + " \"extensions/metrics/manifest.lua\";"));
     }
+
+    @Test
+    void annotationProcessorFindsExtensionFromBuildOutput(
+        @TempDir Path directory
+    ) throws Exception {
+        // Gradle layout with no compiler option: the compile worker
+        // working directory is not the project directory, so the
+        // processor must anchor its search on the build output
+        // locations, which land under the project root that holds
+        // extensions/metrics. This compile runs from the SDK module
+        // directory, whose ancestors hold no extensions/metrics, so
+        // only the output anchor can find the declaration.
+        Path extension = directory.resolve("extensions/metrics");
+        Files.createDirectories(extension);
+        Files.writeString(extension.resolve("manifest.lua"), """
+            return {
+                name = "dev.aither.metrics",
+                version = "0.2.2",
+                aither_version = "0.8.0",
+                compatibility = 1,
+                entrypoint = "init",
+                functions = "functions"
+            }
+            """);
+        Files.writeString(extension.resolve("functions.lua"), """
+            return {
+                config = {
+                    description = "Effective configuration",
+                    params = {},
+                    returns = {
+                        type = "table",
+                        fields = {
+                            port = {
+                                type = "integer", min = 1, max = 65535
+                            },
+                            registered = "boolean"
+                        }
+                    }
+                }
+            }
+            """);
+        Path app = directory.resolve("src/main/java/app");
+        Files.createDirectories(app);
+        Path main = app.resolve("Main.java");
+        Files.writeString(main, """
+            package app;
+            import io.aither.sdk.runtime.AitherExtensions;
+            import io.aither.sdk.runtime.AitherRuntime;
+            @AitherExtensions("metrics")
+            public class Main {
+                MetricsExtension metrics;
+                MetricsExtension load(AitherRuntime runtime) {
+                    return runtime.loadExtension(MetricsExtension.class);
+                }
+                int port() {
+                    return metrics.config().port();
+                }
+            }
+            """);
+        Path classes = directory.resolve("build/classes/java/main");
+        Path generated = directory.resolve(
+            "build/generated/sources/annotationProcessor/java/main");
+        Files.createDirectories(classes);
+        Files.createDirectories(generated);
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        assertNotNull(compiler);
+        int compiled = compiler.run(
+            null, null, null,
+            "-cp", System.getProperty("java.class.path"),
+            "-proc:full",
+            "-d", classes.toString(),
+            "-s", generated.toString(),
+            main.toString());
+        assertEquals(0, compiled);
+        Path generatedSource = generated.resolve("app/MetricsExtension.java");
+        assertTrue(Files.isRegularFile(generatedSource));
+        String source = Files.readString(generatedSource);
+        assertTrue(source.contains("ConfigResult config();"));
+    }
 }

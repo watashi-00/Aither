@@ -128,7 +128,14 @@ are replayed in order. `Runtime:start()` attempts to recover due work after a
 restart. Hosts should call `Runtime:retry_persistence()` periodically to keep
 retrying while idle; the core does not create a background thread. Retry
 results and pending/failure state are available through
-`Runtime:retry_persistence()` and `Runtime:persistence_status()`.
+`Runtime:retry_persistence()` and `Runtime:persistence_status()`. Both return
+a table keyed by capability (`vector_store`, `session_store`). A status entry
+carries `pending`, `failed`, `bytes`, and the optional
+`oldest_pending_sequence`, `last_error`, and `max_bytes`. A retry entry
+carries `attempted`, `delivered`, `remaining`, and the optional `last_error`;
+optional fields are absent when they have no value. The Java and JavaScript
+SDKs expose the same fields as typed `PersistenceStatus` and
+`PersistenceRetryResult` values.
 
 The outbox is not a local read fallback. Session loads still go to the
 configured remote store and fail while that session has undelivered writes.

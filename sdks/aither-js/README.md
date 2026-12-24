@@ -132,7 +132,7 @@ and retrieval additionally need an embedding model, e.g.
 | `ChatStream`                                                                                                               | Async iterator for incremental chat events.                                            |
 | `AitherError`                                                                                                              | Normalized provider/native-operation error with a `code` property.                     |
 | `NapiAdapter`                                                                                                              | Default adapter that connects JavaScript to the native Shim.                           |
-| `AitheronConfiguration`, `AitheronCompactionConfiguration`, `AitheronMemoryConfiguration`, `ContextUsageSnapshot`, `ObservabilityConfiguration`, `ObservabilityEvent`, `UsageSnapshot`, `PersistenceStatus`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results.                                           |
+| `AitheronConfiguration`, `AitheronCompactionConfiguration`, `AitheronMemoryConfiguration`, `ContextUsageSnapshot`, `ObservabilityConfiguration`, `ObservabilityEvent`, `UsageSnapshot`, `PersistenceStatus`, `PersistenceRetryResult`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results.                                           |
 
 The `AitherRuntime` methods are grouped by capability:
 
@@ -343,8 +343,10 @@ await runtime.deleteAitheronSession("support-session-1");
 
 `aitheron.chatStream(...)` returns the same async-iterable event type as
 `runtime.chatStream(...)`. Closing an Aitheron closes its active streams before
-destroying its resident handle. `persistenceStatus()` reports store outbox
-counts, while `retryPersistence({ force })` retries pending writes.
+destroying its resident handle. `persistenceStatus()` reports typed `PersistenceStatus` values keyed by
+store capability, including the optional `last_error` diagnostic, while
+`retryPersistence({ force })` retries pending writes and returns typed
+`PersistenceRetryResult` values.
 
 ## Per-Aitheron provider and tool policy
 

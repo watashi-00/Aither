@@ -37,7 +37,11 @@ jobs:
     uses: ./.github/workflows/fetch-darwin-artifact.yml
     with:
       tag: ${{ inputs.darwin_tag || github.ref_name }}
-      commit: ${{ inputs.darwin_tag && '' || github.sha }}
+      # An explicit darwin_tag resolves its own commit in the fetch
+      # workflow; only the tag-triggered path pins github.sha. The
+      # comparison form matters: inputs.darwin_tag && '' || github.sha
+      # always yields github.sha because the empty string is falsy.
+      commit: ${{ inputs.darwin_tag == '' && github.sha || '' }}
     secrets:
       CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
     permissions:

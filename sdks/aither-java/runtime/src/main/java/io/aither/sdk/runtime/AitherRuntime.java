@@ -588,14 +588,30 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     /**
-     * Attempts to deliver pending writes for configured persistent stores.
+     * Attempts to deliver pending writes for configured persistent stores,
+     * honoring each operation's scheduled retry time.
      *
      * @return immutable retry results keyed by capability name
      */
-    public Map<String, Map<String, Object>> retryPersistence() {
+    public Map<String, PersistenceRetryResult> retryPersistence() {
+        return retryPersistence(false);
+    }
+
+    /**
+     * Attempts to deliver pending writes for configured persistent stores.
+     *
+     * @param force attempt delivery even before an operation's scheduled
+     *     retry time
+     * @return immutable retry results keyed by capability name
+     */
+    public Map<String, PersistenceRetryResult> retryPersistence(boolean force) {
         ensureStarted();
         return RuntimeValueMapper.readPersistenceRetryResults(
-            invokeInternal("retry_persistence", new Object[0], true)
+            invokeInternal(
+                "retry_persistence",
+                new Object[] { Map.of("force", force) },
+                true
+            )
         );
     }
 

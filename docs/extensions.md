@@ -290,10 +290,22 @@ directory, `target/generated-sources/annotations` under Maven and
 `build/generated/sources/annotationProcessor` under Gradle, so the
 generated classes are inspectable in the project after a build or a
 synchronization. Gradle consumers declare the same SDK artifact on
-the `annotationProcessor` configuration as well as `implementation`.
-Compiling by hand with javac on JDK 23 or later needs `-proc:full`,
-because those releases do not run classpath annotation processors
-by default; Maven and Gradle pass it when processors are present.
+the `annotationProcessor` configuration as well as `implementation`:
+
+```groovy
+dependencies {
+    implementation 'io.github.watashi-00:aither-sdk:0.9.0'
+    annotationProcessor 'io.github.watashi-00:aither-sdk:0.9.0'
+}
+```
+
+No Gradle plugin and no compiler argument are needed: the processor
+locates the installed extension under `extensions/` from the build
+output directory, because the Gradle compile worker does not run with
+the project directory as its working directory. Compiling by hand with
+javac on JDK 23 or later needs `-proc:full`, because those releases do
+not run classpath annotation processors by default; Maven and Gradle
+pass it when processors are present.
 
 The Maven plugin is the explicit alternative for builds that prefer
 generation as a build step, or for an extension whose declaration is
@@ -322,7 +334,7 @@ below.
 <plugin>
   <groupId>io.github.watashi-00</groupId>
   <artifactId>aither-maven-plugin</artifactId>
-  <version>0.8.0</version>
+  <version>0.9.0</version>
   <executions>
     <execution>
       <goals>

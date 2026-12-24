@@ -32,7 +32,7 @@ import org.apache.maven.project.MavenProject;
  * <plugin>
  *   <groupId>io.github.watashi-00</groupId>
  *   <artifactId>aither-maven-plugin</artifactId>
- *   <version>0.8.0</version>
+ *   <version>0.9.0</version>
  *   <executions>
  *     <execution>
  *       <goals>

@@ -1,0 +1,174 @@
+# Aither 0.9.0 release preparation
+
+This document is the prepared release record for 0.9.0. It is not a
+published release until the `v0.9.0` tag and the registry publishes
+exist.
+
+## Highlights
+
+- Java typed extensions now generate during the normal build. Declare
+  `@AitherExtensions("metrics")` and the Aither Extension Processor, a
+  standard `javax.annotation.processing` processor shipped in the SDK,
+  reads the installed extension declaration and generates the interface
+  and records in the same `javac` invocation. No separate generation
+  step and no compilation after loading. The generated interface embeds
+  the conventional manifest path, so
+  `runtime.loadExtension(MetricsExtension.class)` needs no repeated
+  path; the explicit-path overload remains valid and is not deprecated.
+- `aither-maven-plugin` ships as the explicit alternative for builds
+  that prefer generation as a build step, or for an extension whose
+  declaration is computed rather than literal. The annotation processor
+  also finds installed extensions from the build output locations
+  under Gradle, whose compile worker runs outside the project
+  directory, so Gradle consumers need no plugin and no manual path
+  wiring (#304).
+- Persistence status and retry results are typed in both SDKs,
+  closing #111. Java returns `PersistenceStatus` and the new
+  `PersistenceRetryResult` records keyed by capability, and
+  JavaScript and TypeScript return `PersistenceStatus` and
+  `PersistenceRetryResult` values with the same fields, including the
+  optional `last_error` diagnostic (Java: `lastError`) that the Lua
+  Runtime already produced. The generic map and `JsonValue` shapes are
+  gone; see the breaking changes below (#305).
+- The Qdrant VectorStore no longer needs the optional `luaossl`
+  package: stable UUIDv5 point IDs are derived in Lua, so Qdrant works
+  from a clean SDK-only install with no external Lua packages, like
+  PostgreSQL already did. Point IDs for existing document IDs are
+  unchanged (#302).
+- Cancellation interrupts an in-flight provider call instead of only
+  taking effect between steps. A cancelled call is not retried and does
+  not fall back to another provider.
+- Native builds compile the bundled Lua 5.5.1 sources from the pinned
+  Umbra fork commit `7579fc9d7ed90240487251dfb69168f8e64e9294`,
+  byte-identical to the upstream v5.5.1 tag, with per-platform build
+  caches keyed by that commit. The Windows `lua55.dll`, its import
+  library, and `lua.exe` are now built from the same pinned sources
+  with MSVC instead of coming from a third-party action. Umbra stays
+  stock Lua 5.5.1 in these builds; language changes are planned only
+  after Aither 1.0.0.
+- The official `metrics` extension is published on LuaRocks as
+  `aither-metrics` 0.2.2-1, in addition to the GitHub release. It only
+  works loaded as an extension inside Aither and needs LuaRocks 3.13 or
+  newer for a Lua 5.5 tree.
+- Repository maintenance, not shipped behavior: Dependabot now watches
+  GitHub Actions, Maven, and npm dependencies (#303), and the manual
+  publish workflows resolve the commit of an explicit `darwin_tag`
+  instead of pinning the workflow run commit, so a manual
+  `fetch-darwin` rehearsal fetches the artifact of the tag it names
+  (#315).
+
+## Breaking changes and removed APIs
+
+- Extension declarations no longer accept `optional` on array `items`
+  or map `values`. An absent array item would be a hole in a dense Lua
+  table and an absent map value would be a missing key, so neither can
+  cross the transport. Migration: remove `optional` from `items` and
+  `values`; model absence with an optional field on the containing
+  table, or with a nullable element type declared on the field itself
+  where the declaration language allows it.
+- Generated Java extension interfaces are validated at load against the
+  identity embedded at generation time: name, version, compatibility
+  level, and declaration fingerprint. Loading a different build of the
+  extension than the application was compiled against now fails at load
+  naming the divergent field. Migration: rebuild the consumer after
+  updating an extension, including additive updates.
+- Cancellation semantics changed: cancelling now interrupts the
+  in-flight provider request. Code that relied on a cancelled call
+  completing in the background, or on retry or fallback after abort,
+  must treat cancellation as terminal for that call.
+- Persistence status and retry results changed shape in both SDKs
+  (#305, closing #111). Java `retryPersistence()` and
+  `retryPersistence(boolean)` now return
+  `Map<String, PersistenceRetryResult>` instead of
+  `Map<String, Map<String, Object>>`, and the `PersistenceStatus`
+  record gained a `lastError` component between
+  `oldestPendingSequence` and `bytes`, so direct construction and
+  pattern matching over its components must be updated. JavaScript
+  `retryPersistence()` now resolves to
+  `Record<string, PersistenceRetryResult>` instead of
+  `Record<string, JsonValue>`, and `PersistenceStatus` gained the
+  optional `last_error` field. In Lua, `Runtime:retry_persistence()`
+  returns only `attempted`, `delivered`, `remaining`, and the
+  optional `last_error` per capability; the internal
+  `last_delivered_*` flush fields no longer leak into the public
+  result. Migration: read the typed fields (`attempted`, `delivered`,
+  `remaining`, `lastError` in Java, `last_error` in JavaScript and
+  Lua) instead of indexing generic maps, and pass `lastError` when
+  constructing `PersistenceStatus` directly.
+
+No public API was removed in this release. The explicit-path
+`loadExtension(String, Class)` overload and the dynamic proxy path for
+runtime-discovered extensions remain valid.
+
+## Maven Central quota check
+
+December 2026 usage for `io.github.watashi-00` before this release:
+11 of 12 releases, 112.1 of 150 MB, 456 of 1,000 files. Remaining:
+one release, 37.9 MB, 544 files. Limits reset with the calendar month
+on 2027-01-01.
+
+The Java publish is one reactor deploy producing one deployment bundle
+with all five components: `aither-sdk`, `aither-service-client`,
+`aither-spring-boot-starter`, `aither-spring-ai`, and
+`aither-maven-plugin`. The unsigned bundle is gated in CI at 60 files
+and 16 MiB. A signed rehearsal bundle measured 80 files and
+13,648,359 bytes, against the published 0.8.0 deployment measured at
+the destination at 13,453,289 bytes across 64 files for four
+components; the fifth component and the annotation processor classes
+inside `aither-sdk` account for the difference. That fits the
+remaining December quota of one release, about 37.9 MB, and 544 files,
+so a December release does not need the grace period. The margin is
+in bytes and files, not in releases: only one December release
+remains, so there is no room for an extra failed deployment in
+December. A failed deployment means waiting for the January reset or
+spending the grace period deliberately, not retrying blindly.
+
+## Validation before tag
+
+- Candidate builds from this branch validated in AitherTest on the
+  maintainer machine, not published packages.
+- Full CI green on the preparation pull request, checks listed before
+  merge. The only accepted red is `docker-service` failing on a Docker
+  Hub 429, rerun on that job only.
+- Central bundle measured from the CI artifact against the quota
+  above: signed rehearsal bundle at 80 files and 13,648,359 bytes.
+- The Windows Lua build cache keyed by the pinned Umbra commit was
+  proven to hit in the workflow log, so the Windows `lua55.dll` path
+  does not rebuild Lua from scratch on every run.
+- No tag, no registry publish, and no Maven Central deployment from
+  the preparation pull request.
+- Candidate validation triage resolved: the Node 26 abort during retry
+  backoff was a stale native build without the cancellation check, and
+  the Runtime now fails explicitly on that mismatch instead of
+  silently sleeping through the backoff.
+
+## 1.0.0 stability checklist
+
+Work between the 0.9.0 release and 2027-01-01, when the Maven Central
+quota resets:
+
+- [ ] Decide issue #258, enum codes, bitfields, and present-fields-only
+      transports: implement before the freeze while breaking is cheap,
+      or defer explicitly past 1.0.0 with compatibility living only in
+      the SDKs.
+- [ ] Freeze the public API surface per SDK: Java, JavaScript and
+      TypeScript, Lua runtime, C ABI, HTTP service, and the extension
+      manifest contract, each with its compatibility boundary written
+      in `docs/sdk-contract.md`.
+- [ ] SDK interface redesign pass: minimal production example at most
+      15 useful lines in Java and JavaScript, typed builders, shutdown
+      helpers, and no legacy surface left beside the new path.
+- [ ] Clean differential benchmark table on an idle machine, same
+      harness and competitor configurations, updating
+      `docs/performance.md` and the site numbers together.
+- [ ] External validation: at least one real consumer or contributor
+      flow exercised end to end against the frozen candidate, recorded
+      honestly including where it hurt.
+- [ ] Umbra stays stock Lua 5.5.1 in Aither builds until 1.0.0 ships.
+      Language changes, integrated transport experiments, and optional
+      optimized builds start only after that, each gated on measured
+      gain in the same benchmark.
+- [ ] Release mechanics rehearsed: one deployment bundle, quota
+      measured before tag, manual Maven Central Publish step, lockfile
+      regeneration commit after npm publish, site rebuild check as a
+      post-release step.

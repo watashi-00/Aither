@@ -1106,6 +1106,7 @@ public final class AitherClient implements AutoCloseable {
                     pending,
                     failed,
                     optionalPositiveLong(status, "oldest_pending_sequence"),
+                    optionalString(status, "last_error"),
                     requireNonNegativeLong(status, "bytes"),
                     optionalPositiveLong(status, "max_bytes")
                 )
@@ -1123,6 +1124,19 @@ public final class AitherClient implements AutoCloseable {
             );
         }
         return value.longValue();
+    }
+
+    private static String optionalString(JsonNode object, String field) {
+        JsonNode value = object.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        if (!value.isTextual()) {
+            throw new IllegalStateException(
+                "Aither service returned an invalid persistence field '" + field + "'"
+            );
+        }
+        return value.textValue();
     }
 
     private static Long optionalPositiveLong(JsonNode object, String field) {
