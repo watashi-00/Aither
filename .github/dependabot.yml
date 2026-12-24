@@ -1,0 +1,109 @@
+# Dependency update automation (#183).
+#
+# Noise budget for a single maintainer: one staggered weekly run per
+# ecosystem, minor and patch updates grouped, major updates kept in
+# their own pull requests, and a seven day cooldown so a freshly
+# published version is never adopted the same week it ships. The
+# cooldown applies to version updates only; Dependabot security
+# updates are a separate repository setting and are not delayed by it.
+# Nothing here auto-merges: every pull request runs the same CI gate
+# as a regular pull request and waits for review.
+#
+# Aither's own packages are ignored everywhere. Their versions come
+# from the VERSION file through scripts/sync-version.py, and a
+# Dependabot bump would only fight that check.
+#
+# benchmarks/differential is deliberately not covered: it pins the
+# competitor versions the published comparison was measured against,
+# and bumping them silently would invalidate the recorded numbers.
+# Updating those pins is a deliberate re-measurement, not maintenance.
+
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "12:00"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # The same Maven dependency is pinned in several module POMs
+  # (JUnit, the Spring Boot and Spring AI properties, the Central
+  # publishing plugin), so updates group by dependency name across
+  # directories: one pull request moves every POM that pins it,
+  # instead of one pull request per module for the same bump.
+  - package-ecosystem: "maven"
+    directories:
+      - "/sdks/aither-java/build"
+      - "/sdks/aither-java/runtime"
+      - "/sdks/aither-java/service-client"
+      - "/sdks/aither-java/spring-boot-starter"
+      - "/sdks/aither-java/spring-ai"
+      - "/sdks/aither-java/maven-plugin"
+      - "/examples/quickstart/java"
+    schedule:
+      interval: "weekly"
+      day: "tuesday"
+      time: "12:00"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      - dependency-name: "io.github.watashi-00:*"
+    groups:
+      maven-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+        group-by: "dependency-name"
+      maven-major:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+        group-by: "dependency-name"
+
+  # npm dependencies barely overlap between directories, so minor
+  # and patch updates batch per directory (one pull request for the
+  # JS SDK, one for the web quickstart) and majors stay separate.
+  # The platform packages under sdks/aither-js/platforms carry no
+  # dependencies of their own and are not listed.
+  - package-ecosystem: "npm"
+    directories:
+      - "/sdks/aither-js"
+      - "/examples/quickstart/javascript"
+      - "/examples/quickstart/web"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+      time: "12:00"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      - dependency-name: "@aither-runtime/*"
+    groups:
+      npm-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
