@@ -9,7 +9,6 @@ local DEFAULT_BASE_URL = "http://127.0.0.1:6333"
 local DEFAULT_TIMEOUT = 5
 local DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 local UUID_NAMESPACE_DNS = "6ba7b8109dad11d180b400c04fd430c8"
-local HEX_DIGITS = "0123456789abcdef"
 
 local function validate_dense_array(value, label)
     if type(value) ~= "table" then
@@ -119,13 +118,72 @@ local function namespace_bytes()
     end))
 end
 
-local function uuid_v5(digest_module, value)
-    local digest = digest_module.new("sha1")
-    digest:update(namespace_bytes() .. value)
-    local hash = digest:final()
-    if type(hash) ~= "string" or #hash < 16 then
-        error("luaossl returned an invalid SHA-1 digest", 3)
+-- SHA-1 exists here only for the UUIDv5 name mapping below, never for
+-- security. The input is the 16-byte namespace plus one document ID, so
+-- a pure Lua implementation costs nothing measurable and the store needs
+-- no optional Lua package and no specific transport to derive point IDs.
+local function rotate_left(value, bits)
+    return ((value << bits) | (value >> (32 - bits))) & 0xffffffff
+end
+
+local function sha1(message)
+    local length = #message
+    local padded = message .. "\128"
+        .. string.rep("\0", (55 - length) % 64)
+        .. string.pack(">I8", length * 8)
+
+    local h0, h1, h2, h3, h4 =
+        0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0
+    local words = {}
+    for block = 1, #padded, 64 do
+        for index = 0, 15 do
+            words[index] = string.unpack(">I4", padded, block + index * 4)
+        end
+        for index = 16, 79 do
+            words[index] = rotate_left(
+                words[index - 3] ~ words[index - 8]
+                    ~ words[index - 14] ~ words[index - 16],
+                1
+            )
+        end
+
+        local a, b, c, d, e = h0, h1, h2, h3, h4
+        for index = 0, 79 do
+            local f, k
+            if index < 20 then
+                f = (b & c) | (~b & d)
+                k = 0x5a827999
+            elseif index < 40 then
+                f = b ~ c ~ d
+                k = 0x6ed9eba1
+            elseif index < 60 then
+                f = (b & c) | (b & d) | (c & d)
+                k = 0x8f1bbcdc
+            else
+                f = b ~ c ~ d
+                k = 0xca62c1d6
+            end
+            local temporary = (rotate_left(a, 5) + f + e + k
+                + words[index]) & 0xffffffff
+            e = d
+            d = c
+            c = rotate_left(b, 30)
+            b = a
+            a = temporary
+        end
+
+        h0 = (h0 + a) & 0xffffffff
+        h1 = (h1 + b) & 0xffffffff
+        h2 = (h2 + c) & 0xffffffff
+        h3 = (h3 + d) & 0xffffffff
+        h4 = (h4 + e) & 0xffffffff
     end
+
+    return string.pack(">I4I4I4I4I4", h0, h1, h2, h3, h4)
+end
+
+local function uuid_v5(value)
+    local hash = sha1(namespace_bytes() .. value)
 
     local bytes = {}
     local hexadecimal = {}
@@ -302,18 +360,6 @@ function QdrantVectorStore.new(options)
         error("Qdrant max_response_bytes must be a positive integer", 2)
     end
 
-    local digest_ok, digest_module = pcall(require, "openssl.digest")
-    if not digest_ok then
-        error(
-            "Qdrant VectorStore requires luaossl for stable point IDs: "
-                .. tostring(digest_module),
-            2
-        )
-    end
-    if type(digest_module) ~= "table" or type(digest_module.new) ~= "function" then
-        error("luaossl openssl.digest must expose new(algorithm)", 2)
-    end
-
     local store = {
         base_url = base_url,
         collection = options.collection,
@@ -323,7 +369,6 @@ function QdrantVectorStore.new(options)
         total_timeout = options.total_timeout,
         max_response_bytes = max_response_bytes,
         transport = options.transport or require("aither.transport.native"),
-        digest_module = digest_module,
         collection_ready = false
     }
     if type(store.transport) ~= "table" then
@@ -363,7 +408,7 @@ function QdrantVectorStore.new(options)
             end
             seen_ids[document_id] = true
             points[index] = {
-                id = uuid_v5(store.digest_module, document_id),
+                id = uuid_v5(document_id),
                 vector = entry.vector,
                 payload = point_payload(entry, metadata)
             }
@@ -489,7 +534,7 @@ function QdrantVectorStore.new(options)
             for id in pairs(call_options.exclude_ids) do
                 if Validation.is_non_empty_string(id) then
                     exclude_ids[#exclude_ids + 1] =
-                        uuid_v5(store.digest_module, id)
+                        uuid_v5(id)
                 end
             end
         end
@@ -542,7 +587,7 @@ function QdrantVectorStore.new(options)
                 error("Qdrant VectorStore document IDs contain a duplicate id", 2)
             end
             seen_ids[document_id] = true
-            point_ids[index] = uuid_v5(store.digest_module, document_id)
+            point_ids[index] = uuid_v5(document_id)
         end
 
         local context = new_operation_context(store, call_options)

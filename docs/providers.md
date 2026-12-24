@@ -410,7 +410,8 @@ PostgreSQL stores use a first-party wire protocol client over the native
 transport and need no external Lua packages; TLS verification is on by
 default with `ssl = true` (`ssl_verify = false` opts out), and
 SCRAM-SHA-256 and MD5 password authentication are supported. The Qdrant
-store keeps its optional `luaossl` dependency for UUIDv5 point IDs.
+store derives its UUIDv5 point IDs in Lua and also needs no external Lua
+packages.
 
 See [persistence](persistence.md) for configuration and dependencies, and
 [retrieval](retrieval.md) for the VectorStore contract.
