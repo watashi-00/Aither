@@ -90,11 +90,10 @@ wide margin, so a December release does not need the grace period.
   above.
 - No tag, no registry publish, and no Maven Central deployment from
   the preparation pull request.
-- Known triage item from candidate validation: on Node 26, aborting
-  during retry backoff does not interrupt the backoff sleep, reproduced
-  consistently on the maintainer machine, while CI on Node 22 and 24
-  is green. `engines` declares Node 22 or newer, so this needs a fix
-  or an explicit supported-range decision before the tag.
+- Candidate validation triage resolved: the Node 26 abort during retry
+  backoff was a stale native build without the cancellation check, and
+  the Runtime now fails explicitly on that mismatch instead of
+  silently sleeping through the backoff.
 
 ## 1.0.0 stability checklist
 
