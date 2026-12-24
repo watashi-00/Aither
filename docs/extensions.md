@@ -270,10 +270,13 @@ model and without any internal javac API. One normal build resolves
 the generated type; there is no generation program, no build plugin
 to declare and nothing generated or compiled after loading.
 The generated interface embeds the conventional manifest path
-resolved at build time, so the annotation is the single declaration
-and the load site repeats no path. An extension installed outside
-the conventional location loads through the explicit
-`loadExtension(String, Class)` override instead.
+resolved at build time, so the annotation alone is enough and the
+load site repeats no path. Both load forms are valid and neither is
+deprecated: `loadExtension(MetricsExtension.class)` loads by the
+embedded convention, and
+`loadExtension("extensions/metrics/manifest.lua", MetricsExtension.class)`
+loads from the explicit path, for an extension installed outside the
+conventional location or when the call site prefers stating it.
 `loadExtension` returns the typed handle ready and validates the
 loaded extension against the identity embedded in the generated
 interface, name, version, compatibility level and declaration

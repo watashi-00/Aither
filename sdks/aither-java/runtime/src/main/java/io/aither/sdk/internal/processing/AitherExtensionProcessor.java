@@ -139,7 +139,7 @@ public final class AitherExtensionProcessor extends AbstractProcessor {
      * path embeds itself. A compile-time extensions directory only
      * changes where the processor reads, not where the application
      * loads from; a different runtime location uses the explicit
-     * loadExtension(String, Class) override.
+     * loadExtension(String, Class) form, equally valid.
      */
     private static String embeddedManifestPath(String value) {
         String normalized = value.replace('\\', '/');

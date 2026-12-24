@@ -962,17 +962,19 @@ public final class AitherRuntime implements AutoCloseable {
                     + " carries no embedded manifest path; it was not"
                     + " generated from a static extension declaration,"
                     + " so load it with the explicit"
-                    + " loadExtension(String, Class) override");
+                    + " loadExtension(String, Class) form");
         }
         return loadExtension(manifestPath, configuration, interfaceType);
     }
 
     /**
      * Loads one static extension from an explicit manifest path and
-     * returns its typed handle ready. This is the override for an
-     * extension installed outside the conventional location the
-     * generated interface embeds; the main flow is
-     * {@link #loadExtension(Class)} with no path at the load site.
+     * returns its typed handle ready. Both forms are valid and
+     * neither is deprecated: {@link #loadExtension(Class)} loads by
+     * the conventional path embedded in the generated interface, and
+     * this form loads from the stated path, for an extension
+     * installed outside the conventional location or when the call
+     * site prefers stating it.
      *
      * @param manifestPath path to the extension manifest.lua
      * @param interfaceType interface generated at build time
