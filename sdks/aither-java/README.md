@@ -1048,8 +1048,15 @@ List<?> loaded = runtime.loadExtensions(
         .configure("com.acme.greeting", "prefix", "Hello, ")
         .build()
 );
-// GreetingExtension and its records are generated during the build
-// by the aither-maven-plugin from the extension declaration.
+// GreetingExtension and its records were generated during the build
+// by the aither-maven-plugin from the static extension dependency,
+// before this code compiled. For one static extension,
+// runtime.loadExtension(manifestPath, GreetingExtension.class)
+// loads it and returns this handle ready, validating the loaded
+// extension against the identity embedded in the generated
+// interface. An extension only discovered at runtime uses a
+// developer-written interface with extensionInterface instead; no
+// generated type is promised for already compiled code.
 GreetingExtension greeting = runtime.extensionInterface(
     "com.acme.greeting", GreetingExtension.class);
 GreetingExtension.GreetResult result = greeting.greet(

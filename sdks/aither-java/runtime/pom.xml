@@ -46,6 +46,9 @@
     <build>
         <resources>
             <resource>
+                <directory>${project.basedir}/src/main/resources</directory>
+            </resource>
+            <resource>
                 <directory>${project.basedir}/../../..</directory>
                 <targetPath>META-INF</targetPath>
                 <filtering>false</filtering>
@@ -154,6 +157,18 @@
             </resource>
         </resources>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <!-- The SDK ships the extension annotation
+                         processor for consumer builds. Compiling the
+                         SDK itself must not discover it from its own
+                         resources before the processor class exists. -->
+                    <proc>none</proc>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>

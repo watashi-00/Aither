@@ -71,8 +71,8 @@ public final class AitherRuntime implements AutoCloseable {
             "invoke_extension_capability",
             "invoke_undeclared_extension_capability");
 
-    private final Map<String, ExtensionDeclaration> extensionDeclarations =
-        new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, ExtensionInterfaces.Identity>
+        extensionIdentities = new java.util.concurrent.ConcurrentHashMap<>();
     private Future<?> closeOperation;
 
     AitherRuntime(
@@ -874,35 +874,100 @@ public final class AitherRuntime implements AutoCloseable {
      * through this Runtime.
      */
     public ExtensionDeclaration extensionDeclaration(String extensionName) {
-        return extensionDeclarations.get(
+        ExtensionInterfaces.Identity identity = extensionIdentities.get(
             Objects.requireNonNull(extensionName, "extensionName"));
+        return identity == null ? null : identity.declaration();
     }
 
     /**
      * Creates a typed handle for a loaded extension from its declared
-     * functions. The interface type is generated from the declaration
-     * with {@link ExtensionCodegen}; calls convert between the
-     * generated records and the transport, and the Runtime validates
-     * them against the declaration.
+     * functions.
+     *
+     * <p>Static extensions are known at build time: the build
+     * generates the interface from the declaration document before
+     * the application compiles, and
+     * {@link #loadExtension(String, Class)} returns this handle ready
+     * at load. This method covers the same handle for an extension
+     * loaded through discovery, and the dynamic path: a
+     * developer-written interface for an extension only discovered at
+     * runtime, whose methods must name declared functions. A
+     * generated interface is validated against the loaded extension
+     * name, version, compatibility level and declaration fingerprint;
+     * divergence fails here naming the field, not at call time.
      *
      * @param extensionName declared extension name
-     * @param interfaceType generated interface for the extension
-     * @param <T> generated interface type
-     * @return handle implementing the generated interface
+     * @param interfaceType generated or developer-written interface
+     * @param <T> interface type
+     * @return handle implementing the interface
      */
     public <T> T extensionInterface(
         String extensionName,
         Class<T> interfaceType
     ) {
-        ExtensionDeclaration declaration =
-            extensionDeclaration(extensionName);
-        if (declaration == null) {
+        Objects.requireNonNull(interfaceType, "interfaceType");
+        ExtensionInterfaces.Identity identity =
+            extensionIdentities.get(
+                Objects.requireNonNull(extensionName, "extensionName"));
+        if (identity == null) {
             throw new IllegalStateException(
                 "Extension " + extensionName
                     + " has no typed function declaration captured at load");
         }
+        ExtensionInterfaces.validate(interfaceType, identity);
         return ExtensionInterfaces.create(
-            this, extensionName, interfaceType, declaration);
+            this, extensionName, interfaceType, identity.declaration());
+    }
+
+    /**
+     * Loads one static extension and returns its typed handle ready.
+     *
+     * <p>The interface was generated at build time from the
+     * extension package declared as a build dependency and compiled
+     * with the application, so nothing is generated or compiled
+     * after this load. The loaded extension is validated against the
+     * identity embedded in the generated interface; loading a
+     * different version or declaration than the application was built
+     * against fails explicitly. May be called before {@link #start()}
+     * so the extension can register startup hooks; invoking its
+     * functions still requires a started Runtime.
+     *
+     * @param manifestPath path to the extension manifest.lua
+     * @param interfaceType interface generated at build time
+     * @param <T> generated interface type
+     * @return typed handle for the loaded extension
+     */
+    public <T> T loadExtension(
+        String manifestPath,
+        Class<T> interfaceType
+    ) {
+        return loadExtension(manifestPath, Map.of(), interfaceType);
+    }
+
+    /**
+     * Loads one static extension with configuration and returns its
+     * typed handle ready. See {@link #loadExtension(String, Class)}.
+     *
+     * @param manifestPath path to the extension manifest.lua
+     * @param configuration extension configuration values
+     * @param interfaceType interface generated at build time
+     * @param <T> generated interface type
+     * @return typed handle for the loaded extension
+     */
+    public <T> T loadExtension(
+        String manifestPath,
+        Map<String, ?> configuration,
+        Class<T> interfaceType
+    ) {
+        Objects.requireNonNull(interfaceType, "interfaceType");
+        Map<String, Object> metadata =
+            loadExtension(manifestPath, configuration);
+        Object name = metadata.get("name");
+        if (!(name instanceof String extensionName)) {
+            throw new IllegalStateException(
+                "Extension loader did not return a name for "
+                    + manifestPath);
+        }
+        return extensionInterface(extensionName, interfaceType);
     }
 
     private void rememberExtensionDeclaration(Object metadata) {
@@ -911,7 +976,17 @@ public final class AitherRuntime implements AutoCloseable {
             ExtensionDeclaration declaration =
                 ExtensionDeclaration.fromLoadMetadata(map);
             if (declaration != null) {
-                extensionDeclarations.put(name, declaration);
+                extensionIdentities.put(
+                    name,
+                    new ExtensionInterfaces.Identity(
+                        name,
+                        map.get("version") instanceof String version
+                            ? version
+                            : null,
+                        map.get("compatibility") instanceof Number level
+                            ? level.intValue()
+                            : 0,
+                        declaration));
             }
         }
     }
@@ -1013,8 +1088,10 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     private void rejectDeclaredFunction(String extensionName, String operation) {
+        ExtensionInterfaces.Identity identity =
+            extensionIdentities.get(extensionName);
         ExtensionDeclaration declaration =
-            extensionDeclarations.get(extensionName);
+            identity == null ? null : identity.declaration();
         if (declaration != null
             && declaration.functions().containsKey(operation)) {
             throw new IllegalStateException(

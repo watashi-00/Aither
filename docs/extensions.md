@@ -249,24 +249,66 @@ plugin and the JavaScript type generator do today. That is the
 contract future SDKs consume; the declaration format is versioned by
 the manifest compatibility level, not by each SDK.
 
-In Java, declare the `aither-maven-plugin` in the build and the typed
-interface is generated in `generate-sources`, under
-`target/generated-sources/aither-extensions`, and compiled with the
-rest of the project. No generation program and no manual compilation
-step: writing the Lua extension, declaring the plugin with the
-manifest path, and building is the whole flow.
-`runtime.extensionInterface(name, type)` then creates the handle, so
-calls return generated records instead of `Object` or untyped maps.
-The generated package defaults to `${project.groupId}.extensions` and
+Java has three paths, and the annotation processor is the main one.
+A static extension is declared in the consumer code itself:
+
+```java
+@AitherExtensions("metrics")
+public class Main {
+    MetricsExtension metrics = runtime.loadExtension(
+        "extensions/metrics/manifest.lua", MetricsExtension.class);
+}
+```
+
+The SDK ships the Aither Extension Processor, a standard
+javax.annotation.processing processor. It reads the
+installed extension's declaration as a literal table, never
+executing extension code in the compiler, and generates the
+interface and its records as a new source file in the annotated
+element's package during the same `javac` invocation, in the Lombok
+model and without any internal javac API. One normal build resolves
+the generated type; there is no generation program, no build plugin
+to declare and nothing generated or compiled after loading.
+`loadExtension` returns the typed handle ready and validates the
+loaded extension against the identity embedded in the generated
+interface, name, version, compatibility level and declaration
+fingerprint; loading a different build than the application was
+compiled against fails at load naming the divergent field. An IDE
+without annotation processing enabled for the project may mark the
+generated type unresolved until a build or a project synchronization
+runs the processor; no IDE plugin is required for the build.
+Generated sources land in the build tool's standard visible
+directory, `target/generated-sources/annotations` under Maven and
+`build/generated/sources/annotationProcessor` under Gradle, so the
+generated classes are inspectable in the project after a build or a
+synchronization. Gradle consumers declare the same SDK artifact on
+the `annotationProcessor` configuration as well as `implementation`.
+Compiling by hand with javac on JDK 23 or later needs `-proc:full`,
+because those releases do not run classpath annotation processors
+by default; Maven and Gradle pass it when processors are present.
+
+The Maven plugin is the explicit alternative for builds that prefer
+generation as a build step, or for an extension whose declaration is
+computed rather than literal: declare `aither-maven-plugin` with the
+manifest path and the interface is generated in `generate-sources`,
+under `target/generated-sources/aither-extensions`, from the
+normalized declaration document read through the Runtime. The
+generated package defaults to `${project.groupId}.extensions` and
 the interface name to the extension name in PascalCase plus
-`Extension` (`metrics` becomes `MetricsExtension`); both can be
-overridden per extension in the plugin configuration. Gradle is not
-covered by a plugin yet: a Gradle build generates the same source
-from the declaration document with `ExtensionCodegen.javaSource` in a
-build task. A runtime dynamic proxy was evaluated as the alternative
-and was not adopted as the main path, because the generated interface
-and records are what give compile-time checking and named result
-types.
+`Extension`; both can be overridden per extension in the plugin
+configuration. Gradle needs no plugin for the annotation path: the
+processor runs in any `javac` invocation with the SDK on the
+processor path, which is the default when it is a compile
+dependency.
+
+The dynamic path covers an extension only discovered at runtime,
+where no generated type can exist for code that is already compiled:
+write the interface yourself and pass it to
+`runtime.extensionInterface(name, type)`, which creates a proxy over
+it. Its methods must name declared functions, it may cover a subset,
+and calls still convert through the declaration captured at load.
+Operations with no declaration at all use the named escape hatch
+below.
 
 ```xml
 <plugin>
@@ -822,8 +864,10 @@ List<?> loaded = runtime.loadExtensions(
         .build()
 );
 
-// GreetingExtension and its records are generated during the build
-// by the aither-maven-plugin from the extension declaration.
+// GreetingExtension and its records were generated during the build
+// by the aither-maven-plugin from the extension declaration, before
+// this code compiled. Loading validates the loaded extension against
+// the identity embedded in the generated interface.
 GreetingExtension greeting = runtime.extensionInterface(
     "com.acme.greeting", GreetingExtension.class);
 GreetingExtension.GreetResult result = greeting.greet(

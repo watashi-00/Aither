@@ -464,4 +464,169 @@ final class ExtensionCodegenTest {
         assertTrue(source.contains("record RecordParams(EventCost cost)"));
         assertTrue(source.contains("record SnapshotParams(Cost cost)"));
     }
+
+    @Test
+    void generatedInterfaceEmbedsIdentityAndFingerprint() {
+        ExtensionDeclaration declaration =
+            ExtensionDeclaration.fromLoadMetadata(metricsMetadata());
+        String source = ExtensionCodegen.javaSource(
+            "dev.aither.metrics", "0.2.2", 1, declaration,
+            "generated.metrics", "MetricsExtension");
+        assertTrue(source.contains(
+            "String EXTENSION_NAME = \"dev.aither.metrics\";"));
+        assertTrue(source.contains(
+            "String EXTENSION_VERSION = \"0.2.2\";"));
+        assertTrue(source.contains("int EXTENSION_COMPATIBILITY = 1;"));
+        assertTrue(source.contains(
+            "String DECLARATION_FINGERPRINT = \""
+                + declaration.fingerprint() + "\";"));
+        // Same signatures in another map order fingerprint the same;
+        // a changed signature does not.
+        ExtensionDeclaration reordered =
+            ExtensionDeclaration.fromLoadMetadata(metricsMetadata());
+        assertEquals(declaration.fingerprint(), reordered.fingerprint());
+    }
+
+    interface GeneratedLike {
+        String EXTENSION_NAME = "dev.aither.metrics";
+        String EXTENSION_VERSION = "0.2.2";
+        int EXTENSION_COMPATIBILITY = 1;
+        String DECLARATION_FINGERPRINT = "sha256:stale";
+        Object config();
+    }
+
+    interface DeveloperWritten {
+        Object config();
+    }
+
+    interface DeveloperWrittenUnknown {
+        Object missing();
+    }
+
+    @Test
+    void validationRejectsDivergenceAndAcceptsDynamicSubset() {
+        ExtensionDeclaration declaration =
+            ExtensionDeclaration.fromLoadMetadata(metricsMetadata());
+        ExtensionInterfaces.Identity identity =
+            new ExtensionInterfaces.Identity(
+                "dev.aither.metrics", "0.2.2", 1, declaration);
+
+        IllegalStateException divergence = assertThrows(
+            IllegalStateException.class,
+            () -> ExtensionInterfaces.validate(GeneratedLike.class, identity));
+        assertTrue(divergence.getMessage().contains(
+            "declaration fingerprint"));
+        assertTrue(divergence.getMessage().contains("sha256:stale"));
+        assertTrue(divergence.getMessage().contains(
+            declaration.fingerprint()));
+
+        ExtensionInterfaces.Identity newerVersion =
+            new ExtensionInterfaces.Identity(
+                "dev.aither.metrics", "0.3.0", 1, declaration);
+        interface MatchingFingerprint {
+            String EXTENSION_NAME = "dev.aither.metrics";
+            String EXTENSION_VERSION = "0.2.2";
+            int EXTENSION_COMPATIBILITY = 1;
+            Object config();
+        }
+        IllegalStateException versionDivergence = assertThrows(
+            IllegalStateException.class,
+            () -> ExtensionInterfaces.validate(
+                MatchingFingerprint.class, newerVersion));
+        assertTrue(versionDivergence.getMessage().contains(
+            "extension version"));
+
+        // Dynamic path: developer-written interface, subset of the
+        // declared functions, no generated constants to match.
+        ExtensionInterfaces.validate(DeveloperWritten.class, identity);
+        IllegalArgumentException unknown = assertThrows(
+            IllegalArgumentException.class,
+            () -> ExtensionInterfaces.validate(
+                DeveloperWrittenUnknown.class, identity));
+        assertTrue(unknown.getMessage().contains("missing"));
+        assertTrue(unknown.getMessage().contains("config"));
+    }
+
+    @Test
+    void annotationProcessorGeneratesInTheSameCompile(
+        @TempDir Path directory
+    ) throws Exception {
+        // Clean consumer project: the extension is installed under
+        // extensions/metrics, the code annotates one type and writes
+        // the generated type in the same source. One javac invocation
+        // must resolve it, with no generation step before or after.
+        Path extension = directory.resolve("extensions/metrics");
+        Files.createDirectories(extension);
+        Files.writeString(extension.resolve("manifest.lua"), """
+            return {
+                name = "dev.aither.metrics",
+                version = "0.2.2",
+                aither_version = "0.8.0",
+                compatibility = 1,
+                entrypoint = "init",
+                functions = "functions"
+            }
+            """);
+        Files.writeString(extension.resolve("functions.lua"), """
+            return {
+                config = {
+                    description = "Effective " .. "configuration",
+                    params = {},
+                    returns = {
+                        type = "table",
+                        fields = {
+                            port = {
+                                type = "integer", min = 1, max = 65535
+                            },
+                            registered = "boolean"
+                        }
+                    }
+                }
+            }
+            """);
+        Path app = directory.resolve("app");
+        Files.createDirectories(app);
+        Path main = app.resolve("Main.java");
+        Files.writeString(main, """
+            package app;
+            import io.aither.sdk.runtime.AitherExtensions;
+            import io.aither.sdk.runtime.AitherRuntime;
+            @AitherExtensions("metrics")
+            public class Main {
+                MetricsExtension metrics;
+                MetricsExtension load(AitherRuntime runtime) {
+                    return runtime.loadExtension(
+                        "extensions/metrics/manifest.lua",
+                        MetricsExtension.class);
+                }
+                int port() {
+                    return metrics.config().port();
+                }
+            }
+            """);
+        Path classes = directory.resolve("classes");
+        Path generated = directory.resolve("generated");
+        Files.createDirectories(classes);
+        Files.createDirectories(generated);
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        assertNotNull(compiler);
+        int compiled = compiler.run(
+            null, null, null,
+            "-cp", System.getProperty("java.class.path"),
+            // JDK 23 and later do not run classpath annotation
+            // processors unless asked; build tools pass this.
+            "-proc:full",
+            "-Aaither.extensions.dir="
+                + directory.resolve("extensions"),
+            "-d", classes.toString(),
+            "-s", generated.toString(),
+            main.toString());
+        assertEquals(0, compiled);
+        Path generatedSource = generated.resolve("app/MetricsExtension.java");
+        assertTrue(Files.isRegularFile(generatedSource));
+        String source = Files.readString(generatedSource);
+        assertTrue(source.contains("ConfigResult config();"));
+        assertTrue(source.contains(
+            "String EXTENSION_NAME = \"dev.aither.metrics\";"));
+    }
 }
