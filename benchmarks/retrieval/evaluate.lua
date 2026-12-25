@@ -47,15 +47,15 @@ local DEFAULT_MODEL = "nomic-embed-text:latest"
 local NOMIC_DOCUMENT_PREFIX = "search_document: "
 local NOMIC_QUERY_PREFIX = "search_query: "
 
--- Minimum gate for the recorded protocol only (corpus v1, the default
--- model, its task prefixes). It is a gross-breakage floor for this small
--- corpus: recall@1 allows 4 of 32 queries to miss the top rank and
--- recall@3 allows 2 of 32 to miss the top three. Passing it says nothing
+-- Minimum gate for the recorded protocol only (corpus v2, the default
+-- model, its task prefixes). It is a gross-breakage floor for this
+-- corpus: recall@1 allows 12 of 96 queries to miss the top rank and
+-- recall@3 allows 6 of 96 to miss the top three. Passing it says nothing
 -- about retrieval quality in general, on other corpora, or with other
 -- models, and the gate is reported as not applicable outside the recorded
 -- protocol instead of being silently applied there.
 local GATE = {
-    corpus_version = 1,
+    corpus_version = 2,
     model = DEFAULT_MODEL,
     recall_at_1_min = 0.875,
     recall_at_3_min = 0.9375,
@@ -127,6 +127,40 @@ local function load_corpus(path)
             max_chars = chars
         end
     end
+    -- Provenance is part of the measurement: every document and query
+    -- records where it entered the corpus and its topic cluster, and
+    -- every document names the near neighbours it must be separated
+    -- from. A corpus without that record is rejected instead of
+    -- silently producing numbers nobody can trace.
+    if type(corpus.provenance) ~= "table"
+        or type(corpus.provenance.origin) ~= "string"
+        or corpus.provenance.origin == ""
+        or type(corpus.provenance.method) ~= "string"
+        or corpus.provenance.method == "" then
+        fail("corpus must carry provenance origin and method")
+    end
+    local document_cluster = {}
+    for _, document in ipairs(corpus.documents) do
+        local provenance = document.provenance
+        if type(provenance) ~= "table"
+            or type(provenance.origin) ~= "string"
+            or provenance.origin == ""
+            or type(provenance.cluster) ~= "string"
+            or provenance.cluster == ""
+            or type(provenance.near_neighbors) ~= "table"
+            or #provenance.near_neighbors == 0 then
+            fail("document " .. document.id
+                .. " needs provenance origin, cluster, near_neighbors")
+        end
+        for _, neighbour in ipairs(provenance.near_neighbors) do
+            if not document_ids[neighbour] or neighbour == document.id then
+                fail("document " .. document.id
+                    .. " names unknown or self near neighbour "
+                    .. tostring(neighbour))
+            end
+        end
+        document_cluster[document.id] = provenance.cluster
+    end
     local query_ids = {}
     for index, query in ipairs(corpus.queries) do
         if type(query.id) ~= "string" or query.id == ""
@@ -148,6 +182,19 @@ local function load_corpus(path)
                 fail("query " .. query.id
                     .. " expects unknown document " .. tostring(expected_id))
             end
+        end
+        local provenance = query.provenance
+        if type(provenance) ~= "table"
+            or type(provenance.origin) ~= "string"
+            or provenance.origin == ""
+            or (provenance.kind ~= "paraphrase"
+                and provenance.kind ~= "distinction")
+            or provenance.cluster
+                ~= document_cluster[query.expected[1]] then
+            fail("query " .. query.id
+                .. " needs provenance origin, kind paraphrase or"
+                .. " distinction, and the cluster of its expected"
+                .. " document")
         end
     end
     corpus.raw_bytes = raw
@@ -423,10 +470,16 @@ local function self_test()
         document_prefix = NOMIC_DOCUMENT_PREFIX,
         query_prefix = NOMIC_QUERY_PREFIX
     }
-    assert(gate_verdict({ version = 1 }, recorded, summary) == "pass")
+    assert(gate_verdict({ version = 2 }, recorded, summary) == "pass")
     summary.recall_at_3 = 0.5
-    assert(gate_verdict({ version = 1 }, recorded, summary) == "fail")
+    assert(gate_verdict({ version = 2 }, recorded, summary) == "fail")
     recorded.model = "other-model:latest"
+    assert(gate_verdict({ version = 2 }, recorded, summary)
+        == "not_applicable")
+    -- The previous corpus version no longer carries the gate: its
+    -- numbers belong to the superseded recorded run.
+    recorded.model = DEFAULT_MODEL
+    summary.recall_at_3 = 1
     assert(gate_verdict({ version = 1 }, recorded, summary)
         == "not_applicable")
 
@@ -691,11 +744,20 @@ local function main()
     end
     local corpus = load_corpus(options.corpus)
     if options.validate_corpus then
+        local origins = {}
+        for _, document in ipairs(corpus.documents) do
+            origins[document.provenance.origin] = true
+        end
+        local origin_count = 0
+        for _ in pairs(origins) do
+            origin_count = origin_count + 1
+        end
         print(string.format(
-            "corpus v%d valid: %d documents (%d to %d chars), %d queries",
+            "corpus v%d valid: %d documents (%d to %d chars), %d queries,"
+                .. " provenance origin %s across %d item origins",
             corpus.version, #corpus.documents,
             corpus.document_min_chars, corpus.document_max_chars,
-            #corpus.queries))
+            #corpus.queries, corpus.provenance.origin, origin_count))
         return
     end
 
@@ -726,6 +788,7 @@ local function main()
         document_min_chars = corpus.document_min_chars,
         document_max_chars = corpus.document_max_chars,
         query_count = #corpus.queries,
+        corpus_provenance = corpus.provenance,
         model = options.model,
         model_digest = provenance.digest,
         model_details = provenance.details,

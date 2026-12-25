@@ -139,19 +139,22 @@ exist.
   retrieval guide (#326). An empty result, including a threshold above
   every score, returns an empty list in both SDKs (#334).
 - Retrieval quality is now measured, not only plumbed:
-  `benchmarks/retrieval/` indexes a versioned 40-document corpus through
-  the Runtime with a real Ollama embedding model and reports recall@k and
-  MRR for unchunked and two chunking configurations under an identical
-  protocol (series 2: deduplication by source document before truncating
-  to the evaluated depth, model task prefixes, intervals at n = 32,
+  `benchmarks/retrieval/` indexes a versioned corpus through the Runtime
+  with a real Ollama embedding model and reports recall@k and MRR for
+  unchunked and two chunking configurations under an identical protocol
+  (series 2: deduplication by source document before truncating to the
+  evaluated depth, model task prefixes, Wilson and bootstrap intervals,
   model digest and corpus hash in the report, and a declared minimum
   gate for the recorded protocol; the first harness series was superseded
   for measuring chunked recall at a shallower distinct depth, and its
-  numbers are not comparable). The recorded series 2 run
-  (nomic-embed-text, 768 dimensions) reached recall@1 0.9688 (31/32, 95%
-  Wilson interval 0.8426 to 0.9945) and MRR 0.9844 in every configuration
-  on that small corpus; the limits of that measurement are recorded with
-  it (#324).
+  numbers are not comparable). Corpus v2 expands the corpus to 120
+  documents and 96 queries with per-item provenance, keeping the v1 items
+  verbatim; the recorded run (nomic-embed-text, 768 dimensions) reached
+  recall@1 0.9271 (89/96) unchunked, 0.9479 (91/96) at chunk 600/80, and
+  0.9583 (92/96) at chunk 280/40, with MRR 0.9550, 0.9644, and 0.9774.
+  The intervals overlap across configurations, so no chunking advantage
+  is claimed beyond that corpus and model; the limits of the measurement
+  are recorded with it (#324).
 - Repository maintenance, not shipped behavior: Dependabot now watches
   GitHub Actions, Maven, and npm dependencies (#303), and the manual
   publish workflows resolve the commit of an explicit `darwin_tag`
