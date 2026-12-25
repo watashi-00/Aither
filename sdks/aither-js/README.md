@@ -120,7 +120,9 @@ Hosted OpenAI and Anthropic providers work the same way with
 `provider: "openai"` or `provider: "anthropic"` plus `model` and `api_key`
 (read from your secret manager or environment, never committed). Embeddings
 and retrieval additionally need an embedding model, e.g.
-`ollama pull nomic-embed-text`; see the retrieval example below.
+`ollama pull nomic-embed-text`, or the same `openai_compatible` provider
+pointed at a compatible server's Embeddings API; see the retrieval
+example below.
 
 ## Public API
 
