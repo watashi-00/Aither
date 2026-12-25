@@ -12,9 +12,11 @@ import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.internal.runtime.RuntimeValueMapper;
+import io.aither.sdk.retrieval.ChunkingOptions;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
 import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
+import io.aither.sdk.retrieval.IndexDocumentsOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
@@ -59,8 +61,8 @@ public final class AitherClientSmokeTest {
         AtomicInteger requestCount = new AtomicInteger();
         AtomicReference<String> authorizationHeader = new AtomicReference<>();
         AtomicReference<String> requestIdHeader = new AtomicReference<>();
-        AtomicReference<JsonNode> lastRetrieveRequest =
-            new AtomicReference<>();
+        AtomicReference<JsonNode> lastIndexRequest = new AtomicReference<>();
+        AtomicReference<JsonNode> lastRetrieveRequest = new AtomicReference<>();
         HttpServer server = HttpServer.create(
             new InetSocketAddress("127.0.0.1", 0),
             0
@@ -135,7 +137,10 @@ public final class AitherClientSmokeTest {
                     response = Map.of("embeddings", embeddings);
                 }
             } else if (path.equals("/v1/documents/index")) {
-                response = Map.of("indexed", request.withArray("documents").size());
+                lastIndexRequest.set(request);
+                int documents = request.withArray("documents").size();
+                boolean chunking = request.path("options").has("chunking");
+                response = Map.of("indexed", chunking ? documents + 2 : documents);
             } else if (path.equals("/v1/documents/delete")) {
                 response = Map.of("deleted", request.withArray("ids").size());
             } else if (path.equals("/v1/documents/embedding-index-status")) {
@@ -240,8 +245,8 @@ public final class AitherClientSmokeTest {
         try {
             testMigrationDimensionRange();
             testDeploymentConfiguration();
-            testServiceOnly(
-                serviceUri, requestCount, requestIdHeader, lastRetrieveRequest);
+            testServiceOnly(serviceUri, requestCount, requestIdHeader,
+                lastIndexRequest, lastRetrieveRequest);
             testBearerToken(serviceUri, authorizationHeader, requestIdHeader);
             testBearerTokenSecurityPolicy();
             testHttpsServiceClient();
@@ -300,6 +305,7 @@ public final class AitherClientSmokeTest {
         URI serviceUri,
         AtomicInteger requestCount,
         AtomicReference<String> requestIdHeader,
+        AtomicReference<JsonNode> lastIndexRequest,
         AtomicReference<JsonNode> lastRetrieveRequest
     ) {
         try (AitherClient client = AitherClient.builder()
@@ -361,8 +367,9 @@ public final class AitherClientSmokeTest {
 
             List<VectorSearchResult> thresholded = client.retrieve(
                 "query",
-                RetrieveOptions.builder(5)
-                    .filter(Map.of("source", "test"))
+                RetrieveOptions.builder()
+                    .limit(5)
+                    .filter("source", "test")
                     .minScore(0.5)
                     .build()
             );
@@ -398,6 +405,32 @@ public final class AitherClientSmokeTest {
                 check(expected.getMessage().contains("between 1 and 64"),
                     "service batch size cap message");
             }
+            check(client.indexDocuments(
+                List.of(new Document("doc-2", "chunked text")),
+                IndexDocumentsOptions.builder()
+                    .chunking(ChunkingOptions.of(1000, 100))
+                    .embeddingBatchSize(2)
+                    .build()
+            ) == 3, "chunked indexing returns the chunk count");
+            JsonNode indexOptions = lastIndexRequest.get().path("options");
+            check(indexOptions.path("chunking").path("max_chars").asInt() == 1000,
+                "chunking max_chars sent to the service");
+            check(indexOptions.path("chunking").path("overlap_chars").asInt() == 100,
+                "chunking overlap_chars sent to the service");
+            check(indexOptions.path("embedding_batch_size").asInt() == 2,
+                "embedding batch size sent to the service");
+
+            check(client.retrieve(
+                "query",
+                RetrieveOptions.builder().limit(5).filter("source", "test").build()
+            ).size() == 1, "filtered retrieval result count");
+            check(lastRetrieveRequest.get().path("filter").path("source")
+                    .asText().equals("test"),
+                "metadata filter sent to the service");
+            expectIllegalArgument(
+                () -> client.retrieve("query", RetrieveOptions.of(101)),
+                "limit must be between 1 and 100"
+            );
 
             var chat = client.chat(
                 List.of(ChatMessage.user("hello")),
@@ -459,7 +492,7 @@ public final class AitherClientSmokeTest {
                 );
             }
         }
-        check(requestCount.get() == 16, "SERVICE_ONLY request count");
+        check(requestCount.get() == 18, "SERVICE_ONLY request count");
     }
 
     private static void testServiceOnlyFailsWhenUnavailable() throws IOException {

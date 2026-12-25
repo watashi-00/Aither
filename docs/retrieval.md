@@ -203,13 +203,15 @@ The JavaScript SDK exposes chunking, metadata filters, and `min_score`
 through `indexDocuments(documents, options)` and
 `retrieve(query, { limit, filter, min_score })`; its `RetrieveOptions`
 type is closed, so unknown options fail at compile time in TypeScript and
-at runtime in JavaScript. The standalone HTTP service accepts the same
-`options` object on `POST /v1/documents/index` and `filter` plus
-`min_score` fields on `POST /v1/retrieve`; unknown fields, invalid
-options, and unsupported filters or thresholds fail explicitly. The typed
-Java API exposes `RetrieveOptions` (limit, filter, `minScore`) on both the
-embedded Runtime and the service client; it does not expose chunking yet
-and keeps the previous unchunked indexing behavior.
+at runtime in JavaScript. The typed Java API exposes the same contract
+through `indexDocuments(documents, IndexDocumentsOptions)` with
+`ChunkingOptions`, and `retrieve(query, RetrieveOptions)` with a metadata
+filter map and an optional inclusive `minScore`; the Java service client
+sends the same options to the standalone service or the embedded Runtime.
+The standalone HTTP service accepts the same `options` object on
+`POST /v1/documents/index` and `filter` plus `min_score` fields on
+`POST /v1/retrieve`; unknown fields, invalid options, and unsupported
+filters or thresholds fail explicitly on every surface.
 
 ```lua
 local indexed = runtime:index_documents({
@@ -222,10 +224,13 @@ local matches = runtime:retrieve("How does retrieval work?", { limit = 3 })
 
 The Java API uses immutable `Document`, `VectorSearchResult`, and
 `RetrieveOptions` values. `indexDocuments(documents)` returns
-the number accepted by the store; `retrieve(query, limit)` and
-`retrieve(query, options)` return results in the adapter's ranking order.
-See the [Java SDK guide](../sdks/aither-java/README.md)
-for the typed retrieval API and the [persistence examples](../examples/runtime/persistence/)
+the number accepted by the store, and
+`indexDocuments(documents, options)` returns the number of indexed chunks
+when chunking is enabled; `retrieve(query, limit)` and
+`retrieve(query, options)` return results in the adapter's ranking order,
+the latter optionally restricted by a metadata equality filter and an
+inclusive `minScore` threshold. See the
+[Java SDK guide](../sdks/aither-java/README.md) for the typed retrieval API and the [persistence examples](../examples/runtime/persistence/)
 for runnable PostgreSQL and Qdrant adapter checks.
 
 ## Cancellation

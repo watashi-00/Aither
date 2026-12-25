@@ -98,6 +98,18 @@ exist.
   `aither-metrics` 0.2.2-1, in addition to the GitHub release. It only
   works loaded as an extension inside Aither and needs LuaRocks 3.13 or
   newer for a Lua 5.5 tree.
+- The typed Java API reaches chunking and metadata filter parity with
+  Lua, JavaScript, and HTTP. `AitherRuntime` and `AitherClient` accept
+  `IndexDocumentsOptions` with `ChunkingOptions` (chunk window in bytes,
+  overlap, embedding batch size) and `RetrieveOptions` with a metadata
+  equality filter, validated with the same rules on every surface:
+  non-empty filter, keys matching `[A-Za-z0-9_-]+`, and string, finite
+  number, or boolean values. Chunked indexing returns the number of
+  indexed chunks; the service client previously required the indexed
+  count to equal the document count, which a chunked response can never
+  satisfy, and now accepts the chunk count when chunking is enabled. The
+  Java quickstart indexes through Runtime chunking instead of its own
+  divergent splitter and migrates saved chunk IDs on restore.
 - Retrieval gained an inclusive `min_score` threshold in the store's own
   score scale, pushed into every built-in store's search before the limit
   (in-memory heap skip, PostgreSQL score condition inside the filtered
