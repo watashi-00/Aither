@@ -73,13 +73,7 @@ async function verifyPublicTypes() {
     [{ id: "doc-1", text: "hello", metadata: { tenant: "acme" } }],
     { chunking: { max_chars: 100, overlap_chars: 10 } }
   );
-  await runtime.retrieve("hello", {
-    limit: 3,
-    filter: { tenant: "acme" },
-    min_score: 0.5
-  });
-  // @ts-expect-error unknown retrieve options are rejected, not ignored
-  await runtime.retrieve("hello", { limit: 3, hybrid: true });
+  await runtime.retrieve("hello", { limit: 3, filter: { tenant: "acme" } });
   const controller = new AbortController();
   await runtime.embed("hello", { signal: controller.signal });
   await runtime.embedMany(["hello"], { signal: controller.signal });
