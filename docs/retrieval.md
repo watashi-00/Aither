@@ -74,7 +74,12 @@ returns a table with `new(options)`. The created store implements:
   `options.cursor` is the opaque `next_cursor` from the previous page. Return
   `{ entries = { { document, model, dimensions }, ... }, next_cursor = ... }`,
   with `next_cursor` absent on the last page. Pages must not repeat document
-  IDs and the cursor must always make progress.
+  IDs and the cursor must always make progress. Scanning is a read: the
+  built-in PostgreSQL and Qdrant stores fail explicitly when the table or
+  collection does not exist instead of creating it. The one exception is
+  the target snapshot of a source migration, which passes
+  `allow_missing = true` so a fresh target table or collection scans as
+  empty, still without being created; the first upsert creates it.
 - Optional `dimensions`: the fixed vector dimension the backend enforces
   (PostgreSQL table, Qdrant collection), when it enforces one. Stores that
   accept any dimensions, like the in-memory store, leave it absent.
@@ -237,15 +242,22 @@ local result = runtime:reindex_embeddings({ batch_size = 64 })
 --            skipped_matching, deleted_stale }
 ```
 
-The current model and dimensions come from one probe embedding, unless the
-caller passes both `model` and `dimensions`. In-place reindexing replaces
-each stale entry under the same document ID and skips entries already on
-the current model, so rerunning after a failure resumes instead of
-restarting; a failure mid-run leaves earlier batches migrated and the rest
-stale, never half-written documents. If the embedding provider answers a
-batch with a different model or dimensions than the probe (for example a
-fallback provider), that batch is not written and the call fails naming
-both models.
+The current model and dimensions come from one probe embedding. Passing
+both `model` and `dimensions` asserts the expected pair; the Runtime still
+probes the provider and fails before scanning or writing when the provider
+returns a different model or dimensions, so a stale assertion cannot
+classify entries against a model the provider no longer returns. Before
+writing, a reindex preflights the whole source: stored entries, JSON
+metadata, cursor progress, and, for source migration, target conflicts all
+fail before the first batch lands. In-place reindexing replaces each stale
+entry under the same document ID and skips entries already on the current
+model, so rerunning after a failure resumes instead of restarting; a
+failure mid-run leaves earlier batches migrated and searchable, and the
+error declares that state with the confirmed counts instead of implying
+nothing changed. If the embedding provider answers a batch with a
+different model or dimensions than the probe (for example a fallback
+provider), that batch is not written and the call fails naming both
+models.
 
 A dimension change cannot be reindexed into a fixed-dimension store: a
 PostgreSQL table or Qdrant collection holds one vector size. Configure the
@@ -269,9 +281,19 @@ local result = runtime:reindex_embeddings({
 
 `source` is a VectorStore configuration (the shape Java and JavaScript can
 pass) or, in Lua, a store instance. It is instantiated for the call and
-closed afterwards. An outbox source is rejected, and migration refuses to
-run while either store has pending outbox writes, because a queued write
-landing after the migration could overwrite a migrated entry. With
+closed afterwards. An outbox source configuration is rejected, migration
+refuses to run while either store has pending outbox writes, and a write
+an outbox instance only queues during the migration is declared as
+`persistence_pending`, never counted as migrated or deleted, because a
+queued write landing after the migration could overwrite a migrated
+entry. Source migration also snapshots the target first, which requires
+`scan_entries` there: a document ID already in the target with different
+text or metadata aborts the migration before any write instead of being
+overwritten by the older source copy, and an identical entry already on
+the current model is skipped. There are no tombstones, so an ID deleted
+only from the target while the source still holds it cannot be told apart
+from an ID never migrated and a rerun re-adds it; delete from the source,
+or use `delete_stale`, to retire an ID. With
 `delete_stale = true`, migrated entries that are still on the old model in
 the source are deleted only after every batch succeeds; entries already on
 the current model in the source are left alone, and if source and target
@@ -287,11 +309,14 @@ still stale.
 
 Java exposes `embeddingIndexStatus` and `reindexEmbeddings` with typed
 `EmbeddingIndexStatus`, `ReindexEmbeddingsResult`, and
-`EmbeddingMigrationOptions` values; JavaScript exposes
-`embeddingIndexStatus` and `reindexEmbeddings` with the same field names as
-the Lua results. The standalone HTTP service offers in-place status and
-reindex only; a source configuration carries credentials and module paths,
-so source migration stays an embedded Runtime operation.
+`EmbeddingMigrationOptions` values, on both the embedded Runtime and the
+`AitherClient` service client; JavaScript exposes `embeddingIndexStatus`
+and `reindexEmbeddings` with the same field names as the Lua results. The
+standalone HTTP service offers in-place status and reindex only, with
+`batch_size` capped at the service batch limit; a source configuration
+carries credentials and module paths, so source migration stays an
+embedded Runtime operation, and the service client rejects `source` and
+`deleteStale` on the service transport.
 
 ## Retrieval quality evaluation
 

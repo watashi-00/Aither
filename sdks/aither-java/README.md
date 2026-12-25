@@ -694,8 +694,10 @@ are rejected by the typed Java option APIs.
 
 ## Standalone service client
 
-The standalone service exposes chat, embeddings, indexing, deletion, and
-retrieval over local HTTP. It must already be running; `AitherClient` from the optional
+The standalone service exposes chat, embeddings, indexing, deletion,
+retrieval, and in-place embedding index status and reindexing
+(`embeddingIndexStatus()` and `reindexEmbeddings()` on `AitherClient`,
+which reject source options on the service transport) over local HTTP. It must already be running; `AitherClient` from the optional
 `aither-service-client` artifact never starts or stops the service and does not
 invoke Docker.
 

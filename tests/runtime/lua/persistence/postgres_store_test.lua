@@ -19,6 +19,7 @@ local fake_state = {
         { "doc-1", "stored document", '{"source":"test"}', "0.875" }
     },
     vector_delete_count = 0,
+    vector_table_exists = true,
     vector_scan_results = {
         { "doc-1", "stored document", '{"source":"test"}',
             "old-model", "3" },
@@ -262,8 +263,9 @@ local function compute_result(statement, parameters)
     if statement:find("format_type", 1, true) then
         return {
             columns = { "vector_type" },
-            rows = { { "vector(3)" } },
-            tag = "SELECT 1"
+            rows = fake_state.vector_table_exists
+                and { { "vector(3)" } } or {},
+            tag = "SELECT " .. (fake_state.vector_table_exists and 1 or 0)
         }
     end
     if statement:find("SELECT document_id, document_text", 1, true)
@@ -1420,6 +1422,36 @@ local timeout_ok, timeout_error = pcall(function()
 end)
 assert(not timeout_ok)
 assert(tostring(timeout_error):find("total timeout exceeded", 1, true))
+
+
+-- Scanning a table that does not exist fails explicitly and does not
+-- provision extension, schema, table, or indexes as a side effect.
+fake_state.vector_table_exists = false
+local queries_before_scan = #fake_state.queries
+local missing_scan_store = VectorStore.new({
+    database = "aither_test",
+    user = "aither_test",
+    schema = "custom_schema",
+    table_name = "never_created",
+    dimensions = 3
+})
+local missing_scan_ok, missing_scan_error = pcall(function()
+    return missing_scan_store:scan_entries({ limit = 1 })
+end)
+assert(not missing_scan_ok)
+assert(tostring(missing_scan_error):find("does not exist", 1, true),
+    tostring(missing_scan_error))
+for index = queries_before_scan + 1, #fake_state.queries do
+    local statement = fake_state.queries[index].statement
+    assert(not statement:find("CREATE", 1, true),
+        "scan must not provision schema: " .. statement)
+end
+local missing_page = missing_scan_store:scan_entries({
+    limit = 1, allow_missing = true
+})
+assert(#missing_page.entries == 0)
+fake_state.vector_table_exists = true
+assert(missing_scan_store:close() == true)
 
 -- Every opened channel was closed exactly once.
 assert(fake_state.sockets_closed == fake_state.connections_opened)

@@ -471,4 +471,32 @@ assert(scroll_request.path == "/collections/documents/points/scroll")
 assert(scroll_request.body.with_vector == false)
 assert(scroll_request.body.with_payload == true)
 
+
+-- Scanning a collection that does not exist fails explicitly and
+-- does not create the collection as a side effect of the read.
+local missing_transport, missing_state = make_transport()
+local missing_store = QdrantVectorStore.new({
+    base_url = "https://qdrant.test:6333",
+    api_key = "test-api-key",
+    collection = "documents",
+    dimensions = 3,
+    transport = missing_transport
+})
+local missing_ok, missing_error = pcall(function()
+    return missing_store:scan_entries({ limit = 1 })
+end)
+assert(not missing_ok)
+assert(tostring(missing_error):find("does not exist", 1, true),
+    tostring(missing_error))
+assert(not missing_state.collection_exists)
+for _, request in ipairs(missing_state.requests) do
+    assert(request.method == "GET",
+        "scan must not write, saw " .. request.method .. " " .. request.path)
+end
+local missing_page = missing_store:scan_entries({
+    limit = 1, allow_missing = true
+})
+assert(#missing_page.entries == 0)
+assert(not missing_state.collection_exists)
+
 print("Qdrant VectorStore tests passed")

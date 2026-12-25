@@ -50,9 +50,17 @@ exist.
   `dimensions` where the backend enforces one; custom stores without
   `scan_entries` fail explicitly. The standalone service exposes
   `POST /v1/documents/embedding-index-status` and
-  `POST /v1/documents/reindex` for in-place migration. Migration refuses
-  to run with pending outbox writes and writes nothing from a batch whose
-  embedding model differs from the probed target.
+  `POST /v1/documents/reindex` for in-place migration, also exposed by the
+  Java `AitherClient` service client. Migration refuses to run with
+  pending outbox writes, declares a write an outbox only queues instead of
+  counting it as migrated or deleted, verifies an explicit model and
+  dimensions pair against the provider, preflights the source and target
+  conflicts before writing, declares the partial state when a failure
+  lands after earlier batches, and writes nothing from a batch whose
+  embedding model differs from the probed target. Scanning never creates
+  a missing PostgreSQL table or Qdrant collection, HTTP `batch_size` is
+  capped at the service batch limit, and a dimension-mismatched retrieve
+  fails with `409` instead of a generic server error.
 - Cancellation interrupts an in-flight provider call instead of only
   taking effect between steps. A cancelled call is not retried and does
   not fall back to another provider.

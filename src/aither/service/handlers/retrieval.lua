@@ -1,4 +1,5 @@
 local JSON = require("aither.codecs.json")
+local Errors = require("aither.errors")
 local Utils = require("aither.service.utils")
 local Validation = require("aither.utils.validation")
 
@@ -69,6 +70,16 @@ function Retrieval.new(runtime, max_results)
                 min_score = payload.min_score
             }, transport)
         if not ok then
+            if Errors.is(retrieved, "vector_store")
+                and retrieved.code == "dimension_mismatch" then
+                return Utils.error_response(
+                    409,
+                    "vector_dimension_mismatch",
+                    "Query embeddings do not match the VectorStore "
+                        .. "dimensions; run embedding index status and "
+                        .. "reindex after an embedding model change"
+                )
+            end
             if type(retrieved) == "string"
                 and retrieved:find("does not support metadata filters", 1, true) then
                 return Utils.error_response(400, "metadata_filter_unsupported",

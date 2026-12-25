@@ -333,8 +333,9 @@ After an embedding model change, stored entries keep the old model and
 search stops matching them. The status endpoint reports how many entries
 are current and how many are stale, grouped by old model; the reindex
 endpoint re-embeds stale entries in place from their stored text and
-metadata. Both accept an optional `options` object with `batch_size`, and
-`model` plus `dimensions` to skip the probe embedding:
+metadata. Both accept an optional `options` object with `batch_size`
+(capped at the service batch limit, 64 by default), and `model` plus
+`dimensions` as an assertion verified against the embedding provider:
 
 ```json
 {"options":{"batch_size":64}}
@@ -356,7 +357,8 @@ configuration carries credentials and module paths; use the embedded
 Runtime for a dimension change that needs a new table or collection. A
 reindex into a fixed-dimension store with other dimensions fails with
 `409` `vector_dimension_mismatch` and guidance instead of writing partial
-batches.
+batches. Scanning a PostgreSQL table or Qdrant collection that does not
+exist fails explicitly; the scan never creates it.
 
 ### `POST /v1/retrieve`
 
@@ -368,7 +370,10 @@ without metadata-filter support fails explicitly with
 finite `min_score` keeps only results scoring at least that much in the
 store's own score scale (inclusive); a store without declared min-score
 support fails with `400` `min_score_unsupported`. Unknown fields are
-rejected with `400` instead of being ignored. Results retain
+rejected with `400` instead of being ignored. A query whose
+embedding dimensions do not match the store fails with `409`
+`vector_dimension_mismatch`, naming the status and reindex endpoints as
+the repair path after an embedding model change. Results retain
 the configured VectorStore's relevance order and include the document metadata
 and adapter-defined score.
 

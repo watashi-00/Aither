@@ -178,6 +178,64 @@ local fixed_status, fixed_body = fixed_dimension_routes({
 assert(fixed_status == 409)
 assert(fixed_body.error.code == "vector_dimension_mismatch")
 assert(fixed_body.error.message:find("new collection", 1, true))
+-- Migration batch_size is capped at the service batch limit, and a
+-- retrieve whose query dimensions do not match the store is a 409,
+-- not a generic 500.
+local capped_routes = Routes.new(fixed_dimension_runtime, {
+    max_batch_size = 4
+})
+local capped_status, capped_body = capped_routes({
+    method = "POST",
+    path = "/v1/documents/reindex",
+    body = JSON.encode({ options = { batch_size = 5 } })
+}, {})
+assert(capped_status == 400)
+assert(capped_body.error.code == "invalid_request")
+assert(capped_body.error.message:find("between 1 and 4", 1, true))
+local capped_index_status, capped_index_body = capped_routes({
+    method = "POST",
+    path = "/v1/documents/index",
+    body = JSON.encode({
+        documents = JSON.array({
+            { id = "doc", text = "hello" }
+        }),
+        options = { embedding_batch_size = 100000 }
+    })
+}, {})
+assert(capped_index_status == 400)
+assert(capped_index_body.error.message:find(
+    "embedding_batch_size must be an integer between 1 and 4", 1, true))
+
+local mismatch_retrieve_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        supports_worker_transport = true,
+        embed_async = function()
+            return { vector = { 1, 0, 0 }, model = "new-model" }
+        end
+    },
+    vector_store = {
+        dimensions = 2,
+        upsert = function() end,
+        search = function()
+            error("PostgreSQL VectorStore query dimension does not "
+                .. "match the collection", 0)
+        end,
+        scan_entries = function()
+            return { entries = {} }
+        end
+    }
+})
+mismatch_retrieve_runtime:start()
+local mismatch_retrieve_routes = Routes.new(mismatch_retrieve_runtime)
+local mismatch_status, mismatch_body = mismatch_retrieve_routes({
+    method = "POST",
+    path = "/v1/retrieve",
+    body = JSON.encode({ query = "alpha", limit = 1 })
+}, {})
+assert(mismatch_status == 409)
+assert(mismatch_body.error.code == "vector_dimension_mismatch")
+mismatch_retrieve_runtime:stop()
 fixed_dimension_runtime:stop()
 
 local sync_only_runtime = Aither.new({

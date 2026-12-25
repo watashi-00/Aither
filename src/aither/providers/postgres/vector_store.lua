@@ -91,6 +91,8 @@ local function options_for_store(options)
     }
 end
 
+local check_table_dimensions
+
 local function ensure_schema(client, store)
     Common.query(client, "CREATE EXTENSION IF NOT EXISTS vector")
     Common.ensure_migration_table(client, store.schema)
@@ -127,6 +129,14 @@ local function ensure_schema(client, store)
         }
     )
 
+    check_table_dimensions(client, store)
+end
+
+-- Read-only counterpart of ensure_schema for scan_entries: verify the
+-- table exists at the configured dimensions without creating the
+-- extension, schema, table, or indexes as a side effect of a read.
+check_table_dimensions = function(client, store, read_only,
+    allow_missing)
     local relation = '"' .. store.schema .. '"."' .. store.table_name .. '"'
     local columns = Common.query(
         client,
@@ -139,8 +149,26 @@ local function ensure_schema(client, store)
         ]],
         relation
     )
-    if not columns[1]
-        or columns[1].vector_type ~= "vector(" .. store.dimensions .. ")" then
+    if not columns[1] then
+        if read_only and allow_missing then
+            return false
+        end
+        if read_only then
+            error(
+                "PostgreSQL VectorStore table " .. store.table
+                    .. " does not exist; scan_entries does not create "
+                    .. "schema, so index documents first or check the "
+                    .. "configured schema and table_name",
+                2
+            )
+        end
+        error(
+            "PostgreSQL VectorStore table has a different embedding dimension; "
+                .. "use a distinct table_name for each dimension",
+            2
+        )
+    end
+    if columns[1].vector_type ~= "vector(" .. store.dimensions .. ")" then
         error(
             "PostgreSQL VectorStore table has a different embedding dimension; "
                 .. "use a distinct table_name for each dimension",
@@ -423,7 +451,12 @@ function PostgresVectorStore.new(options)
             and not Validation.is_non_empty_string(call_options.cursor) then
             error("PostgreSQL VectorStore scan_entries cursor must be a non-empty string", 2)
         end
-        return with_store_connection(store, call_options, function(client)
+        return Common.with_connection(
+            store.raw_options, call_options, function(client)
+            if check_table_dimensions(client, store, true,
+                call_options.allow_missing == true) == false then
+                return { entries = {} }
+            end
             -- Fetch one extra row to know whether another page exists
             -- without a second count query.
             local rows
