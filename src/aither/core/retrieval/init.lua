@@ -35,6 +35,17 @@ local function validate_document(document, index)
     if document.metadata ~= nil and type(document.metadata) ~= "table" then
         error(label .. " metadata must be a table when provided", 3)
     end
+    if document.metadata ~= nil then
+        -- Metadata is persisted as JSON by the built-in stores. Reject
+        -- values JSON cannot represent here, before any batch is
+        -- embedded or written, instead of failing mid-index or
+        -- mid-migration after earlier batches already landed.
+        local encodable, encode_error = pcall(JSON.encode, document.metadata)
+        if not encodable then
+            error(label .. " metadata must be JSON-serializable: "
+                .. tostring(encode_error), 3)
+        end
+    end
 
     return {
         id = document.id,
@@ -242,12 +253,36 @@ local DIMENSION_GUIDE = "; if the embedding model changed, run "
     .. "embedding_index_status and reindex_embeddings, configuring a "
     .. "store with matching dimensions when the store is fixed-size"
 
+-- Only the dimension-mismatch phrasing the built-in stores actually
+-- raise maps to dimension_mismatch. A bare "dimension" substring would
+-- also classify unrelated failures (a dimension lookup outage, a
+-- document ID containing the word) as a model migration problem.
+local DIMENSION_MISMATCH_PHRASES = {
+    "different dimensions",
+    "different embedding dimension",
+    "invalid dimension",
+    "dimension does not match",
+    "dimensions do not match",
+    "match the configured dimensions",
+    "with the configured dimensions"
+}
+
 local function dimension_mismatch_code(message)
     local lowered = message:lower()
-    if lowered:find("dimension", 1, true) then
-        return "dimension_mismatch"
+    for _, phrase in ipairs(DIMENSION_MISMATCH_PHRASES) do
+        if lowered:find(phrase, 1, true) then
+            return "dimension_mismatch"
+        end
     end
     return nil
+end
+
+local function store_error_code(failure)
+    if Errors.is(failure, "vector_store")
+        and failure.code == "dimension_mismatch" then
+        return "dimension_mismatch"
+    end
+    return dimension_mismatch_code(tostring(failure))
 end
 
 local function upsert_embeddings(config, normalized_documents, embeddings)
@@ -274,7 +309,7 @@ local function upsert_embeddings(config, normalized_documents, embeddings)
     })
     if not ok then
         local message = tostring(success)
-        local code = dimension_mismatch_code(message)
+        local code = store_error_code(success)
         if code then
             message = message .. DIMENSION_GUIDE
         elseif message:find("VECTOR_STORE_CAPACITY_EXCEEDED", 1, true) then
@@ -348,7 +383,7 @@ local function retrieve_with_embedding(config, embedding, options)
     })
     if not ok then
         local message = tostring(results)
-        local code = dimension_mismatch_code(message)
+        local code = store_error_code(results)
         if code then
             message = message .. DIMENSION_GUIDE
         end
@@ -712,10 +747,11 @@ local function validate_migration_options(options, allow_delete_stale)
     }
 end
 
-local function require_scan_store(store, operation)
+local function require_scan_store(store, operation, label)
     if type(store.scan_entries) ~= "function" then
         error(migration_error("scan_unsupported", operation,
-            "Configured VectorStore does not support scan_entries, so "
+            (label or "Configured")
+                .. " VectorStore does not support scan_entries, so "
                 .. "stored documents cannot be inspected or reindexed; "
                 .. "reindex from the source documents with "
                 .. "index_documents, or use a VectorStore that implements "
@@ -728,9 +764,9 @@ end
 -- document yet. Scanning it would miss queued entries, and a queued old
 -- upsert landing after a reindex would overwrite the migrated entry, so
 -- migration refuses until the queue drains.
-local function require_no_pending_writes(store, operation, label)
+local function pending_writes(store, operation, label)
     if type(store.status) ~= "function" then
-        return
+        return 0
     end
     local ok, status = pcall(store.status, store)
     if not ok then
@@ -740,11 +776,35 @@ local function require_no_pending_writes(store, operation, label)
     if type(status) == "table"
         and type(status.pending) == "number"
         and status.pending > 0 then
+        return status.pending
+    end
+    return 0
+end
+
+local function require_no_pending_writes(store, operation, label)
+    local pending = pending_writes(store, operation, label)
+    if pending > 0 then
         error(migration_error("persistence_pending", operation,
-            label .. " VectorStore has " .. status.pending
+            label .. " VectorStore has " .. pending
                 .. " pending outbox writes; call retry_persistence until "
                 .. "the queue drains before inspecting or reindexing "
                 .. "embeddings"), 0)
+    end
+end
+
+-- An outbox store accepts a write by queueing it and still returns
+-- success, so a migration write is only confirmed once the queue is
+-- empty again. Anything still queued is declared, not counted as a
+-- migrated or deleted entry.
+local function require_writes_confirmed(store, operation, label, detail)
+    local pending = pending_writes(store, operation, label)
+    if pending > 0 then
+        error(migration_error("persistence_pending", operation,
+            label .. " VectorStore queued the migration write in its "
+                .. "outbox (" .. pending .. " pending writes) instead of "
+                .. "confirming it remotely; " .. detail
+                .. "; call retry_persistence until the queue drains, "
+                .. "then rerun the migration to confirm the result"), 0)
     end
 end
 
@@ -761,10 +821,24 @@ local function store_dimensions(store, operation)
 end
 
 local function resolve_target_embedding(options, generate_one, context)
-    if options.model ~= nil then
-        return { model = options.model, dimensions = options.dimensions }
-    end
+    -- An explicit model and dimensions pair is an assertion about the
+    -- configured provider, not a substitute for asking it: a stale
+    -- assertion would classify entries against a model the provider no
+    -- longer returns. The probe always runs and a mismatch fails
+    -- before anything is scanned or written.
     local probe = generate_one("aither embedding index probe", context)
+    if options.model ~= nil
+        and (probe.model ~= options.model
+            or probe.dimensions ~= options.dimensions) then
+        error(migration_error("embedding_model_mismatch",
+            "embedding_migration",
+            "Explicit embedding model '" .. options.model .. "' with "
+                .. options.dimensions .. " dimensions does not match "
+                .. "the configured embedding provider, which returned '"
+                .. probe.model .. "' with " .. probe.dimensions
+                .. " dimensions; fix the explicit pair or the provider "
+                .. "configuration"), 0)
+    end
     return { model = probe.model, dimensions = probe.dimensions }
 end
 
@@ -803,7 +877,8 @@ end
 -- bounded pages, dense entries, no duplicate document IDs, and a cursor
 -- that always makes progress. A store that violates the contract fails
 -- the migration instead of silently skipping or double counting entries.
-local function scan_store(config, store, batch_size, operation, on_page)
+local function scan_store(config, store, batch_size, operation, on_page,
+    allow_missing)
     local cursor
     local seen_cursors = {}
     local seen_ids = {}
@@ -812,6 +887,7 @@ local function scan_store(config, store, batch_size, operation, on_page)
         local ok, page = pcall(store.scan_entries, store, {
             limit = batch_size,
             cursor = cursor,
+            allow_missing = allow_missing or nil,
             timeout = config.timeout,
             total_timeout = config.total_timeout
         })
@@ -841,20 +917,25 @@ local function scan_store(config, store, batch_size, operation, on_page)
             seen_ids[entry.document.id] = true
             entries[index] = entry
         end
+        -- Validate the cursor before handing the page to the caller:
+        -- a repeating cursor must fail the scan before this page is
+        -- written anywhere, not after.
+        local next_cursor = page.next_cursor
+        if next_cursor ~= nil
+            and (not Validation.is_non_empty_string(next_cursor)
+                or count == 0
+                or next_cursor == cursor
+                or seen_cursors[next_cursor]) then
+            error(migration_error("stored_entry_invalid", operation,
+                "VectorStore scan_entries returned a cursor that does "
+                    .. "not make progress"), 0)
+        end
         scanned = scanned + count
         if count > 0 then
             on_page(entries)
         end
-        local next_cursor = page.next_cursor
         if next_cursor == nil then
             return scanned
-        end
-        if not Validation.is_non_empty_string(next_cursor)
-            or count == 0
-            or seen_cursors[next_cursor] then
-            error(migration_error("stored_entry_invalid", operation,
-                "VectorStore scan_entries returned a cursor that does "
-                    .. "not make progress"), 0)
         end
         seen_cursors[next_cursor] = true
         cursor = next_cursor
@@ -966,15 +1047,102 @@ local function reindex_embeddings_impl(
                 .. "store after it succeeds"), 0)
     end
 
+    -- Source migration must not overwrite a newer target entry with
+    -- the older source copy. Snapshot the target first: an ID already
+    -- in the target with different text or metadata is a conflict and
+    -- aborts before any write, and an ID already migrated identically
+    -- is skipped instead of being re-embedded over itself. IDs deleted
+    -- only from the target while the source still holds them cannot be
+    -- told apart from IDs never migrated, so a rerun re-adds them;
+    -- delete from the source (or use delete_stale) to retire an ID.
+    local target_entries = {}
+    if from_source then
+        require_scan_store(target_store, "reindex_embeddings", "Target")
+        -- A fresh target table or collection does not exist yet and
+        -- scans as empty without being created; every other scan of a
+        -- missing store fails explicitly.
+        scan_store(config, target_store, normalized.batch_size,
+            "reindex_embeddings", function(entries)
+                for _, entry in ipairs(entries) do
+                    target_entries[entry.document.id] = {
+                        document_json = JSON.encode(entry.document),
+                        model = entry.model,
+                        dimensions = entry.dimensions
+                    }
+                end
+            end, true)
+    end
+
+    -- Preflight the whole source before writing anything: entry and
+    -- metadata validation, cursor progress, and target conflicts all
+    -- fail here, so a bad entry on a later page cannot leave earlier
+    -- pages migrated behind an error that looks like nothing happened.
+    scan_store(config, source, normalized.batch_size,
+        "reindex_embeddings", function(entries)
+            if not from_source then
+                return
+            end
+            for _, entry in ipairs(entries) do
+                local existing = target_entries[entry.document.id]
+                if existing
+                    and existing.document_json
+                        ~= JSON.encode(entry.document) then
+                    error(migration_error("target_conflict",
+                        "reindex_embeddings",
+                        "Target VectorStore already holds document '"
+                            .. entry.document.id .. "' with different "
+                            .. "text or metadata than the source copy; "
+                            .. "refusing to overwrite the target entry "
+                            .. "with the older source entry and no "
+                            .. "entries were written; reconcile the "
+                            .. "document or remove it from one store "
+                            .. "and rerun"), 0)
+                end
+            end
+        end)
+
     local reindexed = 0
     local skipped_matching = 0
     local migrated_ids = {}
-    local scanned = scan_store(config, source, normalized.batch_size,
-        "reindex_embeddings", function(entries)
+    local deleted_stale = 0
+
+    -- A failure after some batches landed leaves a partially migrated
+    -- index that search can already see. Declare that state in the
+    -- error instead of letting the caller assume nothing changed.
+    local function fail_with_state(failure)
+        local state = "; migration state: " .. reindexed
+            .. " entries were reindexed and confirmed in the target "
+            .. "before the failure and remain searchable, "
+            .. skipped_matching .. " already-current entries were "
+            .. "skipped, and " .. deleted_stale
+            .. " stale source entries were deleted; entries not yet "
+            .. "processed keep their previous state, so fix the cause "
+            .. "and rerun the migration to resume"
+        if Errors.is(failure, "vector_store") then
+            error(migration_error(failure.code, "reindex_embeddings",
+                tostring(failure) .. state), 0)
+        end
+        error(migration_error(nil, "reindex_embeddings",
+            tostring(failure) .. state), 0)
+    end
+
+    local scan_ok, scanned = pcall(scan_store, config, source,
+        normalized.batch_size, "reindex_embeddings", function(entries)
             local documents = {}
             local inputs = {}
             for _, entry in ipairs(entries) do
-                if from_source or not is_current(entry, target) then
+                local existing = from_source
+                    and target_entries[entry.document.id] or nil
+                if existing
+                    and existing.model == target.model
+                    and existing.dimensions == target.dimensions then
+                    -- Already migrated identically (checked in
+                    -- preflight); leave the target entry untouched.
+                    skipped_matching = skipped_matching + 1
+                    if normalized.delete_stale then
+                        migrated_ids[entry.document.id] = true
+                    end
+                elseif from_source or not is_current(entry, target) then
                     documents[#documents + 1] = entry.document
                     inputs[#inputs + 1] = entry.document.text
                 else
@@ -995,12 +1163,14 @@ local function reindex_embeddings_impl(
                             .. embedding.dimensions .. " dimensions during "
                             .. "reindexing, expected '" .. target.model
                             .. "' with " .. target.dimensions .. "; no "
-                            .. "entries from this batch were written and "
-                            .. "earlier batches remain migrated, so fix "
-                            .. "the provider configuration and rerun"), 0)
+                            .. "entries from this batch were written"), 0)
                 end
             end
             upsert_embeddings(config, documents, embeddings)
+            require_writes_confirmed(target_store, "reindex_embeddings",
+                "Target", #documents
+                    .. " entries from this batch are queued, not "
+                    .. "confirmed in the target")
             reindexed = reindexed + #documents
             if normalized.delete_stale then
                 for _, document in ipairs(documents) do
@@ -1008,53 +1178,64 @@ local function reindex_embeddings_impl(
                 end
             end
         end)
+    if not scan_ok then
+        fail_with_state(scanned)
+    end
 
-    local deleted_stale = 0
     if normalized.delete_stale then
         -- Delete only migrated IDs that are still stale in the source.
         -- If source and target turn out to be the same physical table or
         -- collection, the migrated entries already carry the new model
         -- there and are left alone instead of being deleted.
-        require_no_pending_writes(
-            target_store, "reindex_embeddings", "Target")
-        local stale_ids = {}
-        scan_store(config, source, normalized.batch_size,
-            "reindex_embeddings", function(entries)
-                for _, entry in ipairs(entries) do
-                    if migrated_ids[entry.document.id]
-                        and not is_current(entry, target) then
-                        stale_ids[#stale_ids + 1] = entry.document.id
+        local delete_ok, delete_failure = pcall(function()
+            require_no_pending_writes(
+                target_store, "reindex_embeddings", "Target")
+            local stale_ids = {}
+            scan_store(config, source, normalized.batch_size,
+                "reindex_embeddings", function(entries)
+                    for _, entry in ipairs(entries) do
+                        if migrated_ids[entry.document.id]
+                            and not is_current(entry, target) then
+                            stale_ids[#stale_ids + 1] = entry.document.id
+                        end
                     end
+                end)
+            for first = 1, #stale_ids, normalized.batch_size do
+                local batch = {}
+                for index = first,
+                    math.min(first + normalized.batch_size - 1, #stale_ids) do
+                    batch[#batch + 1] = stale_ids[index]
                 end
-            end)
-        for first = 1, #stale_ids, normalized.batch_size do
-            local batch = {}
-            for index = first,
-                math.min(first + normalized.batch_size - 1, #stale_ids) do
-                batch[#batch + 1] = stale_ids[index]
+                local ok, deleted, failure = pcall(
+                    source.delete, source, batch, {
+                        timeout = config.timeout,
+                        total_timeout = config.total_timeout
+                    })
+                if not ok then
+                    error(migration_error(nil, "reindex_embeddings",
+                        "Source VectorStore delete failed after migration: "
+                            .. tostring(deleted)), 0)
+                end
+                if deleted == false then
+                    error(migration_error(nil, "reindex_embeddings",
+                        "Source VectorStore delete failed after migration"
+                            .. (failure ~= nil
+                                and ": " .. tostring(failure) or "")), 0)
+                end
+                if not Validation.is_non_negative_integer(deleted)
+                    or deleted > #batch then
+                    error(migration_error(nil, "reindex_embeddings",
+                        "Source VectorStore delete must return a valid "
+                            .. "deleted-document count"), 0)
+                end
+                require_writes_confirmed(source, "reindex_embeddings",
+                    "Source", "the stale-entry delete is queued, not "
+                        .. "confirmed in the source")
+                deleted_stale = deleted_stale + deleted
             end
-            local ok, deleted, failure = pcall(source.delete, source, batch, {
-                timeout = config.timeout,
-                total_timeout = config.total_timeout
-            })
-            if not ok then
-                error(migration_error(nil, "reindex_embeddings",
-                    "Source VectorStore delete failed after migration: "
-                        .. tostring(deleted)), 0)
-            end
-            if deleted == false then
-                error(migration_error(nil, "reindex_embeddings",
-                    "Source VectorStore delete failed after migration"
-                        .. (failure ~= nil
-                            and ": " .. tostring(failure) or "")), 0)
-            end
-            if not Validation.is_non_negative_integer(deleted)
-                or deleted > #batch then
-                error(migration_error(nil, "reindex_embeddings",
-                    "Source VectorStore delete must return a valid "
-                        .. "deleted-document count"), 0)
-            end
-            deleted_stale = deleted_stale + deleted
+        end)
+        if not delete_ok then
+            fail_with_state(delete_failure)
         end
     end
 

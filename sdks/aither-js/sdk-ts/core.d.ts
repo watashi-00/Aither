@@ -203,9 +203,9 @@ export interface EmbeddingMigrationOptions {
   /** Scan page and embedding batch size (default 32). */
   batch_size?: number;
   /**
-   * Expected embedding model and dimensions. Provide both to skip the
-   * probe embedding the Runtime otherwise sends to identify the
-   * current embedding space.
+   * Expected embedding model and dimensions. Provide both as an
+   * assertion the Runtime verifies against the configured embedding
+   * provider before scanning or writing.
    */
   model?: string;
   dimensions?: number;
