@@ -12,6 +12,8 @@ import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.IndexDocumentsOptions;
+import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.PersistenceStatus;
@@ -365,10 +367,32 @@ public final class AitherClient implements AutoCloseable {
     }
 
     public int indexDocuments(List<Document> documents) {
-        return withOpenClient(() -> indexDocumentsOpen(documents));
+        return indexDocuments(documents, IndexDocumentsOptions.defaults());
     }
 
-    private int indexDocumentsOpen(List<Document> documents) {
+    /**
+     * Embeds and indexes documents, optionally splitting each document
+     * into chunks first. With chunking enabled, the returned count is
+     * the number of indexed chunks, which is at least the number of
+     * documents.
+     *
+     * @param documents documents to index, at most 64
+     * @param options chunking and embedding batch options
+     * @return number of indexed documents, or indexed chunks when
+     *     chunking is enabled
+     */
+    public int indexDocuments(
+        List<Document> documents,
+        IndexDocumentsOptions options
+    ) {
+        Objects.requireNonNull(options, "options");
+        return withOpenClient(() -> indexDocumentsOpen(documents, options));
+    }
+
+    private int indexDocumentsOpen(
+        List<Document> documents,
+        IndexDocumentsOptions options
+    ) {
         Objects.requireNonNull(documents, "documents");
         List<Document> request = List.copyOf(documents);
         if (request.size() > MAX_BATCH_SIZE) {
@@ -377,7 +401,7 @@ public final class AitherClient implements AutoCloseable {
             );
         }
         if (transport == Transport.EMBEDDED) {
-            return embeddedRuntime.indexDocuments(request);
+            return embeddedRuntime.indexDocuments(request, options);
         }
 
         List<Map<String, Object>> values = new ArrayList<>(request.size());
@@ -390,17 +414,43 @@ public final class AitherClient implements AutoCloseable {
             }
             values.add(value);
         }
-        JsonNode response = post("/v1/documents/index", Map.of("documents", values));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("documents", values);
+        Map<String, Object> optionValues = indexDocumentsOptionsMap(options);
+        if (!optionValues.isEmpty()) {
+            payload.put("options", optionValues);
+        }
+        JsonNode response = post("/v1/documents/index", payload);
         JsonNode indexed = response.get("indexed");
+        boolean chunking = options.chunking() != null;
         if (indexed == null
             || !indexed.isIntegralNumber()
             || !indexed.canConvertToInt()
-            || indexed.intValue() != request.size()) {
+            || indexed.intValue() < 0
+            || (chunking
+                ? indexed.intValue() < request.size()
+                : indexed.intValue() != request.size())) {
             throw new IllegalStateException(
                 "Aither service returned an invalid indexed document count"
             );
         }
         return indexed.intValue();
+    }
+
+    private static Map<String, Object> indexDocumentsOptionsMap(
+        IndexDocumentsOptions options
+    ) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        if (options.chunking() != null) {
+            Map<String, Object> chunking = new LinkedHashMap<>();
+            chunking.put("max_chars", options.chunking().maxChars());
+            chunking.put("overlap_chars", options.chunking().overlapChars());
+            value.put("chunking", chunking);
+        }
+        if (options.embeddingBatchSize() != null) {
+            value.put("embedding_batch_size", options.embeddingBatchSize());
+        }
+        return value;
     }
 
     /**
@@ -446,25 +496,51 @@ public final class AitherClient implements AutoCloseable {
     }
 
     public List<VectorSearchResult> retrieve(String query, int limit) {
-        return withOpenClient(() -> retrieveOpen(query, limit));
+        return retrieve(query, RetrieveOptions.of(limit));
     }
 
-    private List<VectorSearchResult> retrieveOpen(String query, int limit) {
+    /**
+     * Embeds a query and retrieves VectorStore results in adapter ranking
+     * order, optionally restricted by a metadata equality filter.
+     *
+     * @param query non-empty query text
+     * @param options result limit, between 1 and 100, and optional
+     *     metadata filter
+     * @return immutable search results in relevance order
+     */
+    public List<VectorSearchResult> retrieve(
+        String query,
+        RetrieveOptions options
+    ) {
+        Objects.requireNonNull(options, "options");
+        return withOpenClient(() -> retrieveOpen(query, options));
+    }
+
+    private List<VectorSearchResult> retrieveOpen(
+        String query,
+        RetrieveOptions options
+    ) {
         Objects.requireNonNull(query, "query");
         if (query.isBlank()) {
             throw new IllegalArgumentException("query must not be blank");
         }
-        if (limit <= 0 || limit > MAX_RESULTS) {
+        if (options.limit() > MAX_RESULTS) {
             throw new IllegalArgumentException(
                 "limit must be between 1 and " + MAX_RESULTS
             );
         }
         if (transport == Transport.EMBEDDED) {
-            return embeddedRuntime.retrieve(query, limit);
+            return embeddedRuntime.retrieve(query, options);
         }
 
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("query", query);
+        payload.put("limit", options.limit());
+        if (options.filter() != null) {
+            payload.put("filter", options.filter());
+        }
         JsonNode values = requireArrayField(
-            post("/v1/retrieve", Map.of("query", query, "limit", limit)),
+            post("/v1/retrieve", payload),
             "results"
         );
         List<VectorSearchResult> results = new ArrayList<>(values.size());

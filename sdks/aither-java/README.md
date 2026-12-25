@@ -35,7 +35,7 @@ handles, capability values, configuration, and the optional service client:
 | `io.aither.sdk.runtime` | `AitherRuntime`, `AitherRuntimeBuilder`, `Aitheron`, `AitheronConfig`, `ChatStream`, `ProviderResilience`, `SessionStoreConfig`, `PersistenceStatus`, `PersistenceRetryResult` | Embedded runtime lifecycle, persistence, and live handles |
 | `io.aither.sdk.chat` | `ChatEventStream`, `ChatMessage`, `ChatOptions`, `ChatProviderConfig`, `ChatResponse`, `ChatStreamEvent`, `ChatUsage`, `ContentPart` | Chat inputs, options, streams, and immutable response values |
 | `io.aither.sdk.embedding` | `Embedding`, `EmbeddingProviderConfig` | Embedding values and provider configuration |
-| `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig` | Retrieval values, document deletion, and VectorStore configuration |
+| `io.aither.sdk.retrieval` | `Document`, `VectorSearchResult`, `VectorStoreConfig`, `ChunkingOptions`, `IndexDocumentsOptions`, `RetrieveOptions` | Retrieval values, chunking and metadata filter options, document deletion, and VectorStore configuration |
 | `io.aither.sdk.service` | `AitherServiceDeployment` | Declarative deployment settings; does not launch a service |
 | `io.aither.sdk.testing` | `FakeProvider` | Deterministic fake provider and record/replay configuration for tests |
 | `io.aither.sdk.client` | `AitherClient` | Optional synchronous HTTP/embedded client from `aither-service-client` |
@@ -664,6 +664,42 @@ try (AitherRuntime runtime = AitherRuntime.builder()
     runtime.deleteAitheronSession("conversation-123");
 }
 ```
+
+Indexing accepts the same chunking and metadata filter contract as the Lua
+Runtime, the JavaScript SDK, and the standalone HTTP service. Chunking is
+opt-in; with it, `indexDocuments` returns the number of indexed chunks
+instead of the number of documents, each chunk is stored as
+`<document id>#chunk-<n>` with `aither_source_id` and chunk offset metadata,
+and reindexing a document removes its stale chunks. `maxChars` is measured
+in bytes. Retrieval filters restrict results by metadata equality and fail
+explicitly on a VectorStore without metadata filter support:
+
+```java
+import io.aither.sdk.retrieval.ChunkingOptions;
+import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.IndexDocumentsOptions;
+import io.aither.sdk.retrieval.RetrieveOptions;
+import io.aither.sdk.retrieval.VectorSearchResult;
+
+int chunks = runtime.indexDocuments(
+    List.of(Document.builder()
+        .id("guide")
+        .text(longText)
+        .metadata("tenant", "acme")
+        .build()),
+    IndexDocumentsOptions.builder()
+        .chunking(ChunkingOptions.of(1000, 100))
+        .embeddingBatchSize(32)
+        .build()
+);
+List<VectorSearchResult> matches = runtime.retrieve(
+    "How does retrieval work?",
+    RetrieveOptions.builder().limit(5).filter("tenant", "acme").build()
+);
+```
+
+`AitherClient` accepts the same `IndexDocumentsOptions` and
+`RetrieveOptions` values on both its embedded and service transports.
 
 Changing the embedding model orphans entries indexed with the old model,
 because search filters by model and dimensions. `embeddingIndexStatus()`
