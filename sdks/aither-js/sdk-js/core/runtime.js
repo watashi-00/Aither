@@ -12,6 +12,8 @@ const methods = {
   embedMany: "embed_many",
   indexDocuments: "index_documents",
   deleteDocuments: "delete_documents",
+  embeddingIndexStatus: "embedding_index_status",
+  reindexEmbeddings: "reindex_embeddings",
   retrieve: "retrieve",
   persistenceStatus: "persistence_status",
   retryPersistence: "retry_persistence",
@@ -398,6 +400,14 @@ export class AitherRuntime {
 
   async deleteDocuments(documentIds) {
     return this.#call(methods.deleteDocuments, [documentIds]);
+  }
+
+  async embeddingIndexStatus(options = {}) {
+    return this.#call(methods.embeddingIndexStatus, [options]);
+  }
+
+  async reindexEmbeddings(options = {}) {
+    return this.#call(methods.reindexEmbeddings, [options]);
   }
 
   async persistenceStatus() {

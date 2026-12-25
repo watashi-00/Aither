@@ -378,25 +378,28 @@ assert(memory_store:upsert({
     }
 }) ~= false)
 
-local upserted, dimension_error = memory_store:upsert({
+-- The in-memory store has no fixed dimensions: entries from different
+-- embedding spaces coexist and search only compares vectors with the
+-- query dimensions, which is what makes in-place embedding migration
+-- possible when the new model returns another dimension count.
+assert(memory_store:upsert({
     {
-        document = { id = "third", text = "third document" },
+        document = documents[1],
         vector = { 1, 2, 3 },
-        model = "test-model",
+        model = "other-model",
         dimensions = 3
     }
-})
-assert(upserted == false)
-assert(dimension_error == "VECTOR_STORE_DIMENSION_MISMATCH")
+}) ~= false)
 memory_results = memory_store:search({ 0, 1 }, {
     limit = 2, model = "test-model", dimensions = 2
 })
-assert(#memory_results == 2)
-assert_error(function()
-    memory_store:search({ 1, 2, 3 }, {
-        limit = 1, model = "test-model", dimensions = 3
-    })
-end, "different dimensions")
+assert(#memory_results == 1)
+assert(memory_results[1].document.id == "second")
+memory_results = memory_store:search({ 1, 0, 0 }, {
+    limit = 2, model = "other-model", dimensions = 3
+})
+assert(#memory_results == 1)
+assert(memory_results[1].document.id == "first")
 
 local default_capacity_store = MemoryVectorStore.new()
 local capacity_entries = {}

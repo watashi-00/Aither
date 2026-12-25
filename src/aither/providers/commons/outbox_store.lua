@@ -548,6 +548,20 @@ function OutboxStore.new(kind, remote, options)
             flush(false)
             return remote:search(vector, options)
         end
+        store.dimensions = remote.dimensions
+        store.supports_metadata_filter = remote.supports_metadata_filter
+        if type(remote.scan_entries) == "function" then
+            store.scan_entries = function(_, options)
+                flush(false)
+                if #state.operations > 0 then
+                    error("VectorStore outbox has " .. #state.operations
+                        .. " pending writes; retry_persistence must drain "
+                        .. "the queue before scan_entries can see every "
+                        .. "accepted document", 2)
+                end
+                return remote:scan_entries(options)
+            end
+        end
         if type(remote.delete) == "function" then
             store.delete = function(_, document_ids, options)
                 return enqueue("delete", {

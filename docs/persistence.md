@@ -274,7 +274,13 @@ local runtime = HostBootstrap({
 
 The vector provider requires a collection dimension from 1 through 2000, the
 pgvector HNSW limit for the indexed `vector` type. Use a distinct table for
-each dimension. Search filters by the query embedding's model and dimensions,
+each dimension. Changing the embedding model orphans entries indexed with
+the old model because search filters by model and dimensions; see
+[Changing the embedding model](retrieval.md#changing-the-embedding-model)
+for `embedding_index_status`, in-place reindexing at the same dimensions,
+and source-to-target migration into a new table or collection when the
+dimensions change. The in-memory store has no fixed dimensions and accepts
+entries from different embedding spaces, so it can always reindex in place. Search filters by the query embedding's model and dimensions,
 then ranks the complete matching set exactly; this avoids approximate HNSW
 filtering returning fewer than the requested number of results. A B-tree index
 supports the model/dimension filter, while HNSW is retained for future

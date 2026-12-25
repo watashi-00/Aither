@@ -129,13 +129,15 @@ function MemoryVectorStore.new(options)
     end
 
     local entries_by_id = {}
-    local dimensions
     local entry_count = 0
 
     return {
         supports_metadata_filter = true,
+        -- No fixed dimensions: entries carry their model and dimensions
+        -- and search only compares vectors from the same embedding
+        -- space, so an embedding model change can be reindexed in place
+        -- even when the new model returns a different dimension count.
         upsert = function(_, entries)
-            local batch_dimensions
             for _, entry in ipairs(entries) do
                 if type(entry) ~= "table" then
                     return false, "invalid_entry"
@@ -150,13 +152,6 @@ function MemoryVectorStore.new(options)
                     or entry.dimensions ~= entry_dimensions then
                     return false, "invalid_entry"
                 end
-                if batch_dimensions and entry_dimensions ~= batch_dimensions then
-                    return false, "VECTOR_STORE_DIMENSION_MISMATCH"
-                end
-                batch_dimensions = entry_dimensions
-            end
-            if dimensions and batch_dimensions and batch_dimensions ~= dimensions then
-                return false, "VECTOR_STORE_DIMENSION_MISMATCH"
             end
 
             local new_ids = {}
@@ -172,9 +167,6 @@ function MemoryVectorStore.new(options)
                 return false, "VECTOR_STORE_CAPACITY_EXCEEDED"
             end
 
-            if not dimensions then
-                dimensions = batch_dimensions
-            end
             for _, entry in ipairs(entries) do
                 if entries_by_id[entry.document.id] == nil then
                     entry_count = entry_count + 1
@@ -208,9 +200,6 @@ function MemoryVectorStore.new(options)
                         or options.dimensions ~= query_dimensions)) then
                 error("In-memory VectorStore embedding filter is invalid", 2)
             end
-            if dimensions and query_dimensions ~= dimensions then
-                error("In-memory VectorStore cannot compare vectors with different dimensions", 2)
-            end
             local filter = MetadataFilter.validate(
                 options.filter, "In-memory VectorStore")
             local query_vector = similarity == "cosine"
@@ -219,7 +208,8 @@ function MemoryVectorStore.new(options)
             local results = {}
             local result_count = 0
             for _, entry in pairs(entries_by_id) do
-                if (options.model == nil
+                if entry.dimensions == query_dimensions
+                    and (options.model == nil
                     or (entry.model == options.model
                         and entry.dimensions == options.dimensions))
                     and MetadataFilter.matches(entry.document.metadata, filter) then
@@ -255,9 +245,6 @@ function MemoryVectorStore.new(options)
                     deleted = deleted + 1
                 end
             end
-            if entry_count == 0 then
-                dimensions = nil
-            end
             return deleted
         end,
         delete = function(_, document_ids)
@@ -274,10 +261,42 @@ function MemoryVectorStore.new(options)
                     deleted = deleted + 1
                 end
             end
-            if entry_count == 0 then
-                dimensions = nil
-            end
             return deleted
+        end,
+        scan_entries = function(_, options)
+            options = options or {}
+            if type(options) ~= "table"
+                or not Validation.is_positive_integer(options.limit) then
+                error("In-memory VectorStore scan_entries limit must be "
+                    .. "a positive integer", 2)
+            end
+            if options.cursor ~= nil
+                and not Validation.is_non_empty_string(options.cursor) then
+                error("In-memory VectorStore scan_entries cursor must be "
+                    .. "a non-empty string", 2)
+            end
+            local ids = {}
+            for id in pairs(entries_by_id) do
+                if options.cursor == nil or id > options.cursor then
+                    ids[#ids + 1] = id
+                end
+            end
+            table.sort(ids)
+            local entries = {}
+            local next_cursor
+            for index, id in ipairs(ids) do
+                if index > options.limit then
+                    next_cursor = ids[options.limit]
+                    break
+                end
+                local entry = entries_by_id[id]
+                entries[index] = {
+                    document = entry.document,
+                    model = entry.model,
+                    dimensions = entry.dimensions
+                }
+            end
+            return { entries = entries, next_cursor = next_cursor }
         end
     }
 end

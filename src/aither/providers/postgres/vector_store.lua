@@ -158,7 +158,10 @@ end
 
 function PostgresVectorStore.new(options)
     local store = options_for_store(options)
-    local provider = { supports_metadata_filter = true }
+    local provider = {
+        supports_metadata_filter = true,
+        dimensions = store.dimensions
+    }
 
     function provider:upsert(entries, call_options)
         local count = Common.validate_dense_array(
@@ -405,6 +408,74 @@ function PostgresVectorStore.new(options)
                 end
                 return deleted
             end)
+        end)
+    end
+
+    function provider:scan_entries(call_options)
+        if type(call_options) ~= "table" then
+            error("PostgreSQL VectorStore scan_entries limit must be a positive integer", 2)
+        end
+        local limit = Common.normalize_positive_integer(
+            call_options.limit, "PostgreSQL VectorStore scan_entries limit")
+        if call_options.cursor ~= nil
+            and not Validation.is_non_empty_string(call_options.cursor) then
+            error("PostgreSQL VectorStore scan_entries cursor must be a non-empty string", 2)
+        end
+        return with_store_connection(store, call_options, function(client)
+            -- Fetch one extra row to know whether another page exists
+            -- without a second count query.
+            local rows
+            if call_options.cursor then
+                rows = Common.query(
+                    client,
+                    [[
+                        SELECT document_id, document_text,
+                               metadata::text AS metadata_json,
+                               embedding_model, dimensions
+                        FROM ]] .. store.table .. [[
+                        WHERE document_id > $1
+                        ORDER BY document_id ASC
+                        LIMIT $2::integer
+                    ]],
+                    call_options.cursor,
+                    limit + 1
+                )
+            else
+                rows = Common.query(
+                    client,
+                    [[
+                        SELECT document_id, document_text,
+                               metadata::text AS metadata_json,
+                               embedding_model, dimensions
+                        FROM ]] .. store.table .. [[
+                        ORDER BY document_id ASC
+                        LIMIT $1::integer
+                    ]],
+                    limit + 1
+                )
+            end
+            local entries = {}
+            local next_cursor
+            for index, row in ipairs(rows) do
+                if index > limit then
+                    next_cursor = entries[limit].document.id
+                    break
+                end
+                local metadata = JSON.decode(row.metadata_json)
+                if type(metadata) ~= "table" then
+                    error("PostgreSQL VectorStore returned invalid document metadata", 2)
+                end
+                entries[index] = {
+                    document = {
+                        id = row.document_id,
+                        text = row.document_text,
+                        metadata = metadata
+                    },
+                    model = row.embedding_model,
+                    dimensions = tonumber(row.dimensions)
+                }
+            end
+            return { entries = entries, next_cursor = next_cursor }
         end)
     end
 

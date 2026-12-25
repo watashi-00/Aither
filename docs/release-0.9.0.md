@@ -35,6 +35,24 @@ exist.
   from a clean SDK-only install with no external Lua packages, like
   PostgreSQL already did. Point IDs for existing document IDs are
   unchanged (#302).
+- Changing the embedding model no longer silently orphans the index.
+  Search filters by model and dimensions, so entries indexed with the old
+  model stopped matching without any signal. `embedding_index_status`
+  (Java and JavaScript: `embeddingIndexStatus`) reports current and stale
+  entries grouped by old model, and `reindex_embeddings`
+  (`reindexEmbeddings`) re-embeds stale entries from the text and metadata
+  the store already keeps: in place when the store accepts the new
+  dimensions, or from a source store configuration into a new PostgreSQL
+  table or Qdrant collection when the dimensions change, with optional
+  deletion of the stale source copies only after every batch succeeds.
+  The built-in memory, PostgreSQL, and Qdrant stores implement the new
+  optional `scan_entries` adapter capability and declare fixed
+  `dimensions` where the backend enforces one; custom stores without
+  `scan_entries` fail explicitly. The standalone service exposes
+  `POST /v1/documents/embedding-index-status` and
+  `POST /v1/documents/reindex` for in-place migration. Migration refuses
+  to run with pending outbox writes and writes nothing from a batch whose
+  embedding model differs from the probed target.
 - Cancellation interrupts an in-flight provider call instead of only
   taking effect between steps. A cancelled call is not retried and does
   not fall back to another provider.
@@ -102,6 +120,15 @@ exist.
   `remaining`, `lastError` in Java, `last_error` in JavaScript and
   Lua) instead of indexing generic maps, and pass `lastError` when
   constructing `PersistenceStatus` directly.
+
+- The in-memory VectorStore no longer locks to the first entry's
+  dimensions. Entries from different embedding spaces coexist and search
+  only compares vectors with the query dimensions, which is what makes
+  in-place embedding migration possible there. Code that relied on a
+  dimension-mismatch error from the in-memory store to catch a model
+  change should run `embedding_index_status` instead; fixed-dimension
+  stores (PostgreSQL, Qdrant) still reject other dimensions, now with a
+  structured `dimension_mismatch` error naming the migration path.
 
 No public API was removed in this release. The explicit-path
 `loadExtension(String, Class)` overload and the dynamic proxy path for

@@ -74,6 +74,15 @@ async function verifyPublicTypes() {
     { chunking: { max_chars: 100, overlap_chars: 10 } }
   );
   await runtime.retrieve("hello", { limit: 3, filter: { tenant: "acme" } });
+  const embeddingStatus = await runtime.embeddingIndexStatus();
+  const staleCount: number = embeddingStatus.stale;
+  void staleCount;
+  const reindexResult = await runtime.reindexEmbeddings({
+    source: { provider: "memory" },
+    delete_stale: true
+  });
+  const reindexedCount: number = reindexResult.reindexed;
+  void reindexedCount;
   const explicitCoreRuntime = await AitherRuntime.create(
     { embedding: { provider: "test", model: "fake" } },
     { adapter }

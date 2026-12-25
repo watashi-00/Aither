@@ -1067,6 +1067,40 @@ test("indexDocuments and retrieve forward chunking and filter options", async ()
   );
 });
 
+test("embedding migration forwards status and reindex options", async () => {
+  const { adapter, calls } = createAdapter();
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+
+  await runtime.embeddingIndexStatus({ batch_size: 8 });
+  await runtime.reindexEmbeddings({
+    source: { provider: "postgres", table_name: "old_documents", dimensions: 768 },
+    delete_stale: true,
+    batch_size: 16
+  });
+  await runtime.close();
+
+  assert.deepEqual(
+    calls.filter(({ method }) =>
+      ["embedding_index_status", "reindex_embeddings"].includes(method)),
+    [
+      { method: "embedding_index_status", args: [{ batch_size: 8 }] },
+      {
+        method: "reindex_embeddings",
+        args: [{
+          source: {
+            provider: "postgres",
+            table_name: "old_documents",
+            dimensions: 768
+          },
+          delete_stale: true,
+          batch_size: 16
+        }]
+      }
+    ]
+  );
+});
+
 test("runAgent dispatches parallel host batches and approvals", async () => {
   const events = [
     { type: "step_started", step: 1 },

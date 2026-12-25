@@ -327,6 +327,37 @@ confirmed.
 {"deleted":2}
 ```
 
+### `POST /v1/documents/embedding-index-status` and `POST /v1/documents/reindex`
+
+After an embedding model change, stored entries keep the old model and
+search stops matching them. The status endpoint reports how many entries
+are current and how many are stale, grouped by old model; the reindex
+endpoint re-embeds stale entries in place from their stored text and
+metadata. Both accept an optional `options` object with `batch_size`, and
+`model` plus `dimensions` to skip the probe embedding:
+
+```json
+{"options":{"batch_size":64}}
+```
+
+```json
+{"model":"example-model","dimensions":3,"total":10,"matching":4,"stale":6,
+ "stale_models":[{"model":"old-model","dimensions":3,"count":6}],
+ "target_accepts_dimensions":true}
+```
+
+```json
+{"model":"example-model","dimensions":3,"scanned":10,"reindexed":6,
+ "skipped_matching":4,"deleted_stale":0}
+```
+
+Migration from a source store is not exposed over HTTP, because a source
+configuration carries credentials and module paths; use the embedded
+Runtime for a dimension change that needs a new table or collection. A
+reindex into a fixed-dimension store with other dimensions fails with
+`409` `vector_dimension_mismatch` and guidance instead of writing partial
+batches.
+
 ### `POST /v1/retrieve`
 
 Accepts a non-empty `query` and a `limit` integer from 1 to 100. An optional
@@ -359,9 +390,9 @@ The service responds with `400` for malformed JSON, invalid fields, or an
 untrusted `Host`; `401` for a missing or invalid bearer token when
 authentication is enabled; `404` for unknown routes; `405` for unsupported
 methods; `408` when reading headers or a request body times out or a provider
-operation exceeds its deadline; `409` when indexed embeddings do not match the
-VectorStore's existing dimensions or the in-memory store has reached its
-document capacity; `413` when the request body exceeds 1 MiB; `415` for a
+operation exceeds its deadline; `409` when indexed embeddings do not match a
+fixed-dimension VectorStore, the in-memory store has reached its document
+capacity, or an embedding migration cannot proceed as configured; `413` when the request body exceeds 1 MiB; `415` for a
 non-JSON content type; `431` when request headers exceed 16 KiB; `502` for chat
 or embedding-provider errors; `503` when a provider is unavailable, readiness
 fails, a worker queue is full, or the active request limit is reached; and

@@ -61,6 +61,8 @@ end
 local function is_embedding_route(request)
     return request.path == "/v1/embeddings"
         or request.path == "/v1/documents/index"
+        or request.path == "/v1/documents/embedding-index-status"
+        or request.path == "/v1/documents/reindex"
         or request.path == "/v1/retrieve"
 end
 
