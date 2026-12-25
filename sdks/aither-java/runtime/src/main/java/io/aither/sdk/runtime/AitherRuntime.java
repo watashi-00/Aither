@@ -333,7 +333,7 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         return RuntimeValueMapper.readChatResponse(
-            invokeCancellableChat(
+            invokeCancellable(
                 "chat", new Object[] { request, options }, 1, 0)
         );
     }
@@ -474,12 +474,16 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
-    /** Generates one embedding for the given text. */
+    /**
+     * Generates one embedding for the given text. Closing the Runtime
+     * from another thread cancels the in-flight provider call.
+     */
     public Embedding embed(String input) {
         ensureStarted();
         Objects.requireNonNull(input, "input");
         return RuntimeValueMapper.readEmbedding(
-            invokeInternal("embed", new Object[] { input }, true)
+            invokeCancellable(
+                "embed", new Object[] { input, Map.of() }, 1, 0)
         );
     }
 
@@ -497,7 +501,8 @@ public final class AitherRuntime implements AutoCloseable {
             return List.of();
         }
         return RuntimeValueMapper.readEmbeddings(
-            invokeInternal("embed_many", new Object[] { request }, true)
+            invokeCancellable(
+                "embed_many", new Object[] { request, Map.of() }, 1, 0)
         );
     }
 
@@ -517,7 +522,12 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         long count = RuntimeValueMapper.requireNonNegativeLong(
-            invokeInternal("index_documents", new Object[] { values }, true),
+            invokeCancellable(
+                "index_documents",
+                new Object[] { values, Map.of() },
+                1,
+                0
+            ),
             "indexed document count"
         );
         if (count > Integer.MAX_VALUE) {
@@ -540,7 +550,12 @@ public final class AitherRuntime implements AutoCloseable {
         Objects.requireNonNull(documentIds, "documentIds");
         List<String> request = List.copyOf(documentIds);
         long count = RuntimeValueMapper.requireNonNegativeLong(
-            invokeInternal("delete_documents", new Object[] { request }, true),
+            invokeCancellable(
+                "delete_documents",
+                new Object[] { request, Map.of() },
+                1,
+                0
+            ),
             "deleted document count"
         );
         if (count > request.size()) {
@@ -568,7 +583,12 @@ public final class AitherRuntime implements AutoCloseable {
             throw new IllegalArgumentException("limit must be positive");
         }
         return RuntimeValueMapper.readVectorSearchResults(
-            invokeInternal("retrieve", new Object[] { query, Map.of("limit", limit) }, true)
+            invokeCancellable(
+                "retrieve",
+                new Object[] { query, Map.of("limit", limit) },
+                1,
+                0
+            )
         );
     }
 
@@ -596,10 +616,11 @@ public final class AitherRuntime implements AutoCloseable {
         ensureStarted();
         Objects.requireNonNull(options, "options");
         return RuntimeValueMapper.readEmbeddingIndexStatus(
-            invokeInternal(
+            invokeCancellable(
                 "embedding_index_status",
                 new Object[] { embeddingMigrationOptionsMap(options, false) },
-                true
+                0,
+                0
             )
         );
     }
@@ -629,10 +650,11 @@ public final class AitherRuntime implements AutoCloseable {
         ensureStarted();
         Objects.requireNonNull(options, "options");
         return RuntimeValueMapper.readReindexEmbeddingsResult(
-            invokeInternal(
+            invokeCancellable(
                 "reindex_embeddings",
                 new Object[] { embeddingMigrationOptionsMap(options, true) },
-                true
+                0,
+                0
             )
         );
     }
@@ -1408,7 +1430,7 @@ public final class AitherRuntime implements AutoCloseable {
             }
         }
         return RuntimeValueMapper.readChatResponse(
-            invokeCancellableChat(
+            invokeCancellable(
                 "aitheron_chat",
                 new Object[] { id, chatMessageMap(message), options },
                 2,
@@ -1914,8 +1936,12 @@ public final class AitherRuntime implements AutoCloseable {
 
     String rememberAitheron(long id, String text) {
         ensureStarted();
-        Object result = invokeInternal(
-            "aitheron_remember", new Object[] { id, text }, true);
+        Object result = invokeCancellable(
+            "aitheron_remember",
+            new Object[] { id, text, Map.of() },
+            2,
+            id
+        );
         if (!(result instanceof String documentId) || documentId.isBlank()) {
             throw new IllegalStateException(
                 "Runtime returned an invalid memory document identifier");
@@ -2130,16 +2156,17 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     /**
-     * Invoke one non-streaming chat under a native cancellation token,
-     * registered and unregistered in the same owner-thread operation as
-     * the invocation. Runtime close (and Aitheron close, through the
-     * agent association) cancels the token, which shuts down the
-     * provider socket instead of waiting for the provider to answer.
-     * A synchronous chat has no other cancellation handle; cancelling
-     * work the caller still controls goes through
-     * {@link Aitheron#chatAsync} or a stream.
+     * Invoke one synchronous operation under a native cancellation
+     * token, registered and unregistered in the same owner-thread
+     * operation as the invocation. Runtime close (and Aitheron close,
+     * through the agent association) cancels the token, which shuts
+     * down the provider or VectorStore socket instead of waiting for
+     * the answer, and the Runtime checks the token between embedding
+     * batches and VectorStore stages. A synchronous call has no other
+     * cancellation handle; cancelling chat work the caller still
+     * controls goes through {@link Aitheron#chatAsync} or a stream.
      */
-    private Object invokeCancellableChat(
+    private Object invokeCancellable(
         String method,
         Object[] arguments,
         int optionsIndex,

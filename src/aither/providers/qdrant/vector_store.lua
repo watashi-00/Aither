@@ -3,6 +3,7 @@ local HTTPRequest = require("aither.protocols.http.request")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
 local MetadataFilter = require("aither.providers.commons.metadata_filter")
+local Cancellation = require("aither.transport.cancellation")
 
 local QdrantVectorStore = {}
 local DEFAULT_BASE_URL = "http://127.0.0.1:6333"
@@ -108,7 +109,13 @@ local function new_operation_context(store, call_options)
     end
     return {
         timeout_ms = timeout_ms,
-        deadline_ms = started_at_ms + total_timeout_ms
+        deadline_ms = started_at_ms + total_timeout_ms,
+        cancel_token = call_options._aither_cancel_token,
+        is_cancelled = call_options._aither_is_cancelled,
+        -- On the worker transport the request runs through the pool, so
+        -- an execution cancel or client disconnect interrupts it; on
+        -- the native transport the cancel token closes the socket.
+        transport = call_options._aither_transport
     }
 end
 
@@ -220,6 +227,10 @@ local function decode_error_detail(body)
 end
 
 local function request_json(store, method, path, payload, context, allowed_statuses)
+    Cancellation.check({
+        _aither_cancel_token = context.cancel_token,
+        _aither_is_cancelled = context.is_cancelled
+    }, "Qdrant VectorStore")
     local remaining_ms = context.deadline_ms - store.transport.monotonic_ms()
     if remaining_ms <= 0 then
         error("Qdrant operation exceeded total_timeout", 3)
@@ -233,8 +244,8 @@ local function request_json(store, method, path, payload, context, allowed_statu
         headers["api-key"] = store.api_key
     end
 
-    local response = HTTP.request(
-        store.transport,
+    local request_ok, response = pcall(HTTP.request,
+        context.transport or store.transport,
         store.base_url .. path,
         method,
         headers,
@@ -242,9 +253,20 @@ local function request_json(store, method, path, payload, context, allowed_statu
         {
             timeout_ms = timeout_ms,
             total_timeout_ms = total_timeout_ms,
+            cancel_token = context.transport == nil
+                and context.cancel_token or nil,
             max_response_bytes = store.max_response_bytes
         }
     )
+    if not request_ok then
+        if Cancellation.is_cancelled({
+            _aither_cancel_token = context.cancel_token,
+            _aither_is_cancelled = context.is_cancelled
+        }) then
+            error(Cancellation.error("Qdrant VectorStore"), 0)
+        end
+        error(response, 0)
+    end
     if response.status < 200 or response.status >= 300 then
         if allowed_statuses and allowed_statuses[response.status] then
             return nil, response.status
@@ -389,6 +411,7 @@ function QdrantVectorStore.new(options)
 
     local provider = {
         supports_metadata_filter = true,
+        supports_worker_transport = true,
         dimensions = store.dimensions
     }
     local points_path = "/collections/" .. store.collection .. "/points"

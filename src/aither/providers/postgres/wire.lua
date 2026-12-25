@@ -786,7 +786,7 @@ end
 -- (or a test double with the same surface); options is the normalized
 -- connection options table from common.lua. Returns the client, or nil
 -- plus an error message. The channel is always closed on failure.
-function Wire.connect(transport, options, timeout_ms, total_timeout_ms)
+function Wire.connect(transport, options, timeout_ms, total_timeout_ms, cancel_token)
     local deadline_ms = transport.monotonic_ms() + total_timeout_ms
     local remaining = deadline_ms - transport.monotonic_ms()
     if remaining <= 0 then
@@ -797,7 +797,8 @@ function Wire.connect(transport, options, timeout_ms, total_timeout_ms)
         options.host,
         options.port,
         math.max(1, math.min(timeout_ms, math.ceil(remaining))),
-        math.max(1, math.ceil(remaining)))
+        math.max(1, math.ceil(remaining)),
+        cancel_token)
     if not open_ok then
         if transport.monotonic_ms() >= deadline_ms then
             return nil, "PostgreSQL total timeout exceeded"

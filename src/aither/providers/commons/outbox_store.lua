@@ -1,6 +1,7 @@
 local FileSystem = require("aither.fs")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
+local Cancellation = require("aither.transport.cancellation")
 
 local OutboxStore = {}
 
@@ -205,9 +206,20 @@ local function operation_options(operation)
     return result
 end
 
-local function call_remote(kind, remote, operation)
+local function call_remote(kind, remote, operation, call_options)
     local arguments = operation.arguments
     local options = operation_options(operation)
+    if type(call_options) == "table" then
+        -- The synchronous first delivery attempt inside enqueue runs
+        -- under the caller's cancellation; later retries have no
+        -- caller left to cancel them and deliver as queued.
+        options = options or {}
+        options._aither_cancel_token =
+            call_options._aither_cancel_token
+        options._aither_is_cancelled =
+            call_options._aither_is_cancelled
+        options._aither_transport = call_options._aither_transport
+    end
     local ok, result, failure = pcall(function()
         if kind == "session" then
             if operation.action == "append_turn" then
@@ -391,7 +403,7 @@ function OutboxStore.new(kind, remote, options)
         return false, save_error
     end
 
-    local function flush(force)
+    local function flush(force, call_options)
         if closed then
             error("Outbox store is closed", 3)
         end
@@ -405,7 +417,8 @@ function OutboxStore.new(kind, remote, options)
                 break
             end
             attempted = attempted + 1
-            local succeeded, remote_error, remote_result = call_remote(kind, remote, operation)
+            local succeeded, remote_error, remote_result =
+                call_remote(kind, remote, operation, call_options)
             local next_state = copy_state(state)
             if succeeded then
                 last_delivered_sequence = operation.sequence
@@ -459,6 +472,13 @@ function OutboxStore.new(kind, remote, options)
         if closed then
             error("Outbox store is closed", 3)
         end
+        -- A call cancelled before enqueue queues nothing. Once queued,
+        -- the write is durable and a later cancel does not retract it;
+        -- only the synchronous first delivery attempt below still runs
+        -- under the caller's cancellation.
+        Cancellation.check(arguments.options, "Outbox store")
+        local call_options = arguments.options
+        arguments.options = Cancellation.strip(arguments.options)
         local stable_arguments, snapshot_error = snapshot(arguments)
         if not stable_arguments then
             return false, "Outbox operation is not JSON-serializable: " .. snapshot_error
@@ -482,7 +502,7 @@ function OutboxStore.new(kind, remote, options)
         if not saved then
             return false, save_error
         end
-        local flush_result = flush(false)
+        local flush_result = flush(false, call_options)
         if kind == "vector" and action == "delete" then
             if flush_result.last_delivered_sequence == sequence
                 and type(flush_result.last_delivered_result) == "number" then
@@ -545,13 +565,17 @@ function OutboxStore.new(kind, remote, options)
             })
         end
         store.search = function(_, vector, options)
+            Cancellation.check(options, "Outbox store")
             flush(false)
             return remote:search(vector, options)
         end
         store.dimensions = remote.dimensions
         store.supports_metadata_filter = remote.supports_metadata_filter
+        store.supports_worker_transport =
+            remote.supports_worker_transport
         if type(remote.scan_entries) == "function" then
             store.scan_entries = function(_, options)
+                Cancellation.check(options, "Outbox store")
                 flush(false)
                 if #state.operations > 0 then
                     error("VectorStore outbox has " .. #state.operations

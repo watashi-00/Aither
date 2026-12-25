@@ -68,6 +68,14 @@ returns a table with `new(options)`. The created store implements:
   the target snapshot of a source migration, which passes
   `allow_missing = true` so a fresh target table or collection scans as
   empty, still without being created; the first upsert creates it.
+- Every operation receives the configured `timeout` and `total_timeout`
+  in its options, plus the reserved cancellation keys described under
+  Cancellation below. An adapter that can run its requests on the
+  worker transport (the standalone service and scheduled executions)
+  declares `supports_worker_transport = true` and receives that
+  transport as `options._aither_transport`; the built-in Qdrant store
+  does, while PostgreSQL cannot, because its wire protocol needs
+  several request rounds on one channel.
 - Optional `dimensions`: the fixed vector dimension the backend enforces
   (PostgreSQL table, Qdrant collection), when it enforces one. Stores that
   accept any dimensions, like the in-memory store, leave it absent.
@@ -194,6 +202,49 @@ the number accepted by the store; `retrieve(query, limit)` returns results in
 the adapter's ranking order. See the [Java SDK guide](../sdks/aither-java/README.md)
 for the typed retrieval API and the [persistence examples](../examples/runtime/persistence/)
 for runnable PostgreSQL and Qdrant adapter checks.
+
+## Cancellation
+
+Embedding, retrieval, indexing, deletion, and embedding migration calls
+carry the same cancellation as chat. JavaScript accepts an
+`AbortSignal` on `embed`, `embedMany`, `indexDocuments`,
+`deleteDocuments`, `retrieve`, `embeddingIndexStatus`,
+`reindexEmbeddings`, and Aitheron `remember`; closing the Runtime
+cancels in-flight calls in both SDKs, and the standalone service
+cancels when the client disconnects. Synchronous Java calls have no
+other cancellation handle, matching synchronous chat. Direct Lua and
+C Shim calls have no public handle either; cancellation reaches them
+only through a host-registered token.
+
+Cancelling interrupts the in-flight provider or VectorStore socket
+where the adapter runs on the native transport (the built-in embedding
+providers, Qdrant, and PostgreSQL), interrupts embedding retry
+backoff, and is checked between sequential embedding inputs, embedding
+batches, scan pages, and VectorStore stages, so a cancelled call never
+starts the next stage. A custom embedding provider or VectorStore
+receives the reserved `_aither_cancel_token` and
+`_aither_is_cancelled` options and may honor them inside its own work;
+one that ignores them stops at the next Runtime stage boundary, and a
+result produced after cancellation is discarded rather than returned.
+The in-memory store checks at entry, before mutating. With the durable
+outbox, a call cancelled before enqueue queues nothing, the
+synchronous first delivery attempt runs under the caller's
+cancellation, and a write already queued is not retracted by a later
+cancel.
+
+Indexing and reindexing are not atomic across batches. When a call is
+cancelled, batches already upserted stay indexed, stale-chunk cleanup
+and stale-source deletion do not run, and the structured `cancelled`
+error declares the confirmed partial state: `indexed_count` and
+`total_count` with `cleanup_pending` for `index_documents`,
+`reindexed_count` with `delete_stale_pending` for
+`reindex_embeddings`, and `deleted_count` for `delete_documents`. A
+batch whose write was in flight when cancellation landed is not
+counted, because the store may or may not have applied it; rerunning
+the call is safe, since upserts replace by document ID and reindexing
+skips entries already on the target model. Aitheron memory retrieval
+shares the chat turn cancellation and stops the turn instead of
+degrading to a memory-less reply.
 
 ## Changing the embedding model
 

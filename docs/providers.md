@@ -179,7 +179,11 @@ Semantics:
   cancelled Java future), cancelling closes the in-flight provider socket,
   interrupts retry backoff, and prevents any further attempt. Retry backoff
   inside asynchronous worker-pool executions carries no cancellation token,
-  so cancellation there takes effect after the backoff ends.
+  so cancellation there takes effect after the backoff ends. Embedding
+  calls carry the same signal, and VectorStore operations receive the
+  reserved cancellation options plus, for adapters declaring
+  `supports_worker_transport`, the worker transport; see the
+  [retrieval guide](retrieval.md#cancellation).
 - **Circuit breaker** state is per configured provider. Consecutive
   retryable failures open it at `failure_threshold`; after `reset_timeout`
   seconds it becomes half-open and admits `half_open_max_calls` probes. A
