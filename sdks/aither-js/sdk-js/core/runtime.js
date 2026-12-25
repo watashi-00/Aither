@@ -399,8 +399,10 @@ export class AitherRuntime {
   }
 
   async embedMany(inputs, { signal } = {}) {
-    return this.#invokeCancellable(
-      methods.embedMany, [inputs, {}], signal, 0);
+    return normalizeResultList(
+      await this.#invokeCancellable(
+        methods.embedMany, [inputs, {}], signal, 0),
+      "embedMany");
   }
 
   async indexDocuments(documents, options = {}, { signal } = {}) {
@@ -539,8 +541,10 @@ export class AitherRuntime {
   }
 
   async retrieve(query, options = {}, { signal } = {}) {
-    return this.#invokeCancellable(
-      methods.retrieve, [query, options], signal, 0);
+    return normalizeResultList(
+      await this.#invokeCancellable(
+        methods.retrieve, [query, options], signal, 0),
+      "retrieve");
   }
 
   async chatStream(messages, options = {}, { signal } = {}) {
@@ -1806,6 +1810,18 @@ function normalizeHostTools(tools) {
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// An empty Lua table crosses the native boundary as an empty object,
+// so an empty result list arrives here as {} instead of [].
+function normalizeResultList(result, operation) {
+  if (Array.isArray(result)) {
+    return result;
+  }
+  if (isRecord(result) && Object.keys(result).length === 0) {
+    return [];
+  }
+  throw new Error(`Runtime returned an invalid ${operation} result`);
 }
 
 // Mirrors what the native boundary accepts: null, booleans, finite
