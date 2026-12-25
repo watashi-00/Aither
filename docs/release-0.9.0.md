@@ -63,7 +63,18 @@ exist.
   fails with `409` instead of a generic server error.
 - Cancellation interrupts an in-flight provider call instead of only
   taking effect between steps. A cancelled call is not retried and does
-  not fall back to another provider.
+  not fall back to another provider. Embedding, retrieval, indexing,
+  deletion, and embedding migration calls now carry the same
+  cancellation: JavaScript accepts an `AbortSignal` on each, closing
+  the Runtime cancels in-flight calls in both SDKs, the standalone
+  service cancels them on client disconnect, and Aitheron memory
+  retrieval shares the chat turn cancellation. Checks run between
+  sequential embedding inputs, batches, scan pages, and VectorStore
+  stages; indexing and reindexing are not atomic across batches, and
+  the cancelled error declares the confirmed partial state
+  (`indexed_count`/`cleanup_pending`,
+  `reindexed_count`/`delete_stale_pending`) instead of leaving the
+  caller to guess what persisted.
 - The `openai_compatible` provider now exposes embeddings, not only
   chat: configure it as the embedding provider with the same `model`,
   `base_url`, and optional `api_key`, and it calls `POST /embeddings`

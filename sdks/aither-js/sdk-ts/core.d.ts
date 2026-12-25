@@ -820,7 +820,10 @@ export class Aitheron {
    * deterministic memory document ID. This is the only memory write
    * path; remembering the same fact again upserts the same document.
    */
-  remember(text: string): Promise<string>;
+  remember(
+    text: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<string>;
   contextUsage(): Promise<number | null>;
   contextUsageSnapshot(): Promise<ContextUsageSnapshot>;
   close(): Promise<void>;
@@ -953,15 +956,36 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
     messages: ChatMessage[],
     options?: AgentRunOptions
   ): Promise<AgentStream>;
-  embed(input: string): Promise<Embedding>;
-  embedMany(inputs: string[]): Promise<Embedding[]>;
-  indexDocuments(documents: Document[], options?: IndexDocumentsOptions): Promise<number>;
-  deleteDocuments(documentIds: string[]): Promise<number>;
+  /**
+   * Embedding, indexing, and retrieval calls accept an optional
+   * AbortSignal: aborting interrupts the in-flight provider or
+   * VectorStore request and stops at the next batch or stage
+   * boundary. Indexing and reindexing are not atomic across batches.
+   */
+  embed(
+    input: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<Embedding>;
+  embedMany(
+    inputs: string[],
+    options?: { signal?: AbortSignal }
+  ): Promise<Embedding[]>;
+  indexDocuments(
+    documents: Document[],
+    options?: IndexDocumentsOptions,
+    callOptions?: { signal?: AbortSignal }
+  ): Promise<number>;
+  deleteDocuments(
+    documentIds: string[],
+    options?: { signal?: AbortSignal }
+  ): Promise<number>;
   embeddingIndexStatus(
-    options?: EmbeddingMigrationOptions
+    options?: EmbeddingMigrationOptions,
+    callOptions?: { signal?: AbortSignal }
   ): Promise<EmbeddingIndexStatus>;
   reindexEmbeddings(
-    options?: ReindexEmbeddingsOptions
+    options?: ReindexEmbeddingsOptions,
+    callOptions?: { signal?: AbortSignal }
   ): Promise<ReindexEmbeddingsResult>;
   persistenceStatus(): Promise<Record<string, PersistenceStatus>>;
   retryPersistence(
@@ -971,7 +995,8 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   deleteAitheronSession(sessionId: string): Promise<void>;
   retrieve(
     query: string,
-    options?: RetrieveOptions
+    options?: RetrieveOptions,
+    callOptions?: { signal?: AbortSignal }
   ): Promise<VectorSearchResult[]>;
   chatStream(
     messages: ChatMessage[],

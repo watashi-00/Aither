@@ -1,5 +1,6 @@
 local Validation = require("aither.utils.validation")
 local MetadataFilter = require("aither.providers.commons.metadata_filter")
+local Cancellation = require("aither.transport.cancellation")
 
 local MemoryVectorStore = {}
 local DEFAULT_MAX_DOCUMENTS = 10000
@@ -138,7 +139,11 @@ function MemoryVectorStore.new(options)
         -- and search only compares vectors from the same embedding
         -- space, so an embedding model change can be reindexed in place
         -- even when the new model returns a different dimension count.
-        upsert = function(_, entries)
+        -- Synchronous in-memory work cannot be interrupted mid-call;
+        -- cancellation is honored at entry, before any mutation, and
+        -- the Runtime checks again between batches.
+        upsert = function(_, entries, options)
+            Cancellation.check(options, "In-memory VectorStore")
             for _, entry in ipairs(entries) do
                 if type(entry) ~= "table" then
                     return false, "invalid_entry"
@@ -185,6 +190,7 @@ function MemoryVectorStore.new(options)
             end
         end,
         search = function(_, vector, options)
+            Cancellation.check(options, "In-memory VectorStore")
             options = options or {}
             local query_dimensions = vector_dimensions(vector)
             if not query_dimensions then
@@ -243,6 +249,7 @@ function MemoryVectorStore.new(options)
             return results
         end,
         delete_matching = function(_, filter, options)
+            Cancellation.check(options, "In-memory VectorStore")
             local normalized = MetadataFilter.validate(
                 filter, "In-memory VectorStore")
             if normalized == nil then
@@ -260,7 +267,8 @@ function MemoryVectorStore.new(options)
             end
             return deleted
         end,
-        delete = function(_, document_ids)
+        delete = function(_, document_ids, options)
+            Cancellation.check(options, "In-memory VectorStore")
             for _, id in ipairs(document_ids) do
                 if not Validation.is_non_empty_string(id) then
                     return false, "invalid_document_id"
@@ -277,6 +285,7 @@ function MemoryVectorStore.new(options)
             return deleted
         end,
         scan_entries = function(_, options)
+            Cancellation.check(options, "In-memory VectorStore")
             options = options or {}
             if type(options) ~= "table"
                 or not Validation.is_positive_integer(options.limit) then

@@ -80,6 +80,19 @@ async function verifyPublicTypes() {
   });
   // @ts-expect-error unknown retrieve options are rejected, not ignored
   await runtime.retrieve("hello", { limit: 3, hybrid: true });
+  const controller = new AbortController();
+  await runtime.embed("hello", { signal: controller.signal });
+  await runtime.embedMany(["hello"], { signal: controller.signal });
+  await runtime.indexDocuments(
+    [{ id: "doc-2", text: "hello" }],
+    {},
+    { signal: controller.signal }
+  );
+  await runtime.deleteDocuments(["doc-2"], { signal: controller.signal });
+  await runtime.retrieve(
+    "hello", { limit: 1 }, { signal: controller.signal });
+  await runtime.embeddingIndexStatus({}, { signal: controller.signal });
+  await runtime.reindexEmbeddings({}, { signal: controller.signal });
   const embeddingStatus = await runtime.embeddingIndexStatus();
   const staleCount: number = embeddingStatus.stale;
   void staleCount;

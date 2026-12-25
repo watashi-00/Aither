@@ -273,7 +273,11 @@ the client disconnects while the provider call is still in flight, the
 service cancels that call (closing the provider socket) instead of waiting
 for the response, records the operation as `cancelled` in metrics, and does
 not retry it. A client half-close (write side shut down) counts as a
-disconnect.
+disconnect. The same disconnect contract covers the embedding,
+retrieval, document indexing and deletion, and embedding migration
+routes: an in-flight provider request is cancelled, synchronous
+VectorStore stages are checked at their boundaries, and batches an
+indexing or reindexing call already persisted stay persisted.
 
 Batch input:
 
