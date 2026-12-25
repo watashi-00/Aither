@@ -8,6 +8,12 @@
 [![Latest release](https://img.shields.io/github/v/release/watashi-00/Aither)](https://github.com/watashi-00/Aither/releases)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.watashi-00/aither-sdk?logo=apachemaven)](https://central.sonatype.com/artifact/io.github.watashi-00/aither-sdk)
 
+> **Release status:** The latest published release is 0.8.0. This source
+> tree is prepared for version `0.9.0`, which has not been published yet,
+> so package registries still serve the published release and behavior
+> described from this tree may differ from the published packages. See
+> [Project status and roadmap](#project-status-and-roadmap) below.
+
 Aither embeds chat, streaming, embeddings, and retrieval in host applications
 through one shared Runtime. Use the typed **Java** or **TypeScript/JavaScript**
 SDKs, or integrate through the **C ABI**. Lua powers the Runtime and its trusted
