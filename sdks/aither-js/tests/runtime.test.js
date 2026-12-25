@@ -99,6 +99,9 @@ function createAdapter(overrides = {}) {
           vector_store: { attempted: 0, delivered: 0, remaining: 0 }
         };
       }
+      if (method === "retrieve" || method === "embed_many") {
+        return [];
+      }
       if (method === "next_chat_stream") {
         return { type: "completed", response: { model: "fake" } };
       }
@@ -1070,6 +1073,20 @@ test("indexDocuments and retrieve forward chunking, filter, and min_score option
       }
     ]
   );
+});
+
+test("empty embedMany and retrieve results normalize to empty arrays", async () => {
+  // An empty Lua table crosses the native boundary as an empty
+  // object; the typed surface promises arrays.
+  const { adapter } = createAdapter({
+    invoke: async () => ({})
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+  assert.deepEqual(await runtime.embedMany([]), []);
+  assert.deepEqual(
+    await runtime.retrieve("nothing", { limit: 5, min_score: 2 }), []);
+  await runtime.close();
 });
 
 test("embedding migration forwards status and reindex options", async () => {
