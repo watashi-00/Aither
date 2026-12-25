@@ -1038,7 +1038,7 @@ test("adapter create failures reject as AitherError", async () => {
   );
 });
 
-test("indexDocuments and retrieve forward chunking and filter options", async () => {
+test("indexDocuments and retrieve forward chunking, filter, and min_score options", async () => {
   const { adapter, calls } = createAdapter();
   const runtime = await AitherRuntime.create({}, { adapter });
   await runtime.start();
@@ -1047,7 +1047,11 @@ test("indexDocuments and retrieve forward chunking and filter options", async ()
     [{ id: "doc-1", text: "hello", metadata: { tenant: "acme" } }],
     { chunking: { max_chars: 100, overlap_chars: 10 }, embedding_batch_size: 4 }
   );
-  await runtime.retrieve("hello", { limit: 3, filter: { tenant: "acme" } });
+  await runtime.retrieve("hello", {
+    limit: 3,
+    filter: { tenant: "acme" },
+    min_score: 0.5
+  });
   await runtime.close();
 
   assert.deepEqual(
@@ -1062,7 +1066,7 @@ test("indexDocuments and retrieve forward chunking and filter options", async ()
       },
       {
         method: "retrieve",
-        args: ["hello", { limit: 3, filter: { tenant: "acme" } }]
+        args: ["hello", { limit: 3, filter: { tenant: "acme" }, min_score: 0.5 }]
       }
     ]
   );

@@ -362,6 +362,24 @@ public final class AitherClientSmokeTest {
             check(results.get(0).document().id().equals("doc-1"), "retrieved document id");
             check(results.get(0).document().metadata().get("source").equals("test"),
                 "retrieved metadata");
+            check(!lastRetrieveRequest.get().has("min_score"),
+                "plain retrieve sends no min_score");
+
+            List<VectorSearchResult> thresholded = client.retrieve(
+                "query",
+                RetrieveOptions.builder()
+                    .limit(5)
+                    .filter("source", "test")
+                    .minScore(0.5)
+                    .build()
+            );
+            check(thresholded.size() == 1, "thresholded retrieval count");
+            check(lastRetrieveRequest.get().get("min_score").asDouble() == 0.5,
+                "retrieve sends min_score");
+            check("test".equals(
+                    lastRetrieveRequest.get().get("filter")
+                        .get("source").asText()),
+                "retrieve sends filter");
 
             EmbeddingIndexStatus indexStatus = client.embeddingIndexStatus(
                 EmbeddingMigrationOptions.builder().batchSize(2).build()
@@ -474,7 +492,7 @@ public final class AitherClientSmokeTest {
                 );
             }
         }
-        check(requestCount.get() == 17, "SERVICE_ONLY request count");
+        check(requestCount.get() == 18, "SERVICE_ONLY request count");
     }
 
     private static void testServiceOnlyFailsWhenUnavailable() throws IOException {

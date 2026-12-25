@@ -504,11 +504,14 @@ public final class AitherClient implements AutoCloseable {
 
     /**
      * Embeds a query and retrieves VectorStore results in adapter ranking
-     * order, optionally restricted by a metadata equality filter.
+     * order, optionally restricted by a metadata equality filter and an
+     * inclusive {@code minScore} threshold in the store's own score
+     * scale. A store without declared support for either fails
+     * explicitly.
      *
      * @param query non-empty query text
-     * @param options result limit, between 1 and 100, and optional
-     *     metadata filter
+     * @param options result limit, between 1 and 100, optional metadata
+     *     filter, and optional minimum score
      * @return immutable search results in relevance order
      */
     public List<VectorSearchResult> retrieve(
@@ -541,6 +544,9 @@ public final class AitherClient implements AutoCloseable {
         payload.put("limit", options.limit());
         if (options.filter() != null) {
             payload.put("filter", options.filter());
+        }
+        if (options.minScore() != null) {
+            payload.put("min_score", options.minScore());
         }
         JsonNode values = requireArrayField(
             post("/v1/retrieve", payload),

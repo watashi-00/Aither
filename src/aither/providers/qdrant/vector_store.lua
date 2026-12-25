@@ -412,6 +412,7 @@ function QdrantVectorStore.new(options)
     local provider = {
         supports_metadata_filter = true,
         supports_worker_transport = true,
+        supports_min_score = true,
         dimensions = store.dimensions
     }
     local points_path = "/collections/" .. store.collection .. "/points"
@@ -479,6 +480,10 @@ function QdrantVectorStore.new(options)
             error("Qdrant VectorStore query dimensions do not match the collection", 2)
         end
 
+        if call_options.min_score ~= nil
+            and not Validation.is_finite_number(call_options.min_score) then
+            error("Qdrant VectorStore min_score must be a finite number", 2)
+        end
         local metadata_filter = MetadataFilter.validate(
             call_options.filter, "Qdrant VectorStore")
         local context = new_operation_context(store, call_options)
@@ -515,7 +520,11 @@ function QdrantVectorStore.new(options)
                 query = vector,
                 limit = call_options.limit,
                 with_payload = true,
-                filter = filter
+                filter = filter,
+                -- Qdrant excludes points scoring below the threshold,
+                -- so a score equal to min_score is kept (inclusive)
+                -- and the limit applies after the threshold.
+                score_threshold = call_options.min_score
             },
             context
         )

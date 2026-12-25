@@ -246,7 +246,13 @@ export interface RetrieveOptions {
   limit?: number;
   /** Metadata equality filter; every key must match. */
   filter?: Record<string, string | number | boolean>;
-  [option: string]: JsonValue | undefined;
+  /**
+   * Inclusive minimum score, in the configured store's own score
+   * scale (scores are not portable across stores). The store must
+   * declare min-score support; retrieval fails explicitly when it
+   * does not, and unknown options are rejected instead of ignored.
+   */
+  min_score?: number;
 }
 
 /**

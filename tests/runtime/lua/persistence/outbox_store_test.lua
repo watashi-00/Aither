@@ -260,6 +260,7 @@ local runtime = HostBootstrap({
     timeout = 2
 })
 runtime:start()
+assert(runtime.config.vector_store.supports_min_score == true)
 assert(runtime:persistence_status().vector_store.pending == 0)
 assert(runtime:retry_persistence().vector_store.remaining == 0)
 runtime:stop()

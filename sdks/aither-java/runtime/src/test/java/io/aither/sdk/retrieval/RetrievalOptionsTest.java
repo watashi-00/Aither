@@ -55,6 +55,7 @@ final class RetrievalOptionsTest {
             options.filter()
         );
         assertNull(RetrieveOptions.of(5).filter());
+        assertNull(RetrieveOptions.of(5).minScore());
 
         assertThrows(
             IllegalArgumentException.class,
@@ -81,6 +82,29 @@ final class RetrievalOptionsTest {
         assertThrows(
             IllegalArgumentException.class,
             () -> RetrieveOptions.of(5, nullValue)
+        );
+    }
+
+    @Test
+    void retrieveOptionsValidateMinScore() {
+        RetrieveOptions options = RetrieveOptions.builder()
+            .limit(5)
+            .filter("tenant", "acme")
+            .minScore(0.5)
+            .build();
+        assertEquals(0.5, options.minScore());
+        assertEquals(
+            -1.25,
+            RetrieveOptions.of(5, null, -1.25).minScore()
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> RetrieveOptions.builder().limit(1)
+                .minScore(Double.NaN).build()
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> RetrieveOptions.of(5, null, Double.POSITIVE_INFINITY)
         );
     }
 

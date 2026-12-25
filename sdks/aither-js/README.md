@@ -506,6 +506,9 @@ const matches = await runtime.retrieve("What is Aither?", {
   // Optional metadata equality filter; stores without filter support
   // fail explicitly instead of ignoring it.
   filter: { tenant: "acme" },
+  // Optional inclusive minimum score in the store's own scale;
+  // unknown retrieve options are rejected, never ignored.
+  min_score: 0.5,
 });
 for (const match of matches) {
   console.log(match.score, match.document.id, match.document.text);

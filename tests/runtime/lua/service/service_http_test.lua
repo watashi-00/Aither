@@ -839,6 +839,34 @@ status, response = post("/v1/retrieve", {
 })
 assert(status == 400 and response.error.code == "invalid_request")
 
+-- min_score thresholds in the store's own scale; unknown fields are
+-- rejected instead of silently ignored.
+status, response = post("/v1/retrieve", {
+    query = "second",
+    limit = 2,
+    min_score = -100
+})
+assert(status == 200 and #response.results == 2)
+status, response = post("/v1/retrieve", {
+    query = "second",
+    limit = 2,
+    min_score = 100
+})
+assert(status == 200 and #response.results == 0)
+status, response = post("/v1/retrieve", {
+    query = "second",
+    limit = 2,
+    min_score = "high"
+})
+assert(status == 400 and response.error.code == "invalid_request")
+status, response = post("/v1/retrieve", {
+    query = "second",
+    limit = 2,
+    hybrid = true
+})
+assert(status == 400 and response.error.code == "invalid_request")
+assert(response.error.message:find("hybrid", 1, true))
+
 status, response = post("/v1/documents/embedding-index-status", {})
 assert(status == 200)
 assert(response.model == "service-test-model")

@@ -188,6 +188,7 @@ function PostgresVectorStore.new(options)
     local store = options_for_store(options)
     local provider = {
         supports_metadata_filter = true,
+        supports_min_score = true,
         dimensions = store.dimensions
     }
 
@@ -279,19 +280,47 @@ function PostgresVectorStore.new(options)
         local query_vector = validate_vector(vector, store.dimensions)
         local filter = MetadataFilter.validate(
             call_options.filter, "PostgreSQL VectorStore")
+        if call_options.min_score ~= nil
+            and not Validation.is_finite_number(call_options.min_score) then
+            error("PostgreSQL VectorStore min_score must be a "
+                .. "finite number", 2)
+        end
+
+        -- Optional conditions append bind parameters after the fixed
+        -- $1..$4 prefix, so filter and min_score compose in any
+        -- combination. The min_score condition is inclusive and runs
+        -- inside the filtered CTE, before ORDER BY and LIMIT, so
+        -- below-threshold rows never consume a result slot.
+        local conditions = ""
+        local parameters = {
+            query_vector,
+            call_options.model,
+            store.dimensions,
+            limit
+        }
+        if filter then
+            parameters[#parameters + 1] = JSON.encode(filter)
+            conditions = conditions
+                .. "\n                              AND metadata @> $"
+                .. #parameters .. "::jsonb"
+        end
+        if call_options.min_score ~= nil then
+            parameters[#parameters + 1] = string.format(
+                "%.17g", call_options.min_score)
+            conditions = conditions
+                .. "\n                              AND 1 - (embedding <=> $1::vector)"
+                .. " >= $" .. #parameters .. "::double precision"
+        end
 
         return with_store_connection(store, call_options, function(client)
-            local rows
-            if filter then
-                rows = Common.query(
-                    client,
-                    [[
+            local rows = Common.query(
+                client,
+                [[
                         WITH filtered_documents AS MATERIALIZED (
                             SELECT document_id, document_text, metadata, embedding
                             FROM ]] .. store.table .. [[
                             WHERE embedding_model = $2
-                              AND dimensions = $3::integer
-                              AND metadata @> $5::jsonb
+                              AND dimensions = $3::integer]] .. conditions .. [[
                         )
                         SELECT document_id, document_text,
                                metadata::text AS metadata_json,
@@ -300,35 +329,8 @@ function PostgresVectorStore.new(options)
                         ORDER BY embedding <=> $1::vector ASC, document_id ASC
                         LIMIT $4::integer
                     ]],
-                    query_vector,
-                    call_options.model,
-                    store.dimensions,
-                    limit,
-                    JSON.encode(filter)
-                )
-            else
-                rows = Common.query(
-                    client,
-                    [[
-                        WITH filtered_documents AS MATERIALIZED (
-                            SELECT document_id, document_text, metadata, embedding
-                            FROM ]] .. store.table .. [[
-                            WHERE embedding_model = $2
-                              AND dimensions = $3::integer
-                        )
-                        SELECT document_id, document_text,
-                               metadata::text AS metadata_json,
-                               1 - (embedding <=> $1::vector) AS score
-                        FROM filtered_documents
-                        ORDER BY embedding <=> $1::vector ASC, document_id ASC
-                        LIMIT $4::integer
-                    ]],
-                    query_vector,
-                    call_options.model,
-                    store.dimensions,
-                    limit
-                )
-            end
+                unpack_values(parameters)
+            )
             local results = {}
             for index, row in ipairs(rows) do
                 local score = tonumber(row.score)

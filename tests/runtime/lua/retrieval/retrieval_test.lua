@@ -701,4 +701,121 @@ assert(#failing_batch_store:search({ 5, 1 }, {
 }) == 2)
 failing_runtime:stop()
 
+-- min_score is inclusive in the store's own scale and pushed down
+-- before the limit: with dot-product scores 2, 1, and 0 against the
+-- query, min_score = 1 keeps the exact-boundary result and drops the
+-- orthogonal one, and limit = 1 still returns the best passing entry.
+local min_score_store = BuiltInMemoryVectorStore.new()
+assert(min_score_store.supports_min_score == true)
+local min_score_embeddings = 0
+local min_score_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        embed = function()
+            min_score_embeddings = min_score_embeddings + 1
+            return { vector = { 1, 0 }, model = "min-score-model" }
+        end,
+        embed_many = function(_, inputs)
+            local vectors = { { 2, 0 }, { 1, 0 }, { 0, 1 } }
+            local responses = {}
+            for index in ipairs(inputs) do
+                responses[index] = {
+                    vector = vectors[index],
+                    model = "min-score-model"
+                }
+            end
+            return responses
+        end
+    },
+    vector_store = min_score_store
+})
+min_score_runtime:start()
+min_score_runtime:index_documents({
+    { id = "best", text = "best" },
+    { id = "edge", text = "edge" },
+    { id = "orth", text = "orth" }
+})
+local thresholded = min_score_runtime:retrieve("query", {
+    limit = 10, min_score = 1
+})
+assert(#thresholded == 2)
+assert(thresholded[1].document.id == "best" and thresholded[1].score == 2)
+assert(thresholded[2].document.id == "edge" and thresholded[2].score == 1)
+assert(#min_score_runtime:retrieve("query", {
+    limit = 1, min_score = 1
+}) == 1)
+assert(#min_score_runtime:retrieve("query", {
+    limit = 10, min_score = 2.5
+}) == 0)
+assert(#min_score_runtime:retrieve("query", { limit = 10 }) == 3)
+-- Unknown options fail explicitly instead of being ignored, before
+-- any embedding call is spent.
+local embeddings_before = min_score_embeddings
+assert_error(function()
+    min_score_runtime:retrieve("query", { limit = 1, hybrid = true })
+end, "Unsupported retrieve option: hybrid")
+assert_error(function()
+    min_score_runtime:retrieve("query", { limit = 1, rerank = true })
+end, "Unsupported retrieve option: rerank")
+assert_error(function()
+    min_score_runtime:retrieve("query", {
+        limit = 1, min_score = math.huge
+    })
+end, "min_score must be a finite number")
+assert_error(function()
+    min_score_runtime:retrieve("query", {
+        limit = 1, min_score = "high"
+    })
+end, "min_score must be a finite number")
+assert(min_score_embeddings == embeddings_before)
+min_score_runtime:stop()
+
+-- A store without declared min-score support fails explicitly, also
+-- before the embedding call; a store that declares support but
+-- returns a below-threshold result violates the contract.
+local unsupported_embeddings = 0
+local unsupported_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        embed = function()
+            unsupported_embeddings = unsupported_embeddings + 1
+            return { vector = { 1, 0 }, model = "min-score-model" }
+        end
+    },
+    vector_store = {
+        upsert = function() end,
+        search = function()
+            return { { document = { id = "x", text = "x" }, score = 0.1 } }
+        end
+    }
+})
+unsupported_runtime:start()
+assert_error(function()
+    unsupported_runtime:retrieve("query", { limit = 1, min_score = 0.9 })
+end, "does not support min_score")
+assert(unsupported_embeddings == 0)
+unsupported_runtime:stop()
+
+local lying_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        embed = function()
+            return { vector = { 1, 0 }, model = "min-score-model" }
+        end
+    },
+    vector_store = {
+        supports_min_score = true,
+        upsert = function() end,
+        search = function(_, _, options)
+            assert(options.min_score == 0.9)
+            return { { document = { id = "x", text = "x" }, score = 0.1 } }
+        end
+    }
+})
+lying_runtime:start()
+assert_error(function()
+    lying_runtime:retrieve("query", { limit = 1, min_score = 0.9 })
+end, "below the requested min_score")
+lying_runtime:stop()
+
 print("retrieval tests passed")

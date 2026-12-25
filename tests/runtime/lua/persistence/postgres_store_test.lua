@@ -835,6 +835,43 @@ assert(search_results[1].document.id == "doc-1")
 assert(search_results[1].document.metadata.source == "test")
 assert(search_results[1].score == 0.875)
 assert(vector_store.dimensions == 3)
+assert(vector_store.supports_min_score == true)
+-- min_score is pushed into the filtered CTE as an inclusive score
+-- condition with a bind parameter, composing with the metadata
+-- filter, so below-threshold rows never consume a LIMIT slot.
+local queries_before_threshold = #fake_state.queries
+local threshold_results = vector_store:search({ 1, 0, 0 }, {
+    limit = 3,
+    model = "embedding-model",
+    dimensions = 3,
+    filter = { source = "test" },
+    min_score = 0.875,
+    timeout = 0.25,
+    total_timeout = 4
+})
+assert(#threshold_results == 1)
+local threshold_query
+for index = queries_before_threshold + 1, #fake_state.queries do
+    local query = fake_state.queries[index]
+    if query.statement:find("WITH filtered_documents", 1, true) then
+        threshold_query = query
+    end
+end
+assert(threshold_query ~= nil)
+assert(threshold_query.statement:find(
+    "AND 1 - (embedding <=> $1::vector) >= $6::double precision",
+    1, true), threshold_query.statement)
+assert(threshold_query.statement:find("metadata @> $5::jsonb", 1, true))
+assert(threshold_query.parameters[6] == "0.875")
+local bad_min_score_ok, bad_min_score_error = pcall(function()
+    vector_store:search({ 1, 0, 0 }, {
+        limit = 1, model = "embedding-model", dimensions = 3,
+        min_score = math.huge
+    })
+end)
+assert(not bad_min_score_ok)
+assert(tostring(bad_min_score_error):find(
+    "min_score must be a finite number", 1, true))
 local scan_page = vector_store:scan_entries({
     limit = 1,
     timeout = 0.25,

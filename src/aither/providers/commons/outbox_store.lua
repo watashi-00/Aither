@@ -573,6 +573,7 @@ function OutboxStore.new(kind, remote, options)
         store.supports_metadata_filter = remote.supports_metadata_filter
         store.supports_worker_transport =
             remote.supports_worker_transport
+        store.supports_min_score = remote.supports_min_score
         if type(remote.scan_entries) == "function" then
             store.scan_entries = function(_, options)
                 Cancellation.check(options, "Outbox store")
