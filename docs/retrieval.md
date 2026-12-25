@@ -106,7 +106,10 @@ portable across stores. Consumers rely on the returned ordering, not on
 cross-provider score comparisons. Built-in adapters return higher-is-better
 similarity: in-memory uses dot product by default or cosine similarity with
 `similarity = "cosine"`; PostgreSQL returns cosine similarity
-(`1 - cosine distance`); Qdrant returns the collection's cosine similarity.
+(`1 - cosine distance`); Qdrant returns the collection's cosine similarity,
+from its approximate HNSW index by default or from exact search over every
+admitted point with the adapter option `exact_search = true` (see
+[persistence.md](persistence.md)).
 Adapter and validation failures are raised to the host rather than converted
 to empty results.
 
@@ -408,8 +411,12 @@ Ollama embedding model, reporting recall@k and MRR for unchunked and two
 chunking configurations under an identical protocol (series 2:
 deduplication by source document before truncating to the evaluated
 depth, model task prefixes, Wilson and bootstrap intervals at n = 96,
-model digest and corpus hash in the report, and a declared minimum gate
-for the recorded protocol). The recorded run and its limits are in
+model digest, corpus hash, and store provenance in the report, and a
+declared minimum gate for the recorded protocol). Recorded runs cover
+two embedding models (nomic-embed-text and mxbai-embed-large) and two
+stores (in-memory and Qdrant with exact search), changed one variable
+at a time; the intervals overlap between models, so the corpus does not
+separate them. The recorded runs and their limits are in
 [benchmarks/retrieval/README.md](../benchmarks/retrieval/README.md). It
 catches gross retrieval breakage; it is not evidence of general RAG
 quality, and the harness produces no numbers without a real embedding

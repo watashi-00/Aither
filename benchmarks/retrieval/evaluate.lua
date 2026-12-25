@@ -23,8 +23,20 @@
 --   LUA_CPATH="build/native/lua/?.so;build/native/lua/?/?.so;;" \
 --   lua benchmarks/retrieval/evaluate.lua [--model NAME] [--base-url URL]
 --       [--document-prefix TEXT] [--query-prefix TEXT] [--output PATH]
+--       [--store memory|qdrant] [--qdrant-url URL]
+--       [--collection-prefix NAME] [--run-id ID]
 --   lua benchmarks/retrieval/evaluate.lua --self-test
 --   lua benchmarks/retrieval/evaluate.lua --validate-corpus
+--
+-- The store is the one deliberate variable beside the model: memory is
+-- the recorded protocol, qdrant runs the identical corpus, queries,
+-- configurations, prefixes, deduplication, and evaluated depth against
+-- a live Qdrant collection per configuration with exact (brute-force)
+-- cosine search, so the ranking is ground truth for that store rather
+-- than an HNSW approximation. Collections are created fresh under a
+-- run-scoped name, checked absent before indexing, and deleted after
+-- each configuration; the report records the server version, the
+-- collection names, and the cleanup outcome.
 --
 -- There is no raw limit option: a limit below the evaluated depth would
 -- silently relabel recall at a shallower depth as recall@5 or recall@10.
@@ -46,6 +58,33 @@ local DEFAULT_MODEL = "nomic-embed-text:latest"
 -- Task prefixes the nomic-embed-text model card requires for retrieval.
 local NOMIC_DOCUMENT_PREFIX = "search_document: "
 local NOMIC_QUERY_PREFIX = "search_query: "
+-- mxbai-embed-large takes no document prompt and requires this query
+-- prompt for retrieval (mixedbread-ai/mxbai-embed-large-v1 model card).
+-- Embedding its queries unprefixed would silently measure a usage the
+-- model was not trained for, so the harness defaults it like nomic.
+local MXBAI_QUERY_PREFIX =
+    "Represent this sentence for searching relevant passages: "
+
+-- Default task prefixes follow the model. Unknown models embed
+-- unprefixed unless the caller passes explicit prefixes; the report
+-- records the exact strings either way.
+local function default_prefixes(model)
+    if model:match("^nomic%-embed%-text") then
+        return NOMIC_DOCUMENT_PREFIX, NOMIC_QUERY_PREFIX
+    end
+    if model:match("^mxbai%-embed%-large") then
+        return "", MXBAI_QUERY_PREFIX
+    end
+    return "", ""
+end
+
+-- One fresh Qdrant collection per configuration, scoped to the run so
+-- a leftover collection from an earlier run can never be silently
+-- reused; the harness also checks the name is absent before indexing.
+local function collection_name(prefix, run_id, configuration_name)
+    return prefix .. "_" .. run_id .. "_"
+        .. configuration_name:gsub("-", "_")
+end
 
 -- Minimum gate for the recorded protocol only (corpus v2, the default
 -- model, its task prefixes). It is a gross-breakage floor for this
@@ -306,8 +345,12 @@ local function bootstrap_mean_interval(values)
 end
 
 local function gate_verdict(corpus, options, summary)
+    -- The recorded protocol includes the in-memory store; the same
+    -- model on another store is a different measurement and the gate
+    -- is reported as not applicable there instead of silently applied.
     local applicable = corpus.version == GATE.corpus_version
         and options.model == GATE.model
+        and (options.store or "memory") == "memory"
         and options.document_prefix == NOMIC_DOCUMENT_PREFIX
         and options.query_prefix == NOMIC_QUERY_PREFIX
     if not applicable then
@@ -482,6 +525,31 @@ local function self_test()
     summary.recall_at_3 = 1
     assert(gate_verdict({ version = 1 }, recorded, summary)
         == "not_applicable")
+    -- The gate belongs to the recorded in-memory protocol; the same
+    -- model and prefixes on Qdrant do not inherit it.
+    recorded.store = "qdrant"
+    assert(gate_verdict({ version = 2 }, recorded, summary)
+        == "not_applicable")
+    recorded.store = "memory"
+    assert(gate_verdict({ version = 2 }, recorded, summary) == "pass")
+
+    -- Default prefixes follow the model card: nomic prefixes both
+    -- sides, mxbai prefixes queries only, unknown models neither.
+    local document_prefix, query_prefix =
+        default_prefixes("nomic-embed-text:latest")
+    assert(document_prefix == NOMIC_DOCUMENT_PREFIX
+        and query_prefix == NOMIC_QUERY_PREFIX)
+    document_prefix, query_prefix =
+        default_prefixes("mxbai-embed-large:latest")
+    assert(document_prefix == "" and query_prefix == MXBAI_QUERY_PREFIX)
+    document_prefix, query_prefix = default_prefixes("other-model:latest")
+    assert(document_prefix == "" and query_prefix == "")
+
+    -- Qdrant collection names are run-scoped and configuration-scoped,
+    -- with hyphens normalized to the collection name alphabet.
+    assert(collection_name("aither_retrieval_eval", "20261225",
+        "chunk-280-40")
+        == "aither_retrieval_eval_20261225_chunk_280_40")
 
     print("retrieval evaluation self-test passed")
 end
@@ -494,6 +562,10 @@ local function parse_args()
         output = nil,
         document_prefix = nil,
         query_prefix = nil,
+        store = "memory",
+        qdrant_url = nil,
+        collection_prefix = nil,
+        run_id = nil,
         self_test = false,
         validate_corpus = false
     }
@@ -519,6 +591,14 @@ local function parse_args()
             options.corpus = value()
         elseif flag == "--output" then
             options.output = value()
+        elseif flag == "--store" then
+            options.store = value()
+        elseif flag == "--qdrant-url" then
+            options.qdrant_url = value()
+        elseif flag == "--collection-prefix" then
+            options.collection_prefix = value()
+        elseif flag == "--run-id" then
+            options.run_id = value()
         elseif flag == "--self-test" then
             options.self_test = true
         elseif flag == "--validate-corpus" then
@@ -528,17 +608,42 @@ local function parse_args()
         end
         index = index + 1
     end
-    -- Default prefixes follow the model: the nomic task prefixes only
-    -- apply to nomic-embed-text. Any other model embeds unprefixed
-    -- unless the caller passes explicit prefixes, and the report
-    -- records the exact strings either way.
+    if options.store ~= "memory" and options.store ~= "qdrant" then
+        fail("--store must be memory or qdrant, got "
+            .. tostring(options.store))
+    end
+    if options.store == "qdrant" then
+        options.qdrant_url = (options.qdrant_url
+            or "http://127.0.0.1:6333"):gsub("/+$", "")
+        options.collection_prefix = options.collection_prefix
+            or "aither_retrieval_eval"
+        options.run_id = options.run_id or tostring(os.time())
+        if not options.collection_prefix:match("^[A-Za-z0-9_-]+$") then
+            fail("--collection-prefix must contain only letters, digits,"
+                .. " underscores, and hyphens")
+        end
+        if not options.run_id:match("^[A-Za-z0-9_-]+$") then
+            fail("--run-id must contain only letters, digits,"
+                .. " underscores, and hyphens")
+        end
+    elseif options.qdrant_url ~= nil
+        or options.collection_prefix ~= nil
+        or options.run_id ~= nil then
+        -- A Qdrant option without --store qdrant would otherwise be
+        -- silently ignored while the run measured the memory store.
+        fail("--qdrant-url, --collection-prefix, and --run-id require"
+            .. " --store qdrant")
+    end
+    -- Default prefixes follow the model card (see default_prefixes);
+    -- explicit flags override either side, and the report records the
+    -- exact strings either way.
+    local default_document, default_query =
+        default_prefixes(options.model)
     if options.document_prefix == nil then
-        options.document_prefix = options.model:match("^nomic%-embed%-text")
-            and NOMIC_DOCUMENT_PREFIX or ""
+        options.document_prefix = default_document
     end
     if options.query_prefix == nil then
-        options.query_prefix = options.model:match("^nomic%-embed%-text")
-            and NOMIC_QUERY_PREFIX or ""
+        options.query_prefix = default_query
     end
     return options
 end
@@ -580,6 +685,69 @@ local function model_provenance(options)
     }
 end
 
+-- Direct Qdrant HTTP for the three things the VectorStore contract
+-- deliberately does not expose: reading the server version for
+-- provenance, proving a run-scoped collection does not exist yet, and
+-- deleting that collection after the configuration measured it.
+local function qdrant_request(options, method, path, soft)
+    local HTTP = require("aither.protocols.http")
+    local transport = require("aither.transport.native")
+    local ok, response = pcall(HTTP.request, transport,
+        options.qdrant_url .. path, method,
+        { ["Content-Type"] = "application/json" }, "",
+        { timeout_ms = 30000, total_timeout_ms = 30000 })
+    if not ok then
+        if soft then
+            return nil, tostring(response)
+        end
+        fail("Qdrant " .. method .. " " .. path .. " failed: "
+            .. tostring(response) .. " (is Qdrant running at "
+            .. options.qdrant_url .. "?)")
+    end
+    return response
+end
+
+-- Best-effort collection cleanup for success and failure paths alike:
+-- returns "deleted" or a failure label the caller records or warns
+-- about, never raises, so cleanup cannot mask the measured result or
+-- the original configuration error.
+local function delete_qdrant_collection(options, collection)
+    local deleted, transport_error = qdrant_request(options, "DELETE",
+        "/collections/" .. collection, true)
+    if deleted == nil then
+        return "failed_transport: " .. tostring(transport_error)
+    end
+    if deleted.status >= 200 and deleted.status < 300 then
+        return "deleted"
+    end
+    return "failed_http_" .. deleted.status
+end
+
+local function qdrant_provenance(options)
+    local response = qdrant_request(options, "GET", "/")
+    if response.status < 200 or response.status >= 300 then
+        fail("Qdrant GET / returned HTTP " .. response.status
+            .. " at " .. options.qdrant_url)
+    end
+    local decoded_ok, decoded = pcall(JSON.decode, response.body)
+    if not decoded_ok or type(decoded) ~= "table"
+        or type(decoded.version) ~= "string"
+        or decoded.version == "" then
+        fail("Qdrant server version cannot be read from "
+            .. options.qdrant_url .. "/; refusing to report numbers"
+            .. " without store provenance")
+    end
+    return {
+        kind = "qdrant",
+        base_url = options.qdrant_url,
+        server_version = decoded.version,
+        distance = "Cosine",
+        exact_search = true,
+        collection_prefix = options.collection_prefix,
+        run_id = options.run_id
+    }
+end
+
 local function source_id(document)
     if document.metadata and document.metadata.aither_source_id then
         return document.metadata.aither_source_id
@@ -597,11 +765,44 @@ local function run_configuration(corpus, options, configuration)
         base_url = options.base_url
     })
     local provider = prefixing_provider(inner, options)
+
+    -- Probe the embedding space through the same provider so the report
+    -- logs the dimensions the model actually returned. The probe runs
+    -- before indexing because a fixed-dimension store (Qdrant) needs
+    -- the dimension count at construction; the probe text is never
+    -- indexed or queried, so its timing cannot affect any ranking.
+    provider.current_prefix = provider.query_prefix
+    local probe = provider:embed("dimension probe", { timeout = 120 })
+
+    local store
+    local collection = nil
+    if options.store == "qdrant" then
+        local QdrantVectorStore =
+            require("aither.providers.qdrant.vector_store")
+        collection = collection_name(options.collection_prefix,
+            options.run_id, configuration.name)
+        local existing = qdrant_request(options, "GET",
+            "/collections/" .. collection)
+        if existing.status ~= 404 then
+            fail("Qdrant collection " .. collection .. " already exists"
+                .. " (HTTP " .. existing.status .. "); refusing to"
+                .. " measure into a collection this run did not create"
+                .. " empty, pick another --run-id")
+        end
+        store = QdrantVectorStore.new({
+            base_url = options.qdrant_url,
+            collection = collection,
+            dimensions = #probe.vector,
+            exact_search = true
+        })
+    else
+        store = MemoryVectorStore.new({ similarity = "cosine" })
+    end
     local runtime = Aither.new({
         timeout = 120,
         total_timeout = 300,
         embedding_provider = provider,
-        vector_store = MemoryVectorStore.new({ similarity = "cosine" })
+        vector_store = store
     })
     runtime:start()
 
@@ -615,11 +816,7 @@ local function run_configuration(corpus, options, configuration)
     end
     provider.current_prefix = provider.document_prefix
     local indexed = runtime:index_documents(documents, index_options)
-
-    -- Probe the embedding space through the same provider so the report
-    -- logs the dimensions the model actually returned.
     provider.current_prefix = provider.query_prefix
-    local probe = provider:embed("dimension probe", { timeout = 120 })
 
     local totals = { mrr = 0 }
     local hits = {}
@@ -638,17 +835,20 @@ local function run_configuration(corpus, options, configuration)
         local results = runtime:retrieve(query.text, {
             limit = indexed
         })
+        -- error(), not fail(): main catches configuration errors,
+        -- deletes the run-scoped Qdrant collection, and only then
+        -- exits, so a failed configuration leaves no litter.
         if #results ~= indexed then
-            fail("configuration " .. configuration.name .. " query "
+            error("configuration " .. configuration.name .. " query "
                 .. query.id .. " returned " .. #results
-                .. " raw results for " .. indexed .. " indexed entries")
+                .. " raw results for " .. indexed .. " indexed entries", 0)
         end
         local ranked_ids, ranked_scores, distinct =
             deduplicate(results, source_id)
         if distinct ~= #corpus.documents then
-            fail("configuration " .. configuration.name .. " query "
+            error("configuration " .. configuration.name .. " query "
                 .. query.id .. " deduplicated to " .. distinct
-                .. " sources for " .. #corpus.documents .. " documents")
+                .. " sources for " .. #corpus.documents .. " documents", 0)
         end
         local raw_ids = {}
         for _, result in ipairs(results) do
@@ -688,6 +888,21 @@ local function run_configuration(corpus, options, configuration)
         }
     end
     runtime:stop()
+
+    -- Delete the run-scoped collection this configuration created. A
+    -- cleanup failure does not invalidate the measured ranking, but it
+    -- is recorded and warned about instead of leaving silent litter on
+    -- the server.
+    local collection_cleanup = JSON.null
+    if collection ~= nil then
+        collection_cleanup =
+            delete_qdrant_collection(options, collection)
+        if collection_cleanup ~= "deleted" then
+            io.stderr:write("warning: Qdrant collection " .. collection
+                .. " cleanup " .. collection_cleanup
+                .. "; delete it manually\n")
+        end
+    end
 
     local query_count = #corpus.queries
     local function margin_summary(field)
@@ -730,6 +945,8 @@ local function run_configuration(corpus, options, configuration)
         raw_fetch_limit = indexed,
         dimensions = #probe.vector,
         model = probe.model,
+        collection = collection or JSON.null,
+        collection_cleanup = collection_cleanup,
         summary = summary,
         gate = gate_verdict(corpus, options, summary),
         per_query = per_query
@@ -762,6 +979,16 @@ local function main()
     end
 
     local provenance = model_provenance(options)
+    local store_provenance
+    if options.store == "qdrant" then
+        store_provenance = qdrant_provenance(options)
+    else
+        store_provenance = {
+            kind = "memory",
+            similarity = "cosine",
+            exact_search = true
+        }
+    end
     local started = os.time()
     local configurations = {}
     for _, configuration in ipairs(CONFIGURATIONS) do
@@ -770,10 +997,28 @@ local function main()
         local ok, result = pcall(
             run_configuration, corpus, options, configuration)
         if not ok then
+            if options.store == "qdrant" then
+                -- The failed configuration may have created its
+                -- collection before failing; remove it so a failed run
+                -- leaves no litter behind either.
+                local collection = collection_name(
+                    options.collection_prefix, options.run_id,
+                    configuration.name)
+                local cleanup =
+                    delete_qdrant_collection(options, collection)
+                if cleanup ~= "deleted" then
+                    io.stderr:write("warning: Qdrant collection "
+                        .. collection .. " cleanup " .. cleanup
+                        .. "; delete it manually\n")
+                end
+            end
             fail("configuration " .. configuration.name
                 .. " failed: " .. tostring(result)
                 .. " (is Ollama running at " .. options.base_url
-                .. " with model " .. options.model .. " pulled?)")
+                .. " with model " .. options.model .. " pulled"
+                .. (options.store == "qdrant"
+                    and ", and Qdrant at " .. options.qdrant_url or "")
+                .. "?)")
         end
         configurations[#configurations + 1] = result
     end
@@ -794,7 +1039,9 @@ local function main()
         model_details = provenance.details,
         ollama_version = provenance.ollama_version,
         base_url = options.base_url,
-        vector_store = "memory (cosine)",
+        vector_store = options.store == "qdrant"
+            and "qdrant (cosine, exact search)" or "memory (cosine)",
+        store_provenance = store_provenance,
         document_prefix = options.document_prefix,
         query_prefix = options.query_prefix,
         evaluated_depth_distinct_sources = EVALUATED_DEPTH,
@@ -807,7 +1054,7 @@ local function main()
             .. " resamples",
         gate = {
             applies_to = "corpus v" .. GATE.corpus_version .. ", model "
-                .. GATE.model .. ", nomic task prefixes",
+                .. GATE.model .. ", nomic task prefixes, memory store",
             recall_at_1_min = GATE.recall_at_1_min,
             recall_at_3_min = GATE.recall_at_3_min,
             mrr_min = GATE.mrr_min,
@@ -830,10 +1077,10 @@ local function main()
     print(string.format(
         "protocol series %d, corpus v%d: %d documents, %d queries, "
             .. "model %s (digest %s), depth %d distinct sources, "
-            .. "store memory/cosine",
+            .. "store %s",
         PROTOCOL_SERIES, corpus.version, #corpus.documents,
         #corpus.queries, options.model, provenance.digest,
-        EVALUATED_DEPTH))
+        EVALUATED_DEPTH, report.vector_store))
     local gate_failed = false
     for _, configuration in ipairs(configurations) do
         local summary = configuration.summary

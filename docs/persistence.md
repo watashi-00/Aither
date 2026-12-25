@@ -196,6 +196,14 @@ for loopback URLs. Keep credentials in host-managed secrets. The reproducible
 Qdrant 1.20.3 integration setup is in
 [examples/runtime/persistence/qdrant](../examples/runtime/persistence/qdrant/README.md).
 
+Search uses Qdrant's approximate HNSW index by default. Setting
+`exact_search = true` in the adapter options sends Qdrant's
+`params.exact`, so every search scores all points the filter admits
+instead of traversing the index. Exact search costs a full scan per
+query; it fits small collections and measurements that need a
+reproducible ranking rather than an ANN approximation. The default
+keeps existing configurations on approximate search unchanged.
+
 ## First-party SQL decision
 
 PostgreSQL with pgvector 0.8.7 is the first-party SQL target for M3, tested

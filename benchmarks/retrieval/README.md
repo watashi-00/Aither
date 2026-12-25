@@ -38,9 +38,20 @@ corpus bytes, not only to a version number.
 ## Protocol (series 2)
 
 Every configuration runs the identical protocol: same corpus, same queries,
-same embedding model, same in-memory VectorStore with cosine similarity,
+same embedding model, same VectorStore with cosine similarity,
 same evaluated depth of 10 distinct source documents. Only chunking
-changes:
+changes within a run. Across runs, the model and the store are the two
+deliberate variables, changed one at a time against the recorded run so
+a difference can be attributed: a second model on the recorded store,
+the recorded model on a second store, and the combination. The second
+store is Qdrant with exact search (`exact_search = true`, Qdrant
+`params.exact`), which scores every point the filter admits instead of
+traversing the HNSW index; without it the ranking would be an ANN
+approximation and not the same protocol. Each Qdrant configuration
+indexes into a fresh run-scoped collection that the harness checks is
+absent before indexing and deletes afterwards, and the report records
+the Qdrant server version, collection names, and cleanup outcome next
+to the model digest.
 
 | Configuration | Chunking |
 | --- | --- |
@@ -59,9 +70,13 @@ below the evaluated depth would relabel recall at a shallower depth as
 recall@5 or recall@10.
 
 Document chunks are embedded with the document task prefix and queries
-with the query task prefix the recorded model expects
-(`search_document: ` and `search_query: ` for nomic-embed-text, applied to
-every chunk, not only the first). Other models embed unprefixed unless
+with the query task prefix the model expects, applied to every chunk,
+not only the first. The harness defaults follow the model card:
+nomic-embed-text takes `search_document: ` and `search_query: `;
+mxbai-embed-large takes no document prompt and the query prompt
+`Represent this sentence for searching relevant passages: `. Embedding
+either model without its documented prefixes would silently measure a
+usage it was not trained for. Other models embed unprefixed unless
 `--document-prefix` and `--query-prefix` say otherwise; the exact prefix
 strings are recorded in the report either way.
 
@@ -88,15 +103,15 @@ no numbers.
 ### Minimum gate
 
 For the recorded protocol only (corpus v2, `nomic-embed-text:latest`, its
-task prefixes) the harness enforces a minimum gate and exits nonzero when
-any configuration falls below it: recall@1 at least 0.875 (84/96),
-recall@3 at least 0.9375 (90/96), MRR at least 0.90. The thresholds keep
-the v1 proportions at the larger n. It is a
+task prefixes, the in-memory store) the harness enforces a minimum gate
+and exits nonzero when any configuration falls below it: recall@1 at
+least 0.875 (84/96), recall@3 at least 0.9375 (90/96), MRR at least
+0.90. The thresholds keep the v1 proportions at the larger n. It is a
 gross-breakage floor for this corpus and protocol, sized to allow a few
 queries to flip while catching broken model wiring, chunking, prefixes,
 or ranking. Passing it is not evidence of general retrieval quality, and
 outside the recorded protocol the gate is reported as not applicable
-rather than silently applied to another corpus or model.
+rather than silently applied to another corpus, model, or store.
 
 CI runs the harness offline checks (`--self-test` and
 `--validate-corpus`: metric arithmetic, deduplication before truncation,
@@ -134,6 +149,25 @@ native/.deps/lua-5.5.1/lua benchmarks/retrieval/evaluate.lua \
     --output /tmp/retrieval-result.json
 ```
 
+Second model on the recorded store, and the recorded model on Qdrant
+(a disposable container is enough; the harness creates and deletes its
+own collections and fails explicitly when Qdrant is unreachable or its
+version cannot be read):
+
+```bash
+ollama pull mxbai-embed-large:latest
+native/.deps/lua-5.5.1/lua benchmarks/retrieval/evaluate.lua \
+    --model mxbai-embed-large:latest --store memory \
+    --output /tmp/retrieval-mxbai-memory.json
+
+docker run -d --name aither-rag-eval-qdrant \
+    -p 127.0.0.1:6333:6333 qdrant/qdrant:v1.20.3
+native/.deps/lua-5.5.1/lua benchmarks/retrieval/evaluate.lua \
+    --model nomic-embed-text:latest --store qdrant \
+    --output /tmp/retrieval-nomic-qdrant.json
+docker rm -f aither-rag-eval-qdrant
+```
+
 Offline checks that need no model:
 
 ```bash
@@ -144,10 +178,14 @@ native/.deps/lua-5.5.1/lua benchmarks/retrieval/evaluate.lua --validate-corpus
 The JSON report logs the protocol series, corpus version, corpus SHA-256
 and byte count, document and query counts, document character range,
 model name, full model digest and details from `/api/tags`, Ollama server
-version, base URL, task prefixes, evaluated depth, gate thresholds and
-per-configuration verdict, indexed entries, raw fetch limit, embedding
-dimensions returned by the model, per-query rankings with scores and both
-margins, and per-configuration summaries with hit counts and intervals.
+version, base URL, task prefixes, store provenance (kind and similarity,
+plus Qdrant server version, distance, exact-search flag, collection
+prefix, and run id when Qdrant is the store), evaluated depth, gate
+thresholds and per-configuration verdict, indexed entries, raw fetch
+limit, embedding dimensions returned by the model, per-configuration
+collection name and cleanup outcome, per-query rankings with scores and
+both margins, and per-configuration summaries with hit counts and
+intervals.
 Raw result files are local artifacts; do not commit them. Record the
 summary table here instead.
 
@@ -190,17 +228,80 @@ at rank 10 unchunked and outside the evaluated depth under
 chunks again narrowed the raw margin, because the runner-up raw entry is
 usually another chunk of the winning document.
 
+## Recorded runs: second model and second store (series 2, corpus v2)
+
+2026-12-25, same maintainer machine and corpus bytes as above (SHA-256
+`c1f622360601e9aa97c284b099e93c1e9122ed0bcb1b739bb8d87542d79c9d42`),
+Ollama 0.40.25, identical protocol with one variable changed at a time.
+The gate is not applicable outside the recorded protocol and is
+reported as such in these runs; no threshold was applied to them.
+
+Second model, recorded store: `mxbai-embed-large:latest` (digest
+`468836162de7f81e041c43663fedbbba921dcea9b9fefea135685a39b2d83dd8`,
+334M, F16, 1024 dimensions, 512-token context), no document prefix,
+query prefix `Represent this sentence for searching relevant passages: `,
+in-memory store with cosine similarity. Two consecutive runs produced
+identical summaries and identical deduplicated rankings.
+
+| Configuration | Indexed | recall@1 | recall@3 | recall@5 | recall@10 | MRR | Mean source margin | Min source margin | Mean raw margin |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `unchunked` | 120 | 0.9375 (90/96) | 0.9896 (95/96) | 1.0000 (96/96) | 1.0000 (96/96) | 0.9661 | 0.0814 | 0.0012 | 0.0814 |
+| `chunk-600-80` | 236 | 0.9167 (88/96) | 0.9896 (95/96) | 1.0000 (96/96) | 1.0000 (96/96) | 0.9557 | 0.0784 | 0.0008 | 0.0664 |
+| `chunk-280-40` | 402 | 0.9583 (92/96) | 1.0000 (96/96) | 1.0000 (96/96) | 1.0000 (96/96) | 0.9774 | 0.0808 | 0.0003 | 0.0427 |
+
+Intervals at n = 96: recall@1 95% Wilson intervals are 0.8703 to 0.9710
+(unchunked), 0.8441 to 0.9572 (`chunk-600-80`), and 0.8977 to 0.9837
+(`chunk-280-40`); recall@3 intervals are 0.9433 to 0.9982, 0.9433 to
+0.9982, and 0.9615 to 1.0000. MRR bootstrap intervals are 0.9375 to
+0.9896, 0.9245 to 0.9818, and 0.9531 to 0.9948. Every recall@1 and MRR
+interval overlaps the corresponding nomic-embed-text interval above, so
+this corpus does not separate the two models; the ordering between them
+per configuration (mxbai ahead unchunked, behind at `chunk-600-80`,
+equal at `chunk-280-40`) is observed ordering, not a measured advantage
+for either model.
+
+Second store, recorded model: `nomic-embed-text:latest` (same digest
+and prefixes as the recorded run) on Qdrant 1.20.3 (disposable
+container, cosine collections, exact search), one fresh collection per
+configuration, deleted after each configuration. Two consecutive runs
+produced identical summaries and identical deduplicated rankings. Every
+summary figure, including margins, reproduced the recorded in-memory
+table exactly at the reported precision:
+
+| Configuration | Indexed | recall@1 | recall@3 | recall@5 | recall@10 | MRR | Mean source margin | Min source margin | Mean raw margin |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `unchunked` | 120 | 0.9271 (89/96) | 0.9792 (94/96) | 0.9896 (95/96) | 1.0000 (96/96) | 0.9550 | 0.0746 | 0.0008 | 0.0746 |
+| `chunk-600-80` | 236 | 0.9479 (91/96) | 0.9792 (94/96) | 0.9896 (95/96) | 0.9896 (95/96) | 0.9644 | 0.0752 | 0.0023 | 0.0673 |
+| `chunk-280-40` | 402 | 0.9583 (92/96) | 1.0000 (96/96) | 1.0000 (96/96) | 1.0000 (96/96) | 0.9774 | 0.0663 | 0.0011 | 0.0363 |
+
+That is the expected result when both stores rank the same embeddings
+exactly by cosine: the store changed, the measurement did not. It
+validates the Qdrant adapter path (indexing, payload, model filter,
+exact search, deduplication inputs) against the in-memory ground truth
+on this corpus. It says nothing about approximate HNSW search, which
+this protocol deliberately bypasses, and nothing about PostgreSQL or
+pgvector ranking, which remains unmeasured here.
+
+The combination, mxbai-embed-large on Qdrant exact search, reproduced
+the mxbai in-memory summaries at the reported precision in every
+configuration. Per-query deduplicated rankings were identical except
+one adjacent swap at ranks 6 and 7 in `chunk-280-40`, where the two
+source scores differed by about 1e-7 in memory; Qdrant stores vectors
+as float32, so ordering at that separation is storage precision, not a
+ranking difference either store can claim.
+
 ## Limits
 
 - 96 queries over 120 documents pin the figures down better than v1 did,
   and the intervals above still span several points of recall. This gate
   catches gross breakage (wrong model wiring, missing task prefixes,
   broken chunking, broken ranking) and little else.
-- One embedding model, one store, English technical text only, authored
-  for this evaluation rather than sampled from a production corpus.
-  Nothing here measures other models, PostgreSQL or Qdrant ranking,
-  metadata filters, long-form documents beyond 1275 characters, or
-  answer quality of a downstream chat model.
+- Two embedding models and two stores (in-memory and Qdrant exact
+  search), English technical text only, authored for this evaluation
+  rather than sampled from a production corpus. Nothing here measures
+  other models, PostgreSQL or pgvector ranking, approximate HNSW
+  search, metadata filters, long-form documents beyond 1275
+  characters, or answer quality of a downstream chat model.
 - Retrieving every indexed entry to deduplicate before truncation is an
   evaluation protocol for a 120-document corpus, not a production
   retrieval pattern.
