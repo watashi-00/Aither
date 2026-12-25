@@ -128,6 +128,38 @@ local function make_transport(options)
                         status = "ok"
                     })
                 elseif method == "POST"
+                    and path == "/collections/documents/points/scroll" then
+                    local ids = {}
+                    for point_id in pairs(state.points) do
+                        ids[#ids + 1] = point_id
+                    end
+                    table.sort(ids)
+                    local points = {}
+                    local next_offset
+                    local started = decoded_body.offset == nil
+                    for _, point_id in ipairs(ids) do
+                        if started then
+                            if #points < decoded_body.limit then
+                                points[#points + 1] = {
+                                    id = point_id,
+                                    payload = state.points[point_id].payload
+                                }
+                            else
+                                next_offset = points[#points].id
+                                break
+                            end
+                        elseif point_id == decoded_body.offset then
+                            started = true
+                        end
+                    end
+                    response_body = JSON.encode({
+                        result = {
+                            points = points,
+                            next_page_offset = next_offset or JSON.null
+                        },
+                        status = "ok"
+                    })
+                elseif method == "POST"
                     and path == "/collections/documents/points/count" then
                     local matches = 0
                     for _, point in pairs(state.points) do
@@ -381,5 +413,33 @@ local remaining = filter_store:search({ 1, 0, 0 }, {
 })
 assert(#remaining == 1)
 assert(remaining[1].document.id == "chunk-1")
+
+-- scan_entries pages through the scroll API without vectors.
+assert(filter_store.dimensions == 3)
+assert(filter_store:upsert({
+    {
+        document = { id = "chunk-3", text = "three" },
+        vector = { 0, 1, 0 }, model = "old-model", dimensions = 3
+    }
+}) == true)
+local scanned_ids = {}
+local scan_cursor
+repeat
+    local page = filter_store:scan_entries({
+        limit = 1, cursor = scan_cursor
+    })
+    assert(#page.entries == 1)
+    assert(page.entries[1].document.text ~= nil)
+    assert(page.entries[1].dimensions == 3)
+    assert(page.entries[1].model == "embedding-model"
+        or page.entries[1].model == "old-model")
+    scanned_ids[page.entries[1].document.id] = true
+    scan_cursor = page.next_cursor
+until scan_cursor == nil
+assert(scanned_ids["chunk-1"] and scanned_ids["chunk-3"])
+local scroll_request = filter_state.requests[#filter_state.requests]
+assert(scroll_request.path == "/collections/documents/points/scroll")
+assert(scroll_request.body.with_vector == false)
+assert(scroll_request.body.with_payload == true)
 
 print("Qdrant VectorStore tests passed")

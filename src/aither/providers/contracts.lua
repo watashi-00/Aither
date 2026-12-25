@@ -34,8 +34,9 @@ local CONTRACTS = {
         name = "vector_store",
         required = { "upsert", "search" },
         required_message = "must expose upsert and search functions",
-        optional_functions = { "delete", "delete_matching", "close" },
-        optional_booleans = { "supports_metadata_filter" }
+        optional_functions = { "delete", "delete_matching", "scan_entries", "close" },
+        optional_booleans = { "supports_metadata_filter" },
+        optional_positive_integers = { "dimensions" }
     },
     session_store = {
         name = "session_store",
@@ -88,6 +89,15 @@ function ProviderContracts.validate(capability, provider)
         if provider[name] ~= nil and type(provider[name]) ~= "boolean" then
             return false, contract.name .. "." .. name
                 .. " must be a boolean when provided"
+        end
+    end
+    for _, name in ipairs(contract.optional_positive_integers or {}) do
+        if provider[name] ~= nil
+            and not (type(provider[name]) == "number"
+                and provider[name] > 0
+                and provider[name] == math.floor(provider[name])) then
+            return false, contract.name .. "." .. name
+                .. " must be a positive integer when provided"
         end
     end
     for _, name in ipairs(contract.optional_tables or {}) do

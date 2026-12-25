@@ -82,6 +82,28 @@ local function exercise_vector_store(name, store)
     }))
     assert(#none == 0, name .. " metadata filter no match")
 
+    -- scan_entries pages every stored document with its embedding
+    -- model and dimensions, for embedding migration.
+    assert(store.dimensions == 3, name .. " declared dimensions")
+    local scanned = {}
+    local cursor
+    repeat
+        local page = store:scan_entries({ limit = 2, cursor = cursor })
+        assert(#page.entries <= 2, name .. " scan page size")
+        for _, scanned_entry in ipairs(page.entries) do
+            assert(scanned_entry.model == "live-embedding-model",
+                name .. " scan model")
+            assert(scanned_entry.dimensions == 3,
+                name .. " scan dimensions")
+            assert(scanned_entry.document.text ~= "",
+                name .. " scan text")
+            scanned[scanned_entry.document.id] = true
+        end
+        cursor = page.next_cursor
+    until cursor == nil
+    assert(scanned[chunk1] and scanned[chunk2] and scanned[other],
+        name .. " scan coverage")
+
     -- Reindex cleanup: remove stale chunks of the source, keeping the
     -- freshly written chunk1.
     local removed = store:delete_matching(
