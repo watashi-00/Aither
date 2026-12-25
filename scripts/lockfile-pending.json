@@ -1,5 +1,5 @@
 {
-  "comment": "Declared lockfile mismatches that exist only between the 0.9.0 version bump and npm publish. scripts/check-lockfiles.py fails on any mismatch not listed here and on any entry here that no longer mismatches. After publishing 0.9.0, run python3 scripts/regenerate-lockfiles.py, which refreshes every lockfile, clears this list and verifies in strict mode.",
+  "comment": "Declared lockfile mismatches that exist only between a version bump and npm publish. scripts/check-lockfiles.py fails on any mismatch not listed here and on any entry here that no longer mismatches. After npm publish, the lockfiles-post-publish workflow regenerates every lockfile, clears this list, verifies in strict mode and opens the regeneration pull request; python3 scripts/regenerate-lockfiles.py is the manual fallback.",
   "pending": [
     {
       "key": "sdks/aither-js:node_modules/@aither-runtime/sdk-js-darwin-arm64:internal-version",

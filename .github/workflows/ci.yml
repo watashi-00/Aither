@@ -67,7 +67,7 @@ jobs:
 
       - name: Check lockfiles cannot install a different version
         run: |
-          python3 -m unittest scripts/test_check_lockfiles.py
+          python3 -m unittest scripts/test_check_lockfiles.py scripts/test_regenerate_lockfiles.py
           python3 scripts/check-lockfiles.py
 
       - name: Test devkit packaging and retention scripts

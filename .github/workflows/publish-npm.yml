@@ -39,3 +39,19 @@ jobs:
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
+
+  # Lockfiles resolve the internal packages of the release, so they
+  # can only be regenerated once those packages exist on npm. This
+  # job runs only when the publish job actually published, never for
+  # validation dispatches or fork runs without a token, and opens
+  # the regeneration pull request without a manual release-day step.
+  lockfiles:
+    needs: publish
+    if: needs.publish.outputs.published == 'true'
+    uses: ./.github/workflows/lockfiles-post-publish.yml
+    with:
+      dry_run: false
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
