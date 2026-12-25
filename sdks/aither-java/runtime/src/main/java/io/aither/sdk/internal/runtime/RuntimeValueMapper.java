@@ -7,6 +7,7 @@ import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AgentApprovalRequest;
@@ -180,10 +181,23 @@ public final class RuntimeValueMapper {
             requireNonNegativeLong(status.get("total"), "total entry count"),
             requireNonNegativeLong(status.get("matching"), "matching entry count"),
             requireNonNegativeLong(status.get("stale"), "stale entry count"),
+            requireNonNegativeLong(status.get("tombstones"), "tombstone count"),
             staleModels,
             storeDimensions == null ? null
                 : requirePositiveInt(storeDimensions, "store dimensions"),
             accepts
+        );
+    }
+
+    /** Converts a tombstone prune result returned by the Lua Runtime. */
+    public static PruneTombstonesResult readPruneTombstonesResult(
+        Object value
+    ) {
+        Map<?, ?> result = requireMap(value, "prune tombstones result");
+        return new PruneTombstonesResult(
+            requireNonNegativeLong(result.get("pruned"), "pruned count"),
+            requireNonNegativeLong(
+                result.get("backfilled"), "backfilled count")
         );
     }
 

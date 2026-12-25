@@ -1,6 +1,8 @@
 local Validation = require("aither.utils.validation")
 local MetadataFilter = require("aither.providers.commons.metadata_filter")
 local Cancellation = require("aither.transport.cancellation")
+local TombstoneRetention = require(
+    "aither.providers.commons.tombstone_retention")
 
 local MemoryVectorStore = {}
 local DEFAULT_MAX_DOCUMENTS = 10000
@@ -128,6 +130,12 @@ function MemoryVectorStore.new(options)
     if similarity ~= "dot" and similarity ~= "cosine" then
         error("In-memory VectorStore similarity must be 'dot' or 'cosine'", 2)
     end
+    local tombstone_retention = TombstoneRetention.validate_retention(
+        options.tombstone_retention_seconds, "In-memory VectorStore")
+    if options.clock ~= nil and type(options.clock) ~= "function" then
+        error("In-memory VectorStore clock must be a function", 2)
+    end
+    local clock = options.clock or os.time
 
     local entries_by_id = {}
     local entry_count = 0
@@ -135,12 +143,46 @@ function MemoryVectorStore.new(options)
     -- migration rerun from resurrecting an ID deleted only from the
     -- target; an explicit upsert of the ID clears it. Tombstones are
     -- not documents: search never returns them and they do not count
-    -- against max_documents.
+    -- against max_documents. Each tombstone carries its deletion
+    -- time; expired ones are pruned automatically on writes and on
+    -- demand, never inside the retention window.
     local tombstones_by_id = {}
+    local last_prune_at
+
+    local function prune_tombstones(retention, now)
+        local cutoff = now - retention
+        local pruned = 0
+        local backfilled = 0
+        for id, deleted_at in pairs(tombstones_by_id) do
+            if type(deleted_at) ~= "number" then
+                -- Tombstone recorded before timestamps existed:
+                -- backfill it with the current time instead of
+                -- dropping it, so the retention window starts now.
+                tombstones_by_id[id] = now
+                backfilled = backfilled + 1
+            elseif deleted_at <= cutoff then
+                tombstones_by_id[id] = nil
+                pruned = pruned + 1
+            end
+        end
+        last_prune_at = now
+        return { pruned = pruned, backfilled = backfilled }
+    end
+
+    local function prune_expired_tombstones()
+        local now = clock()
+        if last_prune_at ~= nil
+            and now - last_prune_at
+                < TombstoneRetention.PRUNE_INTERVAL_SECONDS then
+            return
+        end
+        prune_tombstones(tombstone_retention, now)
+    end
 
     return {
         supports_metadata_filter = true,
         supports_min_score = true,
+        tombstone_retention_seconds = tombstone_retention,
         -- No fixed dimensions: entries carry their model and dimensions
         -- and search only compares vectors from the same embedding
         -- space, so an embedding model change can be reindexed in place
@@ -150,6 +192,7 @@ function MemoryVectorStore.new(options)
         -- the Runtime checks again between batches.
         upsert = function(_, entries, options)
             Cancellation.check(options, "In-memory VectorStore")
+            prune_expired_tombstones()
             for _, entry in ipairs(entries) do
                 if type(entry) ~= "table" then
                     return false, "invalid_entry"
@@ -257,6 +300,7 @@ function MemoryVectorStore.new(options)
         end,
         delete_matching = function(_, filter, options)
             Cancellation.check(options, "In-memory VectorStore")
+            prune_expired_tombstones()
             local normalized = MetadataFilter.validate(
                 filter, "In-memory VectorStore")
             if normalized == nil then
@@ -268,7 +312,7 @@ function MemoryVectorStore.new(options)
                 if not exclude_ids[id]
                     and MetadataFilter.matches(entry.document.metadata, normalized) then
                     entries_by_id[id] = nil
-                    tombstones_by_id[id] = true
+                    tombstones_by_id[id] = clock()
                     entry_count = entry_count - 1
                     deleted = deleted + 1
                 end
@@ -277,6 +321,7 @@ function MemoryVectorStore.new(options)
         end,
         delete = function(_, document_ids, options)
             Cancellation.check(options, "In-memory VectorStore")
+            prune_expired_tombstones()
             for _, id in ipairs(document_ids) do
                 if not Validation.is_non_empty_string(id) then
                     return false, "invalid_document_id"
@@ -293,9 +338,17 @@ function MemoryVectorStore.new(options)
                 -- present: the delete is the intent, and a later
                 -- source migration must not re-add the ID. The
                 -- return value still counts only documents removed.
-                tombstones_by_id[id] = true
+                tombstones_by_id[id] = clock()
             end
             return deleted
+        end,
+        prune_tombstones = function(_, options)
+            Cancellation.check(options, "In-memory VectorStore")
+            local retention, now = TombstoneRetention
+                .resolve_prune_options(
+                    options, tombstone_retention,
+                    "In-memory VectorStore")
+            return prune_tombstones(retention, now)
         end,
         scan_entries = function(_, options)
             Cancellation.check(options, "In-memory VectorStore")

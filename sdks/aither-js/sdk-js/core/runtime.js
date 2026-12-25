@@ -14,6 +14,7 @@ const methods = {
   deleteDocuments: "delete_documents",
   embeddingIndexStatus: "embedding_index_status",
   reindexEmbeddings: "reindex_embeddings",
+  pruneTombstones: "prune_tombstones",
   retrieve: "retrieve",
   persistenceStatus: "persistence_status",
   retryPersistence: "retry_persistence",
@@ -423,6 +424,11 @@ export class AitherRuntime {
   async reindexEmbeddings(options = {}, { signal } = {}) {
     return this.#invokeCancellable(
       methods.reindexEmbeddings, [options], signal, 0);
+  }
+
+  async pruneTombstones(options = {}, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.pruneTombstones, [options], signal, 0);
   }
 
   async persistenceStatus() {

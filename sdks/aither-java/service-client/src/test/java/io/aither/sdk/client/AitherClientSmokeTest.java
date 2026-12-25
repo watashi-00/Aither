@@ -15,6 +15,8 @@ import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import io.aither.sdk.retrieval.ChunkingOptions;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.PruneTombstonesOptions;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
 import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
 import io.aither.sdk.retrieval.IndexDocumentsOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
@@ -152,6 +154,7 @@ public final class AitherClientSmokeTest {
                     "total", 3,
                     "matching", 1,
                     "stale", 2,
+                    "tombstones", 1,
                     "stale_models", List.of(Map.of(
                         "model", "old-model",
                         "dimensions", 3,
@@ -170,6 +173,11 @@ public final class AitherClientSmokeTest {
                     "skipped_tombstoned", 0,
                     "deleted_stale", 0
                 );
+            } else if (path.equals("/v1/documents/prune-tombstones")) {
+                check(request.path("options")
+                        .path("retention_seconds").asDouble() == 60.0,
+                    "prune retention sent to the service");
+                response = Map.of("pruned", 2, "backfilled", 1);
             } else if (path.equals("/v1/retrieve")) {
                 lastRetrieveRequest.set(request);
                 response = Map.of(
@@ -274,6 +282,7 @@ public final class AitherClientSmokeTest {
                 "total", 0L,
                 "matching", 0L,
                 "stale", 0L,
+                "tombstones", 0L,
                 "stale_models", List.of(),
                 "target_accepts_dimensions", true
             ));
@@ -393,6 +402,13 @@ public final class AitherClientSmokeTest {
                 "migration stale model dimensions");
             check(indexStatus.storeDimensions() == 2,
                 "migration store dimensions");
+            check(indexStatus.tombstones() == 1,
+                "migration tombstone count");
+            PruneTombstonesResult prune = client.pruneTombstones(
+                PruneTombstonesOptions.builder()
+                    .retentionSeconds(60.0).build());
+            check(prune.pruned() == 2 && prune.backfilled() == 1,
+                "prune tombstones result counts");
             ReindexEmbeddingsResult reindex = client.reindexEmbeddings();
             check(reindex.scanned() == 3 && reindex.reindexed() == 2
                 && reindex.skippedMatching() == 1

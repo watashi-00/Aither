@@ -574,6 +574,21 @@ function OutboxStore.new(kind, remote, options)
         store.supports_worker_transport =
             remote.supports_worker_transport
         store.supports_min_score = remote.supports_min_score
+        store.tombstone_retention_seconds =
+            remote.tombstone_retention_seconds
+        if type(remote.prune_tombstones) == "function" then
+            store.prune_tombstones = function(_, options)
+                Cancellation.check(options, "Outbox store")
+                flush(false)
+                if #state.operations > 0 then
+                    error("VectorStore outbox has " .. #state.operations
+                        .. " pending writes; retry_persistence must drain "
+                        .. "the queue before prune_tombstones can see "
+                        .. "every accepted delete", 2)
+                end
+                return remote:prune_tombstones(options)
+            end
+        end
         if type(remote.scan_entries) == "function" then
             store.scan_entries = function(_, options)
                 Cancellation.check(options, "Outbox store")

@@ -97,6 +97,18 @@ returns a table with `new(options)`. The created store implements:
   transport as `options._aither_transport`; the built-in Qdrant store
   does, while PostgreSQL cannot, because its wire protocol needs
   several request rounds on one channel.
+- Optional `prune_tombstones(options)`: remove tombstones older than the
+  retention window and return `{ pruned, backfilled }`. The built-in stores
+  record a deletion time on every tombstone, keep them for
+  `tombstone_retention_seconds` (default 30 days, configurable per store),
+  and prune expired ones automatically on writes, throttled to once an hour
+  per store instance. `options.retention_seconds` overrides the window for
+  one call (zero prunes every timestamped tombstone) and
+  `options.now_epoch_seconds` pins the clock. A tombstone recorded before
+  timestamps existed has no deletion time; pruning backfills it with the
+  current time and counts it in `backfilled` instead of dropping it, so
+  upgrading never reopens a resurrection. `Runtime:prune_tombstones` is the
+  explicit operator path and fails explicitly on a store without it.
 - Optional `dimensions`: the fixed vector dimension the backend enforces
   (PostgreSQL table, Qdrant collection), when it enforces one. Stores that
   accept any dimensions, like the in-memory store, leave it absent.
@@ -306,7 +318,7 @@ without it fails explicitly instead of reporting an empty index.
 
 ```lua
 local status = runtime:embedding_index_status()
--- status = { model, dimensions, total, matching, stale,
+-- status = { model, dimensions, total, matching, stale, tombstones,
 --            stale_models = { { model, dimensions, count }, ... },
 --            store_dimensions, target_accepts_dimensions }
 
@@ -369,15 +381,24 @@ memory, PostgreSQL, and Qdrant stores record one on `delete` and
 `delete_matching`), so a rerun skips the source copy and counts it in
 `skipped_tombstoned` instead of resurrecting it; explicitly indexing the ID
 again clears the tombstone. Tombstones only exist for deletes made through
-the store after this change: an ID deleted before it, deleted by direct
+the store: an ID deleted before tombstones existed, deleted by direct
 table or collection manipulation, or deleted from a custom target store
 that reports no tombstones still looks never migrated and a rerun re-adds
-it. `delete_stale` leaves a tombstoned source copy alone, so retiring it
-for good stays an explicit delete from the source. Tombstones are never
-search results and do not count in `embedding_index_status`; PostgreSQL
-keeps them in a sibling `<table_name>_tombstones` table and Qdrant as a
-tombstone point under the same point ID, and neither is pruned
-automatically, because dropping one reopens the resurrection it prevents.
+it. Backfill those IDs by deleting them through the store once
+(`delete_documents` records a tombstone even for an ID that is not
+present), and `embedding_index_status` reports the recorded count in
+`tombstones`. `delete_stale` leaves a tombstoned source copy alone, so
+retiring it for good stays an explicit delete from the source. Tombstones
+are never search results; PostgreSQL keeps them in a sibling
+`<table_name>_tombstones` table with `deleted_at`, Qdrant as a tombstone
+point under the same point ID carrying its deletion time, and memory as a
+timestamped set. Each store prunes tombstones older than its
+`tombstone_retention_seconds` window (default 30 days) automatically on
+writes, and `prune_tombstones` (Lua, Java `pruneTombstones`, JavaScript
+`pruneTombstones`, HTTP `POST /v1/documents/prune-tombstones`) runs the
+same prune on demand. Inside the window a rerun still skips the ID; after
+it the tombstone is gone by design and a rerun migrates the source copy
+again, so size the window past your migration rerun horizon.
 With `delete_stale = true`, migrated entries that are still on the old model in
 the source are deleted only after every batch succeeds; entries already on
 the current model in the source are left alone, and if source and target

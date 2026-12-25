@@ -71,9 +71,18 @@ exist.
   deleted only from the target and counts them in the new
   `skipped_tombstoned` result field (Java `skippedTombstoned`) instead of
   resurrecting the source copies; explicitly indexing an ID again clears
-  its tombstone. Deletes made before this change, by direct table or
-  collection manipulation, or from a custom store without tombstones are
-  not recorded and still look never migrated.
+  its tombstone. Every tombstone carries its deletion time and prunes
+  automatically on writes past the store `tombstone_retention_seconds`
+  window (default 30 days), with `prune_tombstones`/`pruneTombstones` in
+  Lua, both SDKs, the Java service client, and HTTP
+  `POST /v1/documents/prune-tombstones` for the explicit prune; a
+  tombstone recorded before timestamps existed is backfilled with a
+  deletion time instead of dropped, and `embedding_index_status` reports
+  the recorded count as `tombstones`. Deletes made before tombstones
+  existed, by direct table or collection manipulation, or from a custom
+  store without tombstones are not recorded and still look never
+  migrated; backfill known IDs by deleting them through the store once,
+  which records a tombstone even when the ID is not present.
 - Cancellation interrupts an in-flight provider call instead of only
   taking effect between steps. A cancelled call is not retried and does
   not fall back to another provider. Embedding, retrieval, indexing,

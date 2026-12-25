@@ -174,7 +174,13 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   copies after success. The standalone HTTP service exposes in-place status
   and reindex only, and the Java service client exposes the same two
   operations on either transport, rejecting source options on the service
-  transport. See the
+  transport. Deletes through a built-in store record a timestamped
+  tombstone so a source migration rerun skips IDs deleted only from the
+  target; tombstones prune automatically on writes past the store
+  `tombstone_retention_seconds` window (default 30 days), and Lua, Java,
+  JavaScript, and HTTP expose `prune_tombstones`/`pruneTombstones` for the
+  explicit prune, which backfills a deletion time onto tombstones recorded
+  before timestamps existed instead of dropping them. See the
   [retrieval guide](retrieval.md#changing-the-embedding-model).
 - **Persistence:** Java and JavaScript expose typed `PersistenceStatus` and
   `PersistenceRetryResult` values keyed by capability, including the optional

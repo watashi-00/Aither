@@ -347,6 +347,7 @@ metadata. Both accept an optional `options` object with `batch_size`
 
 ```json
 {"model":"example-model","dimensions":3,"total":10,"matching":4,"stale":6,
+ "tombstones":2,
  "stale_models":[{"model":"old-model","dimensions":3,"count":6}],
  "target_accepts_dimensions":true}
 ```
@@ -363,6 +364,25 @@ reindex into a fixed-dimension store with other dimensions fails with
 `409` `vector_dimension_mismatch` and guidance instead of writing partial
 batches. Scanning a PostgreSQL table or Qdrant collection that does not
 exist fails explicitly; the scan never creates it.
+
+### `POST /v1/documents/prune-tombstones`
+
+Prunes tombstones older than the configured store retention window
+(`tombstone_retention_seconds`, default 30 days; built-in stores also
+prune automatically on writes). An optional `options` object overrides
+the window for this call with `retention_seconds` (zero prunes every
+timestamped tombstone) and may pin `now_epoch_seconds`. Tombstones
+recorded before timestamps existed gain a deletion time and count as
+`backfilled` instead of being dropped. A store without tombstone
+pruning fails with `400` `tombstone_prune_unsupported`.
+
+```json
+{"options":{"retention_seconds":2592000}}
+```
+
+```json
+{"pruned":2,"backfilled":0}
+```
 
 ### `POST /v1/retrieve`
 

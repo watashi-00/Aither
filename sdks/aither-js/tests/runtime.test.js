@@ -1100,11 +1100,13 @@ test("embedding migration forwards status and reindex options", async () => {
     delete_stale: true,
     batch_size: 16
   });
+  await runtime.pruneTombstones({ retention_seconds: 60 });
   await runtime.close();
 
   assert.deepEqual(
     calls.filter(({ method }) =>
-      ["embedding_index_status", "reindex_embeddings"].includes(method)),
+      ["embedding_index_status", "reindex_embeddings",
+        "prune_tombstones"].includes(method)),
     [
       { method: "embedding_index_status", args: [{ batch_size: 8 }] },
       {
@@ -1118,7 +1120,8 @@ test("embedding migration forwards status and reindex options", async () => {
           delete_stale: true,
           batch_size: 16
         }]
-      }
+      },
+      { method: "prune_tombstones", args: [{ retention_seconds: 60 }] }
     ]
   );
 });

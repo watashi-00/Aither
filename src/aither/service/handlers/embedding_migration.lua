@@ -53,7 +53,8 @@ local ERROR_RESPONSES = {
     persistence_pending = { 409, "persistence_pending" },
     stored_entry_invalid = { 409, "stored_entry_invalid" },
     embedding_model_mismatch = { 409, "embedding_model_mismatch" },
-    target_conflict = { 409, "embedding_target_conflict" }
+    target_conflict = { 409, "embedding_target_conflict" },
+    prune_unsupported = { 400, "tombstone_prune_unsupported" }
 }
 
 local function handler(runtime, method, max_batch_size)
@@ -94,6 +95,64 @@ end
 
 function EmbeddingMigration.reindex(runtime, max_batch_size)
     return handler(runtime, "reindex_embeddings_async", max_batch_size)
+end
+
+-- Prune tombstones older than the retention window in the configured
+-- store. The service store configuration carries the retention; a
+-- request may only narrow or widen this one call.
+function EmbeddingMigration.prune_tombstones(runtime)
+    return function(request, transport)
+        local payload, decode_error = Utils.decode_object(request)
+        if not payload then
+            return Utils.error_response(400, "invalid_request", decode_error)
+        end
+        for key in pairs(payload) do
+            if key ~= "options" then
+                return Utils.error_response(400, "invalid_request",
+                    "unsupported field: " .. key)
+            end
+        end
+        local options = payload.options or {}
+        if not Utils.is_object(options) then
+            return Utils.error_response(400, "invalid_request",
+                "options must be a JSON object")
+        end
+        for key in pairs(options) do
+            if key ~= "retention_seconds"
+                and key ~= "now_epoch_seconds" then
+                return Utils.error_response(400, "invalid_request",
+                    "unsupported tombstone prune option: " .. key)
+            end
+        end
+        if options.retention_seconds ~= nil
+            and (not Validation.is_finite_number(
+                options.retention_seconds)
+                or options.retention_seconds < 0) then
+            return Utils.error_response(400, "invalid_request",
+                "options.retention_seconds must be a finite "
+                .. "non-negative number")
+        end
+        if options.now_epoch_seconds ~= nil
+            and (not Validation.is_finite_number(
+                options.now_epoch_seconds)
+                or options.now_epoch_seconds < 0) then
+            return Utils.error_response(400, "invalid_request",
+                "options.now_epoch_seconds must be a finite "
+                .. "non-negative number")
+        end
+        local ok, result = pcall(
+            runtime.prune_tombstones_async, runtime, options, transport)
+        if not ok then
+            if Errors.is(result, "vector_store")
+                and ERROR_RESPONSES[result.code] then
+                local response = ERROR_RESPONSES[result.code]
+                return Utils.error_response(
+                    response[1], response[2], result.message)
+            end
+            error(result, 0)
+        end
+        return 200, result
+    end
 end
 
 return EmbeddingMigration

@@ -143,7 +143,7 @@ The `AitherRuntime` methods are grouped by capability:
 | Lifecycle   | `start()`, `stop()`, `close()`, and read-only `status`                                         |
 | Chat        | `chat(messages, options)` and `chatStream(messages, options, streamOptions)`                   |
 | Embeddings  | `embed(input)` and `embedMany(inputs)`                                                         |
-| Retrieval   | `indexDocuments(documents)`, `deleteDocuments(ids)`, `retrieve(query, options)`, `embeddingIndexStatus(options)`, and `reindexEmbeddings(options)`            |
+| Retrieval   | `indexDocuments(documents)`, `deleteDocuments(ids)`, `retrieve(query, options)`, `embeddingIndexStatus(options)`, `reindexEmbeddings(options)`, and `pruneTombstones(options)`            |
 | Persistence | `persistenceStatus()` and `retryPersistence(options)`                                          |
 | Aitherons   | `createAitheron(configuration)` and `deleteAitheronSession(sessionId)`                         |
 | Extensions  | `loadExtension(...)`, `loadExtensions(...)`, `extensionCapabilities()`, and invocation methods |
@@ -517,7 +517,12 @@ for (const match of matches) {
 
 The built-in `memory` VectorStore is volatile and loses its data when the
 Runtime closes. Search scores are defined by the selected store; use result
-ordering rather than comparing score values across providers.
+ordering rather than comparing score values across providers. Deletes record
+a timestamped tombstone so a source migration rerun skips IDs deleted only
+from the target; tombstones prune automatically on writes past the store
+`tombstone_retention_seconds` window (default 30 days), and
+`pruneTombstones(options)` runs the prune explicitly, backfilling a deletion
+time onto tombstones recorded before timestamps existed.
 
 ## Streaming chat
 

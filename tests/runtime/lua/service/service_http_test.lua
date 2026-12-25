@@ -873,6 +873,7 @@ assert(response.model == "service-test-model")
 assert(response.dimensions == 2)
 assert(response.total == 2 and response.matching == 2)
 assert(response.stale == 0 and JSON.is_array(response.stale_models))
+assert(response.tombstones == 0)
 assert(response.target_accepts_dimensions == true)
 
 status, response = post("/v1/documents/reindex", {
@@ -893,6 +894,26 @@ status, response = post("/v1/documents/delete", {
     ids = JSON.array({ "first", "second" })
 })
 assert(status == 200 and response.deleted == 2)
+
+-- Tombstones from the delete above are visible in status and prune
+-- only past the retention window.
+status, response = post("/v1/documents/embedding-index-status", {})
+assert(status == 200 and response.tombstones == 2)
+status, response = post("/v1/documents/prune-tombstones", {
+    options = { retention_seconds = 100000000 }
+})
+assert(status == 200 and response.pruned == 0)
+assert(response.backfilled == 0)
+status, response = post("/v1/documents/prune-tombstones", {
+    options = { retention_seconds = -1 }
+})
+assert(status == 400 and response.error.code == "invalid_request")
+status, response = post("/v1/documents/prune-tombstones", {
+    options = { retention_seconds = 0 }
+})
+assert(status == 200 and response.pruned == 2)
+status, response = post("/v1/documents/embedding-index-status", {})
+assert(status == 200 and response.tombstones == 0)
 
 status, response = post("/v1/documents/delete", {
     ids = JSON.array({ "first", "first" })
