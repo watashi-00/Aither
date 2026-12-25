@@ -99,9 +99,16 @@ exist.
   `benchmarks/retrieval/` indexes a versioned 40-document corpus through
   the Runtime with a real Ollama embedding model and reports recall@k and
   MRR for unchunked and two chunking configurations under an identical
-  protocol. The recorded run (nomic-embed-text, 768 dimensions) reached
-  recall@1 0.9688 and MRR 0.9844 in every configuration on that small
-  corpus; the limits of that measurement are recorded with it.
+  protocol (series 2: deduplication by source document before truncating
+  to the evaluated depth, model task prefixes, intervals at n = 32,
+  model digest and corpus hash in the report, and a declared minimum
+  gate for the recorded protocol; the first harness series was superseded
+  for measuring chunked recall at a shallower distinct depth, and its
+  numbers are not comparable). The recorded series 2 run
+  (nomic-embed-text, 768 dimensions) reached recall@1 0.9688 (31/32, 95%
+  Wilson interval 0.8426 to 0.9945) and MRR 0.9844 in every configuration
+  on that small corpus; the limits of that measurement are recorded with
+  it.
 - Repository maintenance, not shipped behavior: Dependabot now watches
   GitHub Actions, Maven, and npm dependencies (#303), and the manual
   publish workflows resolve the commit of an explicit `darwin_tag`
