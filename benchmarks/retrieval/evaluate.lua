@@ -360,10 +360,16 @@ local function main()
         corpus.version, #corpus.documents, #corpus.queries,
         options.model, options.limit))
     for _, configuration in ipairs(configurations) do
+        local function margin_text(value)
+            if type(value) ~= "number" then
+                return "n/a"
+            end
+            return string.format("%.4f", value)
+        end
         print(string.format(
             "%s: indexed=%d dimensions=%d recall@1=%.4f recall@3=%.4f "
                 .. "recall@5=%.4f recall@10=%.4f mrr=%.4f "
-                .. "mean_top1_margin=%.4f min_top1_margin=%.4f",
+                .. "mean_top1_margin=%s min_top1_margin=%s",
             configuration.name, configuration.indexed_entries,
             configuration.dimensions,
             configuration.summary.recall_at_1,
@@ -371,8 +377,8 @@ local function main()
             configuration.summary.recall_at_5,
             configuration.summary.recall_at_10,
             configuration.summary.mrr,
-            configuration.summary.mean_top1_margin,
-            configuration.summary.min_top1_margin))
+            margin_text(configuration.summary.mean_top1_margin),
+            margin_text(configuration.summary.min_top1_margin)))
     end
 end
 
