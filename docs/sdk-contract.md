@@ -276,14 +276,22 @@ See the [Java SDK guide](../sdks/aither-java/README.md),
   synchronous chat that is waiting on the provider. The standalone HTTP
   service cancels the provider call when the client disconnects, for both
   `/v1/chat` and `/v1/chat/stream`; a client half-close counts as a
-  disconnect. Cancellation is not supported for embedding, retrieval, or
-  indexing calls, there is no public cancellation handle for a synchronous
-  Java stateless chat or for direct Lua/C Shim calls, and a custom Lua
-  provider that ignores cancellation, a host tool already executing, an
-  approval wait, and DNS resolution cannot be interrupted mid-step; those
-  stop at the next provider attempt or step boundary. Retry backoff inside
-  asynchronous worker-pool executions has no cancellation token, so it runs
-  to the end of the backoff before cancellation takes effect.
+  disconnect. Embedding, retrieval, indexing, deletion, and embedding
+  migration calls carry the same cancellation: JavaScript accepts an
+  `AbortSignal` on each of them, closing the Runtime cancels in-flight
+  calls in both SDKs, and the service disconnect contract covers the
+  retrieval and document routes. Cancellation is checked between
+  sequential embedding inputs, batches, scan pages, and VectorStore
+  stages, and the cancelled error declares the confirmed partial state
+  of an indexing or reindexing call, which is not atomic across
+  batches. There is no public cancellation handle for synchronous Java
+  calls or for direct Lua/C Shim calls, and a custom Lua provider or
+  VectorStore that ignores cancellation, a host tool already
+  executing, an approval wait, and DNS resolution cannot be interrupted
+  mid-step; those stop at the next attempt or stage boundary. Retry
+  backoff inside asynchronous worker-pool executions has no
+  cancellation token, so it runs to the end of the backoff before
+  cancellation takes effect.
 - `timeout` limits an individual transport operation. `total_timeout` limits
   the whole provider request and defaults to `timeout`; both are expressed in
   seconds in the Lua and Java configurations.

@@ -1,4 +1,5 @@
 local Validation = require("aither.utils.validation")
+local Cancellation = require("aither.transport.cancellation")
 
 --- Deterministic fake embedding provider for tests.
 ---
@@ -85,7 +86,8 @@ end
 
 ---@param input string
 ---@return table
-function FakeEmbeddings:embed(input)
+function FakeEmbeddings:embed(input, options)
+    Cancellation.check(options, PROVIDER_NAME)
     if type(input) ~= "string" then
         error(PROVIDER_NAME .. " input must be a string", 2)
     end
@@ -98,13 +100,16 @@ end
 
 ---@param inputs string[]
 ---@return table[]
-function FakeEmbeddings:embed_many(inputs)
+function FakeEmbeddings:embed_many(inputs, options)
     if type(inputs) ~= "table" then
         error(PROVIDER_NAME .. " inputs must be an array of strings", 2)
     end
     local results = {}
     for index, input in ipairs(inputs) do
-        results[index] = self:embed(input)
+        -- Checked per item so a cancelled batch stops instead of
+        -- embedding the remaining inputs.
+        Cancellation.check(options, PROVIDER_NAME)
+        results[index] = self:embed(input, options)
     end
     return results
 end

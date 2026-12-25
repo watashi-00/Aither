@@ -31,13 +31,14 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field persistence_status fun(self: AitherRuntime): table
 ---@field start fun(self: AitherRuntime): AitherRuntime
 ---@field stop fun(self: AitherRuntime)
----@field embed fun(self: AitherRuntime, input: string): AitherEmbeddingResponse
----@field embed_many fun(self: AitherRuntime, inputs: string[]): AitherEmbeddingResponse[]
+---@field embed fun(self: AitherRuntime, input: string, options?: table): AitherEmbeddingResponse
+---@field embed_many fun(self: AitherRuntime, inputs: string[], options?: table): AitherEmbeddingResponse[]
 ---@field embed_async fun(self: AitherRuntime, input: string, transport: AitherTransport): AitherEmbeddingResponse
 ---@field embed_many_async fun(self: AitherRuntime, inputs: string[], transport: AitherTransport): AitherEmbeddingResponse[]
 ---@field index_documents fun(self: AitherRuntime, documents: AitherDocument[], options?: AitherIndexOptions): integer
 ---@field index_documents_async fun(self: AitherRuntime, documents: AitherDocument[], transport: AitherTransport, options?: AitherIndexOptions): integer
----@field delete_documents fun(self: AitherRuntime, document_ids: string[]): integer
+---@field delete_documents fun(self: AitherRuntime, document_ids: string[], options?: table): integer
+---@field delete_documents_async fun(self: AitherRuntime, document_ids: string[], transport: AitherTransport): integer
 ---@field retrieve fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
 ---@field retrieve_async fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions, transport: AitherTransport): AitherVectorSearchResult[]
 ---@field embedding_index_status fun(self: AitherRuntime, options?: AitherEmbeddingMigrationOptions): AitherEmbeddingIndexStatus
@@ -78,7 +79,7 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field delete_aitheron_session fun(self: AitherRuntime, session_id: string)
 ---@field destroy_aitheron fun(self: AitherRuntime, id: integer)
 ---@field aitheron_context_usage fun(self: AitherRuntime, id: integer): table
----@field aitheron_remember fun(self: AitherRuntime, id: integer, text: string): string
+---@field aitheron_remember fun(self: AitherRuntime, id: integer, text: string, options?: table): string
 ---@field chat_streams AitherChatStreams
 ---@field scheduler AitherScheduler?
 ---@field worker_pool AitherNativeWorkerPool?
@@ -850,24 +851,66 @@ function Runtime:dispose_unstarted()
     end
 end
 
+-- Reserved cancellation options an SDK or host may attach to an
+-- embedding, retrieval, or indexing call. Anything else in the options
+-- table is rejected so a misspelled option cannot silently disable
+-- cancellation.
+local function cancellation_context(options, operation)
+    if options == nil then
+        return nil
+    end
+    if type(options) ~= "table" then
+        error(operation .. " options must be a table", 3)
+    end
+    for key in pairs(options) do
+        if key ~= "_aither_cancel_token"
+            and key ~= "_aither_is_cancelled" then
+            error("Unsupported " .. operation .. " option: "
+                .. tostring(key), 3)
+        end
+    end
+    if options._aither_cancel_token == nil
+        and options._aither_is_cancelled == nil then
+        return nil
+    end
+    return {
+        cancel_token = options._aither_cancel_token,
+        is_cancelled = options._aither_is_cancelled
+    }
+end
+
+-- Worker-pool and service executions carry their cancellation as a
+-- predicate on the transport, so synchronous stretches between async
+-- stages can observe a disconnect or an execution cancel.
+local function transport_context(transport)
+    if type(transport) == "table"
+        and type(transport.is_cancelled) == "function" then
+        return { is_cancelled = transport.is_cancelled }
+    end
+    return nil
+end
+
 ---@param input string
+---@param options table?
 ---@return AitherEmbeddingResponse
-function Runtime:embed(input)
+function Runtime:embed(input, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to create embeddings", 2)
     end
 
-    return Embeddings.generate(self.config, input)
+    return Embeddings.generate(
+        self.config, input, cancellation_context(options, "embed"))
 end
 
 ---@param inputs string[]
 ---@return AitherEmbeddingResponse[]
-function Runtime:embed_many(inputs)
+function Runtime:embed_many(inputs, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to create embeddings", 2)
     end
 
-    return Embeddings.generate_many(self.config, inputs)
+    return Embeddings.generate_many(
+        self.config, inputs, cancellation_context(options, "embed_many"))
 end
 
 ---@param input string
@@ -878,7 +921,8 @@ function Runtime:embed_async(input, transport)
         error("Runtime must be RUNNING to create embeddings", 2)
     end
 
-    return Embeddings.generate_async(self.config, input, transport)
+    return Embeddings.generate_async(
+        self.config, input, transport, transport_context(transport))
 end
 
 ---@param inputs string[]
@@ -889,7 +933,8 @@ function Runtime:embed_many_async(inputs, transport)
         error("Runtime must be RUNNING to create embeddings", 2)
     end
 
-    return Embeddings.generate_many_async(self.config, inputs, transport)
+    return Embeddings.generate_many_async(
+        self.config, inputs, transport, transport_context(transport))
 end
 
 ---@param documents AitherDocument[]
@@ -912,17 +957,34 @@ function Runtime:index_documents_async(documents, transport, options)
         error("Runtime must be RUNNING to index documents", 2)
     end
 
-    return Retrieval.index_documents_async(self.config, documents, transport, options)
+    return Retrieval.index_documents_async(
+        self.config, documents, transport, options,
+        transport_context(transport))
 end
 
 ---@param document_ids string[]
 ---@return integer
-function Runtime:delete_documents(document_ids)
+function Runtime:delete_documents(document_ids, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to delete documents", 2)
     end
 
-    return Retrieval.delete_documents(self.config, document_ids)
+    return Retrieval.delete_documents(
+        self.config, document_ids,
+        cancellation_context(options, "delete_documents"))
+end
+
+---@param document_ids string[]
+---@param transport AitherTransport
+---@return integer
+function Runtime:delete_documents_async(document_ids, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to delete documents", 2)
+    end
+
+    return Retrieval.delete_documents_async(
+        self.config, document_ids, transport,
+        transport_context(transport))
 end
 
 ---@param query string
@@ -945,7 +1007,9 @@ function Runtime:retrieve_async(query, options, transport)
         error("Runtime must be RUNNING to retrieve documents", 2)
     end
 
-    return Retrieval.retrieve_async(self.config, query, options, transport)
+    return Retrieval.retrieve_async(
+        self.config, query, options, transport,
+        transport_context(transport))
 end
 
 -- A migration source arrives either as a VectorStore instance supplied
@@ -997,7 +1061,8 @@ function Runtime:embedding_index_status_async(options, transport)
     end
     return with_migration_source(self, options, function(resolved)
         return Retrieval.embedding_index_status_async(
-            self.config, resolved, transport)
+            self.config, resolved, transport,
+            transport_context(transport))
     end)
 end
 
@@ -1021,7 +1086,8 @@ function Runtime:reindex_embeddings_async(options, transport)
     end
     return with_migration_source(self, options, function(resolved)
         return Retrieval.reindex_embeddings_async(
-            self.config, resolved, transport)
+            self.config, resolved, transport,
+            transport_context(transport))
     end)
 end
 
@@ -1385,13 +1451,14 @@ end
 ---@param id integer
 ---@param text string
 ---@return string document_id
-function Runtime:aitheron_remember(id, text)
+function Runtime:aitheron_remember(id, text, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to write Aitheron memory", 2)
     end
     local aitherons = require_aitherons(self, 2)
     ensure_aitheron_has_no_execution(self, id)
-    return aitherons:remember(id, text)
+    return aitherons:remember(
+        id, text, cancellation_context(options, "aitheron_remember"))
 end
 
 ---@param id integer

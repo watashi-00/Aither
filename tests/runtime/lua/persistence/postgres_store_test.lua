@@ -668,12 +668,15 @@ local fake_transport = {
         fake_state.clock = fake_state.clock + 1
         return fake_state.clock
     end,
-    open_tcp = function(host, port, timeout_ms, total_timeout_ms)
+    open_tcp = function(
+        host, port, timeout_ms, total_timeout_ms, cancel_token
+    )
         fake_state.open_calls[#fake_state.open_calls + 1] = {
             host = host,
             port = port,
             timeout_ms = timeout_ms,
-            total_timeout_ms = total_timeout_ms
+            total_timeout_ms = total_timeout_ms,
+            cancel_token = cancel_token
         }
         return new_fake_channel()
     end,
@@ -812,13 +815,21 @@ assert(vector_store:upsert({
     total_timeout = 4
 }) == true)
 
+local native_transport = package.loaded["aither.transport.native"]
+package.loaded["aither.transport.native"] = {
+    cancel_token_cancelled = function() return false end
+}
 local search_results = vector_store:search({ 1, 0, 0 }, {
     limit = 3,
     model = "embedding-model",
     dimensions = 3,
     timeout = 0.25,
-    total_timeout = 4
+    total_timeout = 4,
+    _aither_cancel_token = 55
 })
+-- The reserved cancel token is attached to the PostgreSQL socket.
+assert(fake_state.open_calls[#fake_state.open_calls].cancel_token == 55)
+package.loaded["aither.transport.native"] = native_transport
 assert(#search_results == 1)
 assert(search_results[1].document.id == "doc-1")
 assert(search_results[1].document.metadata.source == "test")
