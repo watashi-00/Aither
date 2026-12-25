@@ -136,6 +136,36 @@ function WorkerTransport.new(pool, execution)
         monotonic_ms = function()
             return require("aither.transport.native").monotonic_ms()
         end,
+        -- Cancellation predicate for the synchronous stretches between
+        -- worker stages (VectorStore calls, batch boundaries), where no
+        -- channel operation is in flight for the pool to interrupt. For
+        -- standalone service tasks it also probes the client socket
+        -- without blocking, so a disconnect during a synchronous stage
+        -- is observed at the next boundary instead of after the next
+        -- provider request starts; a half-close counts as a disconnect,
+        -- matching the service connection-close contract, and extra
+        -- bytes from a still-connected client are discarded.
+        is_cancelled = function()
+            if execution.cancel_requested == true
+                or execution.client_disconnected == true then
+                return true
+            end
+            local inbound = execution.inbound_channel
+            if inbound and type(inbound.try_receive) == "function" then
+                local ok, chunk, status = pcall(
+                    inbound.try_receive, inbound, 8192)
+                if not ok or (chunk == nil and status ~= "pending") then
+                    execution.client_disconnected = true
+                    if execution.channel then
+                        pcall(function()
+                            execution.channel:close()
+                        end)
+                    end
+                    return true
+                end
+            end
+            return false
+        end,
         open_tcp = function(
             host,
             port,
