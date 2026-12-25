@@ -97,6 +97,10 @@ local function options_for_store(options)
             table_name:sub(1, 52) .. "_model_idx",
             "PostgreSQL model index name"
         ),
+        tombstone_index = Common.quote_identifier(
+            table_name:sub(1, 44) .. "_tombstones_deleted_idx",
+            "PostgreSQL tombstone index name"
+        ),
         dimensions = dimensions,
         tombstone_retention_seconds =
             TombstoneRetention.validate_retention(
@@ -148,13 +152,17 @@ local function ensure_schema(client, store)
         client,
         store.schema,
         store.component .. ":tombstones",
-        1,
+        2,
         {
             "CREATE TABLE IF NOT EXISTS " .. store.tombstone_table .. [[ (
                 document_id text PRIMARY KEY,
                 deleted_at timestamptz NOT NULL
                     DEFAULT transaction_timestamp()
-            )]]
+            )]],
+            -- Pruning deletes by deleted_at; without this index it
+            -- scans the whole tombstone table on every write batch.
+            "CREATE INDEX IF NOT EXISTS " .. store.tombstone_index
+                .. " ON " .. store.tombstone_table .. " (deleted_at)"
         }
     )
 

@@ -1052,6 +1052,7 @@ local idempotency_query
 local vector_search_query
 local vector_index_query
 local vector_model_index_query
+local tombstone_index_query
 local vector_delete_queries = 0
 for _, query in ipairs(fake_state.queries) do
     if query.statement:find("RETURNING idempotency_key", 1, true)
@@ -1062,9 +1063,12 @@ for _, query in ipairs(fake_state.queries) do
         vector_search_query = query
     end
     if query.statement:find("CREATE INDEX IF NOT EXISTS", 1, true) then
-        vector_index_query = query
-        if query.statement:find("_model_idx", 1, true) then
+        if query.statement:find("_tombstones_deleted_idx", 1, true) then
+            tombstone_index_query = query
+        elseif query.statement:find("_model_idx", 1, true) then
             vector_model_index_query = query
+        else
+            vector_index_query = query
         end
     end
     if query.statement:find("DELETE FROM", 1, true)
@@ -1103,6 +1107,9 @@ assert(vector_index_query.statement:find(
     1,
     true
 ) ~= nil)
+assert(tombstone_index_query ~= nil)
+assert(tombstone_index_query.statement:find(
+    "(deleted_at)", 1, true))
 assert(vector_model_index_query ~= nil)
 assert(vector_model_index_query.statement:find(
     "(embedding_model, dimensions)",
