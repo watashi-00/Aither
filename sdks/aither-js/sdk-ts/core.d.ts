@@ -227,10 +227,34 @@ export interface EmbeddingIndexStatus {
   matching: number;
   /** Entries search cannot match with the current embedding model. */
   stale: number;
+  /** Tombstoned IDs recorded in the scanned store. */
+  tombstones: number;
   stale_models: Array<{ model: string; dimensions: number; count: number }>;
   /** Fixed dimensions of the configured store, when it declares them. */
   store_dimensions?: number;
   target_accepts_dimensions: boolean;
+}
+
+export interface PruneTombstonesOptions {
+  /**
+   * Override the store retention window for this call. Zero prunes
+   * every timestamped tombstone. Built-in stores also prune
+   * opportunistically on writes past the configured
+   * `tombstone_retention_seconds` window (default 30 days).
+   */
+  retention_seconds?: number;
+  /** Pin the clock for this call, for tests and backfill runs. */
+  now_epoch_seconds?: number;
+}
+
+export interface PruneTombstonesResult {
+  /** Tombstones removed for being older than the retention window. */
+  pruned: number;
+  /**
+   * Tombstones recorded before timestamps existed that gained a
+   * deletion time instead of being dropped.
+   */
+  backfilled: number;
 }
 
 export interface ReindexEmbeddingsResult {
@@ -992,6 +1016,10 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
     options?: ReindexEmbeddingsOptions,
     callOptions?: { signal?: AbortSignal }
   ): Promise<ReindexEmbeddingsResult>;
+  pruneTombstones(
+    options?: PruneTombstonesOptions,
+    callOptions?: { signal?: AbortSignal }
+  ): Promise<PruneTombstonesResult>;
   persistenceStatus(): Promise<Record<string, PersistenceStatus>>;
   retryPersistence(
     options?: { force?: boolean }

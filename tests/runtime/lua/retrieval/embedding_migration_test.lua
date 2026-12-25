@@ -704,4 +704,57 @@ end, "more than once")
 assert(duplicate_tombstone_error.code == "stored_entry_invalid")
 duplicate_tombstone_runtime:stop()
 
+-- Tombstone pruning: inside the retention window a rerun still
+-- skips the deleted ID, pruning removes only expired tombstones,
+-- and status reports how many tombstones the store carries.
+local prune_clock = { now = 2000000 }
+local prune_source = MemoryVectorStore.new()
+prune_source:upsert({
+    { document = documents[1], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 }
+})
+local prune_target = MemoryVectorStore.new({
+    tombstone_retention_seconds = 100,
+    clock = function() return prune_clock.now end
+})
+local prune_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = switchable_provider(
+        { model = "new-model", dimensions = 3 }),
+    vector_store = prune_target
+})
+prune_runtime:start()
+result = prune_runtime:reindex_embeddings({ source = prune_source })
+assert(result.reindexed == 1)
+assert(prune_runtime:delete_documents({ "doc-a" }) == 1)
+status = prune_runtime:embedding_index_status()
+assert(status.total == 0 and status.tombstones == 1)
+local prune_result = prune_runtime:prune_tombstones({
+    now_epoch_seconds = prune_clock.now + 50
+})
+assert(prune_result.pruned == 0 and prune_result.backfilled == 0)
+result = prune_runtime:reindex_embeddings({ source = prune_source })
+assert(result.reindexed == 0 and result.skipped_tombstoned == 1)
+prune_result = prune_runtime:prune_tombstones({
+    now_epoch_seconds = prune_clock.now + 101
+})
+assert(prune_result.pruned == 1 and prune_result.backfilled == 0)
+status = prune_runtime:embedding_index_status()
+assert(status.tombstones == 0)
+-- After the window the tombstone is gone by design, so a rerun
+-- migrates the source copy again instead of skipping it forever.
+result = prune_runtime:reindex_embeddings({ source = prune_source })
+assert(result.reindexed == 1 and result.skipped_tombstoned == 0)
+-- Backfill: deleting a known ID that was never present records the
+-- tombstone, which is how deletes made before tombstones existed
+-- are recorded after the fact.
+assert(prune_runtime:delete_documents({ "doc-b" }) == 0)
+status = prune_runtime:embedding_index_status()
+assert(status.tombstones == 1)
+local bad_prune_error = assert_error(function()
+    prune_runtime:prune_tombstones({ retention_seconds = -1 })
+end, "retention_seconds")
+assert(bad_prune_error ~= nil)
+prune_runtime:stop()
+
 print("embedding migration tests passed")

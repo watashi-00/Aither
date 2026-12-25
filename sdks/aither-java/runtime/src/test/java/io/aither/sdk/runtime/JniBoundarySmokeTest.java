@@ -12,6 +12,8 @@ import io.aither.sdk.internal.runtime.NativeRuntimeLoader;
 import io.aither.sdk.retrieval.ChunkingOptions;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.PruneTombstonesOptions;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
 import io.aither.sdk.retrieval.IndexDocumentsOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.RetrieveOptions;
@@ -778,6 +780,7 @@ public final class JniBoundarySmokeTest {
                 if (embeddingStatus.total() != 1
                     || embeddingStatus.matching() != 1
                     || embeddingStatus.stale() != 0
+                    || embeddingStatus.tombstones() != 2
                     || !embeddingStatus.staleModels().isEmpty()
                     || embeddingStatus.storeDimensions() != null
                     || !embeddingStatus.targetAcceptsDimensions()) {
@@ -795,6 +798,17 @@ public final class JniBoundarySmokeTest {
                     || reindex.deletedStale() != 0) {
                     throw new AssertionError(
                         "Reindex result was not mapped correctly: " + reindex
+                    );
+                }
+
+                PruneTombstonesResult prune = runtime.pruneTombstones(
+                    PruneTombstonesOptions.builder()
+                        .retentionSeconds(0.0).build());
+                if (prune.pruned() != 2 || prune.backfilled() != 0
+                    || runtime.embeddingIndexStatus().tombstones() != 0) {
+                    throw new AssertionError(
+                        "Prune tombstones result was not mapped correctly: "
+                            + prune
                     );
                 }
 

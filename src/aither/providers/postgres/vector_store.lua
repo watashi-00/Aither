@@ -2,6 +2,8 @@ local JSON = require("aither.codecs.json")
 local Common = require("aither.providers.postgres.common")
 local Validation = require("aither.utils.validation")
 local MetadataFilter = require("aither.providers.commons.metadata_filter")
+local TombstoneRetention = require(
+    "aither.providers.commons.tombstone_retention")
 
 local PostgresVectorStore = {}
 local unpack_values = table.unpack or unpack
@@ -71,6 +73,9 @@ local function options_for_store(options)
         )
     end
 
+    if options.clock ~= nil and type(options.clock) ~= "function" then
+        error("PostgreSQL VectorStore clock must be a function", 2)
+    end
     local schema = options.schema or "aither"
     local table_name = options.table_name or "vector_documents"
     -- Tombstones live in a sibling table so a scan can page entries
@@ -93,6 +98,11 @@ local function options_for_store(options)
             "PostgreSQL model index name"
         ),
         dimensions = dimensions,
+        tombstone_retention_seconds =
+            TombstoneRetention.validate_retention(
+                options.tombstone_retention_seconds,
+                "PostgreSQL VectorStore"),
+        clock = options.clock,
         component = "vectors:" .. table_name .. ":" .. dimensions
     }
 end
@@ -253,6 +263,49 @@ local function clear_tombstones(client, store, document_ids)
     end
 end
 
+-- Prune tombstones older than the retention window. deleted_at is
+-- always recorded, so nothing needs backfilling here. Returns the
+-- number pruned; the caller decides the transaction boundary.
+local function prune_tombstones(client, store, retention, now, now_pinned)
+    -- Without a pinned clock, compare against the database clock:
+    -- deleted_at carries sub-second precision while os.time() floors
+    -- to whole seconds, so a client-side cutoff would keep a
+    -- tombstone deleted in the current second even at zero
+    -- retention, and client/server clock skew would shift the window.
+    local result
+    if now_pinned or store.clock then
+        result = Common.query(
+            client,
+            "DELETE FROM " .. store.tombstone_table
+                .. " WHERE deleted_at <= to_timestamp($1::double precision)",
+            string.format("%.17g", now - retention)
+        )
+    else
+        result = Common.query(
+            client,
+            "DELETE FROM " .. store.tombstone_table
+                .. " WHERE deleted_at <= transaction_timestamp()"
+                .. " - ($1::double precision * interval '1 second')",
+            string.format("%.17g", retention)
+        )
+    end
+    store.last_tombstone_prune_at = now
+    return tonumber(result.affected_rows or 0)
+end
+
+-- Opportunistic pruning on writes, throttled per store instance so a
+-- hot write path does not pay a delete scan every call.
+local function prune_expired_tombstones(client, store)
+    local now = store.clock and store.clock() or os.time()
+    if store.last_tombstone_prune_at ~= nil
+        and now - store.last_tombstone_prune_at
+            < TombstoneRetention.PRUNE_INTERVAL_SECONDS then
+        return
+    end
+    prune_tombstones(
+        client, store, store.tombstone_retention_seconds, now)
+end
+
 local function with_store_connection(store, call_options, callback)
     return Common.with_connection(store.raw_options, call_options, function(client)
         ensure_schema(client, store)
@@ -265,7 +318,8 @@ function PostgresVectorStore.new(options)
     local provider = {
         supports_metadata_filter = true,
         supports_min_score = true,
-        dimensions = store.dimensions
+        dimensions = store.dimensions,
+        tombstone_retention_seconds = store.tombstone_retention_seconds
     }
 
     function provider:upsert(entries, call_options)
@@ -310,6 +364,7 @@ function PostgresVectorStore.new(options)
 
         return with_store_connection(store, call_options, function(client)
             return Common.transaction(client, function()
+                prune_expired_tombstones(client, store)
                 local upserted_ids = {}
                 for index, entry in ipairs(normalized) do
                     upserted_ids[index] = entry.document.id
@@ -453,6 +508,7 @@ function PostgresVectorStore.new(options)
         end
         return with_store_connection(store, call_options, function(client)
             return Common.transaction(client, function()
+                prune_expired_tombstones(client, store)
                 local result
                 if #exclude_ids > 0 then
                     local placeholders = {}
@@ -510,6 +566,7 @@ function PostgresVectorStore.new(options)
 
         return with_store_connection(store, call_options, function(client)
             return Common.transaction(client, function()
+                prune_expired_tombstones(client, store)
                 -- Tombstone every requested ID, present or not: the
                 -- delete is the intent, and a later source migration
                 -- must not re-add it. The return value still counts
@@ -652,6 +709,22 @@ function PostgresVectorStore.new(options)
                 tombstoned_ids = tombstoned_ids,
                 next_cursor = next_cursor
             }
+        end)
+    end
+
+    function provider:prune_tombstones(call_options)
+        local retention, now, _, now_pinned =
+            TombstoneRetention.resolve_prune_options(
+                call_options, store.tombstone_retention_seconds,
+                "PostgreSQL VectorStore")
+        return with_store_connection(store, call_options, function(client)
+            return Common.transaction(client, function()
+                return {
+                    pruned = prune_tombstones(
+                        client, store, retention, now, now_pinned),
+                    backfilled = 0
+                }
+            end)
         end)
     end
 

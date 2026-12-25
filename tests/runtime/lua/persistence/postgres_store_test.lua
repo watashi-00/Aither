@@ -291,6 +291,19 @@ local function compute_result(statement, parameters)
         return { tag = "INSERT 0 " .. #parameters }
     end
     if statement:find("_tombstones", 1, true)
+        and statement:find("deleted_at <=", 1, true) then
+        local cutoff = tonumber(parameters[1])
+        local pruned = 0
+        for id, deleted_at in pairs(fake_state.vector_tombstones) do
+            if type(deleted_at) == "number"
+                and deleted_at <= cutoff then
+                fake_state.vector_tombstones[id] = nil
+                pruned = pruned + 1
+            end
+        end
+        return { tag = "DELETE " .. pruned }
+    end
+    if statement:find("_tombstones", 1, true)
         and statement:find("DELETE FROM", 1, true) then
         for _, id in ipairs(parameters) do
             fake_state.vector_tombstones[id] = nil
@@ -1018,6 +1031,21 @@ assert(vector_store:delete(large_delete_ids, {
     timeout = 0.25,
     total_timeout = 4
 }) == 0)
+-- Pruning removes only tombstones older than the retention window;
+-- deleted_at is always recorded, so nothing is backfilled.
+fake_state.vector_tombstones = {
+    ["old-id"] = 1000,
+    ["fresh-id"] = 9999999999
+}
+local prune_result = vector_store:prune_tombstones({
+    retention_seconds = 100,
+    now_epoch_seconds = 2000,
+    timeout = 0.25,
+    total_timeout = 4
+})
+assert(prune_result.pruned == 1 and prune_result.backfilled == 0)
+assert(fake_state.vector_tombstones["old-id"] == nil)
+assert(fake_state.vector_tombstones["fresh-id"] == 9999999999)
 assert(vector_store:close() == true)
 
 local idempotency_query

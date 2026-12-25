@@ -12,6 +12,8 @@ import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import io.aither.sdk.internal.stream.StreamCancellationRegistry;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.PruneTombstonesOptions;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
 import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
 import io.aither.sdk.retrieval.IndexDocumentsOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
@@ -717,6 +719,46 @@ public final class AitherRuntime implements AutoCloseable {
             invokeCancellable(
                 "reindex_embeddings",
                 new Object[] { embeddingMigrationOptionsMap(options, true) },
+                0,
+                0
+            )
+        );
+    }
+
+    /**
+     * Prunes tombstones older than the configured retention window
+     * (30 days by default) and backfills a deletion time onto
+     * tombstones recorded before timestamps existed. Built-in stores
+     * also prune opportunistically on writes.
+     *
+     * @return prune outcome
+     */
+    public PruneTombstonesResult pruneTombstones() {
+        return pruneTombstones(PruneTombstonesOptions.defaults());
+    }
+
+    /**
+     * Prunes tombstones with an optional retention override.
+     *
+     * @param options prune options
+     * @return prune outcome
+     */
+    public PruneTombstonesResult pruneTombstones(
+        PruneTombstonesOptions options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(options, "options");
+        Map<String, Object> value = new LinkedHashMap<>();
+        if (options.retentionSeconds() != null) {
+            value.put("retention_seconds", options.retentionSeconds());
+        }
+        if (options.nowEpochSeconds() != null) {
+            value.put("now_epoch_seconds", options.nowEpochSeconds());
+        }
+        return RuntimeValueMapper.readPruneTombstonesResult(
+            invokeCancellable(
+                "prune_tombstones",
+                new Object[] { value },
                 0,
                 0
             )
@@ -1968,7 +2010,7 @@ public final class AitherRuntime implements AutoCloseable {
     private static void rejectInternalOptionsForInvoke(String method, Object[] arguments) {
         int optionsIndex = switch (method) {
             case "retry_persistence", "embedding_index_status",
-                "reindex_embeddings" -> 0;
+                "reindex_embeddings", "prune_tombstones" -> 0;
             case "retrieve", "retrieve_async", "chat", "open_chat_stream",
                 "chat_stream", "run_agent", "open_agent_stream",
                 "agent_stream" -> 1;

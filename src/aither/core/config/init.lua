@@ -609,6 +609,14 @@ end
 ---@field tombstoned_ids string[]? IDs deleted from this store and not present as entries; entries plus tombstoned IDs stay within the page limit and share the cursor. Stores without tombstones omit the field.
 ---@field next_cursor string? Present when another page exists.
 
+---@class AitherPruneTombstonesOptions
+---@field retention_seconds number? Override the store retention window for this call; zero prunes every timestamped tombstone.
+---@field now_epoch_seconds number? Pin the clock for this call, for tests and backfill runs.
+
+---@class AitherPruneTombstonesResult
+---@field pruned integer Tombstones removed because they were older than the retention window.
+---@field backfilled integer Tombstones recorded before timestamps existed that gained a deletion time instead of being dropped.
+
 ---@class AitherEmbeddingMigrationOptions
 ---@field source table? Old VectorStore configuration or instance; omit to inspect or reindex the configured store in place.
 ---@field batch_size integer? Scan page and embedding batch size; defaults to 32.
@@ -629,6 +637,7 @@ end
 ---@field total integer Stored entries scanned.
 ---@field matching integer Entries already on the current model and dimensions.
 ---@field stale integer Entries search cannot match with the current model.
+---@field tombstones integer Tombstoned IDs recorded in the scanned store.
 ---@field stale_models AitherStaleModelCount[] Stale entries grouped by model and dimensions.
 ---@field store_dimensions integer? Fixed dimensions of the configured store, when it declares them.
 ---@field target_accepts_dimensions boolean False when the configured store is fixed at other dimensions.
@@ -648,6 +657,8 @@ end
 ---@field delete? fun(self: AitherVectorStore, document_ids: string[], options?: AitherVectorStoreOptions): integer, string? Delete documents by ID and record a tombstone for every requested ID, even one not present, so a later source migration does not re-add it; returns the number of documents actually present and removed. An explicit upsert clears the tombstone.
 ---@field delete_matching? fun(self: AitherVectorStore, filter: table, options?: table): integer, string? Delete documents whose metadata matches the equality filter, honoring options.exclude_ids, and record a tombstone for every document removed.
 ---@field scan_entries? fun(self: AitherVectorStore, options: AitherScanEntriesOptions): AitherScanEntriesPage Page stored documents with their embedding model and dimensions, without vectors, plus tombstoned IDs, for embedding migration.
+---@field prune_tombstones? fun(self: AitherVectorStore, options?: AitherPruneTombstonesOptions): AitherPruneTombstonesResult Remove tombstones older than the retention window (tombstone_retention_seconds store option, default 30 days) and backfill a deletion time onto tombstones recorded before timestamps existed. Built-in stores also prune opportunistically on writes.
+---@field tombstone_retention_seconds? number Configured tombstone retention window in seconds, when the store prunes tombstones.
 ---@field dimensions? integer Fixed vector dimensions of the store, when the backend enforces one size.
 ---@field supports_metadata_filter? boolean True when search honors options.filter.
 ---@field supports_min_score? boolean True when search honors options.min_score inclusively in its own score scale.

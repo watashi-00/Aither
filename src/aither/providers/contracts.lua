@@ -34,12 +34,16 @@ local CONTRACTS = {
         name = "vector_store",
         required = { "upsert", "search" },
         required_message = "must expose upsert and search functions",
-        optional_functions = { "delete", "delete_matching", "scan_entries", "close" },
+        optional_functions = {
+            "delete", "delete_matching", "scan_entries",
+            "prune_tombstones", "close"
+        },
         optional_booleans = {
             "supports_metadata_filter", "supports_worker_transport",
             "supports_min_score"
         },
-        optional_positive_integers = { "dimensions" }
+        optional_positive_integers = { "dimensions" },
+        optional_positive_numbers = { "tombstone_retention_seconds" }
     },
     session_store = {
         name = "session_store",
@@ -101,6 +105,15 @@ function ProviderContracts.validate(capability, provider)
                 and provider[name] == math.floor(provider[name])) then
             return false, contract.name .. "." .. name
                 .. " must be a positive integer when provided"
+        end
+    end
+    for _, name in ipairs(contract.optional_positive_numbers or {}) do
+        if provider[name] ~= nil
+            and not (type(provider[name]) == "number"
+                and provider[name] > 0
+                and provider[name] < math.huge) then
+            return false, contract.name .. "." .. name
+                .. " must be a finite positive number when provided"
         end
     end
     for _, name in ipairs(contract.optional_tables or {}) do

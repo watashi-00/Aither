@@ -167,6 +167,18 @@ local function exercise_vector_store(name, store)
     assert(#revived.tombstoned_ids == 2,
         name .. " remaining tombstones")
     assert(store:delete({ chunk1 }) == 1, name .. " final delete")
+    -- Pruning inside the retention window removes nothing; a zero
+    -- retention operator prune removes every tombstone.
+    local prune_result = store:prune_tombstones({
+        retention_seconds = 100000000
+    })
+    assert(prune_result.pruned == 0, name .. " prune inside window")
+    prune_result = store:prune_tombstones({ retention_seconds = 0 })
+    assert(prune_result.pruned == 3, name .. " prune all tombstones: "
+        .. tostring(prune_result.pruned))
+    local pruned_page = store:scan_entries({ limit = 10 })
+    assert(#pruned_page.tombstoned_ids == 0,
+        name .. " tombstones after prune")
     if store.close then
         assert(store:close() == true, name .. " close")
     end

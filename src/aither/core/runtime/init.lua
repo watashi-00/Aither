@@ -39,6 +39,8 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field index_documents_async fun(self: AitherRuntime, documents: AitherDocument[], transport: AitherTransport, options?: AitherIndexOptions): integer
 ---@field delete_documents fun(self: AitherRuntime, document_ids: string[], options?: table): integer
 ---@field delete_documents_async fun(self: AitherRuntime, document_ids: string[], transport: AitherTransport): integer
+---@field prune_tombstones fun(self: AitherRuntime, options?: AitherPruneTombstonesOptions): AitherPruneTombstonesResult
+---@field prune_tombstones_async fun(self: AitherRuntime, options: AitherPruneTombstonesOptions?, transport: AitherTransport): AitherPruneTombstonesResult
 ---@field retrieve fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
 ---@field retrieve_async fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions, transport: AitherTransport): AitherVectorSearchResult[]
 ---@field embedding_index_status fun(self: AitherRuntime, options?: AitherEmbeddingMigrationOptions): AitherEmbeddingIndexStatus
@@ -984,6 +986,50 @@ function Runtime:delete_documents_async(document_ids, transport)
 
     return Retrieval.delete_documents_async(
         self.config, document_ids, transport,
+        transport_context(transport))
+end
+
+---@param options AitherPruneTombstonesOptions?
+---@return AitherPruneTombstonesResult
+function Runtime:prune_tombstones(options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to prune tombstones", 2)
+    end
+
+    local cancel_options
+    local prune_options = options
+    if type(options) == "table" then
+        cancel_options = {
+            _aither_cancel_token = options._aither_cancel_token,
+            _aither_is_cancelled = options._aither_is_cancelled
+        }
+        prune_options = {
+            retention_seconds = options.retention_seconds,
+            now_epoch_seconds = options.now_epoch_seconds
+        }
+        -- Keep unknown keys visible so Retrieval rejects them.
+        for key, value in pairs(options) do
+            if key ~= "_aither_cancel_token"
+                and key ~= "_aither_is_cancelled" then
+                prune_options[key] = value
+            end
+        end
+    end
+    return Retrieval.prune_tombstones(
+        self.config, prune_options,
+        cancellation_context(cancel_options, "prune_tombstones"))
+end
+
+---@param options AitherPruneTombstonesOptions?
+---@param transport AitherTransport
+---@return AitherPruneTombstonesResult
+function Runtime:prune_tombstones_async(options, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to prune tombstones", 2)
+    end
+
+    return Retrieval.prune_tombstones_async(
+        self.config, options, transport,
         transport_context(transport))
 end
 

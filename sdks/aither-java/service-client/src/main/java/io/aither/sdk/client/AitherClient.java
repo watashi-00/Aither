@@ -13,6 +13,8 @@ import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.PruneTombstonesOptions;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
 import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
 import io.aither.sdk.retrieval.IndexDocumentsOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
@@ -636,6 +638,48 @@ public final class AitherClient implements AutoCloseable {
         });
     }
 
+    /**
+     * Prunes tombstones older than the configured retention window
+     * in the selected VectorStore.
+     *
+     * @return prune outcome
+     */
+    public PruneTombstonesResult pruneTombstones() {
+        return pruneTombstones(PruneTombstonesOptions.defaults());
+    }
+
+    /**
+     * Prunes tombstones with an optional retention override.
+     *
+     * @param options prune options
+     * @return prune outcome
+     */
+    public PruneTombstonesResult pruneTombstones(
+        PruneTombstonesOptions options
+    ) {
+        Objects.requireNonNull(options, "options");
+        return withOpenClient(() -> {
+            if (transport == Transport.EMBEDDED) {
+                return embeddedRuntime.pruneTombstones(options);
+            }
+            Map<String, Object> values = new LinkedHashMap<>();
+            if (options.retentionSeconds() != null) {
+                values.put(
+                    "retention_seconds", options.retentionSeconds());
+            }
+            if (options.nowEpochSeconds() != null) {
+                values.put(
+                    "now_epoch_seconds", options.nowEpochSeconds());
+            }
+            JsonNode response = post(
+                "/v1/documents/prune-tombstones",
+                Map.of("options", values));
+            return new PruneTombstonesResult(
+                requireNonNegativeLong(response, "pruned"),
+                requireNonNegativeLong(response, "backfilled"));
+        });
+    }
+
     private static Map<String, Object> embeddingMigrationPayload(
         EmbeddingMigrationOptions options
     ) {
@@ -690,6 +734,7 @@ public final class AitherClient implements AutoCloseable {
             requireNonNegativeLong(response, "total"),
             requireNonNegativeLong(response, "matching"),
             requireNonNegativeLong(response, "stale"),
+            requireNonNegativeLong(response, "tombstones"),
             staleModels,
             optionalPositiveIntField(response, "store_dimensions"),
             accepts.booleanValue()

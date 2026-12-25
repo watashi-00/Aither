@@ -711,6 +711,11 @@ entries from their stored text and metadata, in place or from a source
 store configuration passed through `EmbeddingMigrationOptions` when the
 dimensions change and a new table or collection is required; see the
 [retrieval guide](../../docs/retrieval.md#changing-the-embedding-model).
+Deletes record a timestamped tombstone so a source migration rerun skips
+IDs deleted only from the target; tombstones prune automatically on writes
+past the store `tombstone_retention_seconds` window (default 30 days), and
+`pruneTombstones()` runs the prune explicitly, backfilling a deletion time
+onto tombstones recorded before timestamps existed.
 
 `deleteDocuments(...)` returns the number of deletions confirmed by the
 configured VectorStore. For an outbox-backed store, a queued deletion returns
@@ -727,8 +732,9 @@ are rejected by the typed Java option APIs.
 ## Standalone service client
 
 The standalone service exposes chat, embeddings, indexing, deletion,
-retrieval, and in-place embedding index status and reindexing
-(`embeddingIndexStatus()` and `reindexEmbeddings()` on `AitherClient`,
+retrieval, in-place embedding index status and reindexing, and tombstone
+pruning (`embeddingIndexStatus()`, `reindexEmbeddings()`, and
+`pruneTombstones()` on `AitherClient`,
 which reject source options on the service transport) over local HTTP. It must already be running; `AitherClient` from the optional
 `aither-service-client` artifact never starts or stops the service and does not
 invoke Docker.

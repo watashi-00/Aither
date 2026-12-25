@@ -13,6 +13,7 @@ import java.util.Objects;
  * @param total stored entries scanned
  * @param matching entries already on the current model and dimensions
  * @param stale entries search cannot match with the current model
+ * @param tombstones tombstoned IDs recorded in the scanned store
  * @param staleModels stale entries grouped by model and dimensions
  * @param storeDimensions fixed dimensions of the configured store, or
  *     {@code null} when it accepts any dimensions
@@ -25,6 +26,7 @@ public record EmbeddingIndexStatus(
     long total,
     long matching,
     long stale,
+    long tombstones,
     List<StaleModel> staleModels,
     Integer storeDimensions,
     boolean targetAcceptsDimensions
@@ -35,6 +37,7 @@ public record EmbeddingIndexStatus(
         Objects.requireNonNull(staleModels, "staleModels");
         staleModels = List.copyOf(staleModels);
         if (dimensions <= 0 || total < 0 || matching < 0 || stale < 0
+            || tombstones < 0
             || matching + stale != total) {
             throw new IllegalArgumentException(
                 "Embedding index counts must be consistent"

@@ -818,6 +818,81 @@ function Retrieval.delete_documents_async(
         end)
 end
 
+-- Prune tombstones older than the store retention window. Built-in
+-- stores also prune opportunistically on writes; this is the explicit
+-- operator path, and the backfill path for tombstones recorded before
+-- timestamps existed, which gain a deletion time instead of being
+-- dropped. A custom store without prune_tombstones fails explicitly.
+local function prune_tombstones_impl(config, options, context, transport)
+    if options ~= nil and type(options) ~= "table" then
+        error("prune_tombstones options must be a table", 2)
+    end
+    options = options or {}
+    for key in pairs(options) do
+        if key ~= "retention_seconds" and key ~= "now_epoch_seconds" then
+            error("Unsupported prune_tombstones option: "
+                .. tostring(key), 2)
+        end
+    end
+    local vector_store = require_vector_store(config)
+    if type(vector_store.prune_tombstones) ~= "function" then
+        error(Errors.new("vector_store", {
+            operation = "prune_tombstones",
+            code = "prune_unsupported",
+            message = "Configured VectorStore does not support "
+                .. "tombstone pruning"
+        }), 0)
+    end
+    check_cancelled(config, context, "prune_tombstones")
+    local store_call_options = store_options(config, context, transport)
+    store_call_options.retention_seconds = options.retention_seconds
+    store_call_options.now_epoch_seconds = options.now_epoch_seconds
+    local ok, result = pcall(
+        vector_store.prune_tombstones, vector_store, store_call_options)
+    if not ok then
+        if Errors.is(result, "cancelled") then
+            error(result, 0)
+        end
+        error(Errors.new("vector_store", {
+            operation = "prune_tombstones",
+            message = tostring(result)
+        }), 0)
+    end
+    if type(result) ~= "table"
+        or not Validation.is_non_negative_integer(result.pruned)
+        or not Validation.is_non_negative_integer(result.backfilled) then
+        error("VectorStore prune_tombstones must return pruned and "
+            .. "backfilled counts", 2)
+    end
+    check_cancelled(config, context, "prune_tombstones",
+        { pruned = result.pruned, backfilled = result.backfilled })
+    return { pruned = result.pruned, backfilled = result.backfilled }
+end
+
+function Retrieval.prune_tombstones(config, options, context)
+    return observed(
+        config, context, "prune_tombstones", options,
+        function(child_context)
+            return prune_tombstones_impl(
+                config, options, child_context, nil)
+        end,
+        function(result)
+            return { document_count = result.pruned }
+        end)
+end
+
+function Retrieval.prune_tombstones_async(config, options, transport, context)
+    return observed(
+        config, context, "prune_tombstones", options,
+        function(child_context)
+            return prune_tombstones_impl(
+                config, options, child_context, transport)
+        end,
+        function(result)
+            return { document_count = result.pruned }
+        end)
+end
+
 ---@param config AitherConfig
 ---@param query string
 ---@param options AitherVectorStoreSearchOptions
@@ -1192,10 +1267,12 @@ local function embedding_index_status_impl(
 
     local total = 0
     local matching = 0
+    local tombstones = 0
     local groups = {}
     local group_order = {}
     scan_store(config, source, normalized.batch_size,
-        "embedding_index_status", function(entries)
+        "embedding_index_status", function(entries, tombstoned_ids)
+            tombstones = tombstones + #tombstoned_ids
             for _, entry in ipairs(entries) do
                 total = total + 1
                 if is_current(entry, target) then
@@ -1226,6 +1303,7 @@ local function embedding_index_status_impl(
         total = total,
         matching = matching,
         stale = total - matching,
+        tombstones = tombstones,
         -- Marked as an array so an empty group list crosses the SDK
         -- and HTTP boundaries as [] instead of {}.
         stale_models = JSON.array(group_order),

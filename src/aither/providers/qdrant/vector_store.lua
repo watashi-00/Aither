@@ -4,6 +4,8 @@ local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
 local MetadataFilter = require("aither.providers.commons.metadata_filter")
 local Cancellation = require("aither.transport.cancellation")
+local TombstoneRetention = require(
+    "aither.providers.commons.tombstone_retention")
 
 local QdrantVectorStore = {}
 local DEFAULT_BASE_URL = "http://127.0.0.1:6333"
@@ -361,7 +363,7 @@ end
 -- overwrites the tombstone point and clears it. The vector is a unit
 -- vector because the collection fixes one size; search filters
 -- tombstones out and scan_entries reports them as tombstoned IDs.
-local function tombstone_point(store, document_id)
+local function tombstone_point(store, document_id, deleted_at)
     local vector = {}
     for index = 1, store.dimensions do
         vector[index] = index == 1 and 1 or 0
@@ -371,7 +373,9 @@ local function tombstone_point(store, document_id)
         vector = vector,
         payload = {
             aither_document_id = document_id,
-            aither_tombstone = true
+            aither_tombstone = true,
+            aither_tombstone_deleted_at = deleted_at
+                or (store.clock and store.clock() or os.time())
         }
     }
 end
@@ -430,6 +434,11 @@ function QdrantVectorStore.new(options)
         and type(options.exact_search) ~= "boolean" then
         error("Qdrant exact_search must be a boolean when provided", 2)
     end
+    local tombstone_retention = TombstoneRetention.validate_retention(
+        options.tombstone_retention_seconds, "Qdrant VectorStore")
+    if options.clock ~= nil and type(options.clock) ~= "function" then
+        error("Qdrant VectorStore clock must be a function", 2)
+    end
 
     local store = {
         base_url = base_url,
@@ -440,6 +449,8 @@ function QdrantVectorStore.new(options)
         timeout = options.timeout,
         total_timeout = options.total_timeout,
         max_response_bytes = max_response_bytes,
+        tombstone_retention_seconds = tombstone_retention,
+        clock = options.clock,
         transport = options.transport or require("aither.transport.native"),
         collection_ready = false
     }
@@ -452,9 +463,122 @@ function QdrantVectorStore.new(options)
         supports_worker_transport = true,
         supports_min_score = true,
         dimensions = store.dimensions,
+        tombstone_retention_seconds = store.tombstone_retention_seconds,
         exact_search = store.exact_search
     }
     local points_path = "/collections/" .. store.collection .. "/points"
+
+    -- Scroll every tombstone point, delete the ones older than the
+    -- retention window, and backfill a deletion time onto tombstones
+    -- recorded before timestamps existed instead of dropping them.
+    local function prune_tombstones(context, retention, now)
+        local cutoff = now - retention
+        local expired_point_ids = {}
+        local backfill_ids = {}
+        local offset
+        local seen_offsets = {}
+        while true do
+            local result = request_json(
+                store,
+                "POST",
+                points_path .. "/scroll",
+                {
+                    limit = 256,
+                    offset = offset,
+                    with_payload = true,
+                    with_vector = false,
+                    filter = {
+                        must = {
+                            {
+                                key = "aither_tombstone",
+                                match = { value = true }
+                            }
+                        }
+                    }
+                },
+                context
+            )
+            local points = result.result and result.result.points
+            if type(points) ~= "table" then
+                error("Qdrant API returned invalid scroll results", 2)
+            end
+            for _, point in ipairs(points) do
+                local payload = point.payload
+                if not is_tombstone_payload(payload)
+                    or not Validation.is_non_empty_string(
+                        payload.aither_document_id)
+                    or not Validation.is_non_empty_string(point.id) then
+                    error("Qdrant API returned an invalid tombstone point", 2)
+                end
+                local deleted_at = payload.aither_tombstone_deleted_at
+                if not Validation.is_finite_number(deleted_at) then
+                    backfill_ids[#backfill_ids + 1] =
+                        payload.aither_document_id
+                elseif deleted_at <= cutoff then
+                    expired_point_ids[#expired_point_ids + 1] = point.id
+                end
+            end
+            offset = result.result.next_page_offset
+            if offset == JSON.null then
+                offset = nil
+            end
+            if offset == nil then
+                break
+            end
+            if not Validation.is_non_empty_string(offset)
+                or seen_offsets[offset] then
+                error("Qdrant API returned an invalid scroll cursor", 2)
+            end
+            seen_offsets[offset] = true
+        end
+        for first = 1, #expired_point_ids, TOMBSTONE_BATCH_SIZE do
+            local point_ids = {}
+            for index = first, math.min(
+                first + TOMBSTONE_BATCH_SIZE - 1,
+                #expired_point_ids) do
+                point_ids[#point_ids + 1] = expired_point_ids[index]
+            end
+            request_json(
+                store,
+                "POST",
+                points_path .. "/delete?wait=true",
+                { points = point_ids },
+                context
+            )
+        end
+        for first = 1, #backfill_ids, TOMBSTONE_BATCH_SIZE do
+            local points = {}
+            for index = first, math.min(
+                first + TOMBSTONE_BATCH_SIZE - 1, #backfill_ids) do
+                points[#points + 1] =
+                    tombstone_point(store, backfill_ids[index], now)
+            end
+            request_json(
+                store,
+                "PUT",
+                points_path .. "?wait=true",
+                { points = points },
+                context
+            )
+        end
+        store.last_tombstone_prune_at = now
+        return {
+            pruned = #expired_point_ids,
+            backfilled = #backfill_ids
+        }
+    end
+
+    -- Opportunistic pruning on writes, throttled per store instance.
+    local function prune_expired_tombstones(context)
+        local now = store.clock and store.clock() or os.time()
+        if store.last_tombstone_prune_at ~= nil
+            and now - store.last_tombstone_prune_at
+                < TombstoneRetention.PRUNE_INTERVAL_SECONDS then
+            return
+        end
+        prune_tombstones(
+            context, store.tombstone_retention_seconds, now)
+    end
 
     function provider:upsert(entries, call_options)
         local count = validate_dense_array(entries, "Qdrant VectorStore entries")
@@ -494,6 +618,7 @@ function QdrantVectorStore.new(options)
 
         local context = new_operation_context(store, call_options)
         ensure_collection(store, context)
+        prune_expired_tombstones(context)
         request_json(
             store,
             "PUT",
@@ -645,6 +770,7 @@ function QdrantVectorStore.new(options)
         end
         local context = new_operation_context(store, call_options)
         ensure_collection(store, context)
+        prune_expired_tombstones(context)
         -- Scroll the matched points first: each removed document
         -- leaves a tombstone point under its own ID, which a
         -- delete-by-filter cannot record. Points inserted after the
@@ -741,6 +867,7 @@ function QdrantVectorStore.new(options)
 
         local context = new_operation_context(store, call_options)
         ensure_collection(store, context)
+        prune_expired_tombstones(context)
         -- Count the documents actually present before replacing
         -- every requested point with a tombstone, present or not:
         -- the delete is the intent, and a later source migration
@@ -862,6 +989,17 @@ function QdrantVectorStore.new(options)
             tombstoned_ids = tombstoned_ids,
             next_cursor = next_cursor
         }
+    end
+
+    function provider:prune_tombstones(call_options)
+        local retention, now = TombstoneRetention.resolve_prune_options(
+            call_options, store.tombstone_retention_seconds,
+            "Qdrant VectorStore")
+        local context = new_operation_context(store, call_options)
+        if ensure_collection(store, context, false, true) == false then
+            return { pruned = 0, backfilled = 0 }
+        end
+        return prune_tombstones(context, retention, now)
     end
 
     function provider:close()

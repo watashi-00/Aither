@@ -64,6 +64,7 @@ function Routes.validate(runtime, options)
         or type(runtime.delete_documents) ~= "function"
         or type(runtime.embedding_index_status_async) ~= "function"
         or type(runtime.reindex_embeddings_async) ~= "function"
+        or type(runtime.prune_tombstones_async) ~= "function"
         or type(runtime.retrieve_async) ~= "function"
         or type(runtime.status) ~= "function" then
         error("Service routes require a Runtime with embedding and retrieval operations", 2)
@@ -127,6 +128,9 @@ function Routes.new(runtime, options)
         },
         ["/v1/documents/reindex"] = {
             POST = EmbeddingMigration.reindex(runtime, max_batch_size)
+        },
+        ["/v1/documents/prune-tombstones"] = {
+            POST = EmbeddingMigration.prune_tombstones(runtime)
         },
         ["/v1/retrieve"] = {
             POST = Retrieval.new(runtime, max_results)

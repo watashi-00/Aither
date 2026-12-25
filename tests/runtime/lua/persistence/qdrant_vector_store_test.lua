@@ -291,19 +291,23 @@ assert(state.requests[1].method == "GET")
 assert(state.requests[2].method == "PUT")
 assert(state.requests[2].body.vectors.distance == "Cosine")
 assert(state.requests[3].method == "GET")
-assert(state.requests[4].method == "PUT")
-assert(state.requests[4].body.points[1].payload.aither_document_id == "doc-1")
-assert(state.requests[4].body.points[1].payload.embedding_model == "embedding-model")
+-- The first write also runs the opportunistic tombstone prune,
+-- which scrolls tombstone points before the upsert lands.
+assert(state.requests[4].path
+    == "/collections/documents/points/scroll")
+assert(state.requests[5].method == "PUT")
+assert(state.requests[5].body.points[1].payload.aither_document_id == "doc-1")
+assert(state.requests[5].body.points[1].payload.embedding_model == "embedding-model")
 assert(state.requests[1].headers:find("api-key: test-api-key", 1, true))
 assert(state.tls_opens > 0)
-local point_id = state.requests[4].body.points[1].id
+local point_id = state.requests[5].body.points[1].id
 -- Known UUIDv5 vector: DNS namespace plus "doc-1". Point IDs must stay
 -- byte-identical to the mapping existing collections already use.
 assert(point_id == "eea9cb72-744e-5814-a929-652d970d86ac", point_id)
 assert(package.loaded["openssl.digest"] == nil)
 
 assert(store:upsert({ entry }) == true)
-assert(state.requests[5].body.points[1].id == point_id)
+assert(state.requests[6].body.points[1].id == point_id)
 
 local results = store:search({ 1, 0, 0 }, {
     limit = 2,
@@ -317,7 +321,7 @@ assert(results[1].document.id == "doc-1")
 assert(results[1].document.text == "first document")
 assert(results[1].document.metadata.source == "unit")
 assert(results[1].score == 0.875)
-assert(state.requests[6].body.filter.must[1].key == "embedding_model")
+assert(state.requests[7].body.filter.must[1].key == "embedding_model")
 
 -- A 100-byte ID crosses the SHA-1 padding boundary into a second block;
 -- known UUIDv5 vector for the DNS namespace plus 100 "a" bytes.
@@ -640,5 +644,54 @@ end)
 assert(not bad_exact_ok)
 assert(tostring(bad_exact_error):find(
     "exact_search must be a boolean", 1, true))
+
+-- Tombstone pruning: expired tombstones are removed, fresh ones
+-- survive the window, and a tombstone recorded before timestamps
+-- existed is backfilled instead of dropped.
+local prune_clock = { now = 1000000 }
+local prune_transport, prune_state = make_transport()
+local prune_store = QdrantVectorStore.new({
+    base_url = "http://qdrant.test:6333",
+    collection = "documents",
+    dimensions = 3,
+    tombstone_retention_seconds = 100,
+    clock = function() return prune_clock.now end,
+    transport = prune_transport
+})
+assert(prune_store.tombstone_retention_seconds == 100)
+assert(prune_store:delete({ "old-id", "fresh-id" }) == 0)
+-- Simulate a pre-timestamp tombstone written by an older build.
+for _, point in pairs(prune_state.points) do
+    if point.payload.aither_document_id == "fresh-id" then
+        point.payload.aither_tombstone_deleted_at = nil
+    end
+end
+local prune_result = prune_store:prune_tombstones({
+    now_epoch_seconds = prune_clock.now + 50
+})
+assert(prune_result.pruned == 0 and prune_result.backfilled == 1)
+prune_result = prune_store:prune_tombstones({
+    now_epoch_seconds = prune_clock.now + 101
+})
+assert(prune_result.pruned == 1 and prune_result.backfilled == 0)
+local prune_page = prune_store:scan_entries({ limit = 10 })
+assert(#prune_page.tombstoned_ids == 1)
+assert(prune_page.tombstoned_ids[1] == "fresh-id")
+-- Automatic pruning on a later write removes the backfilled
+-- tombstone once it too leaves the window.
+prune_clock.now = prune_clock.now + 10000
+assert(prune_store:upsert({ entry }) == true)
+prune_page = prune_store:scan_entries({ limit = 10 })
+assert(#prune_page.tombstoned_ids == 0)
+local bad_retention_ok = pcall(function()
+    QdrantVectorStore.new({
+        base_url = "http://qdrant.test:6333",
+        collection = "documents",
+        dimensions = 3,
+        tombstone_retention_seconds = 0,
+        transport = prune_transport
+    })
+end)
+assert(not bad_retention_ok)
 
 print("Qdrant VectorStore tests passed")
