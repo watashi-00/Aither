@@ -68,7 +68,8 @@ function TombstoneRetention.resolve_prune_options(
             .. " prune_tombstones now_epoch_seconds must be a finite "
             .. "non-negative number", 3)
     end
-    return retention, now, now - retention
+    return retention, now, now - retention,
+        options.now_epoch_seconds ~= nil
 end
 
 return TombstoneRetention

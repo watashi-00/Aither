@@ -997,14 +997,26 @@ function Runtime:prune_tombstones(options)
     end
 
     local cancel_options
+    local prune_options = options
     if type(options) == "table" then
         cancel_options = {
             _aither_cancel_token = options._aither_cancel_token,
             _aither_is_cancelled = options._aither_is_cancelled
         }
+        prune_options = {
+            retention_seconds = options.retention_seconds,
+            now_epoch_seconds = options.now_epoch_seconds
+        }
+        -- Keep unknown keys visible so Retrieval rejects them.
+        for key, value in pairs(options) do
+            if key ~= "_aither_cancel_token"
+                and key ~= "_aither_is_cancelled" then
+                prune_options[key] = value
+            end
+        end
     end
     return Retrieval.prune_tombstones(
-        self.config, options,
+        self.config, prune_options,
         cancellation_context(cancel_options, "prune_tombstones"))
 end
 

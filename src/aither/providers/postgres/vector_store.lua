@@ -266,13 +266,29 @@ end
 -- Prune tombstones older than the retention window. deleted_at is
 -- always recorded, so nothing needs backfilling here. Returns the
 -- number pruned; the caller decides the transaction boundary.
-local function prune_tombstones(client, store, retention, now)
-    local result = Common.query(
-        client,
-        "DELETE FROM " .. store.tombstone_table
-            .. " WHERE deleted_at <= to_timestamp($1::double precision)",
-        string.format("%.17g", now - retention)
-    )
+local function prune_tombstones(client, store, retention, now, now_pinned)
+    -- Without a pinned clock, compare against the database clock:
+    -- deleted_at carries sub-second precision while os.time() floors
+    -- to whole seconds, so a client-side cutoff would keep a
+    -- tombstone deleted in the current second even at zero
+    -- retention, and client/server clock skew would shift the window.
+    local result
+    if now_pinned or store.clock then
+        result = Common.query(
+            client,
+            "DELETE FROM " .. store.tombstone_table
+                .. " WHERE deleted_at <= to_timestamp($1::double precision)",
+            string.format("%.17g", now - retention)
+        )
+    else
+        result = Common.query(
+            client,
+            "DELETE FROM " .. store.tombstone_table
+                .. " WHERE deleted_at <= transaction_timestamp()"
+                .. " - ($1::double precision * interval '1 second')",
+            string.format("%.17g", retention)
+        )
+    end
     store.last_tombstone_prune_at = now
     return tonumber(result.affected_rows or 0)
 end
@@ -697,14 +713,15 @@ function PostgresVectorStore.new(options)
     end
 
     function provider:prune_tombstones(call_options)
-        local retention, now = TombstoneRetention.resolve_prune_options(
-            call_options, store.tombstone_retention_seconds,
-            "PostgreSQL VectorStore")
+        local retention, now, _, now_pinned =
+            TombstoneRetention.resolve_prune_options(
+                call_options, store.tombstone_retention_seconds,
+                "PostgreSQL VectorStore")
         return with_store_connection(store, call_options, function(client)
             return Common.transaction(client, function()
                 return {
                     pruned = prune_tombstones(
-                        client, store, retention, now),
+                        client, store, retention, now, now_pinned),
                     backfilled = 0
                 }
             end)
