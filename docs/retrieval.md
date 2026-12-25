@@ -57,6 +57,15 @@ returns a table with `new(options)`. The created store implements:
   matches the equality filter, honoring `options.exclude_ids` (a set of IDs
   to keep), and return the number removed. Chunked indexing requires this
   capability so stale chunks are removed when a document is reindexed.
+- Optional `scan_entries(options)`: page through every stored entry without
+  its vector, for embedding migration. `options.limit` bounds the page and
+  `options.cursor` is the opaque `next_cursor` from the previous page. Return
+  `{ entries = { { document, model, dimensions }, ... }, next_cursor = ... }`,
+  with `next_cursor` absent on the last page. Pages must not repeat document
+  IDs and the cursor must always make progress.
+- Optional `dimensions`: the fixed vector dimension the backend enforces
+  (PostgreSQL table, Qdrant collection), when it enforces one. Stores that
+  accept any dimensions, like the in-memory store, leave it absent.
 
 `score` is a finite, adapter-defined number; its scale and direction are not
 portable across stores. Consumers rely on the returned ordering, not on
@@ -180,3 +189,81 @@ the number accepted by the store; `retrieve(query, limit)` returns results in
 the adapter's ranking order. See the [Java SDK guide](../sdks/aither-java/README.md)
 for the typed retrieval API and the [persistence examples](../examples/runtime/persistence/)
 for runnable PostgreSQL and Qdrant adapter checks.
+
+## Changing the embedding model
+
+Search filters by the query embedding's model and dimensions, so changing
+the embedding model orphans every entry indexed with the old model: the
+entries stay in the store but never match again, and retrieval quietly
+returns less. Run `embedding_index_status` after a model change to see the
+damage, and `reindex_embeddings` to repair it from the document text and
+metadata the store already keeps. Both require a store with `scan_entries`
+(the built-in memory, PostgreSQL, and Qdrant stores implement it); a store
+without it fails explicitly instead of reporting an empty index.
+
+```lua
+local status = runtime:embedding_index_status()
+-- status = { model, dimensions, total, matching, stale,
+--            stale_models = { { model, dimensions, count }, ... },
+--            store_dimensions, target_accepts_dimensions }
+
+local result = runtime:reindex_embeddings({ batch_size = 64 })
+-- result = { model, dimensions, scanned, reindexed,
+--            skipped_matching, deleted_stale }
+```
+
+The current model and dimensions come from one probe embedding, unless the
+caller passes both `model` and `dimensions`. In-place reindexing replaces
+each stale entry under the same document ID and skips entries already on
+the current model, so rerunning after a failure resumes instead of
+restarting; a failure mid-run leaves earlier batches migrated and the rest
+stale, never half-written documents. If the embedding provider answers a
+batch with a different model or dimensions than the probe (for example a
+fallback provider), that batch is not written and the call fails naming
+both models.
+
+A dimension change cannot be reindexed into a fixed-dimension store: a
+PostgreSQL table or Qdrant collection holds one vector size. Configure the
+Runtime with a new store at the new dimensions (a new `table_name` or
+`collection`) and pass the old store as `source`; every source entry is
+embedded with the current model and upserted into the configured store:
+
+```lua
+local result = runtime:reindex_embeddings({
+    source = {
+        provider = "postgres",
+        host = "127.0.0.1", port = 5432,
+        database = "aither", user = "aither",
+        password = os.getenv("AITHER_PG_PASSWORD"),
+        table_name = "vector_documents_768",
+        dimensions = 768
+    },
+    delete_stale = true
+})
+```
+
+`source` is a VectorStore configuration (the shape Java and JavaScript can
+pass) or, in Lua, a store instance. It is instantiated for the call and
+closed afterwards. An outbox source is rejected, and migration refuses to
+run while either store has pending outbox writes, because a queued write
+landing after the migration could overwrite a migrated entry. With
+`delete_stale = true`, migrated entries that are still on the old model in
+the source are deleted only after every batch succeeds; entries already on
+the current model in the source are left alone, and if source and target
+turn out to be the same physical table or collection, the migrated entries
+are recognized as current and not deleted. Dropping the old table or
+collection afterwards remains an operator decision.
+
+Quiesce writers while migrating. Entries written concurrently with the old
+model can be missed by the scan, and entries written with the new model
+under an ID the migration also processes can be overwritten by the older
+stored text. A status check after the migration shows whether anything is
+still stale.
+
+Java exposes `embeddingIndexStatus` and `reindexEmbeddings` with typed
+`EmbeddingIndexStatus`, `ReindexEmbeddingsResult`, and
+`EmbeddingMigrationOptions` values; JavaScript exposes
+`embeddingIndexStatus` and `reindexEmbeddings` with the same field names as
+the Lua results. The standalone HTTP service offers in-place status and
+reindex only; a source configuration carries credentials and module paths,
+so source migration stays an embedded Runtime operation.
