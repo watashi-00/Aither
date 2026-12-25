@@ -162,7 +162,15 @@ exist.
   0.9583 (92/96) at chunk 280/40, with MRR 0.9550, 0.9644, and 0.9774.
   The intervals overlap across configurations, so no chunking advantage
   is claimed beyond that corpus and model; the limits of the measurement
-  are recorded with it (#324).
+  are recorded with it (#324). The same protocol now also runs a second
+  model (mxbai-embed-large, 1024 dimensions, its documented query
+  prefix; recall@1 0.9375, 0.9167, and 0.9583 across the same
+  configurations, intervals overlapping nomic-embed-text in every
+  configuration, so the corpus does not separate the models) and a
+  second store (Qdrant 1.20.3 with exact search, which reproduced the
+  recorded in-memory summaries exactly at the reported precision). The
+  Qdrant adapter gained an opt-in `exact_search` option for that
+  measurement; approximate HNSW search remains the default.
 - Repository maintenance, not shipped behavior: Dependabot now watches
   GitHub Actions, Maven, and npm dependencies (#303), and the manual
   publish workflows resolve the commit of an explicit `darwin_tag`
