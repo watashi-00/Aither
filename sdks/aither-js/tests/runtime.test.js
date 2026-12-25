@@ -431,7 +431,8 @@ test("aitheron compaction and memory validation, propagation, and remember", asy
     ({ method }) => method === "aitheron_remember");
   assert.deepEqual(rememberCall.args, [
     9,
-    "The customer deploys on Friday afternoons"
+    "The customer deploys on Friday afternoons",
+    {}
   ]);
   await assert.rejects(aitheron.remember("  "), TypeError);
   await assert.rejects(aitheron.remember(42), TypeError);

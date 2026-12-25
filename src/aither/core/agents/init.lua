@@ -1290,6 +1290,12 @@ local function retrieve_memory_block(
             aither_memory = true
         }
     }, context)
+    if not ok and type(results) == "table"
+        and results.kind == "cancelled" then
+        -- The caller cancelled the turn; degrading to a memory-less
+        -- turn would keep spending on a chat nobody is waiting for.
+        error(results, 0)
+    end
     if not ok then
         stats.retrieval_failures = stats.retrieval_failures + 1
         stats.last_retrieved = 0
@@ -1602,7 +1608,12 @@ local function prepare_turn(self, id, message, options)
     -- provider calls, tool calls, and agent steps all correlate here.
     local context = {
         aitheron_id = id,
-        provider_name = aitheron.provider
+        provider_name = aitheron.provider,
+        -- Memory retrieval and compaction run inside this turn, so they
+        -- share the chat call cancellation instead of running to
+        -- completion after the caller cancelled.
+        cancel_token = options and options._aither_cancel_token or nil,
+        is_cancelled = options and options._aither_is_cancelled or nil
     }
     if self.tool_runtime and self.tool_runtime.observability then
         context.trace_id = self.tool_runtime.observability
@@ -1980,7 +1991,7 @@ end
 ---@param id integer
 ---@param text string
 ---@return string document_id
-function AgentManager:remember(id, text)
+function AgentManager:remember(id, text, cancellation)
     local aitheron = self.aitherons[id]
     if not aitheron then
         error("Aitheron is not active", 2)
@@ -1996,7 +2007,11 @@ function AgentManager:remember(id, text)
         error("Aitheron memory text must be a non-empty string", 2)
     end
     local document_id = memory_document_id(aitheron.session_id, text)
-    local context = { aitheron_id = id }
+    local context = {
+        aitheron_id = id,
+        cancel_token = cancellation and cancellation.cancel_token or nil,
+        is_cancelled = cancellation and cancellation.is_cancelled or nil
+    }
     if self.tool_runtime and self.tool_runtime.observability then
         context.trace_id = self.tool_runtime.observability
             :new_trace(id).trace_id

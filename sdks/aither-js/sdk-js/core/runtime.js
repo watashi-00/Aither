@@ -383,31 +383,44 @@ export class AitherRuntime {
         await stream.return();
       }
     }
-    return this.#invokeChat(methods.chat, [messages, options], signal, 0);
+    return this.#invokeCancellable(methods.chat, [messages, options], signal, 0);
   }
 
-  async embed(input) {
-    return this.#call(methods.embed, [input]);
+  /**
+   * Embedding, indexing, and retrieval calls accept the same optional
+   * `signal` as chat: aborting it interrupts the in-flight provider
+   * or VectorStore request and stops the call at the next batch or
+   * stage boundary, rejecting with an AbortError. Indexing and
+   * reindexing are not atomic across batches; batches already
+   * persisted stay persisted when a later batch is aborted.
+   */
+  async embed(input, { signal } = {}) {
+    return this.#invokeCancellable(methods.embed, [input, {}], signal, 0);
   }
 
-  async embedMany(inputs) {
-    return this.#call(methods.embedMany, [inputs]);
+  async embedMany(inputs, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.embedMany, [inputs, {}], signal, 0);
   }
 
-  async indexDocuments(documents, options = {}) {
-    return this.#call(methods.indexDocuments, [documents, options]);
+  async indexDocuments(documents, options = {}, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.indexDocuments, [documents, options], signal, 0);
   }
 
-  async deleteDocuments(documentIds) {
-    return this.#call(methods.deleteDocuments, [documentIds]);
+  async deleteDocuments(documentIds, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.deleteDocuments, [documentIds, {}], signal, 0);
   }
 
-  async embeddingIndexStatus(options = {}) {
-    return this.#call(methods.embeddingIndexStatus, [options]);
+  async embeddingIndexStatus(options = {}, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.embeddingIndexStatus, [options], signal, 0);
   }
 
-  async reindexEmbeddings(options = {}) {
-    return this.#call(methods.reindexEmbeddings, [options]);
+  async reindexEmbeddings(options = {}, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.reindexEmbeddings, [options], signal, 0);
   }
 
   async persistenceStatus() {
@@ -430,7 +443,7 @@ export class AitherRuntime {
     return new Aitheron(id, publicConfiguration, {
       chat: async (aitheronId, message, options, signal) => {
         if (this.#hostTools.size === 0) {
-          return this.#invokeChat(
+          return this.#invokeCancellable(
             methods.aitheronChat,
             [aitheronId, message, options],
             signal,
@@ -479,11 +492,13 @@ export class AitherRuntime {
         );
       },
       cancelActive: (aitheronId) => this.#cancelActiveTokens(aitheronId),
-      remember: async (aitheronId, text) => {
-        const result = await this.#call(methods.aitheronRemember, [
-          aitheronId,
-          text
-        ]);
+      remember: async (aitheronId, text, signal) => {
+        const result = await this.#invokeCancellable(
+          methods.aitheronRemember,
+          [aitheronId, text, {}],
+          signal,
+          aitheronId
+        );
         if (typeof result !== "string" || !result.trim()) {
           throw new Error(
             "Runtime returned an invalid memory document identifier");
@@ -523,8 +538,9 @@ export class AitherRuntime {
     return this.#call(methods.deleteAitheronSession, [sessionId]);
   }
 
-  async retrieve(query, options = {}) {
-    return this.#call(methods.retrieve, [query, options]);
+  async retrieve(query, options = {}, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.retrieve, [query, options], signal, 0);
   }
 
   async chatStream(messages, options = {}, { signal } = {}) {
@@ -575,7 +591,7 @@ export class AitherRuntime {
       && typeof this.#adapter.destroyCancellationToken === "function";
   }
 
-  // Interrupt every tracked in-flight chat call and stream opening,
+  // Interrupt every tracked in-flight call and stream opening,
   // optionally only those owned by one Aitheron. Open streams cancel
   // through their own close path and are not tracked here.
   #cancelActiveTokens(ownerId) {
@@ -592,13 +608,13 @@ export class AitherRuntime {
   }
 
   /**
-   * Run one non-streaming chat invocation under a native cancellation
+   * Run one synchronous invocation under a native cancellation
    * token. The abort listener is attached before the invocation is
    * queued, so aborting while it waits or while the provider call is
    * in flight interrupts the transport instead of waiting for the
    * provider to answer. Runtime/Aitheron close cancels the same token.
    */
-  async #invokeChat(method, args, signal, ownerId) {
+  async #invokeCancellable(method, args, signal, ownerId) {
     this.#ensureRunning();
     assertAbortSignal(signal);
     if (signal?.aborted) {
@@ -607,7 +623,7 @@ export class AitherRuntime {
     if (!this.#supportsCancellation()) {
       if (signal) {
         throw new TypeError(
-          "The selected adapter does not support chat cancellation");
+          "The selected adapter does not support cancellation");
       }
       return this.#call(method, args);
     }
@@ -1355,12 +1371,12 @@ export class Aitheron {
    * Remembering the same fact again upserts the same document instead
    * of duplicating it.
    */
-  async remember(text) {
+  async remember(text, { signal } = {}) {
     this.#ensureOpen();
     if (typeof text !== "string" || !text.trim()) {
       throw new TypeError("Aitheron memory text must be a non-empty string");
     }
-    return this.#dispatch.remember(this.#id, text);
+    return this.#dispatch.remember(this.#id, text, signal);
   }
 
   async clearHistory() {

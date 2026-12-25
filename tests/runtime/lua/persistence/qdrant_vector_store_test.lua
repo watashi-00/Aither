@@ -52,7 +52,10 @@ local function make_transport(options)
         return true
     end
 
-    local function open_channel(host, port, timeout_ms)
+    local function open_channel(
+        host, port, timeout_ms, total_timeout_ms, cancel_token
+    )
+        state.last_cancel_token = cancel_token
         assert(host == "qdrant.test")
         assert(port == 6333)
         local response
@@ -216,6 +219,7 @@ local function make_transport(options)
     end
 
     local transport = {
+        supports_cancellation = true,
         open_tcp = function(...)
             state.tcp_opens = state.tcp_opens + 1
             return open_channel(...)
@@ -441,5 +445,37 @@ local scroll_request = filter_state.requests[#filter_state.requests]
 assert(scroll_request.path == "/collections/documents/points/scroll")
 assert(scroll_request.body.with_vector == false)
 assert(scroll_request.body.with_payload == true)
+
+-- The reserved cancel token reaches the transport socket, and a
+-- cancelled predicate stops the operation before any request.
+local native_transport = package.loaded["aither.transport.native"]
+package.loaded["aither.transport.native"] = {
+    cancel_token_cancelled = function() return false end
+}
+local cancel_transport, cancel_state = make_transport()
+local cancel_store = QdrantVectorStore.new({
+    base_url = "https://qdrant.test:6333",
+    collection = "documents",
+    dimensions = 3,
+    transport = cancel_transport
+})
+assert(cancel_store.supports_worker_transport == true)
+cancel_store:search({ 1, 0, 0 }, {
+    limit = 1, model = "embedding-model", dimensions = 3,
+    _aither_cancel_token = 77
+})
+assert(cancel_state.last_cancel_token == 77,
+    tostring(cancel_state.last_cancel_token))
+local requests_before = #cancel_state.requests
+local cancel_ok, cancel_err = pcall(function()
+    cancel_store:search({ 1, 0, 0 }, {
+        limit = 1, model = "embedding-model", dimensions = 3,
+        _aither_is_cancelled = function() return true end
+    })
+end)
+assert(not cancel_ok and cancel_err.kind == "cancelled",
+    tostring(cancel_err))
+assert(#cancel_state.requests == requests_before)
+package.loaded["aither.transport.native"] = native_transport
 
 print("Qdrant VectorStore tests passed")
