@@ -384,6 +384,20 @@ jobs:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native
         run: bash scripts/run-lua-tests.sh
 
+      # Offline gate for the retrieval quality harness: metric
+      # arithmetic, deduplication before truncation, intervals, task
+      # prefixes, gate applicability, and corpus shape. The real-model
+      # run and its minimum gate need a pulled Ollama model, so they
+      # stay a maintainer-machine run recorded in
+      # benchmarks/retrieval/README.md; CI never substitutes a fake
+      # embedding to produce quality numbers.
+      - name: Check retrieval evaluation harness (offline)
+        env:
+          LUA_PATH: ./src/?.lua;./src/?/init.lua;;
+        run: |
+          lua benchmarks/retrieval/evaluate.lua --self-test
+          lua benchmarks/retrieval/evaluate.lua --validate-corpus
+
       - name: Run standalone service process test
         env:
           LUA_PATH: ./src/?.lua;./src/?/init.lua;./tests/?.lua;./tests/?/init.lua;;
