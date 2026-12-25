@@ -34,6 +34,22 @@ final class RuntimeValueMapperTest {
     }
 
     @Test
+    void mapsEmptyNativeResultLists() {
+        // An empty Lua table crosses the native boundary as an empty map.
+        assertEquals(
+            List.of(),
+            RuntimeValueMapper.readVectorSearchResults(Map.of())
+        );
+        assertEquals(List.of(), RuntimeValueMapper.readEmbeddings(Map.of()));
+        assertThrows(
+            IllegalStateException.class,
+            () -> RuntimeValueMapper.readVectorSearchResults(
+                Map.of("document", Map.of())
+            )
+        );
+    }
+
+    @Test
     void mapsToolLifecycleStreamEvents() {
         for (String type : List.of("tool_call_started", "tool_call_finished")) {
             ChatStreamEvent event = RuntimeValueMapper.readChatStreamEvent(
