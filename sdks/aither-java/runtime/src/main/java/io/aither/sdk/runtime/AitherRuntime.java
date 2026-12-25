@@ -13,7 +13,9 @@ import io.aither.sdk.internal.stream.StreamCancellationRegistry;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
 import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
+import io.aither.sdk.retrieval.IndexDocumentsOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
+import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -508,8 +510,29 @@ public final class AitherRuntime implements AutoCloseable {
      * @return number of indexed documents
      */
     public int indexDocuments(List<Document> documents) {
+        return indexDocuments(documents, IndexDocumentsOptions.defaults());
+    }
+
+    /**
+     * Embeds and indexes documents using the configured VectorStore,
+     * optionally splitting each document into chunks first.
+     *
+     * <p>With chunking enabled, the returned count is the number of
+     * indexed chunks, which is at least the number of documents. See
+     * {@link IndexDocumentsOptions} for batching and failure semantics.</p>
+     *
+     * @param documents documents to index
+     * @param options chunking and embedding batch options
+     * @return number of indexed documents, or indexed chunks when
+     *     chunking is enabled
+     */
+    public int indexDocuments(
+        List<Document> documents,
+        IndexDocumentsOptions options
+    ) {
         ensureStarted();
         Objects.requireNonNull(documents, "documents");
+        Objects.requireNonNull(options, "options");
         List<Document> request = List.copyOf(documents);
         List<Map<String, Object>> values = new ArrayList<>(request.size());
         for (Document document : request) {
@@ -517,13 +540,33 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         long count = RuntimeValueMapper.requireNonNegativeLong(
-            invokeInternal("index_documents", new Object[] { values }, true),
+            invokeInternal(
+                "index_documents",
+                new Object[] { values, indexDocumentsOptionsMap(options) },
+                true
+            ),
             "indexed document count"
         );
         if (count > Integer.MAX_VALUE) {
             throw new IllegalStateException("Indexed document count exceeds Java list limits");
         }
         return (int)count;
+    }
+
+    private static Map<String, Object> indexDocumentsOptionsMap(
+        IndexDocumentsOptions options
+    ) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        if (options.chunking() != null) {
+            Map<String, Object> chunking = new LinkedHashMap<>();
+            chunking.put("max_chars", options.chunking().maxChars());
+            chunking.put("overlap_chars", options.chunking().overlapChars());
+            value.put("chunking", chunking);
+        }
+        if (options.embeddingBatchSize() != null) {
+            value.put("embedding_batch_size", options.embeddingBatchSize());
+        }
+        return value;
     }
 
     /**
@@ -559,16 +602,34 @@ public final class AitherRuntime implements AutoCloseable {
      * @return immutable search results in relevance order
      */
     public List<VectorSearchResult> retrieve(String query, int limit) {
+        return retrieve(query, RetrieveOptions.of(limit));
+    }
+
+    /**
+     * Embeds a query and retrieves VectorStore results in adapter ranking
+     * order, optionally restricted by a metadata equality filter.
+     *
+     * @param query non-empty query text
+     * @param options result limit and optional metadata filter
+     * @return immutable search results in relevance order
+     */
+    public List<VectorSearchResult> retrieve(
+        String query,
+        RetrieveOptions options
+    ) {
         ensureStarted();
         Objects.requireNonNull(query, "query");
+        Objects.requireNonNull(options, "options");
         if (query.isBlank()) {
             throw new IllegalArgumentException("query must not be blank");
         }
-        if (limit <= 0) {
-            throw new IllegalArgumentException("limit must be positive");
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("limit", options.limit());
+        if (options.filter() != null) {
+            value.put("filter", options.filter());
         }
         return RuntimeValueMapper.readVectorSearchResults(
-            invokeInternal("retrieve", new Object[] { query, Map.of("limit", limit) }, true)
+            invokeInternal("retrieve", new Object[] { query, value }, true)
         );
     }
 

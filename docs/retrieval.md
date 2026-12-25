@@ -173,11 +173,14 @@ atomic across batches and stale-chunk cleanup does not run.
 
 The JavaScript SDK exposes chunking and metadata filters through
 `indexDocuments(documents, options)` and `retrieve(query, { limit, filter })`.
-The standalone HTTP service accepts the same `options` object on
-`POST /v1/documents/index` and a `filter` object on `POST /v1/retrieve`;
-invalid options and unsupported filters fail explicitly. The typed Java API
-does not expose chunking or metadata filters yet and keeps the previous
-unchunked, unfiltered behavior.
+The typed Java API exposes the same contract through
+`indexDocuments(documents, IndexDocumentsOptions)` with
+`ChunkingOptions`, and `retrieve(query, RetrieveOptions)` with a metadata
+filter map; the Java service client sends the same options to the
+standalone service or the embedded Runtime. The standalone HTTP service
+accepts the same `options` object on `POST /v1/documents/index` and a
+`filter` object on `POST /v1/retrieve`; invalid options and unsupported
+filters fail explicitly on every surface.
 
 ```lua
 local indexed = runtime:index_documents({
@@ -190,9 +193,12 @@ local matches = runtime:retrieve("How does retrieval work?", { limit = 3 })
 
 The Java API uses immutable `Document` and
 `VectorSearchResult` values. `indexDocuments(documents)` returns
-the number accepted by the store; `retrieve(query, limit)` returns results in
-the adapter's ranking order. See the [Java SDK guide](../sdks/aither-java/README.md)
-for the typed retrieval API and the [persistence examples](../examples/runtime/persistence/)
+the number accepted by the store, and
+`indexDocuments(documents, options)` returns the number of indexed chunks
+when chunking is enabled; `retrieve(query, limit)` and
+`retrieve(query, options)` return results in the adapter's ranking order,
+the latter optionally restricted by a metadata equality filter. See the
+[Java SDK guide](../sdks/aither-java/README.md) for the typed retrieval API and the [persistence examples](../examples/runtime/persistence/)
 for runnable PostgreSQL and Qdrant adapter checks.
 
 ## Changing the embedding model
