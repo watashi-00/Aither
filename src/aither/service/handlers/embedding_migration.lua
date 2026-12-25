@@ -8,7 +8,7 @@ local EmbeddingMigration = {}
 -- A source configuration would carry store credentials and module paths
 -- in the request body, so source migration stays an embedded Runtime
 -- operation for the host that owns those credentials.
-local function validate_options(payload)
+local function validate_options(payload, max_batch_size)
     if payload.options == nil then
         return {}
     end
@@ -28,8 +28,10 @@ local function validate_options(payload)
     end
     local options = payload.options
     if options.batch_size ~= nil
-        and not Validation.is_positive_integer(options.batch_size) then
-        return nil, "options.batch_size must be a positive integer"
+        and (not Validation.is_positive_integer(options.batch_size)
+            or options.batch_size > max_batch_size) then
+        return nil, "options.batch_size must be an integer between 1 and "
+            .. max_batch_size
     end
     if (options.model == nil) ~= (options.dimensions == nil) then
         return nil, "options.model and options.dimensions must be "
@@ -50,10 +52,11 @@ local ERROR_RESPONSES = {
     delete_unsupported = { 400, "embedding_delete_unsupported" },
     persistence_pending = { 409, "persistence_pending" },
     stored_entry_invalid = { 409, "stored_entry_invalid" },
-    embedding_model_mismatch = { 409, "embedding_model_mismatch" }
+    embedding_model_mismatch = { 409, "embedding_model_mismatch" },
+    target_conflict = { 409, "embedding_target_conflict" }
 }
 
-local function handler(runtime, method)
+local function handler(runtime, method, max_batch_size)
     return function(request, transport)
         local payload, decode_error = Utils.decode_object(request)
         if not payload then
@@ -65,7 +68,7 @@ local function handler(runtime, method)
                     "unsupported field: " .. key)
             end
         end
-        local options, validation_error = validate_options(payload)
+        local options, validation_error = validate_options(payload, max_batch_size)
         if not options then
             return Utils.error_response(
                 400, "invalid_request", validation_error)
@@ -85,12 +88,12 @@ local function handler(runtime, method)
     end
 end
 
-function EmbeddingMigration.status(runtime)
-    return handler(runtime, "embedding_index_status_async")
+function EmbeddingMigration.status(runtime, max_batch_size)
+    return handler(runtime, "embedding_index_status_async", max_batch_size)
 end
 
-function EmbeddingMigration.reindex(runtime)
-    return handler(runtime, "reindex_embeddings_async")
+function EmbeddingMigration.reindex(runtime, max_batch_size)
+    return handler(runtime, "reindex_embeddings_async", max_batch_size)
 end
 
 return EmbeddingMigration

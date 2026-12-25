@@ -65,10 +65,13 @@ function Documents.new(runtime, max_batch_size)
                 end
             end
             if payload.options.embedding_batch_size ~= nil
-                and not Validation.is_positive_integer(
-                    payload.options.embedding_batch_size) then
+                and (not Validation.is_positive_integer(
+                        payload.options.embedding_batch_size)
+                    or payload.options.embedding_batch_size
+                        > max_batch_size) then
                 return Utils.error_response(400, "invalid_request",
-                    "options.embedding_batch_size must be a positive integer")
+                    "options.embedding_batch_size must be an integer "
+                        .. "between 1 and " .. max_batch_size)
             end
             local chunking = payload.options.chunking
             if chunking ~= nil then

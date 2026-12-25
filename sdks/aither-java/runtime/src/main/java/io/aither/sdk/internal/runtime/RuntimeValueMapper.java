@@ -166,7 +166,7 @@ public final class RuntimeValueMapper {
             Map<?, ?> staleModel = requireMap(entry, "stale embedding model");
             staleModels.add(new EmbeddingIndexStatus.StaleModel(
                 requireString(staleModel.get("model"), "stale embedding model"),
-                (int) requirePositiveLong(
+                requirePositiveInt(
                     staleModel.get("dimensions"), "stale embedding dimensions"),
                 requirePositiveLong(staleModel.get("count"), "stale entry count")
             ));
@@ -180,12 +180,13 @@ public final class RuntimeValueMapper {
         }
         return new EmbeddingIndexStatus(
             requireString(status.get("model"), "embedding model"),
-            (int) requirePositiveLong(status.get("dimensions"), "embedding dimensions"),
+            requirePositiveInt(status.get("dimensions"), "embedding dimensions"),
             requireNonNegativeLong(status.get("total"), "total entry count"),
             requireNonNegativeLong(status.get("matching"), "matching entry count"),
             requireNonNegativeLong(status.get("stale"), "stale entry count"),
             staleModels,
-            storeDimensions == null ? null : storeDimensions.intValue(),
+            storeDimensions == null ? null
+                : requirePositiveInt(storeDimensions, "store dimensions"),
             accepts
         );
     }
@@ -195,7 +196,7 @@ public final class RuntimeValueMapper {
         Map<?, ?> result = requireMap(value, "reindex embeddings result");
         return new ReindexEmbeddingsResult(
             requireString(result.get("model"), "embedding model"),
-            (int) requirePositiveLong(result.get("dimensions"), "embedding dimensions"),
+            requirePositiveInt(result.get("dimensions"), "embedding dimensions"),
             requireNonNegativeLong(result.get("scanned"), "scanned entry count"),
             requireNonNegativeLong(result.get("reindexed"), "reindexed entry count"),
             requireNonNegativeLong(
@@ -623,6 +624,19 @@ public final class RuntimeValueMapper {
             optionalLong(usage.get("completion_tokens"), "completion token count"),
             optionalLong(usage.get("total_tokens"), "total token count")
         );
+    }
+
+    // Dimensions cross into int-typed records; a long outside the int
+    // range must fail instead of truncating into a plausible value.
+    private static int requirePositiveInt(Object value, String description) {
+        long number = requirePositiveLong(value, description);
+        if (number > Integer.MAX_VALUE) {
+            throw new IllegalStateException(
+                "Expected " + description + " no greater than "
+                    + Integer.MAX_VALUE + " but got " + number
+            );
+        }
+        return (int) number;
     }
 
     private static Long optionalLong(Object value, String description) {

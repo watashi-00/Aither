@@ -17,7 +17,7 @@ the event type are absent.
 | Field | Meaning |
 | --- | --- |
 | `type` | `provider`, `tool`, `retrieval`, `embedding`, `agent_step`, `agent_run`, `retry`, or `hook` |
-| `operation` | `chat`, `chat_stream`, `compaction_summary`, `tool_call`, `retrieve`, `index_documents`, `delete_documents`, `embedding`, `step`, or `run` |
+| `operation` | `chat`, `chat_stream`, `compaction_summary`, `tool_call`, `retrieve`, `index_documents`, `delete_documents`, `embedding_index_status`, `reindex_embeddings`, `embedding`, `step`, or `run` |
 | `sequence` | Monotonic sequence within the Runtime, for ordering |
 | `timestamp` | Emission time in epoch seconds |
 | `trace_id`, `span_id`, `parent_span_id` | Trace correlation |

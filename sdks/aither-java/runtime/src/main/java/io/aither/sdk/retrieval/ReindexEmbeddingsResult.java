@@ -10,8 +10,8 @@ import java.util.Objects;
  * @param scanned stored entries scanned in the source
  * @param reindexed entries embedded and upserted into the configured
  *     store
- * @param skippedMatching in-place entries already current and left
- *     untouched
+ * @param skippedMatching entries already current in the target with
+ *     identical text and metadata, left untouched
  * @param deletedStale source entries deleted after migration when
  *     {@code deleteStale} was set
  */
@@ -29,7 +29,7 @@ public record ReindexEmbeddingsResult(
         if (dimensions <= 0 || scanned < 0 || reindexed < 0
             || skippedMatching < 0 || deletedStale < 0
             || reindexed + skippedMatching > scanned
-            || deletedStale > reindexed) {
+            || deletedStale > scanned) {
             throw new IllegalArgumentException(
                 "Reindex counts must be consistent"
             );

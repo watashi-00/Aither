@@ -10,9 +10,10 @@ package io.aither.sdk.retrieval;
  * @param batchSize scan page and embedding batch size, or {@code null}
  *     for the Runtime default of 32
  * @param model expected embedding model, provided with
- *     {@code dimensions} to skip the probe embedding
+ *     {@code dimensions} as an assertion the Runtime verifies against
+ *     the configured embedding provider before scanning or writing
  * @param dimensions expected embedding dimensions, provided with
- *     {@code model} to skip the probe embedding
+ *     {@code model} and verified the same way
  * @param deleteStale with a source, delete migrated entries that are
  *     still on the old model in the source after success
  */
