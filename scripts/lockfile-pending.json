@@ -1,0 +1,29 @@
+{
+  "comment": "Declared lockfile mismatches that exist only between the 0.9.0 version bump and npm publish. scripts/check-lockfiles.py fails on any mismatch not listed here and on any entry here that no longer mismatches. After publishing 0.9.0, run python3 scripts/regenerate-lockfiles.py, which refreshes every lockfile, clears this list and verifies in strict mode.",
+  "pending": [
+    {
+      "key": "sdks/aither-js:node_modules/@aither-runtime/sdk-js-darwin-arm64:internal-version",
+      "reason": "platform package 0.9.0 is not on npm yet; lockfile still resolves 0.8.0"
+    },
+    {
+      "key": "sdks/aither-js:node_modules/@aither-runtime/sdk-js-linux-arm64:internal-version",
+      "reason": "platform package 0.9.0 is not on npm yet; lockfile still resolves 0.8.0"
+    },
+    {
+      "key": "sdks/aither-js:node_modules/@aither-runtime/sdk-js-linux-x64:internal-version",
+      "reason": "platform package 0.9.0 is not on npm yet; lockfile still resolves 0.8.0"
+    },
+    {
+      "key": "sdks/aither-js:node_modules/@aither-runtime/sdk-js-win32-x64:internal-version",
+      "reason": "platform package 0.9.0 is not on npm yet; lockfile still resolves 0.8.0"
+    },
+    {
+      "key": "examples/quickstart/javascript:node_modules/@aither-runtime/sdk-js:resolved-version",
+      "reason": "sdk-js 0.9.0 is not on npm yet; lockfile resolved URL still points at the 0.5.0 tarball"
+    },
+    {
+      "key": "examples/quickstart/javascript:node_modules/@aither-runtime/sdk-js:integrity",
+      "reason": "sdk-js 0.9.0 is not on npm yet; no integrity hash exists for the unpublished tarball"
+    }
+  ]
+}
