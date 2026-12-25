@@ -757,7 +757,7 @@ local function process_request(self, task)
 end
 
 local function resume_task(self, task)
-    local ok, yielded = coroutine.resume(task.coroutine)
+    local ok, yielded, value = coroutine.resume(task.coroutine)
     if task.native_id and task.channel and not task.channel.terminal then
         self.native_tasks[task.native_id] = task
     end
@@ -801,6 +801,14 @@ local function resume_task(self, task)
         task.state = "client_io"
     elseif yielded == "io" then
         task.state = "io"
+    elseif yielded == "sleep" then
+        -- Retry backoff slice: the serve loop resumes the task at the
+        -- slice deadline, or immediately when the client disconnects,
+        -- so the backoff observes the disconnect instead of blocking
+        -- the loop for the whole delay.
+        task.state = "sleep"
+        task.wake_ms = NativeTransport.monotonic_ms()
+            + (type(value) == "number" and value or 0)
     else
         io.stderr:write("Aither HTTP task yielded an unsupported value\n")
         close_task(self, task)
@@ -944,6 +952,15 @@ function HTTPServer:serve_once()
     local completed = false
     local accepted_count = 0
     local wait_timeout_ms = self.options.accept_wait_ms
+    for _, task in pairs(self.tasks) do
+        if task.state == "sleep" and task.wake_ms ~= nil then
+            local until_wake_ms = task.wake_ms
+                - NativeTransport.monotonic_ms()
+            if until_wake_ms < wait_timeout_ms then
+                wait_timeout_ms = math.max(0, until_wake_ms)
+            end
+        end
+    end
     while accepted_count < ACCEPT_BATCH_LIMIT do
         local accepted_ok, channel = pcall(function()
             return self.listener:accept(
@@ -987,8 +1004,26 @@ function HTTPServer:serve_once()
     end
 
     for _, task in pairs(self.tasks) do
-        if task.state == "io" then
+        if task.state == "io" or task.state == "sleep" then
             cancel_disconnected_task(task)
+        end
+    end
+
+    local sleeping_ids = {}
+    for id, task in pairs(self.tasks) do
+        if task.state == "sleep"
+            and (task.client_disconnected
+                or (task.wake_ms or 0)
+                    <= NativeTransport.monotonic_ms()) then
+            sleeping_ids[#sleeping_ids + 1] = id
+        end
+    end
+    table.sort(sleeping_ids)
+    for _, id in ipairs(sleeping_ids) do
+        local task = self.tasks[id]
+        if task and task.state == "sleep" then
+            task.wake_ms = nil
+            completed = resume_task(self, task) or completed
         end
     end
 

@@ -553,8 +553,9 @@ contains stream controls. Aborting the signal while the stream is still
 opening (waiting for provider response headers) also interrupts the
 provider request and rejects with an `AbortError`. Provider support for
 streaming and prompt cancellation depends on the configured provider and
-transport; a custom Lua provider that ignores cancellation stops only at
-the next step boundary.
+transport; a custom Lua provider that ignores cancellation stops at the
+next step boundary, where its late result is discarded with an explicit
+cancelled or timeout error instead of being delivered.
 
 ### Cross-provider chat options
 

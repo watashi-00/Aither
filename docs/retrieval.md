@@ -255,7 +255,12 @@ starts the next stage. A custom embedding provider or VectorStore
 receives the reserved `_aither_cancel_token` and
 `_aither_is_cancelled` options and may honor them inside its own work;
 one that ignores them stops at the next Runtime stage boundary, and a
-result produced after cancellation is discarded rather than returned.
+result produced after cancellation is discarded with the structured
+`cancelled` error rather than returned. The same boundary applies to
+the total deadline: an embedding result that only arrives after
+`total_timeout` is an explicit `timeout` error, not a late success.
+Retry backoff on the worker transport observes the execution or
+disconnect predicate between sleep slices.
 The in-memory store checks at entry, before mutating. With the durable
 outbox, a call cancelled before enqueue queues nothing, the
 synchronous first delivery attempt runs under the caller's

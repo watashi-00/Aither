@@ -426,4 +426,32 @@ do
     runtime:stop()
 end
 
+-- A custom embedding provider that ignores its total timeout and
+-- returns late is an explicit timeout, not a silent success.
+do
+    local provider = {
+        embed = function()
+            local deadline = os.clock() + 0.05
+            while os.clock() < deadline do
+            end
+            return { vector = { 1, 1 }, model = "m1" }
+        end
+    }
+    local runtime = Aither.new({
+        timeout = 0.01,
+        total_timeout = 0.01,
+        embedding_provider = provider,
+        vector_store = recording_store()
+    })
+    runtime:start()
+    local ok, err = pcall(function()
+        return runtime:embed("hello")
+    end)
+    assert(not ok, "expected a timeout error, got success")
+    assert(type(err) == "table" and err.kind == "timeout",
+        "expected kind=timeout, got " .. tostring(
+            type(err) == "table" and err.kind or err))
+    runtime:stop()
+end
+
 print("retrieval cancellation tests passed")

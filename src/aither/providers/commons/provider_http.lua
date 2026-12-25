@@ -274,9 +274,33 @@ local function execute_with_retry(fn, config, options, provider_name, on_retry)
         -- A caller that cancelled during the previous attempt or its
         -- backoff must not start another attempt.
         Cancellation.check(options, provider_name)
+        if attempt >= 1
+            and transport_monotonic_ms(transport_of(config))
+                >= deadline_ms then
+            error(Cancellation.timeout_error(provider_name), 0)
+        end
         attempt = attempt + 1
         local ok, result = pcall(fn)
         if ok then
+            if Cancellation.is_cancelled(options) then
+                if type(result) == "table"
+                    and type(result.close) == "function" then
+                    pcall(function()
+                        result:close()
+                    end)
+                end
+                error(Cancellation.error(provider_name), 0)
+            end
+            if transport_monotonic_ms(transport_of(config))
+                >= deadline_ms then
+                if type(result) == "table"
+                    and type(result.close) == "function" then
+                    pcall(function()
+                        result:close()
+                    end)
+                end
+                error(Cancellation.timeout_error(provider_name), 0)
+            end
             return result, attempt
         end
         last_error = result

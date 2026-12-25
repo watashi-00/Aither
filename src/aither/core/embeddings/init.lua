@@ -98,8 +98,9 @@ local function observed(
     }
     if not tracker then
         Cancellation.check(options, provider_name)
+        local started_ms = Cancellation.now_ms(options)
         local result = fn(options)
-        Cancellation.check(options, provider_name)
+        Cancellation.check_boundary(options, provider_name, started_ms)
         return result
     end
     if not context.trace_id then
@@ -127,8 +128,9 @@ local function observed(
     end
     local ok, result = pcall(function()
         Cancellation.check(options, provider_name)
+        local started_ms = Cancellation.now_ms(options)
         local value = fn(options)
-        Cancellation.check(options, provider_name)
+        Cancellation.check_boundary(options, provider_name, started_ms)
         return value
     end)
     local duration_ms = math.max(0, tracker:now_ms() - started)
@@ -257,6 +259,7 @@ function Embeddings.generate_async(config, input, transport, context)
 
     return observed(config, context, provider, 1, input, function(options)
         options._aither_transport = transport
+        Cancellation.with_predicate(options)
         return normalize_response(provider:embed_async(input, options))
     end, false, true)
 end
@@ -290,6 +293,7 @@ function Embeddings.generate_many_async(config, inputs, transport, context)
         return observed(
             config, context, provider, count, inputs, function(options)
                 options._aither_transport = transport
+                Cancellation.with_predicate(options)
                 local responses =
                     provider:embed_many_async(inputs, options)
                 validate_batch_responses(responses, count)

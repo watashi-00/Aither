@@ -133,6 +133,11 @@ end
 function WorkerTransport.new(pool, execution)
     return {
         supports_cancellation = true,
+        -- Backoff sleeps on this transport yield the execution
+        -- coroutine in slices instead of blocking the owner thread, so
+        -- the scheduler or service loop can process the cancellation
+        -- or disconnect the sleep is waiting to observe.
+        yields_on_sleep = true,
         monotonic_ms = function()
             return require("aither.transport.native").monotonic_ms()
         end,

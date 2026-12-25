@@ -688,6 +688,13 @@ function Resilience:_execute(options, invoke)
         fail("Provider request options must be a table")
     end
     options = options or {}
+    if options._aither_is_cancelled == nil
+        and Cancellation.predicate(options) ~= nil then
+        -- Worker/service calls carry the predicate on the transport;
+        -- surface it as the reserved option so attempts and backoff
+        -- observe the same cancellation.
+        options = Cancellation.with_predicate(copy_options(options))
+    end
     local total_timeout = options.total_timeout or options.timeout
     if total_timeout ~= nil then
         positive_number(total_timeout, "total_timeout")
@@ -791,10 +798,42 @@ function Resilience:_execute(options, invoke)
                 history = history,
                 attempt_count = attempt_count,
                 entry_attempts = entry_attempts,
-                probe = probe
+                probe = probe,
+                options = options,
+                deadline_ms = deadline_ms
             }
             local ok, result = pcall(invoke, entry, attempt_options, context)
             if ok then
+                -- A provider that ignores its options cannot be
+                -- interrupted mid-attempt; a result produced after
+                -- cancellation or the total deadline is discarded
+                -- with an explicit error, never returned as success
+                -- and never retried or fallen back.
+                local boundary_failure = nil
+                if Cancellation.is_cancelled(options) then
+                    boundary_failure = Cancellation.error(entry.name)
+                elseif deadline_ms ~= nil
+                    and self:_now_ms() >= deadline_ms then
+                    boundary_failure =
+                        Cancellation.timeout_error(entry.name)
+                end
+                if boundary_failure ~= nil then
+                    if context.defer_success
+                        and type(result) == "table"
+                        and type(result.close) == "function" then
+                        pcall(function()
+                            result:close()
+                        end)
+                    end
+                    self:_record_failure(entry, probe, boundary_failure)
+                    history[#history + 1] = error_record(
+                        entry, entry_attempts, "error", boundary_failure)
+                    error(
+                        enrich_error(
+                            boundary_failure, entry, history, attempt_count),
+                        0
+                    )
+                end
                 if not context.defer_success then
                     self:_record_success(entry, probe)
                 end
@@ -908,7 +947,9 @@ function Resilience:chat(messages, options)
     end)
 end
 
-local function wrap_stream(wrapper, entry, source, first_event, context, probe)
+local function wrap_stream(
+    wrapper, entry, source, first_event, context, probe, options, deadline_ms
+)
     local buffered = first_event
     local closed = false
     local settled = false
@@ -955,10 +996,30 @@ local function wrap_stream(wrapper, entry, source, first_event, context, probe)
         return enrich_error(failure, entry, records, attempt_count)
     end
 
+    local function boundary_failure()
+        if Cancellation.is_cancelled(options) then
+            return Cancellation.error(entry.name)
+        end
+        if deadline_ms ~= nil and wrapper:_now_ms() >= deadline_ms then
+            return Cancellation.timeout_error(entry.name)
+        end
+        return nil
+    end
+
     return {
         next = function()
             if closed then
                 return nil
+            end
+            local failure = boundary_failure()
+            if failure ~= nil then
+                closed = true
+                buffered = nil
+                pcall(function()
+                    source:close()
+                end)
+                settle_failure(failure)
+                error(enrich_stream_error(failure), 0)
             end
             if buffered ~= nil then
                 local event = buffered
@@ -989,6 +1050,15 @@ local function wrap_stream(wrapper, entry, source, first_event, context, probe)
                 end)
                 settle_failure(event)
                 error(enrich_stream_error(event), 0)
+            end
+            local failure = boundary_failure()
+            if failure ~= nil then
+                closed = true
+                pcall(function()
+                    source:close()
+                end)
+                settle_failure(failure)
+                error(enrich_stream_error(failure), 0)
             end
             if event == nil then
                 closed = true
@@ -1093,7 +1163,9 @@ function Resilience:_chat_stream(messages, options)
             source,
             first_event,
             context,
-            context.probe
+            context.probe,
+            context.options,
+            context.deadline_ms
         )
     end)
 end
@@ -1175,7 +1247,8 @@ function Resilience:_ready_async(options)
     for _, entry in ipairs(self.entries) do
         if type(entry.provider.ready_async) == "function" then
             saw_readiness = true
-            local ready_options = copy_options(options)
+            local ready_options = Cancellation.with_predicate(
+                copy_options(options))
             if entry.timeout ~= nil then
                 ready_options.timeout = math.min(
                     ready_options.timeout or entry.timeout,
