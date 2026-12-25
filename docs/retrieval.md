@@ -41,8 +41,12 @@ returns a table with `new(options)`. The created store implements:
   Return at most that many `{ document, score }` results in the store's
   relevance order.
 - Optional `delete(document_ids, options)`: delete documents by ID and return
-  the number actually removed. Missing IDs are ignored, making repeated
-  deletion idempotent. `Runtime:delete_documents` requires this capability;
+  the number actually removed. Missing IDs are ignored in the count, making
+  repeated deletion idempotent, but the built-in stores still record a
+  tombstone for every requested ID, present or not, so a later source
+  migration does not re-add it; an explicit `upsert` (or `index_documents`)
+  of the ID clears the tombstone. `Runtime:delete_documents` requires this
+  capability;
   older adapters without it remain usable for indexing and search.
   With the durable outbox policy, a queued deletion returns zero until a
   remote deletion count is confirmed; inspect
@@ -67,15 +71,20 @@ returns a table with `new(options)`. The created store implements:
   scores.
 - Optional `delete_matching(filter, options)`: delete documents whose metadata
   matches the equality filter, honoring `options.exclude_ids` (a set of IDs
-  to keep), and return the number removed. Chunked indexing requires this
-  capability so stale chunks are removed when a document is reindexed.
+  to keep), and return the number removed. The built-in stores record a
+  tombstone for every document removed this way. Chunked indexing requires
+  this capability so stale chunks are removed when a document is reindexed.
 - Optional `scan_entries(options)`: page through every stored entry without
   its vector, for embedding migration. `options.limit` bounds the page and
   `options.cursor` is the opaque `next_cursor` from the previous page. Return
-  `{ entries = { { document, model, dimensions }, ... }, next_cursor = ... }`,
-  with `next_cursor` absent on the last page. Pages must not repeat document
-  IDs and the cursor must always make progress. Scanning is a read: the
-  built-in PostgreSQL and Qdrant stores fail explicitly when the table or
+  `{ entries = { { document, model, dimensions }, ... },
+  tombstoned_ids = { ... }, next_cursor = ... }`, with `next_cursor` absent
+  on the last page. `tombstoned_ids` lists IDs deleted from the store and
+  not present as entries; entries plus tombstoned IDs stay within the page
+  limit and share the cursor, and a custom store without tombstones omits
+  the field. Pages must not repeat document IDs across entries and
+  tombstones and the cursor must always make progress. Scanning is a read:
+  the built-in PostgreSQL and Qdrant stores fail explicitly when the table or
   collection does not exist instead of creating it. The one exception is
   the target snapshot of a source migration, which passes
   `allow_missing = true` so a fresh target table or collection scans as
@@ -295,7 +304,7 @@ local status = runtime:embedding_index_status()
 
 local result = runtime:reindex_embeddings({ batch_size = 64 })
 -- result = { model, dimensions, scanned, reindexed,
---            skipped_matching, deleted_stale }
+--            skipped_matching, skipped_tombstoned, deleted_stale }
 ```
 
 The current model and dimensions come from one probe embedding. Passing
@@ -346,11 +355,22 @@ entry. Source migration also snapshots the target first, which requires
 `scan_entries` there: a document ID already in the target with different
 text or metadata aborts the migration before any write instead of being
 overwritten by the older source copy, and an identical entry already on
-the current model is skipped. There are no tombstones, so an ID deleted
-only from the target while the source still holds it cannot be told apart
-from an ID never migrated and a rerun re-adds it; delete from the source,
-or use `delete_stale`, to retire an ID. With
-`delete_stale = true`, migrated entries that are still on the old model in
+the current model is skipped. An ID deleted only from the target while the
+source still holds it carries a tombstone in the target (the built-in
+memory, PostgreSQL, and Qdrant stores record one on `delete` and
+`delete_matching`), so a rerun skips the source copy and counts it in
+`skipped_tombstoned` instead of resurrecting it; explicitly indexing the ID
+again clears the tombstone. Tombstones only exist for deletes made through
+the store after this change: an ID deleted before it, deleted by direct
+table or collection manipulation, or deleted from a custom target store
+that reports no tombstones still looks never migrated and a rerun re-adds
+it. `delete_stale` leaves a tombstoned source copy alone, so retiring it
+for good stays an explicit delete from the source. Tombstones are never
+search results and do not count in `embedding_index_status`; PostgreSQL
+keeps them in a sibling `<table_name>_tombstones` table and Qdrant as a
+tombstone point under the same point ID, and neither is pruned
+automatically, because dropping one reopens the resurrection it prevents.
+With `delete_stale = true`, migrated entries that are still on the old model in
 the source are deleted only after every batch succeeds; entries already on
 the current model in the source are left alone, and if source and target
 turn out to be the same physical table or collection, the migrated entries

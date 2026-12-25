@@ -77,6 +77,7 @@ local result = runtime:reindex_embeddings({ batch_size = 2 })
 assert(result.model == "new-model" and result.dimensions == 3)
 assert(result.scanned == 3 and result.reindexed == 3)
 assert(result.skipped_matching == 0 and result.deleted_stale == 0)
+assert(result.skipped_tombstoned == 0)
 assert(#runtime:retrieve("alpha", { limit = 3 }) == 3)
 local filtered = runtime:retrieve("alpha", {
     limit = 3, filter = { tenant = "a" }
@@ -583,5 +584,124 @@ local mismatch_error = assert_error(function()
 end, "do not match the collection")
 assert(mismatch_error.code == "dimension_mismatch")
 mismatch_runtime:stop()
+
+-- An ID deleted only from the target stays deleted on a migration
+-- rerun: the target recorded a tombstone, so the rerun skips the
+-- source copy instead of resurrecting it.
+local tombstone_source = MemoryVectorStore.new()
+tombstone_source:upsert({
+    { document = documents[1], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 },
+    { document = documents[2], vector = { 0, 1 },
+        model = "old-model", dimensions = 2 },
+    { document = documents[3], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 }
+})
+local tombstone_target = MemoryVectorStore.new()
+local tombstone_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = switchable_provider(
+        { model = "new-model", dimensions = 3 }),
+    vector_store = tombstone_target
+})
+tombstone_runtime:start()
+result = tombstone_runtime:reindex_embeddings({
+    source = tombstone_source
+})
+assert(result.reindexed == 3 and result.skipped_tombstoned == 0)
+assert(tombstone_runtime:delete_documents({ "doc-a" }) == 1)
+-- batch_size 1 pages the target snapshot through entries and the
+-- tombstone one ID at a time.
+result = tombstone_runtime:reindex_embeddings({
+    source = tombstone_source, batch_size = 1
+})
+assert(result.scanned == 3 and result.reindexed == 0)
+assert(result.skipped_matching == 2)
+assert(result.skipped_tombstoned == 1)
+local after_rerun = tombstone_target:scan_entries({ limit = 10 })
+assert(#after_rerun.entries == 2)
+assert(#after_rerun.tombstoned_ids == 1)
+assert(after_rerun.tombstoned_ids[1] == "doc-a")
+status = tombstone_runtime:embedding_index_status()
+assert(status.total == 2 and status.matching == 2)
+-- delete_stale removes the migrated source copies and leaves the
+-- tombstoned source copy alone; retiring it stays an explicit delete
+-- from the source.
+result = tombstone_runtime:reindex_embeddings({
+    source = tombstone_source, delete_stale = true
+})
+assert(result.skipped_tombstoned == 1 and result.deleted_stale == 2)
+local source_remaining = tombstone_source:scan_entries({ limit = 10 })
+assert(#source_remaining.entries == 1)
+assert(source_remaining.entries[1].document.id == "doc-a")
+-- Explicitly indexing the ID again clears the tombstone, and the
+-- next rerun treats it as already migrated instead of deleted.
+assert(tombstone_runtime:index_documents({ documents[1] }) == 1)
+result = tombstone_runtime:reindex_embeddings({
+    source = tombstone_source
+})
+assert(result.reindexed == 0 and result.skipped_matching == 1)
+assert(result.skipped_tombstoned == 0)
+tombstone_runtime:stop()
+
+-- delete_matching tombstones every document it removes, and deleting
+-- an ID that is not present yet still records the intent.
+local matching_source = MemoryVectorStore.new()
+matching_source:upsert({
+    { document = documents[1], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 },
+    { document = documents[2], vector = { 0, 1 },
+        model = "old-model", dimensions = 2 },
+    { document = documents[3], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 }
+})
+local matching_target = MemoryVectorStore.new()
+local matching_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = switchable_provider(
+        { model = "new-model", dimensions = 3 }),
+    vector_store = matching_target
+})
+matching_runtime:start()
+assert(matching_runtime:delete_documents({ "doc-b" }) == 0)
+result = matching_runtime:reindex_embeddings({
+    source = matching_source
+})
+assert(result.reindexed == 2 and result.skipped_tombstoned == 1)
+assert(matching_target:delete_matching({ tenant = "a" }) == 2)
+result = matching_runtime:reindex_embeddings({
+    source = matching_source
+})
+assert(result.reindexed == 0 and result.skipped_tombstoned == 3)
+assert(#matching_runtime:retrieve("alpha", { limit = 3 }) == 0)
+matching_runtime:stop()
+
+-- A scan page reporting the same ID as entry and tombstone, or a
+-- page over the limit counting both, is an adapter contract
+-- violation, not a partial migration.
+local duplicate_tombstone_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = switchable_provider(
+        { model = "new-model", dimensions = 3 }),
+    vector_store = {
+        upsert = function() end,
+        search = function() return {} end,
+        scan_entries = function()
+            return {
+                entries = { {
+                    document = documents[1],
+                    model = "new-model", dimensions = 3
+                } },
+                tombstoned_ids = { "doc-a" }
+            }
+        end
+    }
+})
+duplicate_tombstone_runtime:start()
+local duplicate_tombstone_error = assert_error(function()
+    duplicate_tombstone_runtime:embedding_index_status()
+end, "more than once")
+assert(duplicate_tombstone_error.code == "stored_entry_invalid")
+duplicate_tombstone_runtime:stop()
 
 print("embedding migration tests passed")

@@ -131,6 +131,12 @@ function MemoryVectorStore.new(options)
 
     local entries_by_id = {}
     local entry_count = 0
+    -- IDs deleted from this store. A tombstone keeps a source
+    -- migration rerun from resurrecting an ID deleted only from the
+    -- target; an explicit upsert of the ID clears it. Tombstones are
+    -- not documents: search never returns them and they do not count
+    -- against max_documents.
+    local tombstones_by_id = {}
 
     return {
         supports_metadata_filter = true,
@@ -174,6 +180,7 @@ function MemoryVectorStore.new(options)
             end
 
             for _, entry in ipairs(entries) do
+                tombstones_by_id[entry.document.id] = nil
                 if entries_by_id[entry.document.id] == nil then
                     entry_count = entry_count + 1
                 end
@@ -261,6 +268,7 @@ function MemoryVectorStore.new(options)
                 if not exclude_ids[id]
                     and MetadataFilter.matches(entry.document.metadata, normalized) then
                     entries_by_id[id] = nil
+                    tombstones_by_id[id] = true
                     entry_count = entry_count - 1
                     deleted = deleted + 1
                 end
@@ -281,6 +289,11 @@ function MemoryVectorStore.new(options)
                     entry_count = entry_count - 1
                     deleted = deleted + 1
                 end
+                -- Record the tombstone even when the ID was not
+                -- present: the delete is the intent, and a later
+                -- source migration must not re-add the ID. The
+                -- return value still counts only documents removed.
+                tombstones_by_id[id] = true
             end
             return deleted
         end,
@@ -297,14 +310,23 @@ function MemoryVectorStore.new(options)
                 error("In-memory VectorStore scan_entries cursor must be "
                     .. "a non-empty string", 2)
             end
+            -- Entries and tombstones share one ID order, one page
+            -- limit, and one cursor, so a migration snapshot sees
+            -- every ID exactly once across pages.
             local ids = {}
             for id in pairs(entries_by_id) do
                 if options.cursor == nil or id > options.cursor then
                     ids[#ids + 1] = id
                 end
             end
+            for id in pairs(tombstones_by_id) do
+                if options.cursor == nil or id > options.cursor then
+                    ids[#ids + 1] = id
+                end
+            end
             table.sort(ids)
             local entries = {}
+            local tombstoned_ids = {}
             local next_cursor
             for index, id in ipairs(ids) do
                 if index > options.limit then
@@ -312,13 +334,21 @@ function MemoryVectorStore.new(options)
                     break
                 end
                 local entry = entries_by_id[id]
-                entries[index] = {
-                    document = entry.document,
-                    model = entry.model,
-                    dimensions = entry.dimensions
-                }
+                if entry then
+                    entries[#entries + 1] = {
+                        document = entry.document,
+                        model = entry.model,
+                        dimensions = entry.dimensions
+                    }
+                else
+                    tombstoned_ids[#tombstoned_ids + 1] = id
+                end
             end
-            return { entries = entries, next_cursor = next_cursor }
+            return {
+                entries = entries,
+                tombstoned_ids = tombstoned_ids,
+                next_cursor = next_cursor
+            }
         end
     }
 end

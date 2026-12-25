@@ -239,6 +239,11 @@ export interface ReindexEmbeddingsResult {
   scanned: number;
   reindexed: number;
   skipped_matching: number;
+  /**
+   * Source entries skipped because the ID was deleted from the target
+   * store, which recorded a tombstone.
+   */
+  skipped_tombstoned: number;
   deleted_stale: number;
 }
 

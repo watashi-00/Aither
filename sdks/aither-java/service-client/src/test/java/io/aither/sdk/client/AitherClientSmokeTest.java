@@ -167,6 +167,7 @@ public final class AitherClientSmokeTest {
                     "scanned", 3,
                     "reindexed", 2,
                     "skipped_matching", 1,
+                    "skipped_tombstoned", 0,
                     "deleted_stale", 0
                 );
             } else if (path.equals("/v1/retrieve")) {
@@ -394,7 +395,8 @@ public final class AitherClientSmokeTest {
                 "migration store dimensions");
             ReindexEmbeddingsResult reindex = client.reindexEmbeddings();
             check(reindex.scanned() == 3 && reindex.reindexed() == 2
-                && reindex.skippedMatching() == 1,
+                && reindex.skippedMatching() == 1
+                && reindex.skippedTombstoned() == 0,
                 "reindex result counts");
             try {
                 client.reindexEmbeddings(

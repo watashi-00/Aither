@@ -65,7 +65,15 @@ exist.
   `persistence_pending`, a target ID already holding different text or
   metadata aborts with `target_conflict` before any write, and a scan
   cursor that repeats is rejected instead of looping (#321, hardened
-  in #325).
+  in #325). Deleting a document from a built-in store records a
+  tombstone for its ID (a sibling table in PostgreSQL, a tombstone point
+  in Qdrant, a set in memory), so rerunning a source migration skips IDs
+  deleted only from the target and counts them in the new
+  `skipped_tombstoned` result field (Java `skippedTombstoned`) instead of
+  resurrecting the source copies; explicitly indexing an ID again clears
+  its tombstone. Deletes made before this change, by direct table or
+  collection manipulation, or from a custom store without tombstones are
+  not recorded and still look never migrated.
 - Cancellation interrupts an in-flight provider call instead of only
   taking effect between steps. A cancelled call is not retried and does
   not fall back to another provider. Embedding, retrieval, indexing,

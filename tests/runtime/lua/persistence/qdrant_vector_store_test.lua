@@ -47,6 +47,14 @@ local function make_transport(options)
                         return false
                     end
                 end
+            elseif condition.key then
+                local value = point.payload
+                for part in condition.key:gmatch("[^%.]+") do
+                    value = type(value) == "table" and value[part] or nil
+                end
+                if value == condition.match.value then
+                    return false
+                end
             end
         end
         return true
@@ -135,10 +143,26 @@ local function make_transport(options)
                         status = "ok"
                     })
                 elseif method == "POST"
+                    and path == "/collections/documents/points" then
+                    local points = {}
+                    for _, point_id in ipairs(decoded_body.ids) do
+                        local point = state.points[point_id]
+                        if point then
+                            points[#points + 1] = {
+                                id = point_id, payload = point.payload
+                            }
+                        end
+                    end
+                    response_body = JSON.encode({
+                        result = points, status = "ok"
+                    })
+                elseif method == "POST"
                     and path == "/collections/documents/points/scroll" then
                     local ids = {}
-                    for point_id in pairs(state.points) do
-                        ids[#ids + 1] = point_id
+                    for point_id, point in pairs(state.points) do
+                        if point_matches(point, decoded_body.filter) then
+                            ids[#ids + 1] = point_id
+                        end
                     end
                     table.sort(ids)
                     local points = {}
@@ -313,6 +337,30 @@ assert(store:delete({ long_id }) == 1)
 assert(store:delete({ "missing" }) == 0)
 assert(store:delete({ "doc-1" }) == 1)
 assert(store:delete({ "doc-1" }) == 0)
+-- Both deletes left tombstone points under the same point IDs, even
+-- the one for an ID that was never present, so a source migration
+-- rerun skips them instead of resurrecting the source copies. Search
+-- never returns a tombstone and the scan reports the deleted IDs.
+local after_delete = store:search({ 1, 0, 0 }, {
+    limit = 10, model = "embedding-model", dimensions = 3
+})
+assert(#after_delete == 0)
+local delete_page = store:scan_entries({ limit = 10 })
+assert(#delete_page.entries == 0)
+local tombstoned = {}
+for _, id in ipairs(delete_page.tombstoned_ids) do
+    tombstoned[id] = true
+end
+assert(tombstoned["doc-1"] and tombstoned["missing"]
+    and tombstoned[long_id])
+-- An explicit upsert overwrites the tombstone point and clears it.
+assert(store:upsert({ entry }) == true)
+delete_page = store:scan_entries({ limit = 10 })
+assert(#delete_page.entries == 1)
+assert(delete_page.entries[1].document.id == "doc-1")
+for _, id in ipairs(delete_page.tombstoned_ids) do
+    assert(id ~= "doc-1")
+end
 assert(store:close() == true)
 assert(state.closed > 0)
 
@@ -421,6 +469,11 @@ local remaining = filter_store:search({ 1, 0, 0 }, {
 })
 assert(#remaining == 1)
 assert(remaining[1].document.id == "chunk-1")
+-- delete_matching tombstoned the removed chunk instead of dropping
+-- the point, and search excludes tombstones through must_not.
+local search_request = filter_state.requests[#filter_state.requests]
+assert(search_request.body.filter.must_not[1].key == "aither_tombstone")
+assert(search_request.body.filter.must_not[1].match.value == true)
 
 -- min_score is pushed down as Qdrant score_threshold, inclusive at
 -- the boundary score the fake endpoint returns.
@@ -456,20 +509,26 @@ assert(filter_store:upsert({
     }
 }) == true)
 local scanned_ids = {}
+local scanned_tombstones = {}
 local scan_cursor
 repeat
     local page = filter_store:scan_entries({
         limit = 1, cursor = scan_cursor
     })
-    assert(#page.entries == 1)
-    assert(page.entries[1].document.text ~= nil)
-    assert(page.entries[1].dimensions == 3)
-    assert(page.entries[1].model == "embedding-model"
-        or page.entries[1].model == "old-model")
-    scanned_ids[page.entries[1].document.id] = true
+    assert(#page.entries + #page.tombstoned_ids == 1)
+    if #page.entries == 1 then
+        assert(page.entries[1].document.text ~= nil)
+        assert(page.entries[1].dimensions == 3)
+        assert(page.entries[1].model == "embedding-model"
+            or page.entries[1].model == "old-model")
+        scanned_ids[page.entries[1].document.id] = true
+    else
+        scanned_tombstones[page.tombstoned_ids[1]] = true
+    end
     scan_cursor = page.next_cursor
 until scan_cursor == nil
 assert(scanned_ids["chunk-1"] and scanned_ids["chunk-3"])
+assert(scanned_tombstones["chunk-2"])
 local scroll_request = filter_state.requests[#filter_state.requests]
 assert(scroll_request.path == "/collections/documents/points/scroll")
 assert(scroll_request.body.with_vector == false)
@@ -500,6 +559,7 @@ local missing_page = missing_store:scan_entries({
     limit = 1, allow_missing = true
 })
 assert(#missing_page.entries == 0)
+assert(#missing_page.tombstoned_ids == 0)
 assert(not missing_state.collection_exists)
 
 -- The reserved cancel token reaches the transport socket, and a

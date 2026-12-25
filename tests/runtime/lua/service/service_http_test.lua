@@ -881,6 +881,7 @@ status, response = post("/v1/documents/reindex", {
 assert(status == 200)
 assert(response.scanned == 2 and response.reindexed == 0)
 assert(response.skipped_matching == 2 and response.deleted_stale == 0)
+assert(response.skipped_tombstoned == 0)
 
 status, response = post("/v1/documents/reindex", {
     options = { source = { provider = "postgres" } }

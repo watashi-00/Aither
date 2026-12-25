@@ -355,6 +355,34 @@ local function point_payload(entry, metadata)
     }
 end
 
+-- A tombstone replaces the document point under the same point ID:
+-- the ID stays recorded as deleted, so a source migration rerun skips
+-- it instead of resurrecting the source copy, and an explicit upsert
+-- overwrites the tombstone point and clears it. The vector is a unit
+-- vector because the collection fixes one size; search filters
+-- tombstones out and scan_entries reports them as tombstoned IDs.
+local function tombstone_point(store, document_id)
+    local vector = {}
+    for index = 1, store.dimensions do
+        vector[index] = index == 1 and 1 or 0
+    end
+    return {
+        id = uuid_v5(document_id),
+        vector = vector,
+        payload = {
+            aither_document_id = document_id,
+            aither_tombstone = true
+        }
+    }
+end
+
+local function is_tombstone_payload(payload)
+    return type(payload) == "table"
+        and payload.aither_tombstone == true
+end
+
+local TOMBSTONE_BATCH_SIZE = 256
+
 function QdrantVectorStore.new(options)
     if type(options) ~= "table" then
         error("Qdrant VectorStore options must be a table", 2)
@@ -508,10 +536,15 @@ function QdrantVectorStore.new(options)
                 }
             end
         end
-        local filter
-        if #must > 0 then
-            filter = { must = must }
-        end
+        local filter = {
+            must = #must > 0 and must or nil,
+            must_not = {
+                {
+                    key = "aither_tombstone",
+                    match = { value = true }
+                }
+            }
+        }
         local result = request_json(
             store,
             "POST",
@@ -575,7 +608,15 @@ function QdrantVectorStore.new(options)
                 match = { value = normalized[key] }
             }
         end
-        local delete_filter = { must = must }
+        local delete_filter = {
+            must = must,
+            must_not = {
+                {
+                    key = "aither_tombstone",
+                    match = { value = true }
+                }
+            }
+        }
         local exclude_ids = {}
         if call_options and type(call_options.exclude_ids) == "table" then
             for id in pairs(call_options.exclude_ids) do
@@ -586,32 +627,80 @@ function QdrantVectorStore.new(options)
             end
         end
         if #exclude_ids > 0 then
-            delete_filter.must_not = { { has_id = exclude_ids } }
+            delete_filter.must_not[#delete_filter.must_not + 1] =
+                { has_id = exclude_ids }
         end
         local context = new_operation_context(store, call_options)
         ensure_collection(store, context)
-        local count_result = request_json(
-            store,
-            "POST",
-            points_path .. "/count",
-            { exact = true, filter = delete_filter },
-            context
-        )
-        local deleted_count = count_result.result and count_result.result.count
-        if not Validation.is_non_negative_integer(deleted_count) then
-            error("Qdrant API returned an invalid point count", 2)
+        -- Scroll the matched points first: each removed document
+        -- leaves a tombstone point under its own ID, which a
+        -- delete-by-filter cannot record. Points inserted after the
+        -- scroll are not matched, the same quiesce-writers boundary
+        -- migration already documents.
+        local deleted_ids = {}
+        local offset
+        local seen_offsets = {}
+        while true do
+            local result = request_json(
+                store,
+                "POST",
+                points_path .. "/scroll",
+                {
+                    limit = 256,
+                    offset = offset,
+                    with_payload = true,
+                    with_vector = false,
+                    filter = delete_filter
+                },
+                context
+            )
+            local points = result.result and result.result.points
+            if type(points) ~= "table" then
+                error("Qdrant API returned invalid scroll results", 2)
+            end
+            for _, point in ipairs(points) do
+                local payload = point.payload
+                if type(payload) ~= "table"
+                    or not Validation.is_non_empty_string(
+                        payload.aither_document_id)
+                    or is_tombstone_payload(payload) then
+                    error("Qdrant API returned an invalid scroll point", 2)
+                end
+                deleted_ids[#deleted_ids + 1] =
+                    payload.aither_document_id
+            end
+            offset = result.result.next_page_offset
+            if offset == JSON.null then
+                offset = nil
+            end
+            if offset == nil then
+                break
+            end
+            if not Validation.is_non_empty_string(offset)
+                or seen_offsets[offset] then
+                error("Qdrant API returned an invalid scroll cursor", 2)
+            end
+            seen_offsets[offset] = true
         end
-        if deleted_count == 0 then
+        if #deleted_ids == 0 then
             return 0
         end
-        request_json(
-            store,
-            "POST",
-            points_path .. "/delete?wait=true",
-            { filter = delete_filter },
-            context
-        )
-        return deleted_count
+        for first = 1, #deleted_ids, TOMBSTONE_BATCH_SIZE do
+            local points = {}
+            for index = first, math.min(
+                first + TOMBSTONE_BATCH_SIZE - 1, #deleted_ids) do
+                points[#points + 1] =
+                    tombstone_point(store, deleted_ids[index])
+            end
+            request_json(
+                store,
+                "PUT",
+                points_path .. "?wait=true",
+                { points = points },
+                context
+            )
+        end
+        return #deleted_ids
     end
 
     function provider:delete(document_ids, call_options)
@@ -639,35 +728,49 @@ function QdrantVectorStore.new(options)
 
         local context = new_operation_context(store, call_options)
         ensure_collection(store, context)
-        local count_result = request_json(
+        -- Count the documents actually present before replacing
+        -- every requested point with a tombstone, present or not:
+        -- the delete is the intent, and a later source migration
+        -- must not re-add the ID.
+        local existing = request_json(
             store,
             "POST",
-            points_path .. "/count",
+            points_path,
             {
-                exact = true,
-                filter = {
-                    must = {
-                        { has_id = point_ids }
-                    }
-                }
+                ids = point_ids,
+                with_payload = true,
+                with_vector = false
             },
             context
         )
-        local deleted_count = count_result.result and count_result.result.count
-        if not Validation.is_non_negative_integer(deleted_count)
-            or deleted_count > count then
+        local existing_points = existing.result
+        if type(existing_points) ~= "table" then
+            error("Qdrant API returned invalid point results", 2)
+        end
+        local deleted_count = 0
+        for _, point in ipairs(existing_points) do
+            if not is_tombstone_payload(point.payload) then
+                deleted_count = deleted_count + 1
+            end
+        end
+        if deleted_count > count then
             error("Qdrant API returned an invalid point count", 2)
         end
-        if deleted_count == 0 then
-            return 0
+        for first = 1, count, TOMBSTONE_BATCH_SIZE do
+            local points = {}
+            for index = first, math.min(
+                first + TOMBSTONE_BATCH_SIZE - 1, count) do
+                points[#points + 1] =
+                    tombstone_point(store, document_ids[index])
+            end
+            request_json(
+                store,
+                "PUT",
+                points_path .. "?wait=true",
+                { points = points },
+                context
+            )
         end
-        request_json(
-            store,
-            "POST",
-            points_path .. "/delete?wait=true",
-            { points = point_ids },
-            context
-        )
         return deleted_count
     end
 
@@ -683,7 +786,7 @@ function QdrantVectorStore.new(options)
         local context = new_operation_context(store, call_options)
         if ensure_collection(store, context, false,
             call_options.allow_missing == true) == false then
-            return { entries = {} }
+            return { entries = {}, tombstoned_ids = {} }
         end
         local result = request_json(
             store,
@@ -702,28 +805,36 @@ function QdrantVectorStore.new(options)
             error("Qdrant API returned invalid scroll results", 2)
         end
         local entries = {}
-        for index, point in ipairs(points) do
+        local tombstoned_ids = {}
+        for _, point in ipairs(points) do
             local payload = point.payload
-            if type(payload) ~= "table"
-                or type(payload.aither_document_id) ~= "string"
-                or type(payload.document_text) ~= "string"
-                or type(payload.embedding_model) ~= "string"
-                or not Validation.is_positive_integer(payload.dimensions) then
-                error("Qdrant API returned an invalid scroll point", 2)
+            if is_tombstone_payload(payload)
+                and Validation.is_non_empty_string(
+                    payload.aither_document_id) then
+                tombstoned_ids[#tombstoned_ids + 1] =
+                    payload.aither_document_id
+            else
+                if type(payload) ~= "table"
+                    or type(payload.aither_document_id) ~= "string"
+                    or type(payload.document_text) ~= "string"
+                    or type(payload.embedding_model) ~= "string"
+                    or not Validation.is_positive_integer(payload.dimensions) then
+                    error("Qdrant API returned an invalid scroll point", 2)
+                end
+                local metadata = payload.metadata or {}
+                if type(metadata) ~= "table" then
+                    error("Qdrant API returned invalid document metadata", 2)
+                end
+                entries[#entries + 1] = {
+                    document = {
+                        id = payload.aither_document_id,
+                        text = payload.document_text,
+                        metadata = metadata
+                    },
+                    model = payload.embedding_model,
+                    dimensions = payload.dimensions
+                }
             end
-            local metadata = payload.metadata or {}
-            if type(metadata) ~= "table" then
-                error("Qdrant API returned invalid document metadata", 2)
-            end
-            entries[index] = {
-                document = {
-                    id = payload.aither_document_id,
-                    text = payload.document_text,
-                    metadata = metadata
-                },
-                model = payload.embedding_model,
-                dimensions = payload.dimensions
-            }
         end
         local next_cursor = result.result.next_page_offset
         if next_cursor == JSON.null then
@@ -733,7 +844,11 @@ function QdrantVectorStore.new(options)
             and not Validation.is_non_empty_string(next_cursor) then
             error("Qdrant API returned an invalid scroll cursor", 2)
         end
-        return { entries = entries, next_cursor = next_cursor }
+        return {
+            entries = entries,
+            tombstoned_ids = tombstoned_ids,
+            next_cursor = next_cursor
+        }
     end
 
     function provider:close()

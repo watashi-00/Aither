@@ -197,6 +197,9 @@ public final class RuntimeValueMapper {
             requireNonNegativeLong(result.get("reindexed"), "reindexed entry count"),
             requireNonNegativeLong(
                 result.get("skipped_matching"), "skipped matching entry count"),
+            requireNonNegativeLong(
+                result.get("skipped_tombstoned"),
+                "skipped tombstoned entry count"),
             requireNonNegativeLong(result.get("deleted_stale"), "deleted stale count")
         );
     }

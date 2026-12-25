@@ -73,11 +73,17 @@ local function options_for_store(options)
 
     local schema = options.schema or "aither"
     local table_name = options.table_name or "vector_documents"
+    -- Tombstones live in a sibling table so a scan can page entries
+    -- and deleted IDs in one ID order.
+    local tombstone_table_name = table_name .. "_tombstones"
     return {
         raw_options = options,
         schema = schema,
         table_name = table_name,
         table = Common.qualified_table(schema, table_name),
+        tombstone_table = Common.qualified_table(
+            schema, tombstone_table_name),
+        tombstone_table_name = tombstone_table_name,
         index = Common.quote_identifier(
             table_name .. "_embedding_hnsw_idx",
             "PostgreSQL index name"
@@ -128,6 +134,19 @@ local function ensure_schema(client, store)
                 .. " ON " .. store.table .. " (embedding_model, dimensions)"
         }
     )
+    Common.apply_migration(
+        client,
+        store.schema,
+        store.component .. ":tombstones",
+        1,
+        {
+            "CREATE TABLE IF NOT EXISTS " .. store.tombstone_table .. [[ (
+                document_id text PRIMARY KEY,
+                deleted_at timestamptz NOT NULL
+                    DEFAULT transaction_timestamp()
+            )]]
+        }
+    )
 
     check_table_dimensions(client, store)
 end
@@ -138,20 +157,35 @@ end
 check_table_dimensions = function(client, store, read_only,
     allow_missing)
     local relation = '"' .. store.schema .. '"."' .. store.table_name .. '"'
+    local tombstone_relation = '"' .. store.schema .. '"."'
+        .. store.tombstone_table_name .. '"'
     local columns = Common.query(
         client,
         [[
-            SELECT format_type(attribute.atttypid, attribute.atttypmod) AS vector_type
+            SELECT format_type(attribute.atttypid, attribute.atttypmod) AS vector_type,
+                   (to_regclass($2) IS NOT NULL)::text AS tombstone_exists
             FROM pg_attribute AS attribute
             WHERE attribute.attrelid = to_regclass($1)
               AND attribute.attname = 'embedding'
               AND NOT attribute.attisdropped
         ]],
-        relation
+        relation,
+        tombstone_relation
     )
     if not columns[1] then
         if read_only and allow_missing then
-            return false
+            -- The document table may be gone (or never created) while
+            -- tombstones remain; the scan still has to see them, or a
+            -- migration would re-add the deleted IDs and the upsert
+            -- would clear their tombstones.
+            local tombstone = Common.query(
+                client,
+                "SELECT (to_regclass($1) IS NOT NULL)::text"
+                    .. " AS tombstone_exists",
+                tombstone_relation
+            )
+            return false,
+                tombstone[1] and tombstone[1].tombstone_exists == "true"
         end
         if read_only then
             error(
@@ -173,6 +207,48 @@ check_table_dimensions = function(client, store, read_only,
             "PostgreSQL VectorStore table has a different embedding dimension; "
                 .. "use a distinct table_name for each dimension",
             2
+        )
+    end
+    return true, columns[1].tombstone_exists == "true"
+end
+
+-- Record or clear tombstones for a batch of IDs inside the caller's
+-- transaction, so a delete and its tombstone, or an upsert and the
+-- tombstone it clears, land together or not at all.
+local function record_tombstones(client, store, document_ids)
+    for first = 1, #document_ids, DELETE_BATCH_SIZE do
+        local last = math.min(
+            first + DELETE_BATCH_SIZE - 1, #document_ids)
+        local values = {}
+        for index = first, last do
+            values[#values + 1] = "($" .. (index - first + 1) .. ")"
+        end
+        Common.query(
+            client,
+            "INSERT INTO " .. store.tombstone_table
+                .. " (document_id) VALUES "
+                .. table.concat(values, ", ")
+                .. " ON CONFLICT (document_id) DO UPDATE SET"
+                .. " deleted_at = transaction_timestamp()",
+            unpack_values(document_ids, first, last)
+        )
+    end
+end
+
+local function clear_tombstones(client, store, document_ids)
+    for first = 1, #document_ids, DELETE_BATCH_SIZE do
+        local last = math.min(
+            first + DELETE_BATCH_SIZE - 1, #document_ids)
+        local placeholders = {}
+        for index = first, last do
+            placeholders[#placeholders + 1] = "$" .. (index - first + 1)
+        end
+        Common.query(
+            client,
+            "DELETE FROM " .. store.tombstone_table
+                .. " WHERE document_id IN ("
+                .. table.concat(placeholders, ", ") .. ")",
+            unpack_values(document_ids, first, last)
         )
     end
 end
@@ -234,6 +310,13 @@ function PostgresVectorStore.new(options)
 
         return with_store_connection(store, call_options, function(client)
             return Common.transaction(client, function()
+                local upserted_ids = {}
+                for index, entry in ipairs(normalized) do
+                    upserted_ids[index] = entry.document.id
+                end
+                -- An explicit upsert is the intent to bring an ID
+                -- back, so it clears any tombstone for it.
+                clear_tombstones(client, store, upserted_ids)
                 for _, entry in ipairs(normalized) do
                     Common.query(
                         client,
@@ -381,7 +464,8 @@ function PostgresVectorStore.new(options)
                         "DELETE FROM " .. store.table
                             .. " WHERE metadata @> $1::jsonb"
                             .. " AND document_id NOT IN ("
-                            .. table.concat(placeholders, ", ") .. ")",
+                            .. table.concat(placeholders, ", ") .. ")"
+                            .. " RETURNING document_id",
                         JSON.encode(normalized),
                         unpack_values(exclude_ids)
                     )
@@ -389,11 +473,17 @@ function PostgresVectorStore.new(options)
                     result = Common.query(
                         client,
                         "DELETE FROM " .. store.table
-                            .. " WHERE metadata @> $1::jsonb",
+                            .. " WHERE metadata @> $1::jsonb"
+                            .. " RETURNING document_id",
                         JSON.encode(normalized)
                     )
                 end
-                return tonumber(result.affected_rows or 0)
+                local deleted_ids = {}
+                for index, row in ipairs(result) do
+                    deleted_ids[index] = row.document_id
+                end
+                record_tombstones(client, store, deleted_ids)
+                return #deleted_ids
             end)
         end)
     end
@@ -420,6 +510,11 @@ function PostgresVectorStore.new(options)
 
         return with_store_connection(store, call_options, function(client)
             return Common.transaction(client, function()
+                -- Tombstone every requested ID, present or not: the
+                -- delete is the intent, and a later source migration
+                -- must not re-add it. The return value still counts
+                -- only documents actually removed.
+                record_tombstones(client, store, document_ids)
                 local deleted = 0
                 for first = 1, count, DELETE_BATCH_SIZE do
                     local last = math.min(first + DELETE_BATCH_SIZE - 1, count)
@@ -453,9 +548,50 @@ function PostgresVectorStore.new(options)
         end
         return Common.with_connection(
             store.raw_options, call_options, function(client)
-            if check_table_dimensions(client, store, true,
-                call_options.allow_missing == true) == false then
-                return { entries = {} }
+            local table_exists, tombstone_exists = check_table_dimensions(
+                client, store, true,
+                call_options.allow_missing == true)
+            if not table_exists and not tombstone_exists then
+                return { entries = {}, tombstoned_ids = {} }
+            end
+            -- Entries and tombstones share one ID order, one page
+            -- limit, and one cursor. A store created before
+            -- tombstones has no tombstone table until the next write
+            -- runs ensure_schema; nothing was recorded yet, so the
+            -- scan reads entries only. The same holds in reverse for
+            -- a dropped document table with tombstones left behind.
+            local scanned
+            if table_exists and tombstone_exists then
+                scanned = [[
+                    SELECT document_id, document_text,
+                           metadata::text AS metadata_json,
+                           embedding_model, dimensions,
+                           false AS tombstone
+                    FROM ]] .. store.table .. [[
+                    UNION ALL
+                    SELECT tombstone.document_id, NULL, NULL, NULL, NULL,
+                           true
+                    FROM ]] .. store.tombstone_table .. [[ AS tombstone
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM ]] .. store.table .. [[ AS document
+                        WHERE document.document_id
+                            = tombstone.document_id
+                    )
+            elseif table_exists then
+                scanned = [[
+                    SELECT document_id, document_text,
+                           metadata::text AS metadata_json,
+                           embedding_model, dimensions,
+                           false AS tombstone
+                    FROM ]] .. store.table
+            else
+                scanned = [[
+                    SELECT document_id, NULL AS document_text,
+                           NULL AS metadata_json,
+                           NULL AS embedding_model,
+                           NULL AS dimensions,
+                           true AS tombstone
+                    FROM ]] .. store.tombstone_table
             end
             -- Fetch one extra row to know whether another page exists
             -- without a second count query.
@@ -463,54 +599,59 @@ function PostgresVectorStore.new(options)
             if call_options.cursor then
                 rows = Common.query(
                     client,
-                    [[
-                        SELECT document_id, document_text,
-                               metadata::text AS metadata_json,
-                               embedding_model, dimensions
-                        FROM ]] .. store.table .. [[
-                        WHERE document_id > $1
-                        ORDER BY document_id ASC
-                        LIMIT $2::integer
-                    ]],
+                    "SELECT document_id, document_text, metadata_json,"
+                        .. " embedding_model, dimensions, tombstone"
+                        .. " FROM (" .. scanned .. ") AS scanned"
+                        .. " WHERE document_id > $1"
+                        .. " ORDER BY document_id ASC"
+                        .. " LIMIT $2::integer",
                     call_options.cursor,
                     limit + 1
                 )
             else
                 rows = Common.query(
                     client,
-                    [[
-                        SELECT document_id, document_text,
-                               metadata::text AS metadata_json,
-                               embedding_model, dimensions
-                        FROM ]] .. store.table .. [[
-                        ORDER BY document_id ASC
-                        LIMIT $1::integer
-                    ]],
+                    "SELECT document_id, document_text, metadata_json,"
+                        .. " embedding_model, dimensions, tombstone"
+                        .. " FROM (" .. scanned .. ") AS scanned"
+                        .. " ORDER BY document_id ASC"
+                        .. " LIMIT $1::integer",
                     limit + 1
                 )
             end
             local entries = {}
+            local tombstoned_ids = {}
             local next_cursor
+            local last_id
             for index, row in ipairs(rows) do
                 if index > limit then
-                    next_cursor = entries[limit].document.id
+                    next_cursor = last_id
                     break
                 end
-                local metadata = JSON.decode(row.metadata_json)
-                if type(metadata) ~= "table" then
-                    error("PostgreSQL VectorStore returned invalid document metadata", 2)
+                last_id = row.document_id
+                if row.tombstone == "t" or row.tombstone == "true" then
+                    tombstoned_ids[#tombstoned_ids + 1] = row.document_id
+                else
+                    local metadata = JSON.decode(row.metadata_json)
+                    if type(metadata) ~= "table" then
+                        error("PostgreSQL VectorStore returned invalid document metadata", 2)
+                    end
+                    entries[#entries + 1] = {
+                        document = {
+                            id = row.document_id,
+                            text = row.document_text,
+                            metadata = metadata
+                        },
+                        model = row.embedding_model,
+                        dimensions = tonumber(row.dimensions)
+                    }
                 end
-                entries[index] = {
-                    document = {
-                        id = row.document_id,
-                        text = row.document_text,
-                        metadata = metadata
-                    },
-                    model = row.embedding_model,
-                    dimensions = tonumber(row.dimensions)
-                }
             end
-            return { entries = entries, next_cursor = next_cursor }
+            return {
+                entries = entries,
+                tombstoned_ids = tombstoned_ids,
+                next_cursor = next_cursor
+            }
         end)
     end
 

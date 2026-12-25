@@ -20,6 +20,8 @@ local fake_state = {
     },
     vector_delete_count = 0,
     vector_table_exists = true,
+    vector_tombstone_table_exists = true,
+    vector_tombstones = {},
     vector_scan_results = {
         { "doc-1", "stored document", '{"source":"test"}',
             "old-model", "3" },
@@ -262,26 +264,73 @@ local function compute_result(statement, parameters)
     end
     if statement:find("format_type", 1, true) then
         return {
-            columns = { "vector_type" },
+            columns = { "vector_type", "tombstone_exists" },
             rows = fake_state.vector_table_exists
-                and { { "vector(3)" } } or {},
+                and { { "vector(3)",
+                    fake_state.vector_tombstone_table_exists
+                        and "true" or "false" } } or {},
             tag = "SELECT " .. (fake_state.vector_table_exists and 1 or 0)
         }
+    end
+    if statement:find("to_regclass($1)", 1, true)
+        and statement:find("tombstone_exists", 1, true) then
+        return {
+            columns = { "tombstone_exists" },
+            rows = { {
+                fake_state.vector_tombstone_table_exists
+                    and "true" or "false"
+            } },
+            tag = "SELECT 1"
+        }
+    end
+    if statement:find("_tombstones", 1, true)
+        and statement:find("INSERT INTO", 1, true) then
+        for _, id in ipairs(parameters) do
+            fake_state.vector_tombstones[id] = true
+        end
+        return { tag = "INSERT 0 " .. #parameters }
+    end
+    if statement:find("_tombstones", 1, true)
+        and statement:find("DELETE FROM", 1, true) then
+        for _, id in ipairs(parameters) do
+            fake_state.vector_tombstones[id] = nil
+        end
+        return { tag = "DELETE " .. #parameters }
     end
     if statement:find("SELECT document_id, document_text", 1, true)
         and statement:find("embedding_model, dimensions", 1, true) then
         local cursor = statement:find("document_id > $1", 1, true)
             and parameters[1] or nil
         local limit = tonumber(parameters[cursor and 2 or 1])
+        -- Mirror the union scan: live entries and tombstones in one
+        -- ID order, a tombstoned ID no longer an entry.
+        local scanned = {}
+        if fake_state.vector_table_exists then
+            for _, row in ipairs(fake_state.vector_scan_results) do
+                if not fake_state.vector_tombstones[row[1]] then
+                    scanned[#scanned + 1] = {
+                        row[1], row[2], row[3], row[4], row[5], "f"
+                    }
+                end
+            end
+        end
+        if fake_state.vector_tombstone_table_exists then
+            for id in pairs(fake_state.vector_tombstones) do
+                scanned[#scanned + 1] = { id, nil, nil, nil, nil, "t" }
+            end
+        end
+        table.sort(scanned, function(left, right)
+            return left[1] < right[1]
+        end)
         local rows = {}
-        for _, row in ipairs(fake_state.vector_scan_results) do
+        for _, row in ipairs(scanned) do
             if (cursor == nil or row[1] > cursor) and #rows < limit then
                 rows[#rows + 1] = row
             end
         end
         return {
             columns = { "document_id", "document_text", "metadata_json",
-                "embedding_model", "dimensions" },
+                "embedding_model", "dimensions", "tombstone" },
             rows = rows,
             tag = "SELECT " .. #rows
         }
@@ -291,6 +340,20 @@ local function compute_result(statement, parameters)
             columns = { "document_id", "document_text", "metadata_json", "score" },
             rows = fake_state.vector_results,
             tag = "SELECT " .. #fake_state.vector_results
+        }
+    end
+    if statement:find("DELETE FROM", 1, true)
+        and statement:find("RETURNING document_id", 1, true) then
+        local rows = {}
+        for _, row in ipairs(fake_state.vector_scan_results) do
+            if not fake_state.vector_tombstones[row[1]] then
+                rows[#rows + 1] = { row[1] }
+            end
+        end
+        return {
+            columns = { "document_id" },
+            rows = rows,
+            tag = "DELETE " .. #rows
         }
     end
     if statement:find("DELETE FROM", 1, true)
@@ -899,6 +962,42 @@ assert(vector_store:delete({ "doc-1", "missing" }, {
     timeout = 0.25,
     total_timeout = 4
 }) == 1)
+-- The delete recorded a tombstone for both IDs, present or not, so a
+-- source migration rerun skips them instead of resurrecting doc-1;
+-- the scan pages entries and tombstones in one ID order.
+assert(fake_state.vector_tombstones["doc-1"] == true)
+assert(fake_state.vector_tombstones["missing"] == true)
+local tombstone_page = vector_store:scan_entries({
+    limit = 2, timeout = 0.25, total_timeout = 4
+})
+assert(#tombstone_page.entries == 1)
+assert(tombstone_page.entries[1].document.id == "doc-2")
+assert(#tombstone_page.tombstoned_ids == 1)
+assert(tombstone_page.tombstoned_ids[1] == "doc-1")
+assert(tombstone_page.next_cursor == "doc-2")
+tombstone_page = vector_store:scan_entries({
+    limit = 2, cursor = tombstone_page.next_cursor,
+    timeout = 0.25, total_timeout = 4
+})
+assert(#tombstone_page.entries == 0)
+assert(#tombstone_page.tombstoned_ids == 1)
+assert(tombstone_page.tombstoned_ids[1] == "missing")
+assert(tombstone_page.next_cursor == nil)
+-- An explicit upsert clears the tombstone for that ID only.
+assert(vector_store:upsert({
+    {
+        document = {
+            id = "doc-1",
+            text = "stored document",
+            metadata = { source = "test" }
+        },
+        vector = { 1, 0, 0 },
+        model = "embedding-model",
+        dimensions = 3
+    }
+}, { timeout = 0.25, total_timeout = 4 }) == true)
+assert(fake_state.vector_tombstones["doc-1"] == nil)
+assert(fake_state.vector_tombstones["missing"] == true)
 local large_delete_ids = {}
 for index = 1, 1001 do
     large_delete_ids[index] = "missing-" .. index
@@ -929,7 +1028,8 @@ for _, query in ipairs(fake_state.queries) do
         end
     end
     if query.statement:find("DELETE FROM", 1, true)
-        and query.statement:find("document_id", 1, true) then
+        and query.statement:find("document_id", 1, true)
+        and not query.statement:find("_tombstones", 1, true) then
         vector_delete_queries = vector_delete_queries + 1
         if query.parameters[1] == "doc-1" then
             assert(query.statement:find("IN %(%$1, %$2%)"))
@@ -1022,14 +1122,16 @@ for index = float_queries_before + 1, #fake_state.queries do
             "float dimensions leaked into a bind parameter")
     end
     if query.statement:find("CREATE TABLE", 1, true)
-        and query.statement:find("embeddings_float", 1, true) then
+        and query.statement:find("embeddings_float", 1, true)
+        and not query.statement:find("_tombstones", 1, true) then
         float_ddl = query.statement
     end
     if query.parameters[1] == "vectors:embeddings_float:3" then
         float_component = query.parameters[1]
     end
     if query.statement:find("INSERT INTO", 1, true)
-        and query.statement:find("embeddings_float", 1, true) then
+        and query.statement:find("embeddings_float", 1, true)
+        and not query.statement:find("_tombstones", 1, true) then
         float_insert = query
     end
     if query.statement:find("SELECT document_id, document_text", 1, true) then
@@ -1438,6 +1540,7 @@ assert(tostring(timeout_error):find("total timeout exceeded", 1, true))
 -- Scanning a table that does not exist fails explicitly and does not
 -- provision extension, schema, table, or indexes as a side effect.
 fake_state.vector_table_exists = false
+fake_state.vector_tombstone_table_exists = false
 local queries_before_scan = #fake_state.queries
 local missing_scan_store = VectorStore.new({
     database = "aither_test",
@@ -1461,6 +1564,19 @@ local missing_page = missing_scan_store:scan_entries({
     limit = 1, allow_missing = true
 })
 assert(#missing_page.entries == 0)
+assert(#missing_page.tombstoned_ids == 0)
+-- A dropped document table with tombstones left behind still scans
+-- as tombstones under allow_missing, so a migration snapshot sees
+-- the deleted IDs instead of re-adding them.
+fake_state.vector_tombstone_table_exists = true
+fake_state.vector_tombstones = { ["gone-1"] = true }
+local tombstone_only_page = missing_scan_store:scan_entries({
+    limit = 10, allow_missing = true
+})
+assert(#tombstone_only_page.entries == 0)
+assert(#tombstone_only_page.tombstoned_ids == 1)
+assert(tombstone_only_page.tombstoned_ids[1] == "gone-1")
+fake_state.vector_tombstones = {}
 fake_state.vector_table_exists = true
 assert(missing_scan_store:close() == true)
 
