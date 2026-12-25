@@ -123,10 +123,10 @@ function Routes.new(runtime, options)
             POST = DocumentDelete.new(runtime, max_batch_size)
         },
         ["/v1/documents/embedding-index-status"] = {
-            POST = EmbeddingMigration.status(runtime)
+            POST = EmbeddingMigration.status(runtime, max_batch_size)
         },
         ["/v1/documents/reindex"] = {
-            POST = EmbeddingMigration.reindex(runtime)
+            POST = EmbeddingMigration.reindex(runtime, max_batch_size)
         },
         ["/v1/retrieve"] = {
             POST = Retrieval.new(runtime, max_results)

@@ -12,6 +12,9 @@ import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
+import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.PersistenceStatus;
@@ -480,6 +483,180 @@ public final class AitherClient implements AutoCloseable {
             results.add(new VectorSearchResult(document, score.doubleValue()));
         }
         return List.copyOf(results);
+    }
+
+    /**
+     * Reports how stored entries line up with the current embedding
+     * model, using the configured store in place.
+     *
+     * @return embedding index status
+     */
+    public EmbeddingIndexStatus embeddingIndexStatus() {
+        return embeddingIndexStatus(EmbeddingMigrationOptions.defaults());
+    }
+
+    /**
+     * Reports how stored entries line up with the current embedding
+     * model. On the service transport only in-place inspection is
+     * available: a source configuration carries credentials, so
+     * {@code source} and {@code deleteStale} are rejected there and
+     * {@code batchSize} is capped at the service batch limit.
+     *
+     * @param options migration options
+     * @return embedding index status
+     */
+    public EmbeddingIndexStatus embeddingIndexStatus(
+        EmbeddingMigrationOptions options
+    ) {
+        Objects.requireNonNull(options, "options");
+        return withOpenClient(() -> {
+            if (transport == Transport.EMBEDDED) {
+                return embeddedRuntime.embeddingIndexStatus(options);
+            }
+            return readEmbeddingIndexStatus(post(
+                "/v1/documents/embedding-index-status",
+                embeddingMigrationPayload(options)
+            ));
+        });
+    }
+
+    /**
+     * Reindexes stale entries in place from their stored text and
+     * metadata using the current embedding model.
+     *
+     * @return reindex outcome
+     */
+    public ReindexEmbeddingsResult reindexEmbeddings() {
+        return reindexEmbeddings(EmbeddingMigrationOptions.defaults());
+    }
+
+    /**
+     * Reindexes entries from their stored text and metadata using the
+     * current embedding model. On the service transport only in-place
+     * reindexing is available, under the same option limits as
+     * {@link #embeddingIndexStatus(EmbeddingMigrationOptions)}.
+     *
+     * @param options migration options
+     * @return reindex outcome
+     */
+    public ReindexEmbeddingsResult reindexEmbeddings(
+        EmbeddingMigrationOptions options
+    ) {
+        Objects.requireNonNull(options, "options");
+        return withOpenClient(() -> {
+            if (transport == Transport.EMBEDDED) {
+                return embeddedRuntime.reindexEmbeddings(options);
+            }
+            return readReindexEmbeddingsResult(post(
+                "/v1/documents/reindex",
+                embeddingMigrationPayload(options)
+            ));
+        });
+    }
+
+    private static Map<String, Object> embeddingMigrationPayload(
+        EmbeddingMigrationOptions options
+    ) {
+        if (options.source() != null || options.deleteStale()) {
+            throw new IllegalArgumentException(
+                "source and deleteStale are not supported by the "
+                    + "standalone service; migrate from a source store "
+                    + "through the embedded Runtime"
+            );
+        }
+        if (options.batchSize() != null
+            && options.batchSize() > MAX_BATCH_SIZE) {
+            throw new IllegalArgumentException(
+                "batchSize must be between 1 and " + MAX_BATCH_SIZE
+                    + " for the standalone service"
+            );
+        }
+        Map<String, Object> values = new LinkedHashMap<>();
+        if (options.batchSize() != null) {
+            values.put("batch_size", options.batchSize());
+        }
+        if (options.model() != null) {
+            values.put("model", options.model());
+            values.put("dimensions", options.dimensions());
+        }
+        return Map.of("options", values);
+    }
+
+    private static EmbeddingIndexStatus readEmbeddingIndexStatus(
+        JsonNode response
+    ) {
+        JsonNode staleModelsNode = requireArrayField(response, "stale_models");
+        List<EmbeddingIndexStatus.StaleModel> staleModels =
+            new ArrayList<>(staleModelsNode.size());
+        for (JsonNode entry : staleModelsNode) {
+            staleModels.add(new EmbeddingIndexStatus.StaleModel(
+                requireTextField(entry, "model"),
+                requirePositiveIntField(entry, "dimensions"),
+                requireNonNegativeLong(entry, "count")
+            ));
+        }
+        JsonNode accepts = response.get("target_accepts_dimensions");
+        if (accepts == null || !accepts.isBoolean()) {
+            throw new IllegalStateException(
+                "Aither service returned an invalid "
+                    + "target_accepts_dimensions field"
+            );
+        }
+        return new EmbeddingIndexStatus(
+            requireTextField(response, "model"),
+            requirePositiveIntField(response, "dimensions"),
+            requireNonNegativeLong(response, "total"),
+            requireNonNegativeLong(response, "matching"),
+            requireNonNegativeLong(response, "stale"),
+            staleModels,
+            optionalPositiveIntField(response, "store_dimensions"),
+            accepts.booleanValue()
+        );
+    }
+
+    private static ReindexEmbeddingsResult readReindexEmbeddingsResult(
+        JsonNode response
+    ) {
+        return new ReindexEmbeddingsResult(
+            requireTextField(response, "model"),
+            requirePositiveIntField(response, "dimensions"),
+            requireNonNegativeLong(response, "scanned"),
+            requireNonNegativeLong(response, "reindexed"),
+            requireNonNegativeLong(response, "skipped_matching"),
+            requireNonNegativeLong(response, "deleted_stale")
+        );
+    }
+
+    private static String requireTextField(JsonNode object, String field) {
+        JsonNode value = object.get(field);
+        if (value == null || !value.isTextual() || value.textValue().isBlank()) {
+            throw new IllegalStateException(
+                "Aither service returned an invalid field '" + field + "'"
+            );
+        }
+        return value.textValue();
+    }
+
+    private static int requirePositiveIntField(JsonNode object, String field) {
+        JsonNode value = object.get(field);
+        if (value == null || !value.isIntegralNumber()
+            || !value.canConvertToInt() || value.intValue() <= 0) {
+            throw new IllegalStateException(
+                "Aither service returned an invalid field '" + field + "'"
+            );
+        }
+        return value.intValue();
+    }
+
+    private static Integer optionalPositiveIntField(
+        JsonNode object,
+        String field
+    ) {
+        JsonNode value = object.get(field);
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        return requirePositiveIntField(object, field);
     }
 
     @Override
@@ -1120,7 +1297,7 @@ public final class AitherClient implements AutoCloseable {
         if (value == null || !value.isIntegralNumber()
             || !value.canConvertToLong() || value.longValue() < 0) {
             throw new IllegalStateException(
-                "Aither service returned an invalid persistence field '" + field + "'"
+                "Aither service returned an invalid field '" + field + "'"
             );
         }
         return value.longValue();

@@ -266,7 +266,8 @@ local function request_json(store, method, path, payload, context, allowed_statu
     return decoded, response.status
 end
 
-local function ensure_collection(store, context)
+local function ensure_collection(store, context, create_missing,
+    allow_missing)
     if store.collection_ready then
         return
     end
@@ -280,6 +281,17 @@ local function ensure_collection(store, context)
         context,
         { [404] = true }
     )
+    if status == 404 and create_missing == false then
+        if allow_missing then
+            return false
+        end
+        -- A scan is a read: reporting on a collection that was never
+        -- created must not create it as a side effect.
+        error("Qdrant collection '" .. store.collection
+            .. "' does not exist; scan_entries does not create "
+            .. "collections, so index documents first or check the "
+            .. "configured collection name", 2)
+    end
     if status == 404 then
         request_json(
             store,
@@ -637,7 +649,10 @@ function QdrantVectorStore.new(options)
             error("Qdrant VectorStore scan_entries cursor must be a non-empty string", 2)
         end
         local context = new_operation_context(store, call_options)
-        ensure_collection(store, context)
+        if ensure_collection(store, context, false,
+            call_options.allow_missing == true) == false then
+            return { entries = {} }
+        end
         local result = request_json(
             store,
             "POST",

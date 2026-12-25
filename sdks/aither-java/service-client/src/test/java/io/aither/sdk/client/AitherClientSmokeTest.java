@@ -11,7 +11,11 @@ import io.aither.sdk.chat.ChatOptions;
 import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
+import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.PersistenceStatus;
@@ -131,6 +135,32 @@ public final class AitherClientSmokeTest {
                 response = Map.of("indexed", request.withArray("documents").size());
             } else if (path.equals("/v1/documents/delete")) {
                 response = Map.of("deleted", request.withArray("ids").size());
+            } else if (path.equals("/v1/documents/embedding-index-status")) {
+                check(request.path("options").path("batch_size").asInt() == 2,
+                    "migration status batch size");
+                response = Map.of(
+                    "model", "service-model",
+                    "dimensions", 2,
+                    "total", 3,
+                    "matching", 1,
+                    "stale", 2,
+                    "stale_models", List.of(Map.of(
+                        "model", "old-model",
+                        "dimensions", 3,
+                        "count", 2
+                    )),
+                    "store_dimensions", 2,
+                    "target_accepts_dimensions", true
+                );
+            } else if (path.equals("/v1/documents/reindex")) {
+                response = Map.of(
+                    "model", "service-model",
+                    "dimensions", 2,
+                    "scanned", 3,
+                    "reindexed", 2,
+                    "skipped_matching", 1,
+                    "deleted_stale", 0
+                );
             } else if (path.equals("/v1/retrieve")) {
                 response = Map.of(
                     "results",
@@ -204,6 +234,7 @@ public final class AitherClientSmokeTest {
             "http://127.0.0.1:" + server.getAddress().getPort()
         );
         try {
+            testMigrationDimensionRange();
             testDeploymentConfiguration();
             testServiceOnly(serviceUri, requestCount, requestIdHeader);
             testBearerToken(serviceUri, authorizationHeader, requestIdHeader);
@@ -221,6 +252,24 @@ public final class AitherClientSmokeTest {
             System.out.println("Java AitherClient smoke tests passed");
         } finally {
             server.stop(0);
+        }
+    }
+
+    private static void testMigrationDimensionRange() {
+        try {
+            RuntimeValueMapper.readEmbeddingIndexStatus(Map.of(
+                "model", "service-model",
+                "dimensions", 3_000_000_000L,
+                "total", 0L,
+                "matching", 0L,
+                "stale", 0L,
+                "stale_models", List.of(),
+                "target_accepts_dimensions", true
+            ));
+            throw new AssertionError("Expected dimension range failure");
+        } catch (IllegalStateException expected) {
+            check(expected.getMessage().contains("no greater than"),
+                "dimension range message");
         }
     }
 
@@ -301,6 +350,31 @@ public final class AitherClientSmokeTest {
             check(results.get(0).document().id().equals("doc-1"), "retrieved document id");
             check(results.get(0).document().metadata().get("source").equals("test"),
                 "retrieved metadata");
+
+            EmbeddingIndexStatus indexStatus = client.embeddingIndexStatus(
+                EmbeddingMigrationOptions.builder().batchSize(2).build()
+            );
+            check(indexStatus.model().equals("service-model"),
+                "migration status model");
+            check(indexStatus.total() == 3 && indexStatus.stale() == 2,
+                "migration status counts");
+            check(indexStatus.staleModels().get(0).dimensions() == 3,
+                "migration stale model dimensions");
+            check(indexStatus.storeDimensions() == 2,
+                "migration store dimensions");
+            ReindexEmbeddingsResult reindex = client.reindexEmbeddings();
+            check(reindex.scanned() == 3 && reindex.reindexed() == 2
+                && reindex.skippedMatching() == 1,
+                "reindex result counts");
+            try {
+                client.reindexEmbeddings(
+                    EmbeddingMigrationOptions.builder().batchSize(65).build()
+                );
+                throw new AssertionError("Expected service batch size cap");
+            } catch (IllegalArgumentException expected) {
+                check(expected.getMessage().contains("between 1 and 64"),
+                    "service batch size cap message");
+            }
 
             var chat = client.chat(
                 List.of(ChatMessage.user("hello")),

@@ -601,6 +601,7 @@ end
 ---@class AitherScanEntriesOptions : AitherVectorStoreOptions
 ---@field limit integer Maximum entries per page.
 ---@field cursor string? Opaque cursor from the previous page.
+---@field allow_missing boolean? Scan a not-yet-created table or collection as empty without creating it; used for the target snapshot of a source migration.
 
 ---@class AitherScanEntriesPage
 ---@field entries AitherScannedEntry[]
@@ -609,8 +610,8 @@ end
 ---@class AitherEmbeddingMigrationOptions
 ---@field source table? Old VectorStore configuration or instance; omit to inspect or reindex the configured store in place.
 ---@field batch_size integer? Scan page and embedding batch size; defaults to 32.
----@field model string? Expected embedding model; provide with dimensions to skip the probe embedding.
----@field dimensions integer? Expected embedding dimensions; provide with model to skip the probe embedding.
+---@field model string? Expected embedding model; provide with dimensions as an assertion verified against the provider probe.
+---@field dimensions integer? Expected embedding dimensions; provide with model and verified the same way.
 
 ---@class AitherReindexEmbeddingsOptions : AitherEmbeddingMigrationOptions
 ---@field delete_stale boolean? With source, delete migrated entries that are still on the old model in the source after success.

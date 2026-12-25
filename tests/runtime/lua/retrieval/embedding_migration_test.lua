@@ -21,9 +21,6 @@ local function switchable_provider(state)
     end
     return {
         embed = function(_, input)
-            if state.fail_probe then
-                error("probe must not be called")
-            end
             return { vector = vector_for(input), model = state.model }
         end,
         embed_many = function(_, inputs)
@@ -92,13 +89,21 @@ assert(status.matching == 3 and status.stale == 0)
 result = runtime:reindex_embeddings()
 assert(result.reindexed == 0 and result.skipped_matching == 3)
 
--- Explicit model and dimensions skip the probe embedding.
-state.fail_probe = true
+-- An explicit model and dimensions pair is verified against the
+-- provider probe instead of being trusted as a substitute for it.
 status = runtime:embedding_index_status({
     model = "new-model", dimensions = 3
 })
 assert(status.matching == 3)
-state.fail_probe = false
+local explicit_error = assert_error(function()
+    runtime:embedding_index_status({
+        model = "other-model", dimensions = 3
+    })
+end, "does not match the configured embedding provider")
+assert(explicit_error.code == "embedding_model_mismatch")
+assert_error(function()
+    runtime:reindex_embeddings({ model = "new-model", dimensions = 99 })
+end, "does not match the configured embedding provider")
 assert_error(function()
     runtime:embedding_index_status({ model = "new-model" })
 end, "provided together")
@@ -328,5 +333,255 @@ assert_error(function()
     })
 end, "Unsupported vector_store provider")
 config_runtime:stop()
+
+
+-- A repeating cursor fails before the repeated page is written, and
+-- non-JSON metadata fails in preflight before any batch lands.
+local cursor_writes = 0
+local cursor_store = {
+    upsert = function() cursor_writes = cursor_writes + 1 end,
+    search = function() return {} end,
+    scan_entries = function(_, options)
+        if options.cursor == nil then
+            return {
+                entries = { {
+                    document = documents[1],
+                    model = "old-model", dimensions = 2
+                } },
+                next_cursor = "page-2"
+            }
+        end
+        return {
+            entries = { {
+                document = documents[2],
+                model = "old-model", dimensions = 2
+            } },
+            next_cursor = "page-2"
+        }
+    end
+}
+local cursor_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = switchable_provider(
+        { model = "new-model", dimensions = 3 }),
+    vector_store = cursor_store
+})
+cursor_runtime:start()
+assert_error(function()
+    cursor_runtime:reindex_embeddings({ batch_size = 1 })
+end, "does not make progress")
+assert(cursor_writes == 0)
+cursor_runtime:stop()
+
+local metadata_writes = 0
+local metadata_store = MemoryVectorStore.new()
+metadata_store:upsert({
+    { document = documents[1], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 },
+    { document = {
+            id = "doc-bad", text = "bad metadata",
+            metadata = { callback = function() end }
+        },
+        vector = { 0, 1 }, model = "old-model", dimensions = 2 }
+})
+local counting_target = {
+    upsert = function(_, entries)
+        metadata_writes = metadata_writes + #entries
+        return true
+    end,
+    search = function() return {} end,
+    scan_entries = function() return { entries = {} } end
+}
+local metadata_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = switchable_provider(
+        { model = "new-model", dimensions = 3 }),
+    vector_store = counting_target
+})
+metadata_runtime:start()
+local metadata_error = assert_error(function()
+    metadata_runtime:reindex_embeddings({
+        source = metadata_store, batch_size = 1
+    })
+end, "JSON-serializable")
+assert(metadata_error.code == "stored_entry_invalid")
+assert(metadata_writes == 0)
+metadata_runtime:stop()
+
+-- A failure after earlier batches declares the partial state: the
+-- migrated batch stays searchable and the error says so with counts.
+local partial_state = { model = "new-model", dimensions = 3 }
+local partial_provider = switchable_provider(partial_state)
+local embed_many_calls = 0
+local base_embed_many = partial_provider.embed_many
+partial_provider.embed_many = function(self, inputs)
+    embed_many_calls = embed_many_calls + 1
+    if embed_many_calls > 1 then
+        error("provider unavailable mid-migration")
+    end
+    return base_embed_many(self, inputs)
+end
+local partial_store = MemoryVectorStore.new()
+partial_store:upsert({
+    { document = documents[1], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 },
+    { document = documents[2], vector = { 0, 1 },
+        model = "old-model", dimensions = 2 }
+})
+local partial_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = partial_provider,
+    vector_store = partial_store
+})
+partial_runtime:start()
+local partial_error = assert_error(function()
+    partial_runtime:reindex_embeddings({ batch_size = 1 })
+end, "migration state: 1 entries were reindexed and confirmed")
+assert(tostring(partial_error):find("remain searchable", 1, true))
+status = partial_runtime:embedding_index_status()
+assert(status.matching == 1 and status.stale == 1)
+partial_runtime:stop()
+
+-- An outbox instance passed directly queues writes instead of
+-- confirming them; queued upserts and deletes are not successes.
+local queued_target = MemoryVectorStore.new()
+queued_target.status = function() return { pending = queued_target.pending or 0 } end
+local queued_upsert = queued_target.upsert
+queued_target.upsert = function(self, entries)
+    self.pending = (self.pending or 0) + 1
+    return true
+end
+local queued_source = MemoryVectorStore.new()
+queued_source:upsert({
+    { document = documents[1], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 }
+})
+local queued_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = switchable_provider(
+        { model = "new-model", dimensions = 3 }),
+    vector_store = queued_target
+})
+queued_runtime:start()
+local queued_error = assert_error(function()
+    queued_runtime:reindex_embeddings({ source = queued_source })
+end, "queued the migration write in its outbox")
+assert(queued_error.code == "persistence_pending")
+queued_runtime:stop()
+
+local delete_source = MemoryVectorStore.new()
+delete_source:upsert({
+    { document = documents[1], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 }
+})
+delete_source.pending = 0
+delete_source.status = function()
+    return { pending = delete_source.pending }
+end
+delete_source.delete = function()
+    delete_source.pending = 1
+    return 0, "queued in local outbox"
+end
+local delete_target = MemoryVectorStore.new()
+local delete_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = switchable_provider(
+        { model = "new-model", dimensions = 3 }),
+    vector_store = delete_target
+})
+delete_runtime:start()
+local delete_error = assert_error(function()
+    delete_runtime:reindex_embeddings({
+        source = delete_source, delete_stale = true
+    })
+end, "stale-entry delete is queued")
+assert(delete_error.code == "persistence_pending")
+delete_runtime:stop()
+
+-- Source migration does not overwrite a newer target entry, and an
+-- identical already-migrated entry is skipped on rerun.
+local conflict_source = MemoryVectorStore.new()
+conflict_source:upsert({
+    { document = documents[1], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 }
+})
+local conflict_target = MemoryVectorStore.new()
+conflict_target:upsert({
+    { document = {
+            id = "doc-a", text = "newer target text",
+            metadata = { tenant = "a" }
+        },
+        vector = { 1, 0, 0 }, model = "new-model", dimensions = 3 }
+})
+local conflict_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = switchable_provider(
+        { model = "new-model", dimensions = 3 }),
+    vector_store = conflict_target
+})
+conflict_runtime:start()
+local conflict_error = assert_error(function()
+    conflict_runtime:reindex_embeddings({ source = conflict_source })
+end, "refusing to overwrite the target entry")
+assert(conflict_error.code == "target_conflict")
+local conflict_page = conflict_target:scan_entries({ limit = 10 })
+assert(conflict_page.entries[1].document.text == "newer target text")
+conflict_runtime:stop()
+
+local rerun_source = MemoryVectorStore.new()
+rerun_source:upsert({
+    { document = documents[1], vector = { 1, 0 },
+        model = "old-model", dimensions = 2 },
+    { document = documents[2], vector = { 0, 1 },
+        model = "old-model", dimensions = 2 }
+})
+local rerun_target = MemoryVectorStore.new()
+rerun_target:upsert({
+    { document = documents[1], vector = { 1, 0, 0 },
+        model = "new-model", dimensions = 3 }
+})
+local rerun_runtime = Aither.new({
+    timeout = 4, total_timeout = 9,
+    embedding_provider = switchable_provider(
+        { model = "new-model", dimensions = 3 }),
+    vector_store = rerun_target
+})
+rerun_runtime:start()
+result = rerun_runtime:reindex_embeddings({
+    source = rerun_source, delete_stale = true
+})
+assert(result.reindexed == 1 and result.skipped_matching == 1)
+assert(result.deleted_stale == 2)
+rerun_runtime:stop()
+
+-- Only known dimension-mismatch phrasing maps to dimension_mismatch;
+-- an unrelated failure mentioning the word keeps no such code.
+local function search_error_runtime(message)
+    local runtime = Aither.new({
+        timeout = 4, total_timeout = 9,
+        embedding_provider = switchable_provider(
+            { model = "new-model", dimensions = 3 }),
+        vector_store = {
+            upsert = function() end,
+            search = function() error(message, 0) end
+        }
+    })
+    runtime:start()
+    return runtime
+end
+local unrelated_runtime = search_error_runtime(
+    "dimension lookup service unavailable")
+local unrelated_error = assert_error(function()
+    unrelated_runtime:retrieve("alpha", { limit = 1 })
+end, "dimension lookup service unavailable")
+assert(unrelated_error.code == nil)
+unrelated_runtime:stop()
+local mismatch_runtime = search_error_runtime(
+    "Qdrant VectorStore query dimensions do not match the collection")
+local mismatch_error = assert_error(function()
+    mismatch_runtime:retrieve("alpha", { limit = 1 })
+end, "do not match the collection")
+assert(mismatch_error.code == "dimension_mismatch")
+mismatch_runtime:stop()
 
 print("embedding migration tests passed")

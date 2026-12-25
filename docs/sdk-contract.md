@@ -163,7 +163,9 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   text and metadata, in place or from a source store configuration into a
   new fixed-dimension store, with optional deletion of the stale source
   copies after success. The standalone HTTP service exposes in-place status
-  and reindex only. See the
+  and reindex only, and the Java service client exposes the same two
+  operations on either transport, rejecting source options on the service
+  transport. See the
   [retrieval guide](retrieval.md#changing-the-embedding-model).
 - **Persistence:** Java and JavaScript expose typed `PersistenceStatus` and
   `PersistenceRetryResult` values keyed by capability, including the optional
