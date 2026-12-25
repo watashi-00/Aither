@@ -403,6 +403,7 @@ public final class JniBoundarySmokeTest {
         verifyAsyncChatConcurrency();
         verifyAsyncChatCancellation();
         verifySyncChatInterruptedByRuntimeClose();
+        verifySyncEmbeddingInterruptedByRuntimeClose();
         verifyAsyncChatWithHostToolsCancellation();
         verifyNativeLifecycleStress();
 
@@ -971,6 +972,86 @@ public final class JniBoundarySmokeTest {
                 executor.shutdownNow();
             }
             awaitServerTask(serverTask, "Fake sync cancellation provider did not stop");
+        }
+    }
+
+    private static void verifySyncEmbeddingInterruptedByRuntimeClose()
+        throws IOException {
+        try (ServerSocket server = new ServerSocket(0)) {
+            CountDownLatch requestReceived = new CountDownLatch(1);
+            CountDownLatch connectionClosed = new CountDownLatch(1);
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            Future<?> serverTask = executor.submit(() -> {
+                try (Socket client = server.accept()) {
+                    readHttpRequestHeaders(client.getInputStream());
+                    requestReceived.countDown();
+                    while (client.getInputStream().read() >= 0) {
+                    }
+                } catch (IOException expectedAfterCancellation) {
+                    // Closing the provider socket is the expected cancellation signal.
+                } finally {
+                    connectionClosed.countDown();
+                }
+            });
+
+            AitherRuntime runtime = AitherRuntime.builder()
+                .embeddingProvider(EmbeddingProviderConfig.builder("ollama")
+                    .options(Map.of(
+                        "model", "sync-close-cancellation-test",
+                        "base_url", "http://127.0.0.1:" + server.getLocalPort()
+                    )).build())
+                .timeoutSeconds(10)
+                .build()
+                .start();
+            try {
+                Future<?> embedTask = executor.submit(() -> {
+                    runtime.embed("wait for the provider");
+                    return null;
+                });
+                if (!requestReceived.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError(
+                        "Sync embedding request did not reach the fake provider");
+                }
+                long closeStarted = System.nanoTime();
+                runtime.close();
+                long closeMillis = TimeUnit.NANOSECONDS.toMillis(
+                    System.nanoTime() - closeStarted
+                );
+                if (closeMillis > 3000) {
+                    throw new AssertionError(
+                        "Runtime.close waited for the in-flight embedding call: "
+                            + closeMillis + " ms"
+                    );
+                }
+                try {
+                    embedTask.get(3, TimeUnit.SECONDS);
+                    throw new AssertionError(
+                        "Interrupted sync embedding unexpectedly succeeded"
+                    );
+                } catch (ExecutionException expected) {
+                    // The cancelled provider call surfaces as a Runtime failure.
+                } catch (TimeoutException error) {
+                    throw new AssertionError(
+                        "Sync embedding did not return after Runtime.close", error
+                    );
+                }
+                if (!connectionClosed.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError(
+                        "Runtime.close did not close the provider connection"
+                    );
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException(
+                    "Interrupted while testing sync embedding cancellation", error
+                );
+            } finally {
+                runtime.close();
+                server.close();
+                executor.shutdownNow();
+            }
+            awaitServerTask(
+                serverTask, "Fake sync embedding provider did not stop");
         }
     }
 

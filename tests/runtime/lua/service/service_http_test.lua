@@ -1502,6 +1502,36 @@ for _, route in ipairs({ "/v1/chat", "/v1/chat/stream" }) do
             .. route .. " (took " .. elapsed .. " ms)")
 end
 
+-- The same disconnect contract covers retrieval: the query embedding
+-- is cancelled in flight instead of running to the provider delay.
+do
+    local retrieve_body = JSON.encode({ query = "slow", limit = 1 })
+    local client = NativeTransport.open_tcp("127.0.0.1", port, 1000)
+    client:send(
+        "POST /v1/retrieve HTTP/1.1\r\n"
+            .. "Host: 127.0.0.1:" .. port .. "\r\n"
+            .. "Content-Type: application/json\r\n"
+            .. "Content-Length: " .. #retrieve_body .. "\r\n\r\n"
+            .. retrieve_body,
+        1000
+    )
+    local disconnect_started = NativeTransport.monotonic_ms()
+    client:close()
+    local deadline = disconnect_started + 2000
+    while server.active_count > 0
+        and NativeTransport.monotonic_ms() < deadline do
+        server:serve_once()
+        delayed_provider_server:serve_once()
+        NativeTransport.sleep_ms(5)
+    end
+    local elapsed = NativeTransport.monotonic_ms() - disconnect_started
+    assert(server.active_count == 0,
+        "disconnected retrieve task did not finish")
+    assert(elapsed < 350,
+        "disconnect did not cancel the in-flight query embedding (took "
+            .. elapsed .. " ms)")
+end
+
 local all_service_logs = captured_json_logs .. captured_keyvalue_logs
 assert(not all_service_logs:find("service%-chat%-prompt"))
 assert(not all_service_logs:find("provider%-failure"))

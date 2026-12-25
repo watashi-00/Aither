@@ -1,6 +1,7 @@
 local Embeddings = {}
 local Validation = require("aither.utils.validation")
 local Observability = require("aither.core.observability")
+local Cancellation = require("aither.transport.cancellation")
 
 local function validate_input(input, index)
     if not Validation.is_non_empty_string(input) then
@@ -71,44 +72,67 @@ local function validate_batch_responses(responses, expected_count)
 end
 
 -- Observability is optional at this layer: direct module callers without
--- a Runtime tracker simply get no events. When a tracker is present the
--- context correlates the embedding call with its parent operation.
-local function observed(config, context, provider, input_count, payload, fn, batch)
+-- a Runtime tracker simply get no events. The call options are built
+-- either way, so timeout and cancellation reach the provider whether or
+-- not a tracker is present. When a tracker is present the context
+-- correlates the embedding call with its parent operation.
+--
+-- Cancellation is checked before the provider call and again after it
+-- returns: a provider that ignores the token, or a synchronous stretch
+-- the socket interrupt cannot reach, must not hand back a result the
+-- caller already cancelled. On the worker transport the native token is
+-- withheld, because that transport owns cancellation through the
+-- execution and rejects token-bearing requests; the predicate form
+-- still checks between stages.
+local function observed(
+    config, context, provider, input_count, payload, fn, batch, worker
+)
     local tracker = config._observability
-    if not tracker then
-        return fn({})
-    end
     context = context or {}
+    local provider_name = Observability.provider_identity(provider)
+    local options = {
+        timeout = config.timeout,
+        total_timeout = config.total_timeout,
+        _aither_cancel_token = not worker and context.cancel_token or nil,
+        _aither_is_cancelled = context.is_cancelled
+    }
+    if not tracker then
+        Cancellation.check(options, provider_name)
+        local result = fn(options)
+        Cancellation.check(options, provider_name)
+        return result
+    end
     if not context.trace_id then
         context.trace_id = tracker:new_trace(context.aitheron_id).trace_id
     end
     local span_id = tracker:new_span_id()
     local started = tracker:now_ms()
-    local options = {
-        timeout = config.timeout,
-        total_timeout = config.total_timeout,
-        on_retry = function(attempt, delay_ms, last_error)
-            local provider_name, model =
-                Observability.provider_identity(provider)
-            tracker:emit({
-                type = "retry",
-                operation = "embedding",
-                trace_id = context.trace_id,
-                parent_span_id = span_id,
-                aitheron_id = context.aitheron_id,
-                provider = provider_name,
-                model = model,
-                duration_ms = delay_ms,
-                outcome = "error",
-                error_code = Observability.error_code(
-                    last_error, "provider_error"),
-                attempt = attempt
-            })
-        end
-    }
-    local ok, result = pcall(fn, options)
+    options.on_retry = function(attempt, delay_ms, last_error)
+        local name, model =
+            Observability.provider_identity(provider)
+        tracker:emit({
+            type = "retry",
+            operation = "embedding",
+            trace_id = context.trace_id,
+            parent_span_id = span_id,
+            aitheron_id = context.aitheron_id,
+            provider = name,
+            model = model,
+            duration_ms = delay_ms,
+            outcome = "error",
+            error_code = Observability.error_code(
+                last_error, "provider_error"),
+            attempt = attempt
+        })
+    end
+    local ok, result = pcall(function()
+        Cancellation.check(options, provider_name)
+        local value = fn(options)
+        Cancellation.check(options, provider_name)
+        return value
+    end)
     local duration_ms = math.max(0, tracker:now_ms() - started)
-    local provider_name, model = Observability.provider_identity(provider)
+    local name, model = Observability.provider_identity(provider)
     if not ok then
         local code = Observability.error_code(result, "provider_error")
         tracker:emit({
@@ -118,7 +142,7 @@ local function observed(config, context, provider, input_count, payload, fn, bat
             span_id = span_id,
             parent_span_id = context.parent_span_id,
             aitheron_id = context.aitheron_id,
-            provider = provider_name,
+            provider = name,
             model = model,
             duration_ms = duration_ms,
             outcome = code == "cancelled" and "cancelled"
@@ -139,7 +163,7 @@ local function observed(config, context, provider, input_count, payload, fn, bat
         span_id = span_id,
         parent_span_id = context.parent_span_id,
         aitheron_id = context.aitheron_id,
-        provider = provider_name,
+        provider = name,
         model = (batch and result[1] and result[1].model)
             or result.model or model,
         duration_ms = duration_ms,
@@ -234,7 +258,7 @@ function Embeddings.generate_async(config, input, transport, context)
     return observed(config, context, provider, 1, input, function(options)
         options._aither_transport = transport
         return normalize_response(provider:embed_async(input, options))
-    end)
+    end, false, true)
 end
 
 ---@param config AitherConfig
@@ -275,7 +299,7 @@ function Embeddings.generate_many_async(config, inputs, transport, context)
                         normalize_response(responses[index])
                 end
                 return embeddings
-            end, true)
+            end, true, true)
     end
 
     local embeddings = {}

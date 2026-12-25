@@ -49,8 +49,14 @@ async function startProvider() {
     request.on("end", () => {
       state.requests += 1;
       state.bodies.push(JSON.parse(body));
-      const messages = state.bodies[state.bodies.length - 1].messages;
-      const prompt = messages[messages.length - 1].content;
+      const parsed = state.bodies[state.bodies.length - 1];
+      const embedding = request.url.endsWith("/embeddings");
+      const inputs = embedding
+        ? (Array.isArray(parsed.input) ? parsed.input : [parsed.input])
+        : null;
+      const prompt = embedding
+        ? inputs[inputs.length - 1]
+        : parsed.messages[parsed.messages.length - 1].content;
       const streaming = body.includes('"stream":true');
       const answer = () => {
         if (response.destroyed) {
@@ -60,6 +66,17 @@ async function startProvider() {
           response.writeHead(503, { "content-type": "application/json" });
           response.end(JSON.stringify({
             error: { message: "temporarily unavailable" }
+          }));
+          return;
+        }
+        if (embedding) {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({
+            model: "cancellation-test",
+            data: inputs.map((input, index) => ({
+              index,
+              embedding: [input.length, 1]
+            }))
           }));
           return;
         }
@@ -271,6 +288,96 @@ test("an already-aborted chat signal never reaches the provider", {
       (error) => error.name === "AbortError"
     );
     assert.equal(provider.state.requests, 0);
+  } finally {
+    await runtime.close();
+    await provider.close();
+  }
+});
+
+test("embed AbortSignal interrupts the in-flight provider call", {
+  skip: skipReason
+}, async () => {
+  const provider = await startProvider();
+  const runtime = await createRuntime({
+    embedding: { ...providerConfig(provider.baseUrl), provider: "openai" },
+    vector_store: { provider: "memory" },
+    timeout: 10,
+    total_timeout: 10
+  });
+  try {
+    await runtime.start();
+    const controller = new AbortController();
+    const started = Date.now();
+    const pending = runtime.embed("slow", { signal: controller.signal });
+    setTimeout(() => controller.abort(), 150);
+    await assert.rejects(pending, (error) => error.name === "AbortError");
+    assert.ok(Date.now() - started < 2000,
+      "abort did not interrupt the embedding call");
+    assert.equal(provider.state.requests, 1);
+    await waitForDisconnect(provider);
+
+    const embedding = await runtime.embed("fast");
+    assert.equal(embedding.model, "cancellation-test");
+  } finally {
+    await runtime.close();
+    await provider.close();
+  }
+});
+
+test("indexDocuments AbortSignal keeps earlier batches and stops", {
+  skip: skipReason
+}, async () => {
+  const provider = await startProvider();
+  const runtime = await createRuntime({
+    embedding: { ...providerConfig(provider.baseUrl), provider: "openai" },
+    vector_store: { provider: "memory" },
+    timeout: 10,
+    total_timeout: 10
+  });
+  try {
+    await runtime.start();
+    const controller = new AbortController();
+    const pending = runtime.indexDocuments(
+      [
+        { id: "fast-doc", text: "fast" },
+        { id: "slow-doc", text: "slow" }
+      ],
+      { embedding_batch_size: 1 },
+      { signal: controller.signal }
+    );
+    setTimeout(() => controller.abort(), 300);
+    await assert.rejects(pending, (error) => error.name === "AbortError");
+
+    // The first batch persisted before the abort; the cancelled batch
+    // was never upserted. Indexing is not atomic across batches.
+    const results = await runtime.retrieve("fast", { limit: 10 });
+    assert.deepEqual(
+      results.map((result) => result.document.id), ["fast-doc"]);
+  } finally {
+    await runtime.close();
+    await provider.close();
+  }
+});
+
+test("retrieve AbortSignal interrupts the query embedding", {
+  skip: skipReason
+}, async () => {
+  const provider = await startProvider();
+  const runtime = await createRuntime({
+    embedding: { ...providerConfig(provider.baseUrl), provider: "openai" },
+    vector_store: { provider: "memory" },
+    timeout: 10,
+    total_timeout: 10
+  });
+  try {
+    await runtime.start();
+    await runtime.indexDocuments([{ id: "doc", text: "fast" }]);
+    const controller = new AbortController();
+    const pending = runtime.retrieve(
+      "slow", { limit: 1 }, { signal: controller.signal });
+    setTimeout(() => controller.abort(), 150);
+    await assert.rejects(pending, (error) => error.name === "AbortError");
+    await waitForDisconnect(provider);
   } finally {
     await runtime.close();
     await provider.close();

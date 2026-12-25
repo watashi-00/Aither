@@ -55,7 +55,18 @@ exist.
   embedding model differs from the probed target.
 - Cancellation interrupts an in-flight provider call instead of only
   taking effect between steps. A cancelled call is not retried and does
-  not fall back to another provider.
+  not fall back to another provider. Embedding, retrieval, indexing,
+  deletion, and embedding migration calls now carry the same
+  cancellation: JavaScript accepts an `AbortSignal` on each, closing
+  the Runtime cancels in-flight calls in both SDKs, the standalone
+  service cancels them on client disconnect, and Aitheron memory
+  retrieval shares the chat turn cancellation. Checks run between
+  sequential embedding inputs, batches, scan pages, and VectorStore
+  stages; indexing and reindexing are not atomic across batches, and
+  the cancelled error declares the confirmed partial state
+  (`indexed_count`/`cleanup_pending`,
+  `reindexed_count`/`delete_stale_pending`) instead of leaving the
+  caller to guess what persisted.
 - Native builds compile the bundled Lua 5.5.1 sources from the pinned
   Umbra fork commit `7579fc9d7ed90240487251dfb69168f8e64e9294`,
   byte-identical to the upstream v5.5.1 tag, with per-platform build

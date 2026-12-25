@@ -224,8 +224,12 @@ socket is closed), interrupts retry backoff, and rejects with an
 another provider, and a cancelled Aitheron turn is not committed to history.
 An already-aborted signal rejects before the provider is called. Closing the
 Runtime, or `stop({ mode: "cancel" })`, also cancels in-flight chats.
-Embedding, retrieval, and indexing calls do not accept a signal yet, and a
-host tool that is already executing cannot be interrupted.
+`embed`, `embedMany`, `indexDocuments`, `deleteDocuments`, `retrieve`,
+`embeddingIndexStatus`, `reindexEmbeddings`, and Aitheron `remember` accept
+the same optional signal, with the same semantics; indexing and reindexing
+are not atomic across batches, so batches already persisted stay persisted
+when a later batch is aborted. A host tool that is already executing cannot
+be interrupted.
 
 Application-owned tools can be registered separately from the host
 configuration:
