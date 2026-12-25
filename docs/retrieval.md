@@ -180,3 +180,15 @@ the number accepted by the store; `retrieve(query, limit)` returns results in
 the adapter's ranking order. See the [Java SDK guide](../sdks/aither-java/README.md)
 for the typed retrieval API and the [persistence examples](../examples/runtime/persistence/)
 for runnable PostgreSQL and Qdrant adapter checks.
+
+## Retrieval quality evaluation
+
+`benchmarks/retrieval/` holds a minimum quality check: a versioned corpus
+of 40 documents and 32 queries with one expected document each, indexed and
+queried through the Runtime with a real Ollama embedding model, reporting
+recall@k and MRR for unchunked and two chunking configurations under an
+identical protocol. The recorded run and its limits are in
+[benchmarks/retrieval/README.md](../benchmarks/retrieval/README.md). The
+corpus is small enough to saturate, so it catches gross retrieval breakage;
+it is not evidence of general RAG quality, and the harness produces no
+numbers without a real embedding model.

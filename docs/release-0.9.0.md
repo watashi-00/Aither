@@ -50,6 +50,13 @@ exist.
   `aither-metrics` 0.2.2-1, in addition to the GitHub release. It only
   works loaded as an extension inside Aither and needs LuaRocks 3.13 or
   newer for a Lua 5.5 tree.
+- Retrieval quality is now measured, not only plumbed:
+  `benchmarks/retrieval/` indexes a versioned 40-document corpus through
+  the Runtime with a real Ollama embedding model and reports recall@k and
+  MRR for unchunked and two chunking configurations under an identical
+  protocol. The recorded run (nomic-embed-text, 768 dimensions) reached
+  recall@1 0.9688 and MRR 0.9844 in every configuration on that small
+  corpus; the limits of that measurement are recorded with it.
 - Repository maintenance, not shipped behavior: Dependabot now watches
   GitHub Actions, Maven, and npm dependencies (#303), and the manual
   publish workflows resolve the commit of an explicit `darwin_tag`

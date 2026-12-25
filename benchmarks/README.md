@@ -11,6 +11,7 @@ dependencies.
 | `aither/` | Resident Aitheron capacity benchmark. Direct Lua Runtime and C Shim paths. Deterministic synthetic provider. No real model inference. |
 | `aither/capacity/` | Capacity characterization: process RSS, latency percentiles, throughput, worker-pool saturation, overload, recovery, cancellation. Fake providers plus a controlled loopback provider. No real model inference. |
 | `langchain/` | Comparative benchmark using LangChain's `ChatOllama` against a local Ollama endpoint. Python workload that simulates resident sessions client-side. |
+| `retrieval/` | Minimum retrieval quality evaluation: versioned corpus, real Ollama embedding model, recall@k and MRR across chunking configurations. |
 | `differential/` | Differential benchmark on Linux: Aither (Java) vs Spring AI vs LangChain4j vs LangChain (Python), 10,000 resident conversations against one loopback fake provider, process RSS and turn latency percentiles. |
 
 ## Resident Aitheron capacity benchmark (`aither/`)
