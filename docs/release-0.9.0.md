@@ -303,11 +303,12 @@ spending the grace period deliberately, not retrying blindly.
   (migration tombstones #336, retrieval corpus v2 #337, sliced
   worker backoff #338, lockfile guard #339) and the final delta
   (automated post-publish lockfiles #340, second embedding model
-  and Qdrant exact search #341, tombstone pruning #342) were
-  validated the same way against local candidate builds of merged
-  main in both SDKs, including tombstone prune inside and past the
-  retention window on PostgreSQL and live Qdrant, with pointers
-  restored to the published 0.8.0 packages after each round.
+  and Qdrant exact search #341, tombstone pruning #342, conditional
+  Qdrant prune and tombstone indexes #344) were validated the same
+  way against local candidate builds of merged main in both SDKs,
+  including tombstone prune inside and past the retention window on
+  PostgreSQL and live Qdrant, with pointers restored to the
+  published 0.8.0 packages after each round.
 - Full CI green on the preparation pull request, checks listed before
   merge. The only accepted red is `docker-service` failing on a Docker
   Hub 429, rerun on that job only.
