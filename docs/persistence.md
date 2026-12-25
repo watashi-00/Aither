@@ -77,7 +77,10 @@ completes. `timeout` and `total_timeout` are in seconds; adapters must enforce
 both and must not silently retry. This contract has no asynchronous store
 methods and no cancellation token. Cancelling a stream before completion
 prevents the append; once the synchronous append begins, Runtime cancellation
-cannot interrupt it. Adapter failures are surfaced, with no local fallback.
+cannot interrupt it, and a cancellation that lands during the append is
+reported with the structured `cancelled` error declaring
+`history_committed` instead of returning the turn as a success. Adapter
+failures are surfaced, with no local fallback.
 
 ## Write policy and durable outbox
 

@@ -7,6 +7,7 @@ local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
 local Errors = require("aither.errors")
 local Observability = require("aither.core.observability")
+local Cancellation = require("aither.transport.cancellation")
 
 local ToolLoop = {}
 local ToolStream = {}
@@ -269,6 +270,7 @@ local function start_state(
     -- chat options must not silently shrink the loop deadline.
     provider_options.timeout = runtime.config.timeout
     provider_options.total_timeout = runtime.config.total_timeout
+    Cancellation.with_predicate(provider_options)
     provider_options.max_repairs = nil
     provider_options.response_format = copy_value(response_format)
     if #tools > 0 then
@@ -336,7 +338,14 @@ local function start_state(
     return state
 end
 
+local function check_cancelled(state)
+    Cancellation.check(
+        state.provider_options,
+        state.provider.provider_name or state.provider.model or "chat")
+end
+
 local function remaining_seconds(state)
+    check_cancelled(state)
     local remaining_ms = state.deadline_ms - monotonic_ms(state.runtime)
     if remaining_ms <= 0 then
         raise_coded("deadline_exceeded", "total_timeout exceeded")
@@ -399,9 +408,15 @@ local function request_chat(state)
     local messages
     local ok, response_or_err = pcall(function()
         messages = provider_messages(state)
-        return Contract.validate_response(
-            state.provider:chat(messages, provider_options(state))
-        )
+        check_cancelled(state)
+        local response = state.provider:chat(
+            messages, provider_options(state))
+        -- A custom provider ignoring its options stops here: a result
+        -- produced after cancellation or the loop deadline is
+        -- discarded with an explicit error instead of driving tools
+        -- or completing the turn.
+        remaining_seconds(state)
+        return Contract.validate_response(response)
     end)
     local duration_ms = math.max(0, monotonic_ms(runtime) - started)
     state.current_provider_span_id = nil
@@ -505,6 +520,10 @@ local function invoke_handler(state, tool, arguments)
 
     local hook = function()
         instructions = instructions + HOOK_INTERVAL
+        if Cancellation.is_cancelled(state.provider_options) then
+            expiration = "cancelled"
+            error(Cancellation.error(tool.name), 0)
+        end
         if instructions > runtime.config.limits.max_instructions_per_call then
             expiration = "instructions"
             error("limit_exceeded: instructions", 0)
@@ -527,12 +546,17 @@ local function invoke_handler(state, tool, arguments)
     local ok, result = coroutine.resume(thread)
     debug.sethook(thread)
 
+    if expiration == "cancelled" then
+        error(Cancellation.error(tool.name), 0)
+    end
     if expiration == "total_timeout" then
         raise_coded("deadline_exceeded", "total_timeout exceeded")
     end
     if not ok or coroutine.status(thread) ~= "dead" then
+        check_cancelled(state)
         return false, nil
     end
+    check_cancelled(state)
     if monotonic_ms(runtime) >= state.deadline_ms then
         raise_coded("deadline_exceeded", "total_timeout exceeded")
     end
@@ -602,12 +626,16 @@ local function execute_tool(
         if not arguments_valid then
             tool_error = "invalid_arguments"
         else
+            check_cancelled(state)
             local invoke_ok, ok, value = pcall(
                 invoke_handler,
                 state,
                 tool,
                 arguments
             )
+            if not invoke_ok and Errors.is(ok, "cancelled") then
+                error(ok, 0)
+            end
             if not invoke_ok then
                 tool_error = "tool_failed"
                 total_timeout = tostring(ok):find("total_timeout exceeded", 1, true) ~= nil
@@ -665,6 +693,7 @@ end
 
 local function host_tool_request(self, call)
     local state = self.state
+    check_cancelled(state)
     local tool = state.runtime.tool_registry:find(call.name)
     if not tool_permitted(state, tool) or not tool.host then
         return nil
@@ -921,7 +950,8 @@ end
 -- loop state, but it is still a provider call: wrap it so usage and
 -- duration are observed exactly like a tool-loop call.
 local function plain_chat_options(runtime, context, provider, options, operation)
-    local copied = Contract.provider_call_options(provider, options)
+    local copied = Cancellation.with_predicate(
+        Contract.provider_call_options(provider, options))
     local host_on_retry = copied.on_retry
     copied.on_retry = function(attempt, delay_ms, last_error)
         local provider_name, model = Observability.provider_identity(
@@ -1728,7 +1758,12 @@ end
 
 function AgentStream:_finish_error(err)
     local code, message = classify_agent_error(err)
-    if code == "deadline_exceeded" then
+    if code == "cancelled" then
+        self:_finish("cancelled", {
+            code = code,
+            message = message
+        })
+    elseif code == "deadline_exceeded" then
         self:_finish("deadline_exceeded", {
             code = code,
             message = "Agent run exceeded its deadline"
@@ -1813,9 +1848,23 @@ function AgentStream:_build_batch(calls)
     return entries
 end
 
+function AgentStream:_cancelled_failure()
+    if Cancellation.is_cancelled(self.state.provider_options) then
+        return Cancellation.error(
+            self.state.provider.provider_name
+                or self.state.provider.model or "chat")
+    end
+    return nil
+end
+
 function AgentStream:_step()
     local state = self.state
     local agent = state.agent
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self:_finish_error(cancelled)
+        return
+    end
     if self.steps >= agent.max_steps then
         self:_finish("max_steps", {
             code = "max_steps_exceeded",
@@ -2015,6 +2064,12 @@ function AgentStream:submit_tool_approval(call_id, decision)
             2
         )
     end
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self.pending_approvals = nil
+        self:_finish_error(cancelled)
+        return true
+    end
     local approved
     local reason
     local code
@@ -2125,6 +2180,12 @@ function AgentStream:submit_tool_result(call_id, envelope)
             2
         )
     end
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self.pending_host = nil
+        self:_finish_error(cancelled)
+        return true
+    end
     local now = monotonic_ms(self.state.runtime)
     if now >= entry.deadline_ms then
         envelope = {
@@ -2169,6 +2230,18 @@ function AgentStream:_run_lua_entry(entry)
         invoke_handler, state, entry.tool, entry.arguments
     )
     entry.duration_ms = math.max(0, monotonic_ms(state.runtime) - started)
+    if not invoke_ok and Errors.is(ok, "cancelled") then
+        agent_entry_outcome(entry, false, "cancelled", "cancelled", false)
+        Hooks.after(state.runtime, "after_tool", {
+            name = entry.tool.name,
+            arguments = entry.arguments,
+            result = nil,
+            error = "cancelled",
+            ok = false
+        })
+        self.cancelled_failure = ok
+        return
+    end
     local result
     local tool_error
     if not invoke_ok then
@@ -2214,6 +2287,11 @@ end
 
 function AgentStream:_execute_round()
     local state = self.state
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self:_finish_error(cancelled)
+        return
+    end
     if monotonic_ms(state.runtime) >= state.deadline_ms then
         self:_finish("deadline_exceeded", {
             code = "deadline_exceeded",
@@ -2281,8 +2359,19 @@ end
 
 function AgentStream:_execute_lua_round()
     for _, entry in ipairs(self.round) do
+        if self.cancelled_failure then
+            break
+        end
         if entry.executable and entry.ok == nil and not entry.tool.host then
             self:_run_lua_entry(entry)
+        end
+    end
+    if self.cancelled_failure then
+        for _, entry in ipairs(self.round) do
+            if entry.executable and entry.ok == nil then
+                agent_entry_outcome(
+                    entry, false, "cancelled", "cancelled", false)
+            end
         end
     end
     for _, entry in ipairs(self.round) do
@@ -2316,10 +2405,21 @@ function AgentStream:_execute_lua_round()
             result = entry.ok and entry.content or nil
         })
     end
+    if self.cancelled_failure then
+        local failure = self.cancelled_failure
+        self.cancelled_failure = nil
+        self:_finish_error(failure)
+        return
+    end
     self.phase = "after_round"
 end
 
 function AgentStream:_after_round()
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self:_finish_error(cancelled)
+        return
+    end
     local agent = self.state.agent
     local retries = {}
     for _, entry in ipairs(self.batch) do

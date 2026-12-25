@@ -143,7 +143,9 @@ function ChatCommon.open_stream(runtime, messages, options, transport)
         options = options,
         timeout = config.timeout,
         total_timeout = config.total_timeout or config.timeout,
-        _aither_transport = transport
+        _aither_transport = transport,
+        _aither_is_cancelled = type(transport) == "table"
+            and transport.is_cancelled or nil
     })
 end
 

@@ -7,6 +7,7 @@ local TokenCounter = require("aither.core.agents.token_counter")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
 local Observability = require("aither.core.observability")
+local Cancellation = require("aither.transport.cancellation")
 
 local Agents = {}
 local AgentManager = {}
@@ -1593,6 +1594,26 @@ local function prepare_turn(self, id, message, options)
         for key, value in pairs(aitheron.provider_options) do
             merged_options[key] = value
         end
+        -- Reserved cancellation keys belong to this call, never to the
+        -- resident provider options.
+        merged_options._aither_cancel_token =
+            options and options._aither_cancel_token or nil
+        merged_options._aither_is_cancelled =
+            options and options._aither_is_cancelled or nil
+        merged_options._aither_transport =
+            options and options._aither_transport or nil
+    end
+    if type(merged_options) == "table"
+        and merged_options._aither_is_cancelled == nil
+        and Cancellation.predicate(merged_options) ~= nil then
+        if merged_options == options then
+            local copied = {}
+            for key, value in pairs(options) do
+                copied[key] = value
+            end
+            merged_options = copied
+        end
+        Cancellation.with_predicate(merged_options)
     end
 
     local allowed_tool_names
@@ -1613,7 +1634,7 @@ local function prepare_turn(self, id, message, options)
         -- share the chat call cancellation instead of running to
         -- completion after the caller cancelled.
         cancel_token = options and options._aither_cancel_token or nil,
-        is_cancelled = options and options._aither_is_cancelled or nil
+        is_cancelled = Cancellation.predicate(options)
     }
     if self.tool_runtime and self.tool_runtime.observability then
         context.trace_id = self.tool_runtime.observability
@@ -1751,7 +1772,12 @@ function AgentManager:chat(id, message, options)
     end
     record_context_usage(self, id, usage, fallback_tokens)
 
+    Cancellation.check(turn.options, turn.context.provider_name or "chat")
     self:append_history_turn(id, turn.user_message, response.message, tool_messages)
+    Cancellation.check(turn.options, turn.context.provider_name or "chat", {
+        operation = "append_history",
+        history_committed = true
+    })
     return response
 end
 
@@ -1779,12 +1805,19 @@ function AgentManager:run_agent(id, message, options)
     end
     record_context_usage(self, id, result.usage, fallback_tokens)
     if result.stop_reason == "completed" then
+        Cancellation.check(
+            turn.options, turn.context.provider_name or "chat")
         self:append_history_turn(
             id,
             turn.user_message,
             result.response.message,
             result.tool_messages
         )
+        Cancellation.check(
+            turn.options, turn.context.provider_name or "chat", {
+                operation = "append_history",
+                history_committed = true
+            })
     end
     return result
 end

@@ -178,8 +178,13 @@ Semantics:
   carries a cancellation signal (for example a JavaScript `AbortSignal` or a
   cancelled Java future), cancelling closes the in-flight provider socket,
   interrupts retry backoff, and prevents any further attempt. Retry backoff
-  inside asynchronous worker-pool executions carries no cancellation token,
-  so cancellation there takes effect after the backoff ends. Embedding
+  inside asynchronous worker-pool executions and standalone service calls
+  observes the execution or disconnect predicate between sleep slices, so
+  cancellation there also stops the backoff instead of waiting it out. A
+  custom provider that ignores its options cannot be interrupted mid-call;
+  a result it produces after cancellation or the total deadline is
+  discarded with an explicit `cancelled` or `timeout` error, never
+  returned as a late success and never retried or fallen back. Embedding
   calls carry the same signal, and VectorStore operations receive the
   reserved cancellation options plus, for adapters declaring
   `supports_worker_transport`, the worker transport; see the

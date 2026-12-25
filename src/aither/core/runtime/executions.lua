@@ -338,6 +338,13 @@ function Executions.poll(self)
             end
         elseif yielded == "io" then
             task.state = "waiting_io"
+        elseif yielded == "sleep" then
+            -- Retry backoff slice: park until the slice deadline, and
+            -- resume early when cancellation or the execution deadline
+            -- is processed so the sleep observes it promptly.
+            task.state = "waiting_sleep"
+            task.wake_ms = self.scheduler.clock()
+                + (type(value) == "number" and value or 0)
         elseif yielded == "event" then
             if value.type == "tool_call_requested" then
                 -- Park until the host delivers the result through
@@ -411,6 +418,10 @@ function Executions.poll(self)
         )
         options.total_timeout = math.min(requested_total_timeout_ms, remaining_ms) / 1000
         options._aither_transport = async_transport
+        -- The execution predicate is the cancellation source for every
+        -- synchronous stretch of this turn, retry backoff included;
+        -- without it the backoff sleep had no token to observe.
+        options._aither_is_cancelled = async_transport.is_cancelled
         task.coroutine = coroutine.create(function()
             task.stream = self.aitherons:chat_stream_deferred(
                 task.aitheron_id,
@@ -501,8 +512,29 @@ function Executions.poll(self)
         end
     end
 
+    local function resume_sleeping()
+        local now_ms = self.scheduler.clock()
+        local sleeping_ids = {}
+        for id, task in pairs(self.async_tasks) do
+            if task.state == "waiting_sleep"
+                and (task.cancel_requested
+                    or (task.wake_ms or 0) <= now_ms) then
+                sleeping_ids[#sleeping_ids + 1] = id
+            end
+        end
+        table.sort(sleeping_ids)
+        for _, id in ipairs(sleeping_ids) do
+            local task = self.async_tasks[id]
+            if task and task.state == "waiting_sleep" then
+                task.wake_ms = nil
+                resume_task(task)
+            end
+        end
+    end
+
     local batch = self.scheduler:poll()
     process_batch(batch)
+    resume_sleeping()
 
     local ready_ids = {}
     for id, task in pairs(self.async_tasks) do
@@ -537,6 +569,7 @@ function Executions.poll(self)
 
     batch = self.scheduler:poll()
     process_batch(batch)
+    resume_sleeping()
     return output
 end
 
@@ -590,6 +623,16 @@ function Executions.wait(self, timeout_ms)
                 return events
             elseif park_ms == nil or until_deadline_ms < park_ms then
                 park_ms = until_deadline_ms
+            end
+        end
+        for _, task in pairs(self.async_tasks) do
+            if task.state == "waiting_sleep" and task.wake_ms ~= nil then
+                local until_wake_ms = task.wake_ms - now_ms
+                if until_wake_ms <= 0 then
+                    park_ms = 0
+                elseif park_ms == nil or until_wake_ms < park_ms then
+                    park_ms = until_wake_ms
+                end
             end
         end
         if park_ms == nil then

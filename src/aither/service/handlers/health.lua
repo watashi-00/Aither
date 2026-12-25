@@ -59,7 +59,9 @@ function Health.new(runtime)
                     local ok, ready = pcall(provider.ready_async, provider, {
                         timeout = timeout,
                         total_timeout = total_timeout,
-                        _aither_transport = transport
+                        _aither_transport = transport,
+                        _aither_is_cancelled = type(transport) == "table"
+                            and transport.is_cancelled or nil
                     })
                     if not ok then
                         io.stderr:write(

@@ -294,13 +294,18 @@ See the [Java SDK guide](../sdks/aither-java/README.md),
   stages, and the cancelled error declares the confirmed partial state
   of an indexing or reindexing call, which is not atomic across
   batches. There is no public cancellation handle for synchronous Java
-  calls or for direct Lua/C Shim calls, and a custom Lua provider or
-  VectorStore that ignores cancellation, a host tool already
-  executing, an approval wait, and DNS resolution cannot be interrupted
-  mid-step; those stop at the next attempt or stage boundary. Retry
-  backoff inside asynchronous worker-pool executions has no
-  cancellation token, so it runs to the end of the backoff before
-  cancellation takes effect.
+  calls or for direct Lua/C Shim calls. A custom Lua provider or
+  VectorStore that ignores cancellation, a host tool already executing
+  outside the Runtime, an approval wait, and DNS resolution cannot be
+  interrupted mid-step; those stop at the next attempt or stage
+  boundary, where the result is discarded with an explicit `cancelled`
+  error (or `timeout` when it only arrives after the total deadline)
+  instead of being delivered as a late success. Lua tool handlers run
+  under the instruction hook and are interrupted by cancellation like
+  by their timeout. Retry backoff inside asynchronous worker-pool
+  executions and standalone service calls observes the execution or
+  disconnect predicate between sleep slices, so cancellation stops the
+  backoff instead of waiting it out.
 - `timeout` limits an individual transport operation. `total_timeout` limits
   the whole provider request and defaults to `timeout`; both are expressed in
   seconds in the Lua and Java configurations.

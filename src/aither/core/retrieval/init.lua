@@ -217,7 +217,9 @@ local function store_options(config, context, transport, extra, store)
         total_timeout = config.total_timeout,
         _aither_cancel_token = transport == nil
             and context and context.cancel_token or nil,
-        _aither_is_cancelled = context and context.is_cancelled or nil
+        _aither_is_cancelled = context and context.is_cancelled
+            or (type(transport) == "table"
+                and transport.is_cancelled or nil)
     }
     store = store or config.vector_store
     if transport ~= nil and type(store) == "table"

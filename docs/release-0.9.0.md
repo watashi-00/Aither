@@ -73,7 +73,12 @@ exist.
   cancellation: JavaScript accepts an `AbortSignal` on each, closing
   the Runtime cancels in-flight calls in both SDKs, the standalone
   service cancels them on client disconnect, and Aitheron memory
-  retrieval shares the chat turn cancellation. Checks run between
+  retrieval shares the chat turn cancellation. Retry backoff inside
+  worker-pool executions and service calls observes the execution or
+  disconnect predicate between sleep slices instead of running to the
+  end of the delay, and a custom provider or store that ignores its
+  options has its late result discarded with an explicit `cancelled`
+  or `timeout` error at the next boundary. Checks run between
   sequential embedding inputs, batches, scan pages, and VectorStore
   stages; indexing and reindexing are not atomic across batches, and
   the cancelled error declares the confirmed partial state
