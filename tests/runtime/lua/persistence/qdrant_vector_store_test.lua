@@ -594,4 +594,51 @@ assert(not cancel_ok and cancel_err.kind == "cancelled",
 assert(#cancel_state.requests == requests_before)
 package.loaded["aither.transport.native"] = native_transport
 
+-- Exact search is opt-in per store: the default search payload carries
+-- no params (approximate HNSW, unchanged for existing configurations),
+-- exact_search = true sends params.exact so Qdrant scores every point
+-- the filter admits, and a non-boolean value fails at construction.
+local exact_transport, exact_state = make_transport()
+local exact_store = QdrantVectorStore.new({
+    base_url = "http://qdrant.test:6333",
+    collection = "documents",
+    dimensions = 3,
+    exact_search = true,
+    transport = exact_transport
+})
+assert(exact_store.exact_search == true)
+assert(exact_store:upsert({ entry }) == true)
+exact_store:search({ 1, 0, 0 }, {
+    limit = 10, model = "embedding-model", dimensions = 3
+})
+local exact_request = exact_state.requests[#exact_state.requests]
+assert(exact_request.path == "/collections/documents/points/query")
+assert(exact_request.body.params ~= nil
+    and exact_request.body.params.exact == true)
+local approx_transport, approx_state = make_transport()
+local approx_store = QdrantVectorStore.new({
+    base_url = "http://qdrant.test:6333",
+    collection = "documents",
+    dimensions = 3,
+    transport = approx_transport
+})
+assert(approx_store.exact_search == false)
+assert(approx_store:upsert({ entry }) == true)
+approx_store:search({ 1, 0, 0 }, {
+    limit = 10, model = "embedding-model", dimensions = 3
+})
+assert(approx_state.requests[#approx_state.requests].body.params == nil)
+local bad_exact_ok, bad_exact_error = pcall(function()
+    QdrantVectorStore.new({
+        base_url = "http://qdrant.test:6333",
+        collection = "documents",
+        dimensions = 3,
+        exact_search = "yes",
+        transport = approx_transport
+    })
+end)
+assert(not bad_exact_ok)
+assert(tostring(bad_exact_error):find(
+    "exact_search must be a boolean", 1, true))
+
 print("Qdrant VectorStore tests passed")

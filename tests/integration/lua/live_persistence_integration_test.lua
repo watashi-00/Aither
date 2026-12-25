@@ -233,6 +233,17 @@ local function exercise_qdrant()
         collection = "aither_live_" .. suffix,
         dimensions = 3
     }))
+    -- Exact search against the real server: params.exact must be
+    -- accepted and rank the same scenario. The first exercise deleted
+    -- its entries, so reusing the collection starts from tombstones
+    -- the upserts clear.
+    exercise_vector_store("Qdrant exact", QdrantVectorStore.new({
+        base_url = base_url,
+        api_key = os.getenv("AITHER_QDRANT_API_KEY"),
+        collection = "aither_live_" .. suffix,
+        dimensions = 3,
+        exact_search = true
+    }))
 end
 
 exercise_postgres()

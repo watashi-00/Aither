@@ -421,11 +421,21 @@ function QdrantVectorStore.new(options)
     if not Validation.is_positive_integer(max_response_bytes) then
         error("Qdrant max_response_bytes must be a positive integer", 2)
     end
+    -- Exact search skips the HNSW index and scores every point the
+    -- filter admits (Qdrant params.exact). It is off by default, so
+    -- existing configurations keep approximate search; hosts enable it
+    -- for small collections or when a ranking must be reproducible
+    -- ground truth rather than an ANN approximation.
+    if options.exact_search ~= nil
+        and type(options.exact_search) ~= "boolean" then
+        error("Qdrant exact_search must be a boolean when provided", 2)
+    end
 
     local store = {
         base_url = base_url,
         collection = options.collection,
         dimensions = options.dimensions,
+        exact_search = options.exact_search == true,
         api_key = options.api_key,
         timeout = options.timeout,
         total_timeout = options.total_timeout,
@@ -441,7 +451,8 @@ function QdrantVectorStore.new(options)
         supports_metadata_filter = true,
         supports_worker_transport = true,
         supports_min_score = true,
-        dimensions = store.dimensions
+        dimensions = store.dimensions,
+        exact_search = store.exact_search
     }
     local points_path = "/collections/" .. store.collection .. "/points"
 
@@ -554,6 +565,8 @@ function QdrantVectorStore.new(options)
                 limit = call_options.limit,
                 with_payload = true,
                 filter = filter,
+                params = store.exact_search
+                    and { exact = true } or nil,
                 -- Qdrant excludes points scoring below the threshold,
                 -- so a score equal to min_score is kept (inclusive)
                 -- and the limit applies after the threshold.
