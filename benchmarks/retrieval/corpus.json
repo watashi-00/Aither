@@ -1,0 +1,392 @@
+{
+  "description": "Small versioned retrieval quality corpus. Each query has exactly one expected source document among 40 documents; 8 documents are distractors with no query, and several topics have near neighbours on purpose, so ranking has to separate related topics rather than unrelated ones.",
+  "documents": [
+    {
+      "id": "wal-checkpoint",
+      "text": "A write-ahead log records every change before the data page it modifies is flushed to disk. Recovery replays log records after the last checkpoint to rebuild committed state that never reached the data files.\n\nA checkpoint writes dirty pages to disk and records a log position, so recovery can start from that position instead of scanning the whole log. Checkpoints that run too often add write amplification, while rare checkpoints make crash recovery replay a long tail of records.\n\nThe log is usually appended sequentially and fsynced before a transaction is acknowledged, which trades commit latency for durability. Group commit batches several transactions into one fsync to amortize that cost."
+    },
+    {
+      "id": "btree-index",
+      "text": "A B-tree index keeps keys sorted across balanced pages, so a lookup descends a few levels from root to leaf and range scans walk leaves in key order. Fanout is high because internal pages store only separator keys and child pointers.\n\nInserting into a full leaf splits it into two pages and promotes a separator key to the parent, which keeps the tree balanced at the cost of occasional page rewrites. Fill factor settings leave free space in pages to delay splits when inserts arrive in random order.\n\nComposite indexes order entries by the first column, then the second, so a query filtering only on the second column cannot use the ordering efficiently. Covering indexes store extra columns in the leaf so the query avoids visiting the table heap."
+    },
+    {
+      "id": "mvcc",
+      "text": "Multiversion concurrency control keeps several versions of a row, each stamped with the transaction that created and deleted it. A reader sees the newest version committed before its snapshot, so readers never block writers and writers never block readers.\n\nOld versions accumulate until vacuum or garbage collection proves no active snapshot can still see them. A long-running transaction pins old versions and makes the table bloat even when updates are small.\n\nWrite conflicts are detected when two transactions update the same row concurrently; one waits or aborts depending on the isolation level. Serializable isolation adds predicate checks so phantom reads cannot slip through a snapshot."
+    },
+    {
+      "id": "tcp-congestion",
+      "text": "TCP senders limit unacknowledged bytes with a congestion window that grows while acknowledgements arrive and shrinks sharply when loss is detected. Slow start doubles the window each round trip until loss or a threshold, then congestion avoidance grows it roughly linearly.\n\nPacket loss is treated as a congestion signal, so a lossy wireless link can throttle a connection that has plenty of bandwidth. Modern algorithms such as BBR model bottleneck bandwidth and round-trip propagation delay instead of reacting only to loss.\n\nRetransmission timers back off exponentially when acknowledgements stop arriving, which protects a congested path from retry storms. Nagle's algorithm delays small writes to coalesce them, at the cost of latency for interactive traffic."
+    },
+    {
+      "id": "dns-resolution",
+      "text": "A stub resolver asks a recursive resolver, which walks from the root servers to the top-level domain and then to the authoritative server for the name. Each answer carries a time to live that bounds how long caches may reuse it.\n\nNegative answers are cached too, so repeated lookups for a name that does not exist do not hammer authoritative servers. The negative cache lifetime comes from the zone's start-of-authority record.\n\nA CNAME record aliases one name to another and forces an extra lookup for the target. DNS over HTTPS encrypts queries between the stub and the recursive resolver, but the recursive resolver still sees every name it resolves."
+    },
+    {
+      "id": "tls-handshake",
+      "text": "In a TLS 1.3 handshake the client sends key shares in its first message, so the server can derive session keys immediately and the handshake finishes in one round trip. The server authenticates with a certificate and a signature over the transcript.\n\nSession resumption tickets let a returning client skip certificate verification and, with early data, send application bytes before the handshake completes. Early data can be replayed by an attacker, so it is only safe for idempotent requests.\n\nForward secrecy comes from ephemeral Diffie-Hellman keys that are discarded after the session, so stealing the server's long-term key later does not decrypt recorded traffic. Certificate transparency logs make misissued certificates publicly detectable."
+    },
+    {
+      "id": "gc-generational",
+      "text": "Generational garbage collectors split the heap into a young generation and an old generation, betting that most objects die soon after allocation. Minor collections scan only the young generation and copy survivors, which keeps pauses short when allocation is heavy.\n\nObjects that survive several minor collections are promoted to the old generation, where collections are rarer and more expensive. A remembered set records pointers from old to young objects so a minor collection does not scan the whole old generation.\n\nConcurrent collectors such as G1 and ZGC do most marking while the application runs, trading CPU throughput for shorter pauses. Allocation rate, not heap size alone, usually decides how often young collections happen."
+    },
+    {
+      "id": "jit-compilation",
+      "text": "A just-in-time compiler watches which methods run hot and compiles only those to native code, leaving cold code interpreted. Profiling data collected during interpretation guides speculative optimizations such as inlining and branch prediction.\n\nSpeculation needs guards: if a class hierarchy changes or a branch flips, compiled code is deoptimized back to the interpreter. On-stack replacement lets a long-running loop move from interpreted to compiled code without waiting for the method to return.\n\nTiered compilation starts with a fast, lightly optimizing compiler and later recompiles the hottest methods with aggressive optimizations. Warmup time is the price paid for peak throughput, which hurts short-lived command-line tools."
+    },
+    {
+      "id": "virtual-threads",
+      "text": "Virtual threads are scheduled by the runtime onto a small pool of carrier platform threads, so blocking calls park the virtual thread instead of occupying an operating system thread. Millions of virtual threads can exist because each stack lives on the heap and grows in chunks.\n\nPinning happens when a virtual thread blocks while holding a monitor or inside a native frame, which prevents unmounting from its carrier and can starve the pool. Replacing synchronized blocks around blocking calls with explicit locks avoids most pinning.\n\nThread-local variables become expensive when thread count explodes, because every virtual thread carries its own copy. Structured concurrency scopes child tasks to a parent so failures and cancellation propagate as a unit."
+    },
+    {
+      "id": "raft-consensus",
+      "text": "Raft elects a single leader per term; followers grant votes only to candidates whose log is at least as up to date as their own. The leader appends entries to its log and replicates them, and an entry is committed once a majority stores it.\n\nElection timeouts are randomized so followers do not all start elections at once and split the vote. A leader that loses contact with the majority cannot commit new entries, which keeps a partitioned minority from diverging.\n\nLog compaction replaces a prefix of the log with a snapshot of the state machine, so new followers catch up from the snapshot instead of replaying history. Membership changes use joint consensus to avoid two disjoint majorities."
+    },
+    {
+      "id": "log-partitioning",
+      "text": "A partitioned commit log splits a topic into ordered partitions, each replicated across brokers with one leader handling writes. Ordering is guaranteed only inside a partition, so producers choose a partition key when related events must stay in sequence.\n\nConsumer groups divide partitions among members, and rebalancing reassigns them when members join or leave. A slow consumer shows up as growing lag on its assigned partitions while others stay current.\n\nRetention deletes or compacts old segments; compaction keeps the newest value per key so a fresh consumer can rebuild state. Acknowledging writes only after in-sync replicas store them trades latency for durability during broker failure."
+    },
+    {
+      "id": "vector-quantization",
+      "text": "Product quantization splits a high-dimensional vector into subvectors and replaces each with the identifier of the nearest centroid from a learned codebook. A 768-dimension float vector can shrink to a few dozen bytes, which lets large indexes fit in memory.\n\nDistance estimation uses precomputed tables of query-to-centroid distances, so scoring a compressed vector is a handful of table lookups and additions. The approximation loses accuracy, and systems often rerank a shortlist with exact vectors stored on disk.\n\nScalar quantization stores each dimension in one byte with a scale and offset, a simpler scheme with a fixed fourfold compression. Training the codebook on unrepresentative data skews centroids and hurts recall on real queries."
+    },
+    {
+      "id": "hnsw-index",
+      "text": "A hierarchical navigable small world graph connects each vector to nearby neighbours in layers, with upper layers sparse for long jumps and the bottom layer dense. Search greedily walks toward the query, dropping a layer whenever no neighbour improves the distance.\n\nTwo parameters dominate quality: the number of connections per node and the candidate list size during construction and search. Raising the search candidate list improves recall at the cost of latency, without rebuilding the index.\n\nDeletions are awkward because removing a node can disconnect regions of the graph, so many implementations mark tombstones and rebuild periodically. Memory use is dominated by the vectors themselves plus graph edges per node."
+    },
+    {
+      "id": "bm25-ranking",
+      "text": "BM25 scores a document by how often query terms appear in it, discounted by how common those terms are across the collection. Term frequency saturates, so the tenth occurrence of a word adds far less than the second.\n\nDocument length normalization penalizes long documents that match by chance, controlled by a parameter that blends average length into the score. Rare terms carry high inverse document frequency and dominate the ranking when they match.\n\nLexical ranking cannot match synonyms or paraphrases, which is why hybrid search combines BM25 with dense vector scores. Field weighting lets a match in the title count more than a match in the body."
+    },
+    {
+      "id": "embedding-normalization",
+      "text": "Normalizing embedding vectors to unit length makes dot product equal cosine similarity, so ranking depends on direction rather than magnitude. Some models emit vectors whose length encodes confidence or frequency, and normalizing discards that signal.\n\nAveraging token embeddings without weighting lets frequent filler words wash out rare informative terms. Instruction prefixes change the embedding space: documents and queries embedded with different prefixes are not directly comparable.\n\nTruncating a long document before embedding silently drops its tail, which is why chunking with overlap exists. Mean pooling over chunk vectors blurs distinct topics into one point that may match none of them well."
+    },
+    {
+      "id": "http-caching",
+      "text": "HTTP caches store responses and reuse them while fresh, guided by Cache-Control directives such as max-age, private, and no-store. A stale response can be revalidated with an entity tag; the origin replies 304 when nothing changed and the body is not resent.\n\nShared caches must not store responses marked private or carrying authorization unless the response explicitly allows it. The Vary header lists request headers that select among stored variants, and forgetting it serves the wrong language or encoding.\n\nStale-while-revalidate lets a cache answer immediately with a stale copy while refreshing in the background, hiding origin latency. Cache stampedes happen when a popular entry expires and many requests miss at once."
+    },
+    {
+      "id": "load-balancing",
+      "text": "A load balancer spreads requests across backends using algorithms from round robin to least-connections, which suits requests with uneven durations. Health checks remove failing backends, but aggressive checks can flap a recovering server in and out of rotation.\n\nLayer 4 balancing forwards connections without reading HTTP, so it is fast but cannot route by path or header. Layer 7 balancing terminates the request and can retry idempotent requests on another backend.\n\nSticky sessions pin a client to one backend, which helps stateful applications and hurts balance when a few clients dominate. Connection draining lets a backend finish in-flight requests before shutdown instead of cutting them."
+    },
+    {
+      "id": "rate-limiting",
+      "text": "A token bucket allows bursts up to the bucket size while limiting the average rate to the refill speed. A leaky bucket smooths output to a constant rate, which protects downstream systems that cannot absorb bursts.\n\nFixed window counters are simple but allow twice the limit across a window boundary; sliding window logs fix that at higher memory cost. Distributed limiters approximate counts per node or centralize them in a shared store with its own latency.\n\nReturning 429 with a Retry-After header tells well-behaved clients when to come back. Limiting by API key, by user, and by address at once catches abuse that rotates any single identifier."
+    },
+    {
+      "id": "circuit-breaker",
+      "text": "A circuit breaker stops calling a failing dependency after an error threshold, giving it room to recover instead of piling on retries. While open, calls fail fast or fall back to a cached answer.\n\nAfter a cooldown the breaker half-opens and lets a few probe requests through; success closes it, failure opens it again for a longer wait. Counting only timeouts and server errors, not client errors, keeps the signal honest.\n\nBreakers belong around each dependency separately, because one slow database should not block calls to a healthy cache. Combined with bulkheads, a breaker keeps one failing integration from exhausting every thread."
+    },
+    {
+      "id": "idempotency-keys",
+      "text": "An idempotency key lets a client retry a request safely: the server stores the first response under the key and replays it for duplicates instead of executing twice. Keys must be unique per logical operation and retained long enough to cover retry windows.\n\nThe stored record should bind the key to a fingerprint of the request body, so reusing a key with different parameters is rejected rather than replaying the wrong response. Concurrent duplicates need a lock or a uniqueness constraint so both do not execute.\n\nPayment APIs popularized the pattern because a network timeout leaves the client unsure whether the charge happened. Expiring keys too early reopens the double-execution window the pattern exists to close."
+    },
+    {
+      "id": "outbox-pattern",
+      "text": "The transactional outbox writes an event row in the same database transaction as the business change, so the two commit or roll back together. A relay process later publishes unpublished rows to the broker and marks them sent.\n\nPublishing can still duplicate when the relay crashes after sending but before marking, so consumers must deduplicate by event identifier. Ordering per aggregate is preserved when the relay publishes rows in insertion order for that aggregate.\n\nThe pattern avoids distributed transactions between the database and the broker, at the cost of polling or change-data-capture infrastructure. Outbox tables need cleanup of published rows or they grow without bound."
+    },
+    {
+      "id": "saga-pattern",
+      "text": "A saga breaks a distributed transaction into local steps, each with a compensating action that undoes its effect in business terms. Reserving a flight and then failing to book a hotel triggers a cancellation, not a rollback of committed data.\n\nChoreography lets services react to events without a coordinator, which scales but makes the overall flow hard to trace. Orchestration centralizes the flow in a coordinator that commands each step and runs compensations on failure.\n\nCompensations are not always possible, so steps are ordered to do the hardest-to-undo action last. Intermediate states are visible to other transactions, which demands careful design of what partial progress means."
+    },
+    {
+      "id": "bloom-filter",
+      "text": "A bloom filter answers set membership with a bit array and several hash functions: insertion sets bits, and a lookup that finds any zero bit proves absence. A lookup with all bits set may be a false positive, never a false negative.\n\nThe false positive rate depends on bits per element and the number of hash functions; roughly ten bits per element gives about one percent error. Standard bloom filters cannot delete, because clearing bits might erase other elements.\n\nCounting variants use small counters instead of bits to support deletion at several times the memory. Databases and caches use bloom filters to skip disk reads for keys that definitely do not exist."
+    },
+    {
+      "id": "consistent-hashing",
+      "text": "Consistent hashing maps nodes and keys onto a ring, assigning each key to the next node clockwise. Adding or removing a node remaps only the keys in its arcs instead of nearly all keys, as modulo hashing would.\n\nVirtual nodes give each physical node many ring positions, smoothing load imbalance and spreading a failed node's keys across many survivors. Replication walks clockwise to the next distinct physical nodes.\n\nHot keys still overload one node because every request for the same key lands in the same place. Bounded-load variants spill to the next node when a node exceeds its share of average load."
+    },
+    {
+      "id": "two-phase-commit",
+      "text": "Two-phase commit coordinates atomicity across participants with a prepare phase and a decision phase. Participants vote and hold locks while waiting, so a coordinator crash after prepare leaves transactions in doubt.\n\nBlocking is the central weakness: prepared participants cannot unilaterally commit or abort without risking divergence. Timeouts and recovery protocols reduce but do not remove the window.\n\nModern systems avoid it across services because availability suffers whenever any participant is slow. Inside one database cluster with a reliable coordinator it remains practical."
+    },
+    {
+      "id": "gossip-protocol",
+      "text": "Gossip protocols spread state by having each node periodically exchange summaries with a few random peers. Information reaches the whole cluster in logarithmic rounds without any central coordinator.\n\nMembership and failure detection ride on the same exchanges, using heartbeat counters and suspicion levels instead of binary alive or dead verdicts. Convergence is eventual, so readers may briefly see stale values.\n\nAnti-entropy repair compares digests of key ranges and streams only the differences. The bandwidth cost stays bounded because each round contacts a constant number of peers."
+    },
+    {
+      "id": "lru-eviction",
+      "text": "Least-recently-used eviction discards the entry untouched for the longest time, betting that recency predicts reuse. A hash map plus a doubly linked list gives constant-time lookup, promotion, and eviction.\n\nScan resistance is poor: a one-pass sweep over many keys flushes the useful working set. Segmented variants protect entries that were touched more than once.\n\nApproximations such as clock hands sample reference bits instead of maintaining exact order, trading precision for lower overhead under contention."
+    },
+    {
+      "id": "inverted-index",
+      "text": "An inverted index maps each term to the list of documents containing it, with positions when phrase queries matter. Posting lists are compressed with delta encoding and variable-length integers.\n\nIndexing pipelines tokenize, normalize case, strip accents, and sometimes stem words to a root form before adding postings. Segments are immutable and merged in the background, which keeps writes append-only.\n\nQuery execution intersects posting lists, usually starting from the rarest term to shrink candidates early. Deletions mark documents dead and reclaim space during merges."
+    },
+    {
+      "id": "skip-list",
+      "text": "A skip list layers linked lists so express lanes skip over many nodes, giving expected logarithmic search without rotations. Each inserted node flips coins to decide how many levels it joins.\n\nConcurrent versions update pointers with compare-and-swap and mark nodes for logical deletion before physical removal. Range scans follow the bottom level in key order.\n\nMemory overhead comes from forward pointers at every level a node joins. The structure suits in-memory ordered maps where balanced tree rebalancing would contend on shared ancestors."
+    },
+    {
+      "id": "merkle-tree",
+      "text": "A Merkle tree hashes pairs of data blocks upward until one root hash summarizes the whole set. Comparing roots detects any difference, and descending only mismatched branches locates the differing blocks.\n\nInclusion proofs carry the sibling hashes along one path, letting a verifier confirm a block belongs to the set without holding all data. Proof size grows with the logarithm of the block count.\n\nReplicas use the tree to synchronize efficiently, exchanging hashes level by level. Changing one block updates hashes along a single root path."
+    },
+    {
+      "id": "vector-clock",
+      "text": "Vector clocks track causality by counting events per replica; one version dominates another when every counter is at least as large and one is greater. Concurrent versions are detected when neither dominates.\n\nThe clock grows with the number of replicas that ever wrote, which forces pruning or dotted variants in large systems. Siblings from concurrent writes must be merged by the application or by a last-writer rule.\n\nCausal consistency uses these clocks to deliver updates only after their dependencies. Wall-clock timestamps cannot replace them when machines disagree about time."
+    },
+    {
+      "id": "lease-fencing",
+      "text": "A lease grants exclusive access for a bounded time, assuming the holder finishes or renews before expiry. Clock skew and pauses can let a stale holder act after another node took over.\n\nFencing tokens increase monotonically with each grant, and the protected resource rejects writes carrying an older token. The token check is what makes the lease safe rather than the timing assumption.\n\nShort leases recover quickly from crashes but renew often; long leases do the opposite. Holders must treat expiry as possible at any pause, including garbage collection stops."
+    },
+    {
+      "id": "backpressure",
+      "text": "Backpressure propagates a slow consumer's limits upstream so producers slow down instead of buffering without bound. Bounded queues turn overload into visible latency or explicit rejection at the edge.\n\nReactive streams formalize demand signalling, where consumers request a specific number of items. Without it, a fast producer exhausts memory long before the consumer catches up.\n\nDropping, sampling, or coalescing updates are deliberate overload policies for telemetry-like traffic. The wrong default is an unbounded queue that hides overload until the process dies."
+    },
+    {
+      "id": "connection-pooling",
+      "text": "Connection pools reuse established database connections because setup costs round trips, authentication, and server-side session state. Pool size caps concurrency against the database, which protects it from thread storms.\n\nA pool that is too large shifts queueing into the database, where it is harder to observe and shed. Checkout timeouts surface saturation as errors instead of silent waiting.\n\nValidation on borrow catches connections killed by firewalls or server restarts. Prepared statement caches are per connection, so pooling also preserves that warmth."
+    },
+    {
+      "id": "shard-rebalancing",
+      "text": "Rebalancing moves shards between nodes when capacity or load distribution changes. Moving too much at once saturates network and disk, so systems throttle concurrent transfers.\n\nThe shard map must flip atomically per shard, with writes fenced or dual-written during the handover. A crashed transfer restarts from a checkpoint rather than from zero.\n\nSkewed keys defeat even shard counts, because one hot shard carries most traffic. Splitting hot shards helps only when the key range itself can be divided."
+    },
+    {
+      "id": "snapshot-isolation",
+      "text": "Snapshot isolation gives each transaction a consistent view as of its start and aborts writers that collide on the same row. It prevents dirty reads and non-repeatable reads but allows write skew.\n\nWrite skew appears when two transactions read overlapping data, write disjoint rows, and together break an invariant neither saw violated. Serializable checks add the missing predicate protection.\n\nImplementation reuses row versions and commit timestamps, so readers do not take locks. Long snapshots delay cleanup of versions they might still read."
+    },
+    {
+      "id": "retry-backoff",
+      "text": "Retries with exponential backoff and jitter spread repeated attempts so recovering services are not hit by synchronized waves. The cap on attempts and total deadline matters more than the base delay.\n\nRetrying a non-idempotent operation can duplicate effects, which is why safe retries pair with deduplication keys. Client errors should not be retried because the request itself is wrong.\n\nRetry budgets limit the fraction of traffic that may be retries, preventing amplification during outages. Each layer retrying independently multiplies attempts across the call chain."
+    },
+    {
+      "id": "pubsub-fanout",
+      "text": "Publish-subscribe fanout copies each message to every interested subscriber, decoupling producers from how many consumers exist. Slow subscribers force a choice between buffering, dropping, or disconnecting them.\n\nTopic hierarchies and wildcard subscriptions route messages without producers knowing the audience. Ordering typically holds per publisher or per partition, not globally.\n\nDurable subscriptions store messages for offline consumers, turning the broker into a log per subscriber. Ephemeral subscriptions suit presence and metrics where stale delivery has no value."
+    },
+    {
+      "id": "multipart-upload",
+      "text": "Multipart upload splits a large object into parts uploaded in parallel, each retried independently on failure. The object becomes visible only when the client completes the upload with the part list.\n\nAbandoned parts consume storage until lifecycle rules abort incomplete uploads. Part size trades parallelism against request overhead and minimum-size constraints.\n\nChecksums per part let the store verify integrity before assembly. Resuming after a crash lists already-uploaded parts instead of starting over."
+    },
+    {
+      "id": "columnar-storage",
+      "text": "Columnar storage writes values of one column together, so analytic scans read only the columns they need. Homogeneous values compress well with dictionary and run-length encoding.\n\nRow stores win for point lookups that fetch whole records, while column stores win for aggregations over few columns. Late materialization delays reconstructing rows until filtering narrows candidates.\n\nSort order within a table enables zone maps that skip whole blocks by min and max metadata. Updates are expensive because one row touches every column file."
+    }
+  ],
+  "queries": [
+    {
+      "expected": [
+        "wal-checkpoint"
+      ],
+      "id": "q01",
+      "text": "Why does a database write changes to a sequential log before flushing data pages, and what does a checkpoint bound during recovery?"
+    },
+    {
+      "expected": [
+        "btree-index"
+      ],
+      "id": "q02",
+      "text": "How does a sorted page index support range scans, and why can a filter on only the second column of a composite key not use it well?"
+    },
+    {
+      "expected": [
+        "mvcc"
+      ],
+      "id": "q03",
+      "text": "How can readers avoid blocking writers by seeing an older committed version of a row, and what makes old versions pile up?"
+    },
+    {
+      "expected": [
+        "tcp-congestion"
+      ],
+      "id": "q04",
+      "text": "Why does packet loss throttle a sender even on a fast link, and how does a model-based algorithm differ from loss-based control?"
+    },
+    {
+      "expected": [
+        "dns-resolution"
+      ],
+      "id": "q05",
+      "text": "How does a recursive resolver find the authoritative server for a name, and how long may it cache a name that does not exist?"
+    },
+    {
+      "expected": [
+        "tls-handshake"
+      ],
+      "id": "q06",
+      "text": "What makes the modern TLS handshake finish in one round trip, and why is early data only safe for requests that can be repeated?"
+    },
+    {
+      "expected": [
+        "gc-generational"
+      ],
+      "id": "q07",
+      "text": "Why do short-lived objects get collected separately from long-lived ones, and what records pointers between the generations?"
+    },
+    {
+      "expected": [
+        "jit-compilation"
+      ],
+      "id": "q08",
+      "text": "How does a runtime decide which methods to compile to native code, and what happens when a speculative assumption breaks?"
+    },
+    {
+      "expected": [
+        "virtual-threads"
+      ],
+      "id": "q09",
+      "text": "How can millions of lightweight threads block without exhausting operating system threads, and when does pinning break that?"
+    },
+    {
+      "expected": [
+        "raft-consensus"
+      ],
+      "id": "q10",
+      "text": "How does a leader-based agreement protocol decide an entry is durable, and why do followers wait random intervals before starting an election?"
+    },
+    {
+      "expected": [
+        "log-partitioning"
+      ],
+      "id": "q11",
+      "text": "Why is ordering only guaranteed inside one partition of a replicated log, and what does consumer lag reveal?"
+    },
+    {
+      "expected": [
+        "vector-quantization"
+      ],
+      "id": "q12",
+      "text": "How can a large float vector shrink to a few dozen bytes by splitting it into pieces with learned centroids, and why check a shortlist against exact vectors afterwards?"
+    },
+    {
+      "expected": [
+        "hnsw-index"
+      ],
+      "id": "q13",
+      "text": "How does a layered neighbour graph search for nearest vectors, and which parameter trades recall for latency at query time?"
+    },
+    {
+      "expected": [
+        "bm25-ranking"
+      ],
+      "id": "q14",
+      "text": "How does keyword scoring discount terms that appear everywhere and documents that are long, and why can it not match paraphrases?"
+    },
+    {
+      "expected": [
+        "embedding-normalization"
+      ],
+      "id": "q15",
+      "text": "When does scaling vectors to unit length make a dot product rank like cosine, and what information does that scaling throw away?"
+    },
+    {
+      "expected": [
+        "http-caching"
+      ],
+      "id": "q16",
+      "text": "How does an entity tag let a cache revalidate without resending the body, and what does the Vary header protect against?"
+    },
+    {
+      "expected": [
+        "load-balancing"
+      ],
+      "id": "q17",
+      "text": "When is least-connections better than round robin for spreading requests, and what does connection draining do at shutdown?"
+    },
+    {
+      "expected": [
+        "rate-limiting"
+      ],
+      "id": "q18",
+      "text": "Which limiter allows bursts while bounding average rate, and why can fixed windows allow double the limit at a boundary?"
+    },
+    {
+      "expected": [
+        "circuit-breaker"
+      ],
+      "id": "q19",
+      "text": "How does refusing calls protect a struggling dependency, and how does it test recovery before letting traffic back in?"
+    },
+    {
+      "expected": [
+        "idempotency-keys"
+      ],
+      "id": "q20",
+      "text": "How can a client safely retry a payment after a timeout without charging twice, and why bind the key to a request fingerprint?"
+    },
+    {
+      "expected": [
+        "outbox-pattern"
+      ],
+      "id": "q21",
+      "text": "How can a database change and its outgoing event commit together without a distributed transaction, and why might the event still be delivered twice?"
+    },
+    {
+      "expected": [
+        "saga-pattern"
+      ],
+      "id": "q22",
+      "text": "How do compensating actions undo a multi-service transaction in business terms, and why do the hardest steps go last?"
+    },
+    {
+      "expected": [
+        "bloom-filter"
+      ],
+      "id": "q23",
+      "text": "Which probabilistic structure can prove a key is absent but may falsely claim presence, and how does its memory per element trade against error rate?"
+    },
+    {
+      "expected": [
+        "consistent-hashing"
+      ],
+      "id": "q24",
+      "text": "Why does adding a node to a hash ring remap only some keys, and how do virtual nodes smooth the load?"
+    },
+    {
+      "id": "q25",
+      "text": "Which isolation level prevents dirty reads yet still allows two transactions to break an invariant by writing disjoint rows?",
+      "expected": [
+        "snapshot-isolation"
+      ]
+    },
+    {
+      "id": "q26",
+      "text": "What spreads repeated attempts over time with randomness so a recovering service is not hit by synchronized waves, and why cap total attempts?",
+      "expected": [
+        "retry-backoff"
+      ]
+    },
+    {
+      "id": "q27",
+      "text": "Which structure maps each term to the documents containing it and compresses those lists, rather than scoring matches?",
+      "expected": [
+        "inverted-index"
+      ]
+    },
+    {
+      "id": "q28",
+      "text": "Which eviction policy discards the entry untouched longest and can be flushed by a one-pass sweep over many keys?",
+      "expected": [
+        "lru-eviction"
+      ]
+    },
+    {
+      "id": "q29",
+      "text": "How does state spread through a cluster by random peer exchanges with eventual convergence and no leader?",
+      "expected": [
+        "gossip-protocol"
+      ]
+    },
+    {
+      "id": "q30",
+      "text": "Which atomicity protocol leaves participants holding locks in doubt when its coordinator crashes after they voted to prepare?",
+      "expected": [
+        "two-phase-commit"
+      ]
+    },
+    {
+      "id": "q31",
+      "text": "How do per-replica counters detect that two versions were written concurrently instead of one following the other?",
+      "expected": [
+        "vector-clock"
+      ]
+    },
+    {
+      "id": "q32",
+      "text": "What monotonically increasing token lets a resource reject writes from a stale lease holder after a pause?",
+      "expected": [
+        "lease-fencing"
+      ]
+    }
+  ],
+  "version": 1
+}
