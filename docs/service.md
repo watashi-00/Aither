@@ -366,7 +366,11 @@ Accepts a non-empty `query` and a `limit` integer from 1 to 100. An optional
 `filter` object restricts results by metadata equality (string, finite
 number, or boolean values); invalid filters fail with `400`, and a store
 without metadata-filter support fails explicitly with
-`metadata_filter_unsupported` instead of ignoring the filter. A query whose
+`metadata_filter_unsupported` instead of ignoring the filter. An optional
+finite `min_score` keeps only results scoring at least that much in the
+store's own score scale (inclusive); a store without declared min-score
+support fails with `400` `min_score_unsupported`. Unknown fields are
+rejected with `400` instead of being ignored. A query whose
 embedding dimensions do not match the store fails with `409`
 `vector_dimension_mismatch`, naming the status and reindex endpoints as
 the repair path after an embedding model change. Results retain
@@ -374,7 +378,7 @@ the configured VectorStore's relevance order and include the document metadata
 and adapter-defined score.
 
 ```json
-{"query":"What does Aither provide?","limit":5,"filter":{"source":"guide"}}
+{"query":"What does Aither provide?","limit":5,"filter":{"source":"guide"},"min_score":0.5}
 ```
 
 ```json
