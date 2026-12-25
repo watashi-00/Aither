@@ -9,9 +9,12 @@ import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import io.aither.sdk.internal.runtime.NativeRuntimeLoader;
+import io.aither.sdk.retrieval.ChunkingOptions;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.IndexDocumentsOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
+import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.retrieval.VectorStoreConfig;
 import java.io.IOException;
@@ -567,6 +570,73 @@ public final class JniBoundarySmokeTest {
                 || results.get(0).score() != 30) {
                 throw new AssertionError(
                     "Java retrieval did not preserve the store ranking and metadata"
+                );
+            }
+
+            IndexDocumentsOptions chunking = IndexDocumentsOptions.builder()
+                .chunking(ChunkingOptions.of(12))
+                .embeddingBatchSize(1)
+                .build();
+            Document chunked = Document.builder()
+                .id("chunked")
+                .text("alpha beta gamma delta epsilon zeta")
+                .metadata("tenant", "acme")
+                .build();
+            if (runtime.indexDocuments(List.of(chunked), chunking) != 3) {
+                throw new AssertionError(
+                    "Java chunked indexing did not return the chunk count"
+                );
+            }
+            List<VectorSearchResult> chunks = runtime.retrieve(
+                "query",
+                RetrieveOptions.builder()
+                    .limit(10)
+                    .filter("tenant", "acme")
+                    .build()
+            );
+            if (chunks.size() != 3
+                || chunks.stream().anyMatch(result ->
+                    !"chunked".equals(
+                        result.document().metadata().get("aither_source_id"))
+                    || !(result.document().metadata()
+                        .get("aither_chunk_count") instanceof Number count)
+                    || count.intValue() != 3
+                    || !result.document().id().startsWith("chunked#chunk-"))) {
+                throw new AssertionError(
+                    "Java metadata filter did not return only the chunks: "
+                        + chunks
+                );
+            }
+            List<VectorSearchResult> filtered = runtime.retrieve(
+                "query",
+                RetrieveOptions.of(10, Map.of("source", "one"))
+            );
+            if (filtered.size() != 1
+                || !"first".equals(filtered.get(0).document().id())) {
+                throw new AssertionError(
+                    "Java metadata filter did not restrict retrieval"
+                );
+            }
+            if (!runtime.retrieve(
+                "query",
+                RetrieveOptions.of(10, Map.of("tenant", "other"))
+            ).isEmpty()) {
+                throw new AssertionError(
+                    "Java metadata filter matched a different tenant"
+                );
+            }
+            Document shortened = Document.builder()
+                .id("chunked")
+                .text("alpha beta")
+                .metadata("tenant", "acme")
+                .build();
+            if (runtime.indexDocuments(List.of(shortened), chunking) != 1
+                || runtime.retrieve(
+                    "query",
+                    RetrieveOptions.of(10, Map.of("tenant", "acme"))
+                ).size() != 1) {
+                throw new AssertionError(
+                    "Java chunked reindex did not remove stale chunks"
                 );
             }
             assertIllegalArgument(

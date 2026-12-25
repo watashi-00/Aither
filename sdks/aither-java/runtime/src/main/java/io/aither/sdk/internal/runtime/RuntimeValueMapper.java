@@ -120,9 +120,7 @@ public final class RuntimeValueMapper {
      * @return converted embeddings in provider order
      */
     public static List<Embedding> readEmbeddings(Object result) {
-        if (!(result instanceof List<?> values)) {
-            throw new IllegalStateException("Embedding batch response must be a list");
-        }
+        List<?> values = requireList(result, "embedding batch response");
 
         List<Embedding> embeddings = new ArrayList<>(values.size());
         for (Object value : values) {
@@ -140,9 +138,7 @@ public final class RuntimeValueMapper {
     public static List<VectorSearchResult> readVectorSearchResults(
         Object result
     ) {
-        if (!(result instanceof List<?> values)) {
-            throw new IllegalStateException("VectorStore search response must be a list");
-        }
+        List<?> values = requireList(result, "VectorStore search response");
 
         List<VectorSearchResult> results = new ArrayList<>(values.size());
         for (Object value : values) {
@@ -596,6 +592,11 @@ public final class RuntimeValueMapper {
     private static List<?> requireList(Object value, String description) {
         if (value instanceof List<?> list) {
             return list;
+        }
+        // An empty Lua table crosses the native boundary as an empty map,
+        // so an empty result list arrives here as Map.of().
+        if (value instanceof Map<?, ?> map && map.isEmpty()) {
+            return List.of();
         }
         throw new IllegalStateException("Expected a list for " + description);
     }
