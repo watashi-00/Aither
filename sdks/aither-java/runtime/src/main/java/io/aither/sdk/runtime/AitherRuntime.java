@@ -14,6 +14,7 @@ import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
 import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
+import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -559,16 +560,39 @@ public final class AitherRuntime implements AutoCloseable {
      * @return immutable search results in relevance order
      */
     public List<VectorSearchResult> retrieve(String query, int limit) {
+        return retrieve(query, RetrieveOptions.limit(limit));
+    }
+
+    /**
+     * Embeds a query and retrieves VectorStore results in adapter
+     * ranking order, honoring the metadata filter and the inclusive
+     * {@code minScore} threshold in the store's own score scale. A
+     * store without declared support for either fails explicitly.
+     *
+     * @param query non-empty query text
+     * @param options retrieval options
+     * @return immutable search results in relevance order
+     */
+    public List<VectorSearchResult> retrieve(
+        String query,
+        RetrieveOptions options
+    ) {
         ensureStarted();
         Objects.requireNonNull(query, "query");
+        Objects.requireNonNull(options, "options");
         if (query.isBlank()) {
             throw new IllegalArgumentException("query must not be blank");
         }
-        if (limit <= 0) {
-            throw new IllegalArgumentException("limit must be positive");
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("limit", options.limit());
+        if (options.filter() != null) {
+            request.put("filter", options.filter());
+        }
+        if (options.minScore() != null) {
+            request.put("min_score", options.minScore());
         }
         return RuntimeValueMapper.readVectorSearchResults(
-            invokeInternal("retrieve", new Object[] { query, Map.of("limit", limit) }, true)
+            invokeInternal("retrieve", new Object[] { query, request }, true)
         );
     }
 

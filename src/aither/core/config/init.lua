@@ -588,6 +588,7 @@ end
 ---@field model string Embedding model for the query vector.
 ---@field dimensions integer Query vector dimensionality.
 ---@field filter table<string, string|number|boolean>? Metadata equality filter (AND).
+---@field min_score number? Inclusive minimum score in the store's own score scale; requires supports_min_score.
 
 ---@class AitherVectorSearchResult
 ---@field document AitherDocument
@@ -646,6 +647,7 @@ end
 ---@field scan_entries? fun(self: AitherVectorStore, options: AitherScanEntriesOptions): AitherScanEntriesPage Page stored documents with their embedding model and dimensions, without vectors, for embedding migration.
 ---@field dimensions? integer Fixed vector dimensions of the store, when the backend enforces one size.
 ---@field supports_metadata_filter? boolean True when search honors options.filter.
+---@field supports_min_score? boolean True when search honors options.min_score inclusively in its own score scale.
 ---@field close? fun(self: AitherVectorStore)
 
 ---@class AitherSessionStoreOptions

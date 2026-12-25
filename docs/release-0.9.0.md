@@ -68,6 +68,22 @@ exist.
   `aither-metrics` 0.2.2-1, in addition to the GitHub release. It only
   works loaded as an extension inside Aither and needs LuaRocks 3.13 or
   newer for a Lua 5.5 tree.
+- Retrieval gained an inclusive `min_score` threshold in the store's own
+  score scale, pushed into every built-in store's search before the limit
+  (in-memory heap skip, PostgreSQL score condition inside the filtered
+  query, Qdrant `score_threshold`), declared per store with
+  `supports_min_score` exactly like metadata filters: a store without the
+  declaration fails explicitly before any embedding call, and a store that
+  declares it but returns a below-threshold result fails naming both
+  scores. It is exposed in Lua, JavaScript/TypeScript, HTTP
+  `POST /v1/retrieve`, and typed Java `RetrieveOptions` (limit, filter,
+  `minScore`) on the embedded Runtime and the service client. Retrieve
+  options are now a closed set on every surface; unknown options fail
+  explicitly instead of being ignored. Hybrid search, sparse vectors,
+  reranking, and query expansion stay out of the 1.0 contract by recorded
+  decision (#323), with the host extension points (host-supplied adapter,
+  host-side composition, Lua extension capability) documented in the
+  retrieval guide.
 - Retrieval quality is now measured, not only plumbed:
   `benchmarks/retrieval/` indexes a versioned 40-document corpus through
   the Runtime with a real Ollama embedding model and reports recall@k and
@@ -129,6 +145,17 @@ exist.
   change should run `embedding_index_status` instead; fixed-dimension
   stores (PostgreSQL, Qdrant) still reject other dimensions, now with a
   structured `dimension_mismatch` error naming the migration path.
+
+- Retrieve options are a closed set. Lua `retrieve`/`retrieve_async`,
+  JavaScript `retrieve`, and HTTP `POST /v1/retrieve` now reject unknown
+  options or fields instead of ignoring them, and the TypeScript
+  `RetrieveOptions` type lost its index signature, so passing an
+  unrecognized option is a compile error in TypeScript and a runtime
+  error elsewhere. Migration: remove unknown options; use only `limit`,
+  `filter`, and `min_score`. Custom VectorStore adapters that want the
+  new threshold must declare `supports_min_score = true` and honor
+  `options.min_score` inclusively in their own score scale; without the
+  declaration, `min_score` calls fail explicitly.
 
 No public API was removed in this release. The explicit-path
 `loadExtension(String, Class)` overload and the dynamic proxy path for

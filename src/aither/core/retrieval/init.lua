@@ -91,6 +91,31 @@ local function validate_metadata_filter(filter)
     return normalized
 end
 
+-- Retrieve options are a closed set. An unknown key is a caller bug
+-- (a typo, or an option from a newer contract such as hybrid search);
+-- ignoring it would silently return results the caller did not ask
+-- for, so it fails explicitly instead.
+local function validate_retrieve_options(options)
+    if type(options) ~= "table"
+        or not Validation.is_positive_integer(options.limit) then
+        error("Retrieval options.limit must be a positive integer", 3)
+    end
+    for key in pairs(options) do
+        if key ~= "limit" and key ~= "filter" and key ~= "min_score" then
+            error("Unsupported retrieve option: " .. tostring(key), 3)
+        end
+    end
+    if options.min_score ~= nil
+        and not Validation.is_finite_number(options.min_score) then
+        error("Retrieval options.min_score must be a finite number", 3)
+    end
+    return {
+        limit = options.limit,
+        filter = validate_metadata_filter(options.filter),
+        min_score = options.min_score
+    }
+end
+
 local function validate_index_options(options)
     if options == nil then
         return { embedding_batch_size = DEFAULT_EMBEDDING_BATCH_SIZE }
@@ -304,7 +329,7 @@ local function upsert_embeddings(config, normalized_documents, embeddings)
     return count
 end
 
-local function validate_search_results(results, limit)
+local function validate_search_results(results, limit, min_score)
     local count = validate_dense_array(results, "VectorStore search results")
     if count > limit then
         error("VectorStore returned more results than the requested limit", 3)
@@ -322,6 +347,15 @@ local function validate_search_results(results, limit)
         if not Validation.is_finite_number(score) then
             error("VectorStore result score at index " .. index .. " must be finite", 3)
         end
+        -- min_score is inclusive: a score equal to the threshold is
+        -- kept. A store that declared supports_min_score but still
+        -- returns a result below it violated the contract; fail
+        -- explicitly instead of silently filtering or passing it on.
+        if min_score ~= nil and score < min_score then
+            error("VectorStore returned a result with score " .. score
+                .. " below the requested min_score " .. min_score
+                .. " despite declaring supports_min_score", 3)
+        end
 
         normalized[index] = {
             document = document,
@@ -332,15 +366,29 @@ local function validate_search_results(results, limit)
     return normalized
 end
 
-local function retrieve_with_embedding(config, embedding, options)
+-- Capability checks run before the embedding call so an unsupported
+-- filter or min_score fails without spending a provider request.
+local function require_retrieve_support(config, options)
     local vector_store = require_vector_store(config)
-    local filter = validate_metadata_filter(options.filter)
-    if filter and vector_store.supports_metadata_filter ~= true then
+    if options.filter
+        and vector_store.supports_metadata_filter ~= true then
         error("Configured VectorStore does not support metadata filters", 3)
     end
+    if options.min_score ~= nil
+        and vector_store.supports_min_score ~= true then
+        error("Configured VectorStore does not support min_score; "
+            .. "declare supports_min_score = true only when search "
+            .. "honors options.min_score in the store's own score scale", 3)
+    end
+    return vector_store
+end
+
+local function retrieve_with_embedding(config, embedding, options)
+    local vector_store = require_retrieve_support(config, options)
     local ok, results = pcall(vector_store.search, vector_store, embedding.vector, {
         limit = options.limit,
-        filter = filter,
+        filter = options.filter,
+        min_score = options.min_score,
         timeout = config.timeout,
         total_timeout = config.total_timeout,
         model = embedding.model,
@@ -358,7 +406,7 @@ local function retrieve_with_embedding(config, embedding, options)
             message = message
         }), 0)
     end
-    return validate_search_results(results, options.limit)
+    return validate_search_results(results, options.limit, options.min_score)
 end
 
 local function cleanup_stale_chunks(config, source_documents, indexed_documents)
@@ -592,18 +640,15 @@ end
 ---@param options AitherVectorStoreSearchOptions
 ---@return AitherVectorSearchResult[]
 function Retrieval.retrieve(config, query, options, context)
-    if type(options) ~= "table"
-        or not Validation.is_positive_integer(options.limit) then
-        error("Retrieval options.limit must be a positive integer", 2)
-    end
+    local normalized = validate_retrieve_options(options)
     return observed(
         config, context, "retrieve", query,
         function(child_context)
-            require_vector_store(config)
+            require_retrieve_support(config, normalized)
             local embedding =
                 Embeddings.generate(config, query, child_context)
             local results =
-                retrieve_with_embedding(config, embedding, options)
+                retrieve_with_embedding(config, embedding, normalized)
             return { results = results, model = embedding.model }
         end,
         function(outcome)
@@ -621,18 +666,15 @@ end
 ---@param transport AitherTransport
 ---@return AitherVectorSearchResult[]
 function Retrieval.retrieve_async(config, query, options, transport, context)
-    if type(options) ~= "table"
-        or not Validation.is_positive_integer(options.limit) then
-        error("Retrieval options.limit must be a positive integer", 3)
-    end
+    local normalized = validate_retrieve_options(options)
     return observed(
         config, context, "retrieve", query,
         function(child_context)
-            require_vector_store(config)
+            require_retrieve_support(config, normalized)
             local embedding = Embeddings.generate_async(
                 config, query, transport, child_context)
             local results =
-                retrieve_with_embedding(config, embedding, options)
+                retrieve_with_embedding(config, embedding, normalized)
             return { results = results, model = embedding.model }
         end,
         function(outcome)

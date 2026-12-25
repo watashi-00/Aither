@@ -73,7 +73,13 @@ async function verifyPublicTypes() {
     [{ id: "doc-1", text: "hello", metadata: { tenant: "acme" } }],
     { chunking: { max_chars: 100, overlap_chars: 10 } }
   );
-  await runtime.retrieve("hello", { limit: 3, filter: { tenant: "acme" } });
+  await runtime.retrieve("hello", {
+    limit: 3,
+    filter: { tenant: "acme" },
+    min_score: 0.5
+  });
+  // @ts-expect-error unknown retrieve options are rejected, not ignored
+  await runtime.retrieve("hello", { limit: 3, hybrid: true });
   const embeddingStatus = await runtime.embeddingIndexStatus();
   const staleCount: number = embeddingStatus.stale;
   void staleCount;

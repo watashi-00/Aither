@@ -306,6 +306,7 @@ Adapter behavior is covered at two levels:
   `tests/integration/lua/live_persistence_integration_test.lua`
   whenever retrieval, persistence providers, or workflows change.
   It exercises vector upsert, ranked search, metadata filtering,
+  `min_score` thresholds,
   `delete_matching` reindex cleanup, delete, and the PostgreSQL
   session-store round trip against the real APIs and schemas.
 

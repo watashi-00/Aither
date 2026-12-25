@@ -12,6 +12,7 @@ import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.PersistenceStatus;
@@ -54,6 +55,8 @@ public final class AitherClientSmokeTest {
         AtomicInteger requestCount = new AtomicInteger();
         AtomicReference<String> authorizationHeader = new AtomicReference<>();
         AtomicReference<String> requestIdHeader = new AtomicReference<>();
+        AtomicReference<JsonNode> lastRetrieveRequest =
+            new AtomicReference<>();
         HttpServer server = HttpServer.create(
             new InetSocketAddress("127.0.0.1", 0),
             0
@@ -132,6 +135,7 @@ public final class AitherClientSmokeTest {
             } else if (path.equals("/v1/documents/delete")) {
                 response = Map.of("deleted", request.withArray("ids").size());
             } else if (path.equals("/v1/retrieve")) {
+                lastRetrieveRequest.set(request);
                 response = Map.of(
                     "results",
                     List.of(Map.of(
@@ -301,6 +305,23 @@ public final class AitherClientSmokeTest {
             check(results.get(0).document().id().equals("doc-1"), "retrieved document id");
             check(results.get(0).document().metadata().get("source").equals("test"),
                 "retrieved metadata");
+            check(!lastRetrieveRequest.get().has("min_score"),
+                "plain retrieve sends no min_score");
+
+            List<VectorSearchResult> thresholded = client.retrieve(
+                "query",
+                RetrieveOptions.builder(5)
+                    .filter(Map.of("source", "test"))
+                    .minScore(0.5)
+                    .build()
+            );
+            check(thresholded.size() == 1, "thresholded retrieval count");
+            check(lastRetrieveRequest.get().get("min_score").asDouble() == 0.5,
+                "retrieve sends min_score");
+            check("test".equals(
+                    lastRetrieveRequest.get().get("filter")
+                        .get("source").asText()),
+                "retrieve sends filter");
 
             var chat = client.chat(
                 List.of(ChatMessage.user("hello")),

@@ -133,6 +133,7 @@ function MemoryVectorStore.new(options)
 
     return {
         supports_metadata_filter = true,
+        supports_min_score = true,
         -- No fixed dimensions: entries carry their model and dimensions
         -- and search only compares vectors from the same embedding
         -- space, so an embedding model change can be reindexed in place
@@ -200,6 +201,11 @@ function MemoryVectorStore.new(options)
                         or options.dimensions ~= query_dimensions)) then
                 error("In-memory VectorStore embedding filter is invalid", 2)
             end
+            if options.min_score ~= nil
+                and not Validation.is_finite_number(options.min_score) then
+                error("In-memory VectorStore min_score must be a "
+                    .. "finite number", 2)
+            end
             local filter = MetadataFilter.validate(
                 options.filter, "In-memory VectorStore")
             local query_vector = similarity == "cosine"
@@ -213,15 +219,22 @@ function MemoryVectorStore.new(options)
                     or (entry.model == options.model
                         and entry.dimensions == options.dimensions))
                     and MetadataFilter.matches(entry.document.metadata, filter) then
-                    local result = {
-                        document = entry.document,
-                        score = dot_product(query_vector, entry.vector)
-                    }
-                    if result_count < options.limit then
-                        heap_push_worst_first(results, result)
-                        result_count = result_count + 1
-                    elseif is_better_result(result, results[1]) then
-                        heap_replace_worst(results, result)
+                    local score = dot_product(query_vector, entry.vector)
+                    -- Inclusive threshold, applied before the limit
+                    -- heap so below-threshold entries never consume
+                    -- a result slot.
+                    if options.min_score == nil
+                        or score >= options.min_score then
+                        local result = {
+                            document = entry.document,
+                            score = score
+                        }
+                        if result_count < options.limit then
+                            heap_push_worst_first(results, result)
+                            result_count = result_count + 1
+                        elseif is_better_result(result, results[1]) then
+                            heap_replace_worst(results, result)
+                        end
                     end
                 end
             end

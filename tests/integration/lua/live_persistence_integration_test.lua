@@ -54,6 +54,7 @@ end
 -- filter, delete_matching with exclude_ids (reindex cleanup), delete.
 local function exercise_vector_store(name, store)
     assert(store.supports_metadata_filter == true, name)
+    assert(store.supports_min_score == true, name)
     local chunk1 = "live-chunk-1-" .. suffix
     local chunk2 = "live-chunk-2-" .. suffix
     local other = "live-other-" .. suffix
@@ -81,6 +82,18 @@ local function exercise_vector_store(name, store)
         filter = { tenant = "missing-tenant" }
     }))
     assert(#none == 0, name .. " metadata filter no match")
+
+    local thresholded = store:search({ 1, 0, 0 }, search_options({
+        min_score = 0.5
+    }))
+    assert(#thresholded == 2, name .. " min_score count")
+    for _, result in ipairs(thresholded) do
+        assert(result.score >= 0.5, name .. " min_score threshold")
+    end
+    local above_all = store:search({ 1, 0, 0 }, search_options({
+        min_score = 1.1
+    }))
+    assert(#above_all == 0, name .. " min_score above all")
 
     -- scan_entries pages every stored document with its embedding
     -- model and dimensions, for embedding migration.

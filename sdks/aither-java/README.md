@@ -665,6 +665,13 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 }
 ```
 
+`retrieve(query, options)` takes a typed `RetrieveOptions` with a result
+limit, an optional metadata equality filter, and an optional inclusive
+`minScore` threshold in the configured store's own score scale; a store
+without declared support for the filter or the threshold fails explicitly
+instead of ignoring it. `retrieve(query, limit)` remains the limit-only
+form, on both the embedded Runtime and the service client.
+
 Changing the embedding model orphans entries indexed with the old model,
 because search filters by model and dimensions. `embeddingIndexStatus()`
 reports current and stale entries, and `reindexEmbeddings()` migrates stale

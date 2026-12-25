@@ -10,6 +10,21 @@ function Retrieval.new(runtime, max_results)
         if not payload then
             return Utils.error_response(400, "invalid_request", decode_error)
         end
+        -- Unknown fields are rejected, never ignored: a caller asking
+        -- for an option this service does not implement (hybrid,
+        -- rerank, a typo) must not silently get plain dense results.
+        for key in pairs(payload) do
+            if key ~= "query" and key ~= "limit" and key ~= "filter"
+                and key ~= "min_score" then
+                return Utils.error_response(400, "invalid_request",
+                    "unsupported retrieve field: " .. tostring(key))
+            end
+        end
+        if payload.min_score ~= nil
+            and not Validation.is_finite_number(payload.min_score) then
+            return Utils.error_response(400, "invalid_request",
+                "min_score must be a finite number")
+        end
         if not Validation.is_non_empty_string(payload.query) then
             return Utils.error_response(400, "invalid_request", "query must be a non-empty string")
         end
@@ -50,13 +65,19 @@ function Retrieval.new(runtime, max_results)
         local ok, retrieved = pcall(runtime.retrieve_async, runtime,
             payload.query, {
                 limit = payload.limit,
-                filter = payload.filter
+                filter = payload.filter,
+                min_score = payload.min_score
             }, transport)
         if not ok then
             if type(retrieved) == "string"
                 and retrieved:find("does not support metadata filters", 1, true) then
                 return Utils.error_response(400, "metadata_filter_unsupported",
                     "Configured VectorStore does not support metadata filters")
+            end
+            if type(retrieved) == "string"
+                and retrieved:find("does not support min_score", 1, true) then
+                return Utils.error_response(400, "min_score_unsupported",
+                    "Configured VectorStore does not support min_score")
             end
             error(retrieved, 0)
         end

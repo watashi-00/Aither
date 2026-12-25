@@ -115,7 +115,11 @@ local function make_transport(options)
                     and path == "/collections/documents/points/query" then
                     local points = {}
                     for _, point in pairs(state.points) do
-                        if point_matches(point, decoded_body.filter) then
+                        -- Mirror Qdrant: score_threshold excludes
+                        -- points scoring below it, keeping equals.
+                        if point_matches(point, decoded_body.filter)
+                            and (decoded_body.score_threshold == nil
+                                or 0.875 >= decoded_body.score_threshold) then
                             points[#points + 1] = {
                                 id = point.id,
                                 payload = point.payload,
@@ -413,6 +417,31 @@ local remaining = filter_store:search({ 1, 0, 0 }, {
 })
 assert(#remaining == 1)
 assert(remaining[1].document.id == "chunk-1")
+
+-- min_score is pushed down as Qdrant score_threshold, inclusive at
+-- the boundary score the fake endpoint returns.
+assert(filter_store.supports_min_score == true)
+local at_threshold = filter_store:search({ 1, 0, 0 }, {
+    limit = 10, model = "embedding-model", dimensions = 3,
+    min_score = 0.875
+})
+assert(#at_threshold == 1)
+local threshold_request = filter_state.requests[#filter_state.requests]
+assert(threshold_request.body.score_threshold == 0.875)
+local above_threshold = filter_store:search({ 1, 0, 0 }, {
+    limit = 10, model = "embedding-model", dimensions = 3,
+    min_score = 0.9
+})
+assert(#above_threshold == 0)
+local bad_min_score_ok, bad_min_score_error = pcall(function()
+    filter_store:search({ 1, 0, 0 }, {
+        limit = 1, model = "embedding-model", dimensions = 3,
+        min_score = math.huge
+    })
+end)
+assert(not bad_min_score_ok)
+assert(tostring(bad_min_score_error):find(
+    "min_score must be a finite number", 1, true))
 
 -- scan_entries pages through the scroll API without vectors.
 assert(filter_store.dimensions == 3)

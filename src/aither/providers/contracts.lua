@@ -35,7 +35,7 @@ local CONTRACTS = {
         required = { "upsert", "search" },
         required_message = "must expose upsert and search functions",
         optional_functions = { "delete", "delete_matching", "scan_entries", "close" },
-        optional_booleans = { "supports_metadata_filter" },
+        optional_booleans = { "supports_metadata_filter", "supports_min_score" },
         optional_positive_integers = { "dimensions" }
     },
     session_store = {
