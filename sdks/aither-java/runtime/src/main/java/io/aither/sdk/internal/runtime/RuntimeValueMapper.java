@@ -6,6 +6,8 @@ import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AgentApprovalRequest;
 import io.aither.sdk.runtime.AgentEvent;
@@ -153,6 +155,53 @@ public final class RuntimeValueMapper {
             results.add(new VectorSearchResult(document, number.doubleValue()));
         }
         return List.copyOf(results);
+    }
+
+    /** Converts an embedding index status returned by the Lua Runtime. */
+    public static EmbeddingIndexStatus readEmbeddingIndexStatus(Object value) {
+        Map<?, ?> status = requireMap(value, "embedding index status");
+        List<EmbeddingIndexStatus.StaleModel> staleModels = new ArrayList<>();
+        for (Object entry : requireList(
+                status.get("stale_models"), "stale embedding models")) {
+            Map<?, ?> staleModel = requireMap(entry, "stale embedding model");
+            staleModels.add(new EmbeddingIndexStatus.StaleModel(
+                requireString(staleModel.get("model"), "stale embedding model"),
+                (int) requirePositiveLong(
+                    staleModel.get("dimensions"), "stale embedding dimensions"),
+                requirePositiveLong(staleModel.get("count"), "stale entry count")
+            ));
+        }
+        Long storeDimensions = optionalLong(
+            status.get("store_dimensions"), "store dimensions");
+        if (!(status.get("target_accepts_dimensions") instanceof Boolean accepts)) {
+            throw new IllegalStateException(
+                "Expected a boolean for target_accepts_dimensions"
+            );
+        }
+        return new EmbeddingIndexStatus(
+            requireString(status.get("model"), "embedding model"),
+            (int) requirePositiveLong(status.get("dimensions"), "embedding dimensions"),
+            requireNonNegativeLong(status.get("total"), "total entry count"),
+            requireNonNegativeLong(status.get("matching"), "matching entry count"),
+            requireNonNegativeLong(status.get("stale"), "stale entry count"),
+            staleModels,
+            storeDimensions == null ? null : storeDimensions.intValue(),
+            accepts
+        );
+    }
+
+    /** Converts a reindex result returned by the Lua Runtime. */
+    public static ReindexEmbeddingsResult readReindexEmbeddingsResult(Object value) {
+        Map<?, ?> result = requireMap(value, "reindex embeddings result");
+        return new ReindexEmbeddingsResult(
+            requireString(result.get("model"), "embedding model"),
+            (int) requirePositiveLong(result.get("dimensions"), "embedding dimensions"),
+            requireNonNegativeLong(result.get("scanned"), "scanned entry count"),
+            requireNonNegativeLong(result.get("reindexed"), "reindexed entry count"),
+            requireNonNegativeLong(
+                result.get("skipped_matching"), "skipped matching entry count"),
+            requireNonNegativeLong(result.get("deleted_stale"), "deleted stale count")
+        );
     }
 
     /** Converts persistence status maps returned by the Lua Runtime. */

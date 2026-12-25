@@ -155,7 +155,16 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   adapter-defined scores; score scales are not comparable across stores.
   Java's `deleteDocuments` returns the count confirmed by the VectorStore; a
   queued outbox delete returns zero until remote confirmation. Invalid data
-  and adapter failures are errors, not empty-result fallbacks.
+  and adapter failures are errors, not empty-result fallbacks. Changing the
+  embedding model orphans entries indexed with the old model because search
+  filters by model and dimensions; Lua, Java, and JavaScript expose
+  `embedding_index_status`/`embeddingIndexStatus` to detect stale entries
+  and `reindex_embeddings`/`reindexEmbeddings` to migrate them from stored
+  text and metadata, in place or from a source store configuration into a
+  new fixed-dimension store, with optional deletion of the stale source
+  copies after success. The standalone HTTP service exposes in-place status
+  and reindex only. See the
+  [retrieval guide](retrieval.md#changing-the-embedding-model).
 - **Persistence:** Java and JavaScript expose typed `PersistenceStatus` and
   `PersistenceRetryResult` values keyed by capability, including the optional
   `last_error` diagnostic (Java: `lastError`). A store appears only when it

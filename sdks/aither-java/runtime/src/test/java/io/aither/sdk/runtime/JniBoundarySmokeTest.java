@@ -10,6 +10,8 @@ import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import io.aither.sdk.internal.runtime.NativeRuntimeLoader;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.retrieval.VectorStoreConfig;
 import java.io.IOException;
@@ -695,6 +697,33 @@ public final class JniBoundarySmokeTest {
                     || runtime.deleteDocuments(List.of("missing")) != 0
                     || runtime.deleteDocuments(List.of()) != 0) {
                     throw new AssertionError("Typed document deletion returned a wrong count");
+                }
+
+                if (runtime.indexDocuments(List.of(new Document("keep-me", "content"))) != 1) {
+                    throw new AssertionError("Indexing for embedding status failed");
+                }
+                EmbeddingIndexStatus embeddingStatus =
+                    runtime.embeddingIndexStatus();
+                if (embeddingStatus.total() != 1
+                    || embeddingStatus.matching() != 1
+                    || embeddingStatus.stale() != 0
+                    || !embeddingStatus.staleModels().isEmpty()
+                    || embeddingStatus.storeDimensions() != null
+                    || !embeddingStatus.targetAcceptsDimensions()) {
+                    throw new AssertionError(
+                        "Embedding index status was not mapped correctly: "
+                            + embeddingStatus
+                    );
+                }
+                ReindexEmbeddingsResult reindex =
+                    runtime.reindexEmbeddings();
+                if (reindex.scanned() != 1
+                    || reindex.reindexed() != 0
+                    || reindex.skippedMatching() != 1
+                    || reindex.deletedStale() != 0) {
+                    throw new AssertionError(
+                        "Reindex result was not mapped correctly: " + reindex
+                    );
                 }
 
                 assertIllegalArgument(

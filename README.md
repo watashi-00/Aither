@@ -191,8 +191,11 @@ one per platform.
 The source tree is being prepared for version `0.9.0`. It adds the
 Aither Extension Processor for Java, so `@AitherExtensions` generates the
 typed extension interface during the normal build, the
-`aither-maven-plugin` as the explicit generation alternative, and
-cancellation that interrupts an in-flight provider call. Native builds
+`aither-maven-plugin` as the explicit generation alternative,
+cancellation that interrupts an in-flight provider call, and guided
+embedding model migration (`embedding_index_status` and
+`reindex_embeddings`) so changing the embedding model does not silently
+orphan indexed documents. Native builds
 now compile the bundled Lua 5.5.1 sources from the pinned Umbra fork
 commit, byte-identical to the upstream v5.5.1 tag, on every platform
 including the Windows `lua55.dll`. Umbra stays stock in these builds;

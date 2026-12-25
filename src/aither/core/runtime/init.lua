@@ -40,6 +40,10 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field delete_documents fun(self: AitherRuntime, document_ids: string[]): integer
 ---@field retrieve fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
 ---@field retrieve_async fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions, transport: AitherTransport): AitherVectorSearchResult[]
+---@field embedding_index_status fun(self: AitherRuntime, options?: AitherEmbeddingMigrationOptions): AitherEmbeddingIndexStatus
+---@field embedding_index_status_async fun(self: AitherRuntime, options: AitherEmbeddingMigrationOptions?, transport: AitherTransport): AitherEmbeddingIndexStatus
+---@field reindex_embeddings fun(self: AitherRuntime, options?: AitherReindexEmbeddingsOptions): AitherReindexEmbeddingsResult
+---@field reindex_embeddings_async fun(self: AitherRuntime, options: AitherReindexEmbeddingsOptions?, transport: AitherTransport): AitherReindexEmbeddingsResult
 ---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
 ---@field run_agent fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherAgentRunResult
 ---@field agent_stream fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatStream
@@ -942,6 +946,83 @@ function Runtime:retrieve_async(query, options, transport)
     end
 
     return Retrieval.retrieve_async(self.config, query, options, transport)
+end
+
+-- A migration source arrives either as a VectorStore instance supplied
+-- by a Lua host or as a provider configuration (the shape Java and
+-- JavaScript can pass). Configurations are instantiated for the call
+-- and closed afterwards, even when the migration fails.
+local function with_migration_source(self, options, operation)
+    if type(options) ~= "table" or options.source == nil
+        or (type(options.source) == "table"
+            and type(options.source.upsert) == "function"
+            and type(options.source.search) == "function") then
+        return operation(options)
+    end
+    local source = Providers.instantiate_vector_store(self, options.source)
+    local resolved = {}
+    for key, value in pairs(options) do
+        resolved[key] = value
+    end
+    resolved.source = source
+    local ok, result = pcall(operation, resolved)
+    local close_error = Providers.close_storage(source, {})
+    if not ok then
+        error(result, 0)
+    end
+    if close_error then
+        error("Source VectorStore close failed after migration: "
+            .. close_error, 2)
+    end
+    return result
+end
+
+---@param options AitherEmbeddingMigrationOptions?
+---@return AitherEmbeddingIndexStatus
+function Runtime:embedding_index_status(options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to inspect the embedding index", 2)
+    end
+    return with_migration_source(self, options, function(resolved)
+        return Retrieval.embedding_index_status(self.config, resolved)
+    end)
+end
+
+---@param options AitherEmbeddingMigrationOptions?
+---@param transport AitherTransport
+---@return AitherEmbeddingIndexStatus
+function Runtime:embedding_index_status_async(options, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to inspect the embedding index", 2)
+    end
+    return with_migration_source(self, options, function(resolved)
+        return Retrieval.embedding_index_status_async(
+            self.config, resolved, transport)
+    end)
+end
+
+---@param options AitherReindexEmbeddingsOptions?
+---@return AitherReindexEmbeddingsResult
+function Runtime:reindex_embeddings(options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to reindex embeddings", 2)
+    end
+    return with_migration_source(self, options, function(resolved)
+        return Retrieval.reindex_embeddings(self.config, resolved)
+    end)
+end
+
+---@param options AitherReindexEmbeddingsOptions?
+---@param transport AitherTransport
+---@return AitherReindexEmbeddingsResult
+function Runtime:reindex_embeddings_async(options, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to reindex embeddings", 2)
+    end
+    return with_migration_source(self, options, function(resolved)
+        return Retrieval.reindex_embeddings_async(
+            self.config, resolved, transport)
+    end)
 end
 
 ---@param messages AitherChatMessage[]

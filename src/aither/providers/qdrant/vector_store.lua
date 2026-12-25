@@ -375,7 +375,10 @@ function QdrantVectorStore.new(options)
         error("Qdrant VectorStore requires a transport module", 2)
     end
 
-    local provider = { supports_metadata_filter = true }
+    local provider = {
+        supports_metadata_filter = true,
+        dimensions = store.dimensions
+    }
     local points_path = "/collections/" .. store.collection .. "/points"
 
     function provider:upsert(entries, call_options)
@@ -622,6 +625,68 @@ function QdrantVectorStore.new(options)
             context
         )
         return deleted_count
+    end
+
+    function provider:scan_entries(call_options)
+        if type(call_options) ~= "table"
+            or not Validation.is_positive_integer(call_options.limit) then
+            error("Qdrant VectorStore scan_entries limit must be a positive integer", 2)
+        end
+        if call_options.cursor ~= nil
+            and not Validation.is_non_empty_string(call_options.cursor) then
+            error("Qdrant VectorStore scan_entries cursor must be a non-empty string", 2)
+        end
+        local context = new_operation_context(store, call_options)
+        ensure_collection(store, context)
+        local result = request_json(
+            store,
+            "POST",
+            points_path .. "/scroll",
+            {
+                limit = call_options.limit,
+                offset = call_options.cursor,
+                with_payload = true,
+                with_vector = false
+            },
+            context
+        )
+        local points = result.result and result.result.points
+        if type(points) ~= "table" then
+            error("Qdrant API returned invalid scroll results", 2)
+        end
+        local entries = {}
+        for index, point in ipairs(points) do
+            local payload = point.payload
+            if type(payload) ~= "table"
+                or type(payload.aither_document_id) ~= "string"
+                or type(payload.document_text) ~= "string"
+                or type(payload.embedding_model) ~= "string"
+                or not Validation.is_positive_integer(payload.dimensions) then
+                error("Qdrant API returned an invalid scroll point", 2)
+            end
+            local metadata = payload.metadata or {}
+            if type(metadata) ~= "table" then
+                error("Qdrant API returned invalid document metadata", 2)
+            end
+            entries[index] = {
+                document = {
+                    id = payload.aither_document_id,
+                    text = payload.document_text,
+                    metadata = metadata
+                },
+                model = payload.embedding_model,
+                dimensions = payload.dimensions
+            }
+        end
+        local next_cursor = result.result.next_page_offset
+        if next_cursor == JSON.null then
+            next_cursor = nil
+        end
+        if next_cursor ~= nil
+            and not Validation.is_non_empty_string(next_cursor) then
+            error("Qdrant API returned an invalid scroll cursor", 2)
+        end
+        return { entries = entries, next_cursor = next_cursor }
     end
 
     function provider:close()

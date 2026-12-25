@@ -193,6 +193,55 @@ export interface IndexDocumentsOptions {
   embedding_batch_size?: number;
 }
 
+export interface EmbeddingMigrationOptions {
+  /**
+   * Old VectorStore configuration to inspect or migrate from. Omit to
+   * inspect or reindex the configured store in place. An outbox source
+   * is rejected; drain its queue and pass the plain configuration.
+   */
+  source?: ProviderConfiguration;
+  /** Scan page and embedding batch size (default 32). */
+  batch_size?: number;
+  /**
+   * Expected embedding model and dimensions. Provide both to skip the
+   * probe embedding the Runtime otherwise sends to identify the
+   * current embedding space.
+   */
+  model?: string;
+  dimensions?: number;
+}
+
+export interface ReindexEmbeddingsOptions extends EmbeddingMigrationOptions {
+  /**
+   * With `source`, delete migrated entries that are still on the old
+   * model in the source after the migration succeeds. Entries already
+   * on the current model in the source are left alone.
+   */
+  delete_stale?: boolean;
+}
+
+export interface EmbeddingIndexStatus {
+  model: string;
+  dimensions: number;
+  total: number;
+  matching: number;
+  /** Entries search cannot match with the current embedding model. */
+  stale: number;
+  stale_models: Array<{ model: string; dimensions: number; count: number }>;
+  /** Fixed dimensions of the configured store, when it declares them. */
+  store_dimensions?: number;
+  target_accepts_dimensions: boolean;
+}
+
+export interface ReindexEmbeddingsResult {
+  model: string;
+  dimensions: number;
+  scanned: number;
+  reindexed: number;
+  skipped_matching: number;
+  deleted_stale: number;
+}
+
 export interface RetrieveOptions {
   limit?: number;
   /** Metadata equality filter; every key must match. */
@@ -902,6 +951,12 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   embedMany(inputs: string[]): Promise<Embedding[]>;
   indexDocuments(documents: Document[], options?: IndexDocumentsOptions): Promise<number>;
   deleteDocuments(documentIds: string[]): Promise<number>;
+  embeddingIndexStatus(
+    options?: EmbeddingMigrationOptions
+  ): Promise<EmbeddingIndexStatus>;
+  reindexEmbeddings(
+    options?: ReindexEmbeddingsOptions
+  ): Promise<ReindexEmbeddingsResult>;
   persistenceStatus(): Promise<Record<string, PersistenceStatus>>;
   retryPersistence(
     options?: { force?: boolean }

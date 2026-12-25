@@ -140,6 +140,46 @@ assert(chunking_status == 400)
 assert(chunking_body.error.code == "chunking_unsupported")
 unchunked_runtime:stop()
 
+-- Reindexing into a fixed-dimension store with a model that returns
+-- other dimensions is an explicit 409 with migration guidance.
+local fixed_dimension_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        supports_worker_transport = true,
+        embed_async = function()
+            return { vector = { 1, 0, 0 }, model = "new-model" }
+        end,
+        embed_many_async = function(_, inputs)
+            local responses = {}
+            for index in ipairs(inputs) do
+                responses[index] = { vector = { 1, 0, 0 }, model = "new-model" }
+            end
+            return responses
+        end
+    },
+    vector_store = {
+        dimensions = 2,
+        upsert = function() end,
+        search = function()
+            return {}
+        end,
+        scan_entries = function()
+            return { entries = {} }
+        end
+    }
+})
+fixed_dimension_runtime:start()
+local fixed_dimension_routes = Routes.new(fixed_dimension_runtime)
+local fixed_status, fixed_body = fixed_dimension_routes({
+    method = "POST",
+    path = "/v1/documents/reindex",
+    body = "{}"
+}, {})
+assert(fixed_status == 409)
+assert(fixed_body.error.code == "vector_dimension_mismatch")
+assert(fixed_body.error.message:find("new collection", 1, true))
+fixed_dimension_runtime:stop()
+
 local sync_only_runtime = Aither.new({
     timeout = 1,
     embedding_provider = {
@@ -708,12 +748,14 @@ status, response = post("/v1/documents/index", {
 })
 assert(status == 409 and response.error.code == "vector_store_capacity_exceeded")
 
+-- The in-memory store accepts mixed dimensions, so this fails on
+-- capacity (the store already holds two documents), not dimensions.
 status, response = post("/v1/documents/index", {
     documents = JSON.array({
         { id = "wrong-dimensions", text = "different-dimension" }
     })
 })
-assert(status == 409 and response.error.code == "vector_dimension_mismatch")
+assert(status == 409 and response.error.code == "vector_store_capacity_exceeded")
 
 status, response = post("/v1/retrieve", {
     query = "second",
@@ -738,6 +780,27 @@ status, response = post("/v1/retrieve", {
     filter = { source = { nested = true } }
 })
 assert(status == 400 and response.error.code == "invalid_request")
+
+status, response = post("/v1/documents/embedding-index-status", {})
+assert(status == 200)
+assert(response.model == "service-test-model")
+assert(response.dimensions == 2)
+assert(response.total == 2 and response.matching == 2)
+assert(response.stale == 0 and JSON.is_array(response.stale_models))
+assert(response.target_accepts_dimensions == true)
+
+status, response = post("/v1/documents/reindex", {
+    options = { batch_size = 1 }
+})
+assert(status == 200)
+assert(response.scanned == 2 and response.reindexed == 0)
+assert(response.skipped_matching == 2 and response.deleted_stale == 0)
+
+status, response = post("/v1/documents/reindex", {
+    options = { source = { provider = "postgres" } }
+})
+assert(status == 400 and response.error.code == "invalid_request")
+assert(response.error.message:find("embedded Runtime", 1, true))
 
 status, response = post("/v1/documents/delete", {
     ids = JSON.array({ "first", "second" })

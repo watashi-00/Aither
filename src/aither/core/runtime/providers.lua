@@ -178,4 +178,31 @@ function Providers.validate_chat(self)
     end
 end
 
+--- Instantiate a temporary VectorStore from a host configuration, for
+--- embedding migration from an old table or collection. The caller owns
+--- closing it. An outbox source is rejected: queued writes would make
+--- the scan incomplete and a queued delete would not be confirmed.
+function Providers.instantiate_vector_store(self, config)
+    if type(config) ~= "table" then
+        error("source VectorStore configuration must be a table", 2)
+    end
+    if config.write_policy == "outbox" then
+        error("source VectorStore must not use write_policy = 'outbox'; "
+            .. "drain the old store's outbox and pass its plain "
+            .. "configuration", 2)
+    end
+    local spec = ProviderFactory.prepare(config, "vector_store")
+    local registry = self.provider_registries.vector_store
+    if not spec.module and not registry:has(spec.name) then
+        error("Unsupported vector_store provider: " .. spec.name, 2)
+    end
+    return ProviderFactory.instantiate(
+        spec,
+        function(candidate)
+            return candidate.module or registry:get(candidate.name)
+        end,
+        "vector_store"
+    )
+end
+
 return Providers

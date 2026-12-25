@@ -593,11 +593,58 @@ end
 ---@field document AitherDocument
 ---@field score number Adapter-defined score; results are returned in relevance order.
 
+---@class AitherScannedEntry
+---@field document AitherDocument Stored document, including text and metadata.
+---@field model string Embedding model that generated the stored vector.
+---@field dimensions integer Stored vector dimensionality.
+
+---@class AitherScanEntriesOptions : AitherVectorStoreOptions
+---@field limit integer Maximum entries per page.
+---@field cursor string? Opaque cursor from the previous page.
+
+---@class AitherScanEntriesPage
+---@field entries AitherScannedEntry[]
+---@field next_cursor string? Present when another page exists.
+
+---@class AitherEmbeddingMigrationOptions
+---@field source table? Old VectorStore configuration or instance; omit to inspect or reindex the configured store in place.
+---@field batch_size integer? Scan page and embedding batch size; defaults to 32.
+---@field model string? Expected embedding model; provide with dimensions to skip the probe embedding.
+---@field dimensions integer? Expected embedding dimensions; provide with model to skip the probe embedding.
+
+---@class AitherReindexEmbeddingsOptions : AitherEmbeddingMigrationOptions
+---@field delete_stale boolean? With source, delete migrated entries that are still on the old model in the source after success.
+
+---@class AitherStaleModelCount
+---@field model string
+---@field dimensions integer
+---@field count integer
+
+---@class AitherEmbeddingIndexStatus
+---@field model string Current embedding model.
+---@field dimensions integer Current embedding dimensions.
+---@field total integer Stored entries scanned.
+---@field matching integer Entries already on the current model and dimensions.
+---@field stale integer Entries search cannot match with the current model.
+---@field stale_models AitherStaleModelCount[] Stale entries grouped by model and dimensions.
+---@field store_dimensions integer? Fixed dimensions of the configured store, when it declares them.
+---@field target_accepts_dimensions boolean False when the configured store is fixed at other dimensions.
+
+---@class AitherReindexEmbeddingsResult
+---@field model string Embedding model entries were reindexed with.
+---@field dimensions integer Embedding dimensions entries were reindexed with.
+---@field scanned integer Stored entries scanned in the source.
+---@field reindexed integer Entries embedded and upserted into the configured store.
+---@field skipped_matching integer In-place entries already current and left untouched.
+---@field deleted_stale integer Source entries deleted after migration when delete_stale was set.
+
 ---@class AitherVectorStore
 ---@field upsert fun(self: AitherVectorStore, entries: AitherVectorStoreEntry[], options?: AitherVectorStoreOptions)
 ---@field search fun(self: AitherVectorStore, vector: number[], options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
 ---@field delete? fun(self: AitherVectorStore, document_ids: string[], options?: AitherVectorStoreOptions): integer, string? Number of documents actually deleted.
 ---@field delete_matching? fun(self: AitherVectorStore, filter: table, options?: table): integer, string? Delete documents whose metadata matches the equality filter, honoring options.exclude_ids.
+---@field scan_entries? fun(self: AitherVectorStore, options: AitherScanEntriesOptions): AitherScanEntriesPage Page stored documents with their embedding model and dimensions, without vectors, for embedding migration.
+---@field dimensions? integer Fixed vector dimensions of the store, when the backend enforces one size.
 ---@field supports_metadata_filter? boolean True when search honors options.filter.
 ---@field close? fun(self: AitherVectorStore)
 

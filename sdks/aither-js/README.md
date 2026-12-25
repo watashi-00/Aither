@@ -141,7 +141,7 @@ The `AitherRuntime` methods are grouped by capability:
 | Lifecycle   | `start()`, `stop()`, `close()`, and read-only `status`                                         |
 | Chat        | `chat(messages, options)` and `chatStream(messages, options, streamOptions)`                   |
 | Embeddings  | `embed(input)` and `embedMany(inputs)`                                                         |
-| Retrieval   | `indexDocuments(documents)`, `deleteDocuments(ids)`, and `retrieve(query, options)`            |
+| Retrieval   | `indexDocuments(documents)`, `deleteDocuments(ids)`, `retrieve(query, options)`, `embeddingIndexStatus(options)`, and `reindexEmbeddings(options)`            |
 | Persistence | `persistenceStatus()` and `retryPersistence(options)`                                          |
 | Aitherons   | `createAitheron(configuration)` and `deleteAitheronSession(sessionId)`                         |
 | Extensions  | `loadExtension(...)`, `loadExtensions(...)`, `extensionCapabilities()`, and invocation methods |

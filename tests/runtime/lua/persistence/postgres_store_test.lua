@@ -19,6 +19,11 @@ local fake_state = {
         { "doc-1", "stored document", '{"source":"test"}', "0.875" }
     },
     vector_delete_count = 0,
+    vector_scan_results = {
+        { "doc-1", "stored document", '{"source":"test"}',
+            "old-model", "3" },
+        { "doc-2", "second document", '{}', "old-model", "3" }
+    },
     fail_query = nil,
     timeouts = {},
     open_calls = {},
@@ -259,6 +264,24 @@ local function compute_result(statement, parameters)
             columns = { "vector_type" },
             rows = { { "vector(3)" } },
             tag = "SELECT 1"
+        }
+    end
+    if statement:find("SELECT document_id, document_text", 1, true)
+        and statement:find("embedding_model, dimensions", 1, true) then
+        local cursor = statement:find("document_id > $1", 1, true)
+            and parameters[1] or nil
+        local limit = tonumber(parameters[cursor and 2 or 1])
+        local rows = {}
+        for _, row in ipairs(fake_state.vector_scan_results) do
+            if (cursor == nil or row[1] > cursor) and #rows < limit then
+                rows[#rows + 1] = row
+            end
+        end
+        return {
+            columns = { "document_id", "document_text", "metadata_json",
+                "embedding_model", "dimensions" },
+            rows = rows,
+            tag = "SELECT " .. #rows
         }
     end
     if statement:find("SELECT document_id, document_text", 1, true) then
@@ -798,6 +821,28 @@ assert(#search_results == 1)
 assert(search_results[1].document.id == "doc-1")
 assert(search_results[1].document.metadata.source == "test")
 assert(search_results[1].score == 0.875)
+assert(vector_store.dimensions == 3)
+local scan_page = vector_store:scan_entries({
+    limit = 1,
+    timeout = 0.25,
+    total_timeout = 4
+})
+assert(#scan_page.entries == 1)
+assert(scan_page.entries[1].document.id == "doc-1")
+assert(scan_page.entries[1].document.text == "stored document")
+assert(scan_page.entries[1].document.metadata.source == "test")
+assert(scan_page.entries[1].model == "old-model")
+assert(scan_page.entries[1].dimensions == 3)
+assert(scan_page.next_cursor == "doc-1")
+scan_page = vector_store:scan_entries({
+    limit = 1,
+    cursor = scan_page.next_cursor,
+    timeout = 0.25,
+    total_timeout = 4
+})
+assert(#scan_page.entries == 1)
+assert(scan_page.entries[1].document.id == "doc-2")
+assert(scan_page.next_cursor == nil)
 
 fake_state.vector_delete_count = 1
 assert(vector_store:delete({ "doc-1", "missing" }, {
@@ -824,7 +869,7 @@ for _, query in ipairs(fake_state.queries) do
         and query.parameters[2] == "turn-key-1" then
         idempotency_query = query
     end
-    if query.statement:find("SELECT document_id, document_text", 1, true) then
+    if query.statement:find("WITH filtered_documents", 1, true) then
         vector_search_query = query
     end
     if query.statement:find("CREATE INDEX IF NOT EXISTS", 1, true) then

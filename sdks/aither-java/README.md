@@ -665,6 +665,14 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 }
 ```
 
+Changing the embedding model orphans entries indexed with the old model,
+because search filters by model and dimensions. `embeddingIndexStatus()`
+reports current and stale entries, and `reindexEmbeddings()` migrates stale
+entries from their stored text and metadata, in place or from a source
+store configuration passed through `EmbeddingMigrationOptions` when the
+dimensions change and a new table or collection is required; see the
+[retrieval guide](../../docs/retrieval.md#changing-the-embedding-model).
+
 `deleteDocuments(...)` returns the number of deletions confirmed by the
 configured VectorStore. For an outbox-backed store, a queued deletion returns
 zero until the remote store confirms it. `persistenceStatus()` returns
