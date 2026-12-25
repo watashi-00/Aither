@@ -1,6 +1,8 @@
 local JSON = require("aither.codecs.json")
 local Errors = require("aither.errors")
 local CompatibleChat = require("aither.providers.openai_compatible.chat")
+local CompatibleEmbeddings =
+    require("aither.providers.openai_compatible.embeddings")
 local ChatStream = require("aither.providers.openai_compatible.chat_stream")
 
 local function assert_error(callback, expected_message)
@@ -33,10 +35,11 @@ local function make_fake_transport(responses)
         local position = 1
         return {
             send = function(_, bytes)
+                local body = bytes:match("\r\n\r\n(.*)$")
                 state.requests[#state.requests + 1] = {
                     path = bytes:match("^%u+ ([^ ]+) HTTP/"),
                     authorization = bytes:match("\r\nAuthorization: ([^\r\n]+)"),
-                    payload = JSON.decode(bytes:match("\r\n\r\n(.*)$"))
+                    payload = body ~= "" and JSON.decode(body) or nil
                 }
             end,
             receive = function(_, capacity)
@@ -442,5 +445,187 @@ do
         end, case[1])
     end
 end
+
+-- Embeddings: local compatible servers commonly omit `model` and the
+-- per-item `index`, or send them as explicit JSON nulls. The adapter
+-- falls back to the configured model and the item position.
+local function make_embedding_provider(responses, overrides)
+    local transport, state = make_fake_transport(responses)
+    local options = {
+        model = "compat-embed-model",
+        base_url = "http://127.0.0.1:8080/v1",
+        transport = transport
+    }
+    for key, value in pairs(overrides or {}) do
+        options[key] = value
+    end
+    return CompatibleEmbeddings.new(options), state, transport
+end
+
+local embedding_provider, embedding_state = make_embedding_provider({
+    http_response(200, '{"data":[{"embedding":[0.1,0.2]}],"error":null}')
+})
+local embedding = embedding_provider:embed("hello")
+assert(embedding.model == "compat-embed-model")
+assert(embedding.vector[1] == 0.1 and embedding.vector[2] == 0.2)
+assert(embedding_state.requests[1].path == "/v1/embeddings")
+assert(embedding_state.requests[1].authorization == nil)
+assert(embedding_state.requests[1].payload.model == "compat-embed-model")
+assert(embedding_state.requests[1].payload.input[1] == "hello")
+-- encoding_format stays out of the payload: float is the API default
+-- and strict local servers reject fields they do not implement.
+assert(embedding_state.requests[1].payload.encoding_format == nil)
+assert(embedding_state.requests[1].payload.dimensions == nil)
+
+-- Batch without index answers in input order; empty model falls back.
+embedding_provider = make_embedding_provider({
+    http_response(200, '{"model":"","data":['
+        .. '{"index":null,"embedding":[1,0]},'
+        .. '{"embedding":[0,1]}]}')
+})
+local batch = embedding_provider:embed_many({ "first", "second" })
+assert(batch[1].vector[1] == 1 and batch[2].vector[2] == 1)
+assert(batch[1].model == "compat-embed-model")
+assert(batch[2].model == "compat-embed-model")
+
+-- Batch with index restores input order and keeps the reported model.
+embedding_provider = make_embedding_provider({
+    http_response(200, JSON.encode({
+        model = "server-embed-model",
+        data = {
+            { index = 1, embedding = { 0, 1 } },
+            { index = 0, embedding = { 1, 0 } }
+        }
+    }))
+})
+batch = embedding_provider:embed_many({ "first", "second" })
+assert(batch[1].vector[1] == 1 and batch[2].vector[2] == 1)
+assert(batch[1].model == "server-embed-model")
+
+-- Configured dimensions are sent, the api_key goes as bearer, and a
+-- server that ignores dimensions fails explicitly instead of
+-- poisoning an index built for the configured size.
+embedding_provider, embedding_state = make_embedding_provider({
+    http_response(200, '{"data":[{"embedding":[0.1,0.2,0.3]}]}')
+}, { dimensions = 3, api_key = "test-key" })
+embedding = embedding_provider:embed("hello")
+assert(#embedding.vector == 3)
+assert(embedding_state.requests[1].payload.dimensions == 3)
+assert(embedding_state.requests[1].authorization == "Bearer test-key")
+
+embedding_provider = make_embedding_provider({
+    http_response(200, '{"data":[{"embedding":[0.1,0.2]}]}')
+}, { dimensions = 3 })
+assert_error(function()
+    return embedding_provider:embed("hello")
+end, "configured with dimensions = 3")
+
+assert_error(function()
+    return CompatibleEmbeddings.new({
+        model = "compat-embed-model",
+        base_url = "http://127.0.0.1:8080/v1",
+        dimensions = 0,
+        transport = { monotonic_ms = function() return 0 end }
+    })
+end, "dimensions must be a positive integer")
+
+-- Malformed embedding responses fail explicitly, never as empty or
+-- reordered results.
+local malformed_embeddings = {
+    { "invalid embeddings response", '{"model":"m"}' },
+    { "different number of embeddings",
+        '{"data":[{"embedding":[1]}]}' },
+    { "duplicate embedding indexes",
+        '{"data":[{"index":0,"embedding":[1]},'
+            .. '{"index":0,"embedding":[2]}]}' },
+    { "invalid embedding index",
+        '{"data":[{"index":-1,"embedding":[1]},'
+            .. '{"index":1,"embedding":[2]}]}' },
+    { "invalid embedding index",
+        '{"data":[{"index":"0","embedding":[1]},'
+            .. '{"index":1,"embedding":[2]}]}' },
+    { "incomplete embedding indexes",
+        '{"data":[{"index":0,"embedding":[1]},'
+            .. '{"index":2,"embedding":[2]}]}' },
+    { "invalid embedding item",
+        '{"data":[{"embedding":"aGVsbG8="},{"embedding":[2]}]}' },
+    { "inconsistent dimensions",
+        '{"data":[{"embedding":[1,2]},{"embedding":[3]}]}' },
+    { "invalid model name",
+        '{"model":42,"data":[{"embedding":[1]},{"embedding":[2]}]}' },
+    { "embeddings API returned an error: model loading",
+        '{"error":{"message":"model loading"}}' },
+    { "embeddings API returned an error: model loading",
+        '{"error":"model loading"}' }
+}
+for _, case in ipairs(malformed_embeddings) do
+    local malformed = make_embedding_provider({
+        http_response(200, case[2])
+    })
+    assert_error(function()
+        return malformed:embed_many({ "first", "second" })
+    end, case[1])
+end
+
+-- HTTP errors surface as upstream_http with status, like chat.
+embedding_provider = make_embedding_provider({
+    http_response(404, JSON.encode({
+        error = { message = "model not found" }
+    }))
+})
+err = assert_error(function()
+    return embedding_provider:embed("hello")
+end, "model not found")
+assert(Errors.is(err, "upstream_http"))
+assert(err.status == 404)
+
+-- Input validation mirrors the other embedding adapters.
+embedding_provider = make_embedding_provider({})
+assert_error(function()
+    return embedding_provider:embed("")
+end, "must be a string or an array of strings")
+assert_error(function()
+    return embedding_provider:embed_many({})
+end, "non-empty dense array")
+assert_error(function()
+    return embedding_provider:embed_many({ "ok", "" })
+end, "at index 2 must be a non-empty string")
+
+-- Async variants run over the worker transport.
+local async_provider, _, async_transport = make_embedding_provider({
+    http_response(200, '{"data":[{"embedding":[0.5,0.25]}]}'),
+    http_response(200, '{"data":[{"embedding":[1,0]},'
+        .. '{"embedding":[0,1]}]}')
+})
+embedding = async_provider:embed_async(
+    "hello", { _aither_transport = async_transport })
+assert(embedding.model == "compat-embed-model")
+assert(embedding.vector[1] == 0.5)
+batch = async_provider:embed_many_async(
+    { "first", "second" }, { _aither_transport = async_transport })
+assert(batch[1].vector[1] == 1 and batch[2].vector[2] == 1)
+
+-- Readiness checks the model list: local servers commonly implement
+-- GET /models without GET /models/{id}.
+local ready_provider, ready_state, ready_transport =
+    make_embedding_provider({
+        http_response(200, JSON.encode({
+            data = {
+                { id = "other-model" },
+                { id = "compat-embed-model" }
+            }
+        })),
+        http_response(200, JSON.encode({
+            data = { { id = "other-model" } }
+        })),
+        http_response(200, JSON.encode({ id = "compat-embed-model" }))
+    })
+assert(ready_provider:ready_async(
+    { _aither_transport = ready_transport }) == true)
+assert(ready_state.requests[1].path == "/v1/models")
+assert(ready_provider:ready_async(
+    { _aither_transport = ready_transport }) == false)
+assert(ready_provider:ready_async(
+    { _aither_transport = ready_transport }) == true)
 
 print("openai_compatible_test ok")

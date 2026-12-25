@@ -443,7 +443,13 @@ Runtime operations.
 Set `AITHER_EMBEDDING_PROVIDER=openai` to use OpenAI embeddings. Its base URL
 defaults to `https://api.openai.com/v1`; provide `AITHER_EMBEDDING_API_KEY` or
 `AITHER_EMBEDDING_API_KEY_FILE`. The provider uses the OpenAI Embeddings API
-and reorders batch results to match the input order.
+and reorders batch results to match the input order. Set
+`AITHER_EMBEDDING_PROVIDER=openai_compatible` with
+`AITHER_EMBEDDING_BASE_URL` pointing at a compatible server (for example a
+local llama.cpp or vLLM endpoint) to use its Embeddings API instead; the API
+key is optional there and readiness checks the server's `GET /models` list.
+See [providers](providers.md#openai-compatible) for the response shapes the
+compatible adapter accepts.
 
 Chat is optional. Set `AITHER_CHAT_MODEL` to enable it. When set,
 `AITHER_CHAT_PROVIDER` defaults to `ollama` and `AITHER_CHAT_BASE_URL` defaults

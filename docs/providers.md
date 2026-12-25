@@ -12,7 +12,7 @@ independent capabilities.
 | Ollama | Yes | Yes | Yes | Local by default; optional Ollama Cloud |
 | OpenAI | Yes | Yes | Yes | Responses API for chat; Embeddings API for vectors |
 | Anthropic | Yes | Yes | No | Messages API; model-supported tools and structured output |
-| OpenAI-compatible | Yes | Yes | No | Chat Completions API at a configurable `base_url` |
+| OpenAI-compatible | Yes | Yes | Yes | Chat Completions and Embeddings APIs at a configurable `base_url` |
 | Fake | Yes | Yes | Yes | Deterministic scripted provider for tests; no network. See [testing](testing.md) |
 
 Streaming support and request features are provider-specific. Unsupported
@@ -342,12 +342,13 @@ local provider = OpenAIChat.new({
 
 ## OpenAI-compatible
 
-The `openai_compatible` provider speaks the Chat Completions API and is
-separate from the OpenAI Responses adapter above. Point `base_url` at any
-compatible endpoint (hosted gateways, local servers such as llama.cpp or
-vLLM); it defaults to `https://api.openai.com/v1`. `api_key` is optional
-and is sent as a bearer token when configured; keys over HTTP are allowed
-only for loopback URLs.
+The `openai_compatible` provider speaks the Chat Completions and
+Embeddings APIs and is separate from the OpenAI Responses adapter above.
+Point `base_url` at any compatible endpoint (hosted gateways, local
+servers such as llama.cpp or vLLM); it defaults to
+`https://api.openai.com/v1`. `api_key` is optional and is sent as a
+bearer token when configured; keys over HTTP are allowed only for
+loopback URLs.
 
 ```lua
 local CompatibleChat = require("aither.providers.openai_compatible.chat")
@@ -359,14 +360,47 @@ local provider = CompatibleChat.new({
 })
 ```
 
-Supported subset: text, image, and wav/mp3 audio messages, reasoning
-content, streaming SSE with fragmented tool-call deltas, Runtime function
-tools, token usage (streaming requests ask for the final usage chunk via
-`stream_options.include_usage`), and structured output through
-`response_format` JSON Schema (`strict = false`). Servers that do not
-implement part of this subset fail explicitly at request time.
-Embeddings are not exposed by this provider; use the OpenAI or Ollama
-embedding adapters, or a host provider.
+Supported chat subset: text, image, and wav/mp3 audio messages,
+reasoning content, streaming SSE with fragmented tool-call deltas,
+Runtime function tools, token usage (streaming requests ask for the
+final usage chunk via `stream_options.include_usage`), and structured
+output through `response_format` JSON Schema (`strict = false`).
+Servers that do not implement part of this subset fail explicitly at
+request time.
+
+Embeddings use the same provider name and configuration shape, through
+`POST /embeddings` under `base_url`:
+
+```lua
+local runtime = HostBootstrap({
+    embedding = {
+        provider = "openai_compatible",
+        model = "your-embedding-model",
+        base_url = "http://127.0.0.1:8080/v1"
+        -- api_key = "...", -- optional
+        -- dimensions = 768 -- optional, only when the server honors it
+    }
+})
+```
+
+The embedding adapter is tolerant of local compatible servers, which do
+not all return the full OpenAI envelope: a missing, empty, or `null`
+response `model` falls back to the configured model, and a missing or
+`null` per-item `index` means the items answer in input order (items
+that do carry `index` are restored to input order). The request omits
+`encoding_format`, since float is the Embeddings API default and strict
+local servers reject fields they do not implement, and sends
+`dimensions` only when the host configured it; a response whose vector
+size differs from the configured `dimensions` fails explicitly instead
+of silently indexing a different space. There is no client-side batch
+cap: the server enforces its own limit. Readiness checks the model list
+(`GET /models`) for the configured model, because local servers
+commonly implement the list without `GET /models/{id}`. Malformed
+responses (wrong count, duplicate or incomplete indexes, inconsistent
+dimensions, non-vector items, an error payload) still fail explicitly.
+The OpenAI adapter above keeps requiring the complete envelope from
+`api.openai.com`; point it at OpenAI and this provider at compatible
+servers.
 
 ## Anthropic
 
