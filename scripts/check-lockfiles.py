@@ -9,9 +9,11 @@ exist on the registry yet. That window is declared entry by entry in
 scripts/lockfile-pending.json: every declared mismatch is printed as
 a warning, every undeclared mismatch fails, and a stale declaration
 fails too, so the exception cannot silently outlive the publish.
-After publishing, scripts/regenerate-lockfiles.py refreshes the
-lockfiles, clears the declarations and re-runs this check in
---strict mode, where no declaration is allowed.
+After publishing, the lockfiles-post-publish workflow runs
+scripts/regenerate-lockfiles.py, which refreshes the lockfiles,
+clears the declarations and re-runs this check in --strict mode,
+where no declaration is allowed, then opens the regeneration pull
+request.
 
 Usage:
     python3 scripts/check-lockfiles.py           # allow declared pending
@@ -141,7 +143,9 @@ def main(argv=None, root=ROOT):
         for failure in failures:
             print(f"  {failure}", file=sys.stderr)
         print(
-            "after npm publish run: python3 scripts/regenerate-lockfiles.py",
+            "after npm publish the lockfiles-post-publish workflow "
+            "regenerates them; manual fallback: "
+            "python3 scripts/regenerate-lockfiles.py",
             file=sys.stderr,
         )
         return 1

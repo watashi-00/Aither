@@ -1,0 +1,188 @@
+name: Regenerate lockfiles after npm publish
+
+# Lockfiles can only resolve the internal packages of a release once
+# that release exists on npm, so regeneration is a post-publish step.
+# The npm publish workflow calls this workflow after a publish that
+# actually happened, and it opens the regeneration pull request by
+# itself: no manual step is left to remember on release day. A manual
+# dispatch defaults to a dry run that changes nothing; dispatching
+# with dry_run=false is the recovery path if the automatic run was
+# missed. No repository secrets are used, only the workflow token.
+
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Print the regeneration plan and registry state without changing anything.
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the regeneration plan and registry state without changing anything.
+        required: false
+        type: boolean
+        default: true
+
+# contents: push the regeneration branch.
+# pull-requests: open or update the regeneration pull request.
+# actions: dispatch CI on the regeneration branch, because a pull
+# request opened with the workflow token does not trigger
+# pull_request workflows by itself.
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    concurrency:
+      group: lockfiles-post-publish
+      cancel-in-progress: false
+    env:
+      BASE_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      # Regeneration always targets the default branch, even when the
+      # publish that triggered this workflow ran from a release tag.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Dry run, print plan and registry state
+        if: inputs.dry_run
+        run: |
+          python3 scripts/regenerate-lockfiles.py --dry-run
+          python3 scripts/check-lockfiles.py
+          echo "Dry run only: no lockfile, branch or pull request was created." >> "$GITHUB_STEP_SUMMARY"
+
+      # The script waits for the published packages to become visible
+      # on the registry and changes nothing while any is missing, so
+      # registry propagation cannot leave half-regenerated lockfiles.
+      - name: Regenerate lockfiles and clear pending declarations
+        if: ${{ !inputs.dry_run }}
+        run: >-
+          python3 scripts/regenerate-lockfiles.py
+          --registry-attempts 30 --registry-delay 20
+
+      - name: Verify lockfiles in strict mode
+        if: ${{ !inputs.dry_run }}
+        run: python3 scripts/check-lockfiles.py --strict
+
+      # A frozen install per project proves each regenerated lockfile
+      # installs exactly what it resolves, including the internal
+      # packages fetched from the registry.
+      - name: Prove frozen installs from the regenerated lockfiles
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          for project in sdks/aither-js \
+              examples/quickstart/javascript \
+              examples/quickstart/web; do
+            echo "npm ci --prefix $project"
+            npm ci --ignore-scripts --no-audit --no-fund --prefix "$project"
+          done
+
+      - name: Open or update the regeneration pull request
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CI_RUNS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/ci.yml
+        run: |
+          set -euo pipefail
+          allowed=(
+            sdks/aither-js/package-lock.json
+            examples/quickstart/javascript/package-lock.json
+            examples/quickstart/web/package-lock.json
+            scripts/lockfile-pending.json
+          )
+          unexpected=$(git status --porcelain --untracked-files=all \
+            | cut -c4- | grep -vxF -f <(printf '%s\n' "${allowed[@]}") || true)
+          if [[ -n "$unexpected" ]]; then
+            echo "Regeneration changed files outside the lockfile set:" >&2
+            echo "$unexpected" >&2
+            exit 1
+          fi
+          if [[ -z "$(git status --porcelain -- "${allowed[@]}")" ]]; then
+            echo "Lockfiles already regenerated; nothing to open." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          version=$(cat VERSION)
+          branch="ci/regenerate-lockfiles-v$version"
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add -- "${allowed[@]}"
+          git commit -m "ci(lockfiles): regenerate lockfiles for v$version"
+          if git ls-remote --exit-code --heads origin "$branch" \
+              > /dev/null; then
+            git fetch origin "$branch:refs/remotes/origin/$branch"
+            lease=$(git rev-parse "refs/remotes/origin/$branch")
+            git push --force-with-lease="$branch:$lease" origin "$branch"
+          else
+            git push origin "$branch"
+          fi
+
+          # A pull request opened with the workflow token does not
+          # trigger pull_request workflows, so dispatch CI on the
+          # branch explicitly; workflow_dispatch is the documented
+          # exception to that rule.
+          gh workflow run ci.yml --ref "$branch"
+
+          body="$RUNNER_TEMP/lockfiles-pr-body.md"
+          {
+            echo "## Summary"
+            echo
+            echo "Regenerates the committed npm lockfiles now that the"
+            echo "v$version internal packages exist on npm, and clears the"
+            echo "declared pending mismatches in"
+            echo "\`scripts/lockfile-pending.json\`. Opened automatically"
+            echo "by the post-publish lockfile workflow; the branch is"
+            echo "owned by that workflow and force-pushed on reruns."
+            echo
+            echo "## Related issue"
+            echo
+            echo "None"
+            echo
+            echo "## Validation"
+            echo
+            echo "- \`scripts/regenerate-lockfiles.py\` regenerated every"
+            echo "  lockfile after verifying each internal package at"
+            echo "  v$version on the npm registry."
+            echo "- \`scripts/check-lockfiles.py --strict\` passed with no"
+            echo "  pending declarations left."
+            echo "- \`npm ci --ignore-scripts\` frozen installs passed for"
+            echo "  \`sdks/aither-js\`, \`examples/quickstart/javascript\`"
+            echo "  and \`examples/quickstart/web\`."
+            echo "- Workflow run: $RUN_URL"
+            echo "- CI dispatched on this branch: $CI_RUNS_URL"
+            echo "  (a pull request opened with the workflow token does"
+            echo "  not trigger pull_request workflows by itself)."
+            echo
+            echo "## Compatibility or operational impact"
+            echo
+            echo "None. Lockfiles and the pending declaration list only."
+          } > "$body"
+
+          title="ci(lockfiles): regenerate lockfiles for v$version"
+          number=$(gh pr list --head "$branch" --state open \
+            --json number --jq '.[0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh pr edit "$number" --title "$title" --body-file "$body"
+            url=$(gh pr view "$number" --json url --jq .url)
+          else
+            url=$(gh pr create --base "$BASE_BRANCH" --head "$branch" \
+              --title "$title" --body-file "$body")
+          fi
+          echo "Regeneration pull request: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "$url"

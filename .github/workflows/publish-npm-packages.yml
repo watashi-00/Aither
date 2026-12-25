@@ -23,6 +23,10 @@ on:
         required: false
         type: string
         default: ""
+    outputs:
+      published:
+        description: True only when the publish job actually published to npm, false for validation runs and fork runs without a token.
+        value: ${{ jobs.publish.outputs.published }}
     secrets:
       NPM_TOKEN:
         required: false
@@ -73,6 +77,8 @@ jobs:
     if: github.event_name == 'release' || (github.event_name == 'push' && startsWith(github.ref_name, 'npm-v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     needs: validate
     runs-on: ubuntu-22.04
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/setup-node@v6
         with:
@@ -86,6 +92,7 @@ jobs:
           path: npm-artifact
 
       - name: Publish platform packages and main SDK
+        id: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         shell: bash
@@ -95,6 +102,7 @@ jobs:
           if [[ -z "$NODE_AUTH_TOKEN" ]]; then
             if [[ "${{ github.event.repository.fork }}" == "true" ]]; then
               echo "::warning::NPM_TOKEN is not configured in this fork; npm publish skipped."
+              echo "published=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "Missing GitHub Actions secret NPM_TOKEN."
@@ -147,3 +155,4 @@ jobs:
           publish_package "aither-runtime-sdk-js-win32-x64"
           publish_package "aither-runtime-sdk-js-darwin-arm64"
           publish_package "aither-runtime-sdk-js"
+          echo "published=true" >> "$GITHUB_OUTPUT"

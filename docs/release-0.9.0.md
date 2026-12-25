@@ -176,12 +176,13 @@ exist.
   exist only between the 0.9.0 version bump and npm publish are
   declared entry by entry in `scripts/lockfile-pending.json` and
   printed as warnings; anything undeclared, and any declaration left
-  behind after the mismatch is gone, fails. After publishing 0.9.0 to
-  npm, run `python3 scripts/regenerate-lockfiles.py` as the
-  regeneration commit: it refreshes every lockfile, clears the pending
-  declarations and verifies in strict mode. Until that commit lands,
-  installing from the JavaScript quickstart lockfile is not a supported
-  path to 0.9.0.
+  behind after the mismatch is gone, fails. After 0.9.0 is published
+  to npm, the `lockfiles-post-publish` workflow regenerates every
+  lockfile by itself, clears the pending declarations, verifies in
+  strict mode and opens the regeneration pull request, so no manual
+  release-day step is left to remember. Until that pull request
+  lands, installing from the JavaScript quickstart lockfile is not a
+  supported path to 0.9.0.
 
 ## Breaking changes and removed APIs
 
@@ -325,5 +326,5 @@ quota resets:
       gain in the same benchmark.
 - [ ] Release mechanics rehearsed: one deployment bundle, quota
       measured before tag, manual Maven Central Publish step, lockfile
-      regeneration commit after npm publish, site rebuild check as a
-      post-release step.
+      regeneration pull request opened automatically after npm
+      publish, site rebuild check as a post-release step.
