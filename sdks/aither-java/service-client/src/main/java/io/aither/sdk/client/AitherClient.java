@@ -705,6 +705,7 @@ public final class AitherClient implements AutoCloseable {
             requireNonNegativeLong(response, "scanned"),
             requireNonNegativeLong(response, "reindexed"),
             requireNonNegativeLong(response, "skipped_matching"),
+            requireNonNegativeLong(response, "skipped_tombstoned"),
             requireNonNegativeLong(response, "deleted_stale")
         );
     }

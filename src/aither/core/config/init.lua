@@ -600,12 +600,13 @@ end
 ---@field dimensions integer Stored vector dimensionality.
 
 ---@class AitherScanEntriesOptions : AitherVectorStoreOptions
----@field limit integer Maximum entries per page.
+---@field limit integer Maximum entries plus tombstoned IDs per page.
 ---@field cursor string? Opaque cursor from the previous page.
 ---@field allow_missing boolean? Scan a not-yet-created table or collection as empty without creating it; used for the target snapshot of a source migration.
 
 ---@class AitherScanEntriesPage
 ---@field entries AitherScannedEntry[]
+---@field tombstoned_ids string[]? IDs deleted from this store and not present as entries; entries plus tombstoned IDs stay within the page limit and share the cursor. Stores without tombstones omit the field.
 ---@field next_cursor string? Present when another page exists.
 
 ---@class AitherEmbeddingMigrationOptions
@@ -637,15 +638,16 @@ end
 ---@field dimensions integer Embedding dimensions entries were reindexed with.
 ---@field scanned integer Stored entries scanned in the source.
 ---@field reindexed integer Entries embedded and upserted into the configured store.
----@field skipped_matching integer In-place entries already current and left untouched.
+---@field skipped_matching integer Entries already current in the target and left untouched.
+---@field skipped_tombstoned integer Source entries skipped because the ID was deleted from the target store, which recorded a tombstone.
 ---@field deleted_stale integer Source entries deleted after migration when delete_stale was set.
 
 ---@class AitherVectorStore
 ---@field upsert fun(self: AitherVectorStore, entries: AitherVectorStoreEntry[], options?: AitherVectorStoreOptions)
 ---@field search fun(self: AitherVectorStore, vector: number[], options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
----@field delete? fun(self: AitherVectorStore, document_ids: string[], options?: AitherVectorStoreOptions): integer, string? Number of documents actually deleted.
----@field delete_matching? fun(self: AitherVectorStore, filter: table, options?: table): integer, string? Delete documents whose metadata matches the equality filter, honoring options.exclude_ids.
----@field scan_entries? fun(self: AitherVectorStore, options: AitherScanEntriesOptions): AitherScanEntriesPage Page stored documents with their embedding model and dimensions, without vectors, for embedding migration.
+---@field delete? fun(self: AitherVectorStore, document_ids: string[], options?: AitherVectorStoreOptions): integer, string? Delete documents by ID and record a tombstone for every requested ID, even one not present, so a later source migration does not re-add it; returns the number of documents actually present and removed. An explicit upsert clears the tombstone.
+---@field delete_matching? fun(self: AitherVectorStore, filter: table, options?: table): integer, string? Delete documents whose metadata matches the equality filter, honoring options.exclude_ids, and record a tombstone for every document removed.
+---@field scan_entries? fun(self: AitherVectorStore, options: AitherScanEntriesOptions): AitherScanEntriesPage Page stored documents with their embedding model and dimensions, without vectors, plus tombstoned IDs, for embedding migration.
 ---@field dimensions? integer Fixed vector dimensions of the store, when the backend enforces one size.
 ---@field supports_metadata_filter? boolean True when search honors options.filter.
 ---@field supports_min_score? boolean True when search honors options.min_score inclusively in its own score scale.

@@ -51,7 +51,8 @@ local function search_options(extra)
 end
 
 -- Shared VectorStore scenario: upsert, ranked search, metadata
--- filter, delete_matching with exclude_ids (reindex cleanup), delete.
+-- filter, delete_matching with exclude_ids (reindex cleanup), delete,
+-- and the tombstones those deletes leave for migration reruns.
 local function exercise_vector_store(name, store)
     assert(store.supports_metadata_filter == true, name)
     assert(store.supports_min_score == true, name)
@@ -131,6 +132,41 @@ local function exercise_vector_store(name, store)
 
     assert(store:delete({ chunk1 }) == 1, name .. " delete")
     assert(store:delete({ chunk1 }) == 0, name .. " delete again")
+
+    -- Every delete above left a tombstone: delete_matching for chunk2
+    -- and other, delete for chunk1. Search stays empty and the scan
+    -- reports the three deleted IDs instead of entries, so a source
+    -- migration rerun would skip them.
+    assert(#store:search({ 1, 0, 0 }, search_options()) == 0,
+        name .. " search after deletes")
+    local tombstoned = {}
+    local tombstone_cursor
+    repeat
+        local page = store:scan_entries({
+            limit = 2, cursor = tombstone_cursor
+        })
+        assert(#page.entries == 0, name .. " tombstone scan entries")
+        assert(#page.tombstoned_ids <= 2,
+            name .. " tombstone scan page size")
+        for _, id in ipairs(page.tombstoned_ids) do
+            tombstoned[id] = true
+        end
+        tombstone_cursor = page.next_cursor
+    until tombstone_cursor == nil
+    assert(tombstoned[chunk1] and tombstoned[chunk2]
+        and tombstoned[other], name .. " tombstone coverage")
+
+    -- An explicit upsert clears the tombstone for that ID only.
+    assert(store:upsert({
+        entry(chunk1, "alpha document", "acme", { 1, 0, 0 })
+    }) == true, name .. " upsert after delete")
+    local revived = store:scan_entries({ limit = 10 })
+    assert(#revived.entries == 1, name .. " revived entry count")
+    assert(revived.entries[1].document.id == chunk1,
+        name .. " revived entry id")
+    assert(#revived.tombstoned_ids == 2,
+        name .. " remaining tombstones")
+    assert(store:delete({ chunk1 }) == 1, name .. " final delete")
     if store.close then
         assert(store:close() == true, name .. " close")
     end

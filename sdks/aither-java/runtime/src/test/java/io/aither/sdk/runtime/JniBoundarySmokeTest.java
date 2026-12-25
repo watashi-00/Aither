@@ -791,6 +791,7 @@ public final class JniBoundarySmokeTest {
                 if (reindex.scanned() != 1
                     || reindex.reindexed() != 0
                     || reindex.skippedMatching() != 1
+                    || reindex.skippedTombstoned() != 0
                     || reindex.deletedStale() != 0) {
                     throw new AssertionError(
                         "Reindex result was not mapped correctly: " + reindex

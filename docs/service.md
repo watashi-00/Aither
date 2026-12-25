@@ -353,7 +353,7 @@ metadata. Both accept an optional `options` object with `batch_size`
 
 ```json
 {"model":"example-model","dimensions":3,"scanned":10,"reindexed":6,
- "skipped_matching":4,"deleted_stale":0}
+ "skipped_matching":4,"skipped_tombstoned":0,"deleted_stale":0}
 ```
 
 Migration from a source store is not exposed over HTTP, because a source

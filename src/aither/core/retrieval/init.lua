@@ -1066,8 +1066,11 @@ local function validate_scanned_entry(entry, operation)
 end
 
 -- Page through scan_entries, validating the adapter contract as it goes:
--- bounded pages, dense entries, no duplicate document IDs, and a cursor
--- that always makes progress. A store that violates the contract fails
+-- bounded pages, dense entries, no duplicate document IDs across entries
+-- and tombstones, and a cursor that always makes progress. A tombstone
+-- records an ID deleted from the store, so a source migration can tell
+-- "deleted from the target" apart from "never migrated" and skip the ID
+-- instead of resurrecting it. A store that violates the contract fails
 -- the migration instead of silently skipping or double counting entries.
 local function scan_store(
     config, store, batch_size, operation, on_page, context, transport,
@@ -1099,10 +1102,25 @@ local function scan_store(
                     .. "entries array"), 0)
         end
         local is_dense, count = Validation.is_dense_array(page.entries)
-        if not is_dense or count > batch_size then
+        local tombstoned_ids = page.tombstoned_ids
+        local tombstone_count = 0
+        if tombstoned_ids ~= nil then
+            local tombstones_dense
+            tombstones_dense, tombstone_count =
+                Validation.is_dense_array(tombstoned_ids)
+            if not tombstones_dense then
+                error(migration_error("stored_entry_invalid", operation,
+                    "VectorStore scan_entries returned a non-dense "
+                        .. "tombstoned_ids array"), 0)
+            end
+        else
+            tombstoned_ids = {}
+        end
+        if not is_dense or count + tombstone_count > batch_size then
             error(migration_error("stored_entry_invalid", operation,
-                "VectorStore scan_entries returned more entries than the "
-                    .. "requested limit or a non-dense array"), 0)
+                "VectorStore scan_entries returned more entries and "
+                    .. "tombstoned IDs than the requested limit or a "
+                    .. "non-dense array"), 0)
         end
         local entries = {}
         for index = 1, count do
@@ -1115,13 +1133,27 @@ local function scan_store(
             seen_ids[entry.document.id] = true
             entries[index] = entry
         end
+        for index = 1, tombstone_count do
+            local id = tombstoned_ids[index]
+            if not Validation.is_non_empty_string(id) then
+                error(migration_error("stored_entry_invalid", operation,
+                    "VectorStore scan_entries returned an invalid "
+                        .. "tombstoned ID"), 0)
+            end
+            if seen_ids[id] then
+                error(migration_error("stored_entry_invalid", operation,
+                    "VectorStore scan_entries returned document '"
+                        .. id .. "' more than once"), 0)
+            end
+            seen_ids[id] = true
+        end
         -- Validate the cursor before handing the page to the caller:
         -- a repeating cursor must fail the scan before this page is
         -- written anywhere, not after.
         local next_cursor = page.next_cursor
         if next_cursor ~= nil
             and (not Validation.is_non_empty_string(next_cursor)
-                or count == 0
+                or count + tombstone_count == 0
                 or next_cursor == cursor
                 or seen_cursors[next_cursor]) then
             error(migration_error("stored_entry_invalid", operation,
@@ -1129,8 +1161,8 @@ local function scan_store(
                     .. "not make progress"), 0)
         end
         scanned = scanned + count
-        if count > 0 then
-            on_page(entries)
+        if count > 0 or tombstone_count > 0 then
+            on_page(entries, tombstoned_ids)
         end
         if next_cursor == nil then
             return scanned
@@ -1251,24 +1283,30 @@ local function reindex_embeddings_impl(
     -- the older source copy. Snapshot the target first: an ID already
     -- in the target with different text or metadata is a conflict and
     -- aborts before any write, and an ID already migrated identically
-    -- is skipped instead of being re-embedded over itself. IDs deleted
-    -- only from the target while the source still holds them cannot be
-    -- told apart from IDs never migrated, so a rerun re-adds them;
-    -- delete from the source (or use delete_stale) to retire an ID.
+    -- is skipped instead of being re-embedded over itself. An ID
+    -- deleted from the target carries a tombstone there, so a rerun
+    -- skips it instead of resurrecting the source copy; an explicit
+    -- index_documents or upsert of that ID clears the tombstone. A
+    -- custom target store that reports no tombstones keeps the old
+    -- behavior and a rerun re-adds IDs deleted only from it.
     local target_entries = {}
+    local target_tombstones = {}
     if from_source then
         require_scan_store(target_store, "reindex_embeddings", "Target")
         -- A fresh target table or collection does not exist yet and
         -- scans as empty without being created; every other scan of a
         -- missing store fails explicitly.
         scan_store(config, target_store, normalized.batch_size,
-            "reindex_embeddings", function(entries)
+            "reindex_embeddings", function(entries, tombstoned_ids)
                 for _, entry in ipairs(entries) do
                     target_entries[entry.document.id] = {
                         document_json = JSON.encode(entry.document),
                         model = entry.model,
                         dimensions = entry.dimensions
                     }
+                end
+                for _, id in ipairs(tombstoned_ids) do
+                    target_tombstones[id] = true
                 end
             end, context, transport, true)
     end
@@ -1303,6 +1341,7 @@ local function reindex_embeddings_impl(
 
     local reindexed = 0
     local skipped_matching = 0
+    local skipped_tombstoned = 0
     local migrated_ids = {}
     local deleted_stale = 0
 
@@ -1314,6 +1353,7 @@ local function reindex_embeddings_impl(
             failure.operation = "reindex_embeddings"
             failure.reindexed_count = reindexed
             failure.skipped_matching = skipped_matching
+            failure.skipped_tombstoned = skipped_tombstoned
             failure.deleted_stale_count = deleted_stale
             failure.delete_stale_pending = normalized.delete_stale
             error(failure, 0)
@@ -1322,7 +1362,9 @@ local function reindex_embeddings_impl(
             .. " entries were reindexed and confirmed in the target "
             .. "before the failure and remain searchable, "
             .. skipped_matching .. " already-current entries were "
-            .. "skipped, and " .. deleted_stale
+            .. "skipped, " .. skipped_tombstoned
+            .. " entries deleted from the target were skipped, and "
+            .. deleted_stale
             .. " stale source entries were deleted; entries not yet "
             .. "processed keep their previous state, so fix the cause "
             .. "and rerun the migration to resume"
@@ -1345,7 +1387,14 @@ local function reindex_embeddings_impl(
             for _, entry in ipairs(entries) do
                 local existing = from_source
                     and target_entries[entry.document.id] or nil
-                if existing
+                if from_source
+                    and target_tombstones[entry.document.id] then
+                    -- Deleted from the target after an earlier
+                    -- migration (or before this one): the tombstone
+                    -- is the deletion intent, so the source copy is
+                    -- not re-added and delete_stale leaves it alone.
+                    skipped_tombstoned = skipped_tombstoned + 1
+                elseif existing
                     and existing.model == target.model
                     and existing.dimensions == target.dimensions then
                     -- Already migrated identically (checked in
@@ -1464,6 +1513,7 @@ local function reindex_embeddings_impl(
         scanned = scanned,
         reindexed = reindexed,
         skipped_matching = skipped_matching,
+        skipped_tombstoned = skipped_tombstoned,
         deleted_stale = deleted_stale
     }
 end
