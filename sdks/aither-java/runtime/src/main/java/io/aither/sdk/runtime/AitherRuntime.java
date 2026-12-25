@@ -572,7 +572,6 @@ public final class AitherRuntime implements AutoCloseable {
         );
     }
 
-
     /**
      * Reports how stored entries line up with the current embedding
      * model. Search filters by model and dimensions, so stale entries
