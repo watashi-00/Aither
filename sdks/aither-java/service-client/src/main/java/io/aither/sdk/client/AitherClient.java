@@ -15,7 +15,6 @@ import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
 import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
-import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.PersistenceStatus;
@@ -450,50 +449,25 @@ public final class AitherClient implements AutoCloseable {
     }
 
     public List<VectorSearchResult> retrieve(String query, int limit) {
-        return retrieve(query, RetrieveOptions.limit(limit));
+        return withOpenClient(() -> retrieveOpen(query, limit));
     }
 
-    /**
-     * Retrieves results honoring the metadata filter and the inclusive
-     * {@code minScore} threshold in the store's own score scale. A
-     * store without declared support for either fails explicitly.
-     */
-    public List<VectorSearchResult> retrieve(
-        String query,
-        RetrieveOptions options
-    ) {
-        Objects.requireNonNull(options, "options");
-        return withOpenClient(() -> retrieveOpen(query, options));
-    }
-
-    private List<VectorSearchResult> retrieveOpen(
-        String query,
-        RetrieveOptions options
-    ) {
+    private List<VectorSearchResult> retrieveOpen(String query, int limit) {
         Objects.requireNonNull(query, "query");
         if (query.isBlank()) {
             throw new IllegalArgumentException("query must not be blank");
         }
-        if (options.limit() > MAX_RESULTS) {
+        if (limit <= 0 || limit > MAX_RESULTS) {
             throw new IllegalArgumentException(
                 "limit must be between 1 and " + MAX_RESULTS
             );
         }
         if (transport == Transport.EMBEDDED) {
-            return embeddedRuntime.retrieve(query, options);
+            return embeddedRuntime.retrieve(query, limit);
         }
 
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("query", query);
-        payload.put("limit", options.limit());
-        if (options.filter() != null) {
-            payload.put("filter", options.filter());
-        }
-        if (options.minScore() != null) {
-            payload.put("min_score", options.minScore());
-        }
         JsonNode values = requireArrayField(
-            post("/v1/retrieve", payload),
+            post("/v1/retrieve", Map.of("query", query, "limit", limit)),
             "results"
         );
         List<VectorSearchResult> results = new ArrayList<>(values.size());

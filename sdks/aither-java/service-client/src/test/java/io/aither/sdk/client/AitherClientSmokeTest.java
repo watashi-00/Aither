@@ -16,7 +16,6 @@ import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
 import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
-import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.PersistenceStatus;
@@ -59,8 +58,6 @@ public final class AitherClientSmokeTest {
         AtomicInteger requestCount = new AtomicInteger();
         AtomicReference<String> authorizationHeader = new AtomicReference<>();
         AtomicReference<String> requestIdHeader = new AtomicReference<>();
-        AtomicReference<JsonNode> lastRetrieveRequest =
-            new AtomicReference<>();
         HttpServer server = HttpServer.create(
             new InetSocketAddress("127.0.0.1", 0),
             0
@@ -165,7 +162,6 @@ public final class AitherClientSmokeTest {
                     "deleted_stale", 0
                 );
             } else if (path.equals("/v1/retrieve")) {
-                lastRetrieveRequest.set(request);
                 response = Map.of(
                     "results",
                     List.of(Map.of(
@@ -240,8 +236,7 @@ public final class AitherClientSmokeTest {
         try {
             testMigrationDimensionRange();
             testDeploymentConfiguration();
-            testServiceOnly(
-                serviceUri, requestCount, requestIdHeader, lastRetrieveRequest);
+            testServiceOnly(serviceUri, requestCount, requestIdHeader);
             testBearerToken(serviceUri, authorizationHeader, requestIdHeader);
             testBearerTokenSecurityPolicy();
             testHttpsServiceClient();
@@ -299,8 +294,7 @@ public final class AitherClientSmokeTest {
     private static void testServiceOnly(
         URI serviceUri,
         AtomicInteger requestCount,
-        AtomicReference<String> requestIdHeader,
-        AtomicReference<JsonNode> lastRetrieveRequest
+        AtomicReference<String> requestIdHeader
     ) {
         try (AitherClient client = AitherClient.builder()
             .mode(AitherClient.Mode.SERVICE_ONLY)
@@ -356,23 +350,6 @@ public final class AitherClientSmokeTest {
             check(results.get(0).document().id().equals("doc-1"), "retrieved document id");
             check(results.get(0).document().metadata().get("source").equals("test"),
                 "retrieved metadata");
-            check(!lastRetrieveRequest.get().has("min_score"),
-                "plain retrieve sends no min_score");
-
-            List<VectorSearchResult> thresholded = client.retrieve(
-                "query",
-                RetrieveOptions.builder(5)
-                    .filter(Map.of("source", "test"))
-                    .minScore(0.5)
-                    .build()
-            );
-            check(thresholded.size() == 1, "thresholded retrieval count");
-            check(lastRetrieveRequest.get().get("min_score").asDouble() == 0.5,
-                "retrieve sends min_score");
-            check("test".equals(
-                    lastRetrieveRequest.get().get("filter")
-                        .get("source").asText()),
-                "retrieve sends filter");
 
             EmbeddingIndexStatus indexStatus = client.embeddingIndexStatus(
                 EmbeddingMigrationOptions.builder().batchSize(2).build()
@@ -459,7 +436,7 @@ public final class AitherClientSmokeTest {
                 );
             }
         }
-        check(requestCount.get() == 16, "SERVICE_ONLY request count");
+        check(requestCount.get() == 15, "SERVICE_ONLY request count");
     }
 
     private static void testServiceOnlyFailsWhenUnavailable() throws IOException {
