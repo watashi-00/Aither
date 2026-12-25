@@ -60,7 +60,12 @@ exist.
   embedding model differs from the probed target. Scanning never creates
   a missing PostgreSQL table or Qdrant collection, HTTP `batch_size` is
   capped at the service batch limit, and a dimension-mismatched retrieve
-  fails with `409` instead of a generic server error.
+  fails with `409` and code `vector_dimension_mismatch` instead of a
+  generic server error. A queued outbox write is declared
+  `persistence_pending`, a target ID already holding different text or
+  metadata aborts with `target_conflict` before any write, and a scan
+  cursor that repeats is rejected instead of looping (#321, hardened
+  in #325).
 - Cancellation interrupts an in-flight provider call instead of only
   taking effect between steps. A cancelled call is not retried and does
   not fall back to another provider. Embedding, retrieval, indexing,
@@ -74,7 +79,7 @@ exist.
   the cancelled error declares the confirmed partial state
   (`indexed_count`/`cleanup_pending`,
   `reindexed_count`/`delete_stale_pending`) instead of leaving the
-  caller to guess what persisted.
+  caller to guess what persisted (#331).
 - The `openai_compatible` provider now exposes embeddings, not only
   chat: configure it as the embedding provider with the same `model`,
   `base_url`, and optional `api_key`, and it calls `POST /embeddings`
@@ -85,7 +90,8 @@ exist.
   server returns a different vector size, and checks readiness against
   the `GET /models` list that local servers implement. The OpenAI
   adapter keeps requiring the complete envelope from
-  `api.openai.com`.
+  `api.openai.com`. The standalone service accepts the same provider
+  through `AITHER_EMBEDDING_PROVIDER=openai_compatible` (#322).
 - Native builds compile the bundled Lua 5.5.1 sources from the pinned
   Umbra fork commit `7579fc9d7ed90240487251dfb69168f8e64e9294`,
   byte-identical to the upstream v5.5.1 tag, with per-platform build
@@ -109,7 +115,7 @@ exist.
   count to equal the document count, which a chunked response can never
   satisfy, and now accepts the chunk count when chunking is enabled. The
   Java quickstart indexes through Runtime chunking instead of its own
-  divergent splitter and migrates saved chunk IDs on restore.
+  divergent splitter and migrates saved chunk IDs on restore (#333).
 - Retrieval gained an inclusive `min_score` threshold in the store's own
   score scale, pushed into every built-in store's search before the limit
   (in-memory heap skip, PostgreSQL score condition inside the filtered
@@ -125,7 +131,8 @@ exist.
   reranking, and query expansion stay out of the 1.0 contract by recorded
   decision (#323), with the host extension points (host-supplied adapter,
   host-side composition, Lua extension capability) documented in the
-  retrieval guide.
+  retrieval guide (#326). An empty result, including a threshold above
+  every score, returns an empty list in both SDKs (#334).
 - Retrieval quality is now measured, not only plumbed:
   `benchmarks/retrieval/` indexes a versioned 40-document corpus through
   the Runtime with a real Ollama embedding model and reports recall@k and
@@ -139,7 +146,7 @@ exist.
   (nomic-embed-text, 768 dimensions) reached recall@1 0.9688 (31/32, 95%
   Wilson interval 0.8426 to 0.9945) and MRR 0.9844 in every configuration
   on that small corpus; the limits of that measurement are recorded with
-  it.
+  it (#324).
 - Repository maintenance, not shipped behavior: Dependabot now watches
   GitHub Actions, Maven, and npm dependencies (#303), and the manual
   publish workflows resolve the commit of an explicit `darwin_tag`
@@ -236,7 +243,16 @@ spending the grace period deliberately, not retrying blindly.
 ## Validation before tag
 
 - Candidate builds from this branch validated in AitherTest on the
-  maintainer machine, not published packages.
+  maintainer machine, not published packages. The RAG delta merged
+  after that round (#322, #324, #325, #326, #331, #333) was
+  validated the same way against local candidate builds of merged
+  main in both SDKs: chunking and metadata filter, inclusive
+  `min_score`, `openai_compatible` embeddings against a local
+  server, PostgreSQL embedding migration and reindex, and
+  cancellation, plus the series 2 evaluation rerun reproducing the
+  recorded numbers. That round found JavaScript empty results
+  returning `{}` instead of `[]`, fixed in #334 and revalidated
+  against the merged main.
 - Full CI green on the preparation pull request, checks listed before
   merge. The only accepted red is `docker-service` failing on a Docker
   Hub 429, rerun on that job only.
