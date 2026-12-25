@@ -1,173 +1,1466 @@
 {
-  "description": "Small versioned retrieval quality corpus. Each query has exactly one expected source document among 40 documents; 8 documents are distractors with no query, and several topics have near neighbours on purpose, so ranking has to separate related topics rather than unrelated ones.",
+  "description": "Versioned retrieval quality corpus. Each query has exactly one expected source document among 120 documents; 24 documents are distractors with no query, and topics sit in clusters with named near neighbours, so ranking has to separate related topics rather than unrelated ones. Corpus v2 keeps the 40 documents and 32 queries of v1 verbatim and adds 80 documents and 64 queries, including longer documents so chunking configurations differ more than they did on uniformly short text.",
   "documents": [
     {
       "id": "wal-checkpoint",
+      "provenance": {
+        "cluster": "storage",
+        "near_neighbors": [
+          "journaling-filesystem",
+          "group-commit"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A write-ahead log records every change before the data page it modifies is flushed to disk. Recovery replays log records after the last checkpoint to rebuild committed state that never reached the data files.\n\nA checkpoint writes dirty pages to disk and records a log position, so recovery can start from that position instead of scanning the whole log. Checkpoints that run too often add write amplification, while rare checkpoints make crash recovery replay a long tail of records.\n\nThe log is usually appended sequentially and fsynced before a transaction is acknowledged, which trades commit latency for durability. Group commit batches several transactions into one fsync to amortize that cost."
     },
     {
       "id": "btree-index",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "lsm-tree",
+          "index-only-scan"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A B-tree index keeps keys sorted across balanced pages, so a lookup descends a few levels from root to leaf and range scans walk leaves in key order. Fanout is high because internal pages store only separator keys and child pointers.\n\nInserting into a full leaf splits it into two pages and promotes a separator key to the parent, which keeps the tree balanced at the cost of occasional page rewrites. Fill factor settings leave free space in pages to delay splits when inserts arrive in random order.\n\nComposite indexes order entries by the first column, then the second, so a query filtering only on the second column cannot use the ordering efficiently. Covering indexes store extra columns in the leaf so the query avoids visiting the table heap."
     },
     {
       "id": "mvcc",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "snapshot-isolation",
+          "serializable-snapshot-isolation"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Multiversion concurrency control keeps several versions of a row, each stamped with the transaction that created and deleted it. A reader sees the newest version committed before its snapshot, so readers never block writers and writers never block readers.\n\nOld versions accumulate until vacuum or garbage collection proves no active snapshot can still see them. A long-running transaction pins old versions and makes the table bloat even when updates are small.\n\nWrite conflicts are detected when two transactions update the same row concurrently; one waits or aborts depending on the isolation level. Serializable isolation adds predicate checks so phantom reads cannot slip through a snapshot."
     },
     {
       "id": "tcp-congestion",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "quic-streams",
+          "tcp-nagle-delay"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "TCP senders limit unacknowledged bytes with a congestion window that grows while acknowledgements arrive and shrinks sharply when loss is detected. Slow start doubles the window each round trip until loss or a threshold, then congestion avoidance grows it roughly linearly.\n\nPacket loss is treated as a congestion signal, so a lossy wireless link can throttle a connection that has plenty of bandwidth. Modern algorithms such as BBR model bottleneck bandwidth and round-trip propagation delay instead of reacting only to loss.\n\nRetransmission timers back off exponentially when acknowledgements stop arriving, which protects a congested path from retry storms. Nagle's algorithm delays small writes to coalesce them, at the cost of latency for interactive traffic."
     },
     {
       "id": "dns-resolution",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "dnssec-validation",
+          "bgp-path-selection"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A stub resolver asks a recursive resolver, which walks from the root servers to the top-level domain and then to the authoritative server for the name. Each answer carries a time to live that bounds how long caches may reuse it.\n\nNegative answers are cached too, so repeated lookups for a name that does not exist do not hammer authoritative servers. The negative cache lifetime comes from the zone's start-of-authority record.\n\nA CNAME record aliases one name to another and forces an extra lookup for the target. DNS over HTTPS encrypts queries between the stub and the recursive resolver, but the recursive resolver still sees every name it resolves."
     },
     {
       "id": "tls-handshake",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "quic-streams",
+          "hsts"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "In a TLS 1.3 handshake the client sends key shares in its first message, so the server can derive session keys immediately and the handshake finishes in one round trip. The server authenticates with a certificate and a signature over the transcript.\n\nSession resumption tickets let a returning client skip certificate verification and, with early data, send application bytes before the handshake completes. Early data can be replayed by an attacker, so it is only safe for idempotent requests.\n\nForward secrecy comes from ephemeral Diffie-Hellman keys that are discarded after the session, so stealing the server's long-term key later does not decrypt recorded traffic. Certificate transparency logs make misissued certificates publicly detectable."
     },
     {
       "id": "gc-generational",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "escape-analysis",
+          "jit-compilation"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Generational garbage collectors split the heap into a young generation and an old generation, betting that most objects die soon after allocation. Minor collections scan only the young generation and copy survivors, which keeps pauses short when allocation is heavy.\n\nObjects that survive several minor collections are promoted to the old generation, where collections are rarer and more expensive. A remembered set records pointers from old to young objects so a minor collection does not scan the whole old generation.\n\nConcurrent collectors such as G1 and ZGC do most marking while the application runs, trading CPU throughput for shorter pauses. Allocation rate, not heap size alone, usually decides how often young collections happen."
     },
     {
       "id": "jit-compilation",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "inline-caching",
+          "escape-analysis"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A just-in-time compiler watches which methods run hot and compiles only those to native code, leaving cold code interpreted. Profiling data collected during interpretation guides speculative optimizations such as inlining and branch prediction.\n\nSpeculation needs guards: if a class hierarchy changes or a branch flips, compiled code is deoptimized back to the interpreter. On-stack replacement lets a long-running loop move from interpreted to compiled code without waiting for the method to return.\n\nTiered compilation starts with a fast, lightly optimizing compiler and later recompiles the hottest methods with aggressive optimizations. Warmup time is the price paid for peak throughput, which hurts short-lived command-line tools."
     },
     {
       "id": "virtual-threads",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "work-stealing",
+          "epoll-event-loop"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Virtual threads are scheduled by the runtime onto a small pool of carrier platform threads, so blocking calls park the virtual thread instead of occupying an operating system thread. Millions of virtual threads can exist because each stack lives on the heap and grows in chunks.\n\nPinning happens when a virtual thread blocks while holding a monitor or inside a native frame, which prevents unmounting from its carrier and can starve the pool. Replacing synchronized blocks around blocking calls with explicit locks avoids most pinning.\n\nThread-local variables become expensive when thread count explodes, because every virtual thread carries its own copy. Structured concurrency scopes child tasks to a parent so failures and cancellation propagate as a unit."
     },
     {
       "id": "raft-consensus",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "paxos",
+          "lease-fencing"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Raft elects a single leader per term; followers grant votes only to candidates whose log is at least as up to date as their own. The leader appends entries to its log and replicates them, and an entry is committed once a majority stores it.\n\nElection timeouts are randomized so followers do not all start elections at once and split the vote. A leader that loses contact with the majority cannot commit new entries, which keeps a partitioned minority from diverging.\n\nLog compaction replaces a prefix of the log with a snapshot of the state machine, so new followers catch up from the snapshot instead of replaying history. Membership changes use joint consensus to avoid two disjoint majorities."
     },
     {
       "id": "log-partitioning",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "change-data-capture",
+          "pubsub-fanout"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A partitioned commit log splits a topic into ordered partitions, each replicated across brokers with one leader handling writes. Ordering is guaranteed only inside a partition, so producers choose a partition key when related events must stay in sequence.\n\nConsumer groups divide partitions among members, and rebalancing reassigns them when members join or leave. A slow consumer shows up as growing lag on its assigned partitions while others stay current.\n\nRetention deletes or compacts old segments; compaction keeps the newest value per key so a fresh consumer can rebuild state. Acknowledging writes only after in-sync replicas store them trades latency for durability during broker failure."
     },
     {
       "id": "vector-quantization",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "scalar-quantization",
+          "matryoshka-embeddings"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Product quantization splits a high-dimensional vector into subvectors and replaces each with the identifier of the nearest centroid from a learned codebook. A 768-dimension float vector can shrink to a few dozen bytes, which lets large indexes fit in memory.\n\nDistance estimation uses precomputed tables of query-to-centroid distances, so scoring a compressed vector is a handful of table lookups and additions. The approximation loses accuracy, and systems often rerank a shortlist with exact vectors stored on disk.\n\nScalar quantization stores each dimension in one byte with a scale and offset, a simpler scheme with a fixed fourfold compression. Training the codebook on unrepresentative data skews centroids and hurts recall on real queries."
     },
     {
       "id": "hnsw-index",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "ivf-index",
+          "vector-quantization"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A hierarchical navigable small world graph connects each vector to nearby neighbours in layers, with upper layers sparse for long jumps and the bottom layer dense. Search greedily walks toward the query, dropping a layer whenever no neighbour improves the distance.\n\nTwo parameters dominate quality: the number of connections per node and the candidate list size during construction and search. Raising the search candidate list improves recall at the cost of latency, without rebuilding the index.\n\nDeletions are awkward because removing a node can disconnect regions of the graph, so many implementations mark tombstones and rebuild periodically. Memory use is dominated by the vectors themselves plus graph edges per node."
     },
     {
       "id": "bm25-ranking",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "inverted-index",
+          "reciprocal-rank-fusion"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "BM25 scores a document by how often query terms appear in it, discounted by how common those terms are across the collection. Term frequency saturates, so the tenth occurrence of a word adds far less than the second.\n\nDocument length normalization penalizes long documents that match by chance, controlled by a parameter that blends average length into the score. Rare terms carry high inverse document frequency and dominate the ranking when they match.\n\nLexical ranking cannot match synonyms or paraphrases, which is why hybrid search combines BM25 with dense vector scores. Field weighting lets a match in the title count more than a match in the body."
     },
     {
       "id": "embedding-normalization",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "matryoshka-embeddings",
+          "hard-negative-mining"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Normalizing embedding vectors to unit length makes dot product equal cosine similarity, so ranking depends on direction rather than magnitude. Some models emit vectors whose length encodes confidence or frequency, and normalizing discards that signal.\n\nAveraging token embeddings without weighting lets frequent filler words wash out rare informative terms. Instruction prefixes change the embedding space: documents and queries embedded with different prefixes are not directly comparable.\n\nTruncating a long document before embedding silently drops its tail, which is why chunking with overlap exists. Mean pooling over chunk vectors blurs distinct topics into one point that may match none of them well."
     },
     {
       "id": "http-caching",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "cors-preflight",
+          "dns-resolution"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "HTTP caches store responses and reuse them while fresh, guided by Cache-Control directives such as max-age, private, and no-store. A stale response can be revalidated with an entity tag; the origin replies 304 when nothing changed and the body is not resent.\n\nShared caches must not store responses marked private or carrying authorization unless the response explicitly allows it. The Vary header lists request headers that select among stored variants, and forgetting it serves the wrong language or encoding.\n\nStale-while-revalidate lets a cache answer immediately with a stale copy while refreshing in the background, hiding origin latency. Cache stampedes happen when a popular entry expires and many requests miss at once."
     },
     {
       "id": "load-balancing",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "anycast-routing",
+          "consistent-hashing"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A load balancer spreads requests across backends using algorithms from round robin to least-connections, which suits requests with uneven durations. Health checks remove failing backends, but aggressive checks can flap a recovering server in and out of rotation.\n\nLayer 4 balancing forwards connections without reading HTTP, so it is fast but cannot route by path or header. Layer 7 balancing terminates the request and can retry idempotent requests on another backend.\n\nSticky sessions pin a client to one backend, which helps stateful applications and hurts balance when a few clients dominate. Connection draining lets a backend finish in-flight requests before shutdown instead of cutting them."
     },
     {
       "id": "rate-limiting",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "backpressure",
+          "circuit-breaker"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A token bucket allows bursts up to the bucket size while limiting the average rate to the refill speed. A leaky bucket smooths output to a constant rate, which protects downstream systems that cannot absorb bursts.\n\nFixed window counters are simple but allow twice the limit across a window boundary; sliding window logs fix that at higher memory cost. Distributed limiters approximate counts per node or centralize them in a shared store with its own latency.\n\nReturning 429 with a Retry-After header tells well-behaved clients when to come back. Limiting by API key, by user, and by address at once catches abuse that rotates any single identifier."
     },
     {
       "id": "circuit-breaker",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "retry-backoff",
+          "grpc-deadlines"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A circuit breaker stops calling a failing dependency after an error threshold, giving it room to recover instead of piling on retries. While open, calls fail fast or fall back to a cached answer.\n\nAfter a cooldown the breaker half-opens and lets a few probe requests through; success closes it, failure opens it again for a longer wait. Counting only timeouts and server errors, not client errors, keeps the signal honest.\n\nBreakers belong around each dependency separately, because one slow database should not block calls to a healthy cache. Combined with bulkheads, a breaker keeps one failing integration from exhausting every thread."
     },
     {
       "id": "idempotency-keys",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "exactly-once-processing",
+          "outbox-pattern"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "An idempotency key lets a client retry a request safely: the server stores the first response under the key and replays it for duplicates instead of executing twice. Keys must be unique per logical operation and retained long enough to cover retry windows.\n\nThe stored record should bind the key to a fingerprint of the request body, so reusing a key with different parameters is rejected rather than replaying the wrong response. Concurrent duplicates need a lock or a uniqueness constraint so both do not execute.\n\nPayment APIs popularized the pattern because a network timeout leaves the client unsure whether the charge happened. Expiring keys too early reopens the double-execution window the pattern exists to close."
     },
     {
       "id": "outbox-pattern",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "change-data-capture",
+          "saga-pattern"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "The transactional outbox writes an event row in the same database transaction as the business change, so the two commit or roll back together. A relay process later publishes unpublished rows to the broker and marks them sent.\n\nPublishing can still duplicate when the relay crashes after sending but before marking, so consumers must deduplicate by event identifier. Ordering per aggregate is preserved when the relay publishes rows in insertion order for that aggregate.\n\nThe pattern avoids distributed transactions between the database and the broker, at the cost of polling or change-data-capture infrastructure. Outbox tables need cleanup of published rows or they grow without bound."
     },
     {
       "id": "saga-pattern",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "two-phase-commit",
+          "outbox-pattern"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A saga breaks a distributed transaction into local steps, each with a compensating action that undoes its effect in business terms. Reserving a flight and then failing to book a hotel triggers a cancellation, not a rollback of committed data.\n\nChoreography lets services react to events without a coordinator, which scales but makes the overall flow hard to trace. Orchestration centralizes the flow in a coordinator that commands each step and runs compensations on failure.\n\nCompensations are not always possible, so steps are ordered to do the hardest-to-undo action last. Intermediate states are visible to other transactions, which demands careful design of what partial progress means."
     },
     {
       "id": "bloom-filter",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "lsm-tree",
+          "skip-list"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A bloom filter answers set membership with a bit array and several hash functions: insertion sets bits, and a lookup that finds any zero bit proves absence. A lookup with all bits set may be a false positive, never a false negative.\n\nThe false positive rate depends on bits per element and the number of hash functions; roughly ten bits per element gives about one percent error. Standard bloom filters cannot delete, because clearing bits might erase other elements.\n\nCounting variants use small counters instead of bits to support deletion at several times the memory. Databases and caches use bloom filters to skip disk reads for keys that definitely do not exist."
     },
     {
       "id": "consistent-hashing",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "shard-rebalancing",
+          "quorum-intersection"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Consistent hashing maps nodes and keys onto a ring, assigning each key to the next node clockwise. Adding or removing a node remaps only the keys in its arcs instead of nearly all keys, as modulo hashing would.\n\nVirtual nodes give each physical node many ring positions, smoothing load imbalance and spreading a failed node's keys across many survivors. Replication walks clockwise to the next distinct physical nodes.\n\nHot keys still overload one node because every request for the same key lands in the same place. Bounded-load variants spill to the next node when a node exceeds its share of average load."
     },
     {
       "id": "two-phase-commit",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "saga-pattern",
+          "paxos"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Two-phase commit coordinates atomicity across participants with a prepare phase and a decision phase. Participants vote and hold locks while waiting, so a coordinator crash after prepare leaves transactions in doubt.\n\nBlocking is the central weakness: prepared participants cannot unilaterally commit or abort without risking divergence. Timeouts and recovery protocols reduce but do not remove the window.\n\nModern systems avoid it across services because availability suffers whenever any participant is slow. Inside one database cluster with a reliable coordinator it remains practical."
     },
     {
       "id": "gossip-protocol",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "anti-entropy-repair",
+          "crdt"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Gossip protocols spread state by having each node periodically exchange summaries with a few random peers. Information reaches the whole cluster in logarithmic rounds without any central coordinator.\n\nMembership and failure detection ride on the same exchanges, using heartbeat counters and suspicion levels instead of binary alive or dead verdicts. Convergence is eventual, so readers may briefly see stale values.\n\nAnti-entropy repair compares digests of key ranges and streams only the differences. The bandwidth cost stays bounded because each round contacts a constant number of peers."
     },
     {
       "id": "lru-eviction",
+      "provenance": {
+        "cluster": "storage",
+        "near_neighbors": [
+          "page-replacement-clock",
+          "connection-pooling"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Least-recently-used eviction discards the entry untouched for the longest time, betting that recency predicts reuse. A hash map plus a doubly linked list gives constant-time lookup, promotion, and eviction.\n\nScan resistance is poor: a one-pass sweep over many keys flushes the useful working set. Segmented variants protect entries that were touched more than once.\n\nApproximations such as clock hands sample reference bits instead of maintaining exact order, trading precision for lower overhead under contention."
     },
     {
       "id": "inverted-index",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "bm25-ranking",
+          "ivf-index"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "An inverted index maps each term to the list of documents containing it, with positions when phrase queries matter. Posting lists are compressed with delta encoding and variable-length integers.\n\nIndexing pipelines tokenize, normalize case, strip accents, and sometimes stem words to a root form before adding postings. Segments are immutable and merged in the background, which keeps writes append-only.\n\nQuery execution intersects posting lists, usually starting from the rarest term to shrink candidates early. Deletions mark documents dead and reclaim space during merges."
     },
     {
       "id": "skip-list",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "btree-index",
+          "bloom-filter"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A skip list layers linked lists so express lanes skip over many nodes, giving expected logarithmic search without rotations. Each inserted node flips coins to decide how many levels it joins.\n\nConcurrent versions update pointers with compare-and-swap and mark nodes for logical deletion before physical removal. Range scans follow the bottom level in key order.\n\nMemory overhead comes from forward pointers at every level a node joins. The structure suits in-memory ordered maps where balanced tree rebalancing would contend on shared ancestors."
     },
     {
       "id": "merkle-tree",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "anti-entropy-repair",
+          "certificate-transparency"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A Merkle tree hashes pairs of data blocks upward until one root hash summarizes the whole set. Comparing roots detects any difference, and descending only mismatched branches locates the differing blocks.\n\nInclusion proofs carry the sibling hashes along one path, letting a verifier confirm a block belongs to the set without holding all data. Proof size grows with the logarithm of the block count.\n\nReplicas use the tree to synchronize efficiently, exchanging hashes level by level. Changing one block updates hashes along a single root path."
     },
     {
       "id": "vector-clock",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "lamport-timestamps",
+          "causal-consistency"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Vector clocks track causality by counting events per replica; one version dominates another when every counter is at least as large and one is greater. Concurrent versions are detected when neither dominates.\n\nThe clock grows with the number of replicas that ever wrote, which forces pruning or dotted variants in large systems. Siblings from concurrent writes must be merged by the application or by a last-writer rule.\n\nCausal consistency uses these clocks to deliver updates only after their dependencies. Wall-clock timestamps cannot replace them when machines disagree about time."
     },
     {
       "id": "lease-fencing",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "heartbeat-failure-detector",
+          "raft-consensus"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "A lease grants exclusive access for a bounded time, assuming the holder finishes or renews before expiry. Clock skew and pauses can let a stale holder act after another node took over.\n\nFencing tokens increase monotonically with each grant, and the protected resource rejects writes carrying an older token. The token check is what makes the lease safe rather than the timing assumption.\n\nShort leases recover quickly from crashes but renew often; long leases do the opposite. Holders must treat expiry as possible at any pause, including garbage collection stops."
     },
     {
       "id": "backpressure",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "rate-limiting",
+          "stream-windowing"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Backpressure propagates a slow consumer's limits upstream so producers slow down instead of buffering without bound. Bounded queues turn overload into visible latency or explicit rejection at the edge.\n\nReactive streams formalize demand signalling, where consumers request a specific number of items. Without it, a fast producer exhausts memory long before the consumer catches up.\n\nDropping, sampling, or coalescing updates are deliberate overload policies for telemetry-like traffic. The wrong default is an unbounded queue that hides overload until the process dies."
     },
     {
       "id": "connection-pooling",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "load-balancing",
+          "lru-eviction"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Connection pools reuse established database connections because setup costs round trips, authentication, and server-side session state. Pool size caps concurrency against the database, which protects it from thread storms.\n\nA pool that is too large shifts queueing into the database, where it is harder to observe and shed. Checkout timeouts surface saturation as errors instead of silent waiting.\n\nValidation on borrow catches connections killed by firewalls or server restarts. Prepared statement caches are per connection, so pooling also preserves that warmth."
     },
     {
       "id": "shard-rebalancing",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "consistent-hashing",
+          "data-skew-salting"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Rebalancing moves shards between nodes when capacity or load distribution changes. Moving too much at once saturates network and disk, so systems throttle concurrent transfers.\n\nThe shard map must flip atomically per shard, with writes fenced or dual-written during the handover. A crashed transfer restarts from a checkpoint rather than from zero.\n\nSkewed keys defeat even shard counts, because one hot shard carries most traffic. Splitting hot shards helps only when the key range itself can be divided."
     },
     {
       "id": "snapshot-isolation",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "mvcc",
+          "serializable-snapshot-isolation"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Snapshot isolation gives each transaction a consistent view as of its start and aborts writers that collide on the same row. It prevents dirty reads and non-repeatable reads but allows write skew.\n\nWrite skew appears when two transactions read overlapping data, write disjoint rows, and together break an invariant neither saw violated. Serializable checks add the missing predicate protection.\n\nImplementation reuses row versions and commit timestamps, so readers do not take locks. Long snapshots delay cleanup of versions they might still read."
     },
     {
       "id": "retry-backoff",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "circuit-breaker",
+          "idempotency-keys"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Retries with exponential backoff and jitter spread repeated attempts so recovering services are not hit by synchronized waves. The cap on attempts and total deadline matters more than the base delay.\n\nRetrying a non-idempotent operation can duplicate effects, which is why safe retries pair with deduplication keys. Client errors should not be retried because the request itself is wrong.\n\nRetry budgets limit the fraction of traffic that may be retries, preventing amplification during outages. Each layer retrying independently multiplies attempts across the call chain."
     },
     {
       "id": "pubsub-fanout",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "websocket-framing",
+          "log-partitioning"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Publish-subscribe fanout copies each message to every interested subscriber, decoupling producers from how many consumers exist. Slow subscribers force a choice between buffering, dropping, or disconnecting them.\n\nTopic hierarchies and wildcard subscriptions route messages without producers knowing the audience. Ordering typically holds per publisher or per partition, not globally.\n\nDurable subscriptions store messages for offline consumers, turning the broker into a log per subscriber. Ephemeral subscriptions suit presence and metrics where stale delivery has no value."
     },
     {
       "id": "multipart-upload",
+      "provenance": {
+        "cluster": "storage",
+        "near_neighbors": [
+          "copy-on-write-filesystem",
+          "columnar-storage"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Multipart upload splits a large object into parts uploaded in parallel, each retried independently on failure. The object becomes visible only when the client completes the upload with the part list.\n\nAbandoned parts consume storage until lifecycle rules abort incomplete uploads. Part size trades parallelism against request overhead and minimum-size constraints.\n\nChecksums per part let the store verify integrity before assembly. Resuming after a crash lists already-uploaded parts instead of starting over."
     },
     {
       "id": "columnar-storage",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "parquet-predicate-pushdown",
+          "schema-evolution"
+        ],
+        "origin": "corpus-v1"
+      },
       "text": "Columnar storage writes values of one column together, so analytic scans read only the columns they need. Homogeneous values compress well with dictionary and run-length encoding.\n\nRow stores win for point lookups that fetch whole records, while column stores win for aggregations over few columns. Late materialization delays reconstructing rows until filtering narrows candidates.\n\nSort order within a table enables zone maps that skip whole blocks by min and max metadata. Updates are expensive because one row touches every column file."
+    },
+    {
+      "id": "lsm-tree",
+      "provenance": {
+        "cluster": "storage",
+        "near_neighbors": [
+          "sstable-compaction",
+          "btree-index"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A log-structured merge tree buffers writes in a sorted in-memory table and flushes it to disk as an immutable sorted run when it fills. Reads may need to check the memory table and several runs, so bloom filters and sparse indexes skip runs that cannot contain the key.\n\nBackground compaction merges runs, discarding overwritten versions and tombstones, which keeps read amplification bounded at the cost of extra writes. Leveled compaction bounds space amplification tightly, while tiered compaction writes less but lets more runs accumulate before merging.\n\nThe design trades read speed for write throughput: sequential flushes and merges suit write-heavy workloads, whereas a B-tree updates pages in place and reads with fewer levels to probe.\n\nOperationally, the ratio of memtable size to compaction bandwidth decides whether writes stall: when flushes outpace merges, the store throttles writers rather than letting runs pile up unbounded. Range scans pay for every run they must merge, so read-heavy tables often choose smaller, more frequent compactions even though total write amplification rises. Compression interacts with run size too, because larger sorted runs share longer common prefixes and compress better, which partially offsets the cost of rewriting them."
+    },
+    {
+      "id": "sstable-compaction",
+      "provenance": {
+        "cluster": "storage",
+        "near_neighbors": [
+          "lsm-tree",
+          "tombstone-garbage-collection"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Compaction in a sorted-string-table store merges immutable files into fewer, larger ones, dropping keys that were overwritten by newer versions and removing deletion markers once no older file can resurrect the value. The merge is a sequential scan because every input is already sorted by key.\n\nChoosing which files to merge balances write amplification against read and space amplification. Merging too eagerly rewrites the same bytes many times; merging too rarely leaves stale versions occupying disk and slowing lookups that must probe each file.\n\nCompaction runs in the background and competes with foreground traffic for disk bandwidth, so production stores throttle it and expose pending-compaction bytes as a health signal."
+    },
+    {
+      "id": "copy-on-write-filesystem",
+      "provenance": {
+        "cluster": "storage",
+        "near_neighbors": [
+          "journaling-filesystem",
+          "wal-checkpoint"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A copy-on-write filesystem never overwrites live blocks. Modified data is written to free space, then the metadata path pointing to it is rewritten up to the root, and a single root pointer swap makes the whole update visible atomically.\n\nBecause old blocks stay intact until the swap, snapshots are nearly free: keeping the old root preserves the old tree while new writes diverge elsewhere. Checksums stored in parent blocks let the filesystem detect silent corruption anywhere in the tree during reads or scrubbing.\n\nThe cost is fragmentation and write amplification on small random updates, since each change rewrites every metadata block on the path. Workloads with heavy in-place rewriting, such as database files, often disable copy-on-write per file."
+    },
+    {
+      "id": "journaling-filesystem",
+      "provenance": {
+        "cluster": "storage",
+        "near_neighbors": [
+          "copy-on-write-filesystem",
+          "wal-checkpoint"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A journaling filesystem records intended metadata changes in a sequential journal before applying them to their final locations. After a crash, replaying the committed journal entries restores a consistent structure without scanning the whole volume.\n\nIn ordered mode only metadata is journaled, but data blocks are forced to disk before the metadata that references them, so a file never points at stale garbage. Full data journaling writes file contents twice and is slower, while writeback mode is fastest and can expose old data after a crash.\n\nJournal size bounds recovery time: a small circular journal replays quickly but forces frequent checkpoints of metadata to its home location, adding seek-heavy writes under metadata-intensive loads.\n\nBarriers and flush commands are the hidden dependency: the journal is only trustworthy if the device honours ordering, so filesystems issue cache flushes at commit points and performance collapses on devices that flush slowly. External journals on fast devices can accelerate metadata-heavy workloads. Checksumming journal blocks detects torn writes during replay, letting recovery stop at the last intact transaction instead of applying a half-written one."
+    },
+    {
+      "id": "group-commit",
+      "provenance": {
+        "cluster": "storage",
+        "near_neighbors": [
+          "wal-checkpoint",
+          "two-phase-commit"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Group commit amortizes the cost of flushing a write-ahead log by letting several concurrent transactions share one fsync. A leader collects transactions that are ready to commit, writes their log records together, and wakes all of them once the flush completes.\n\nThe batching window trades latency for throughput: waiting a few milliseconds gathers more transactions per flush, which matters when fsync dominates commit cost on spinning disks or network storage. With fast NVMe the flush is cheap enough that batching gains shrink and the added wait can hurt.\n\nCorrectness requires that no transaction is acknowledged before the shared flush finishes, and that a failed flush fails every transaction in the batch rather than a subset."
+    },
+    {
+      "id": "hash-join",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "merge-join",
+          "btree-index"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A hash join builds an in-memory hash table on the smaller input keyed by the join column, then streams the larger input and probes the table for matches. It needs no sorted order and usually beats nested loops when both inputs are large and equality is the join condition.\n\nWhen the build side exceeds memory, the join partitions both inputs by hash value and processes matching partitions one at a time, spilling the rest to disk. Skewed keys are the failure mode: one hot value can overflow a partition no matter how the rest is split.\n\nHash joins cannot exploit ordering for later steps, so a planner may still prefer a merge join when its output order feeds a grouping or sorting operator for free.\n\nVectorized execution changes the constants: probing with batches of keys prefetches hash buckets and hides memory latency, and bloom filters built from the build side let the probe side skip rows that cannot match before touching the table. Those filters are especially valuable when the probe side is scanned from storage, because skipping early saves decompression as well as join work."
+    },
+    {
+      "id": "merge-join",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "hash-join",
+          "btree-index"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A merge join walks two inputs that are sorted on the join key in lockstep, emitting matches where keys align and advancing whichever side holds the smaller key. Each input is read once, so the join itself is linear once sorted inputs exist.\n\nThe sort is the real cost when inputs arrive unordered, but indexes can deliver rows already in key order, making the join nearly free after the index scans. Duplicate keys require buffering one side's group of equal keys while the other side is scanned against it.\n\nBecause the output is sorted, a merge join composes well with distinct, grouping, and order-by clauses, which planners weigh against a hash join that destroys ordering."
+    },
+    {
+      "id": "index-only-scan",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "btree-index",
+          "mvcc"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "An index-only scan answers a query entirely from a covering index without visiting the table heap, which removes random page reads when the needed columns are all stored in the index leaf. Visibility is the catch in multiversion stores: the index does not record whether a row version is visible to the current snapshot.\n\nA visibility map tracks pages whose rows are visible to every transaction, letting the scan skip heap checks for those pages. Recently updated tables have few all-visible pages until vacuum refreshes the map, so the same query can degrade to heap fetches after bulk updates.\n\nWide covering indexes speed these scans but slow writes, because every insert maintains the extra columns in each index."
+    },
+    {
+      "id": "serializable-snapshot-isolation",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "snapshot-isolation",
+          "mvcc"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Serializable snapshot isolation layers conflict detection on top of snapshot reads instead of locking rows. It tracks read-write antidependencies: a transaction that reads a version another transaction overwrites creates an edge, and a cycle of such edges signals an anomaly snapshot isolation would allow.\n\nThe implementation watches for dangerous structures, two consecutive read-write conflicts pivoting on one transaction, and aborts one participant before commit. False positives happen, so some serializable executions abort unnecessarily, but readers never block writers.\n\nThe bookkeeping is cheaper than strict two-phase locking for read-heavy workloads, yet long-running read-only transactions can be aborted by writers they never contended with directly.\n\nPredicate locks are the bookkeeping mechanism: reads record the ranges they scanned at a granularity coarser than rows, and writes check for conflicts against those records. Coarse granularity raises false-positive aborts under contention on hot ranges, while fine granularity costs memory proportional to read set size. Read-only transactions can sometimes run without abort risk once they are proven to precede concurrent writers, using safe snapshot timestamps."
+    },
+    {
+      "id": "phantom-reads",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "snapshot-isolation",
+          "serializable-snapshot-isolation"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A phantom read happens when a transaction repeats a predicate query and sees rows that another committed transaction inserted in between. The new rows match the predicate but were not locked by the first scan, because locks on existing rows cannot cover rows that do not exist yet.\n\nPreventing phantoms requires predicate or gap locks that cover the key range the predicate spans, or a snapshot that hides inserts committed after the transaction began. Range locks reduce concurrency around hot index ranges, which is why some engines accept phantoms at lower isolation levels.\n\nPhantoms matter when a decision depends on absence, such as checking that no overlapping booking exists before inserting one."
+    },
+    {
+      "id": "page-replacement-clock",
+      "provenance": {
+        "cluster": "storage",
+        "near_neighbors": [
+          "lru-eviction",
+          "connection-pooling"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "The clock page replacement algorithm approximates least-recently-used eviction with a circular list and a reference bit per page. A hand sweeps the circle, clearing reference bits, and evicts the first page whose bit is already clear, giving pages a second chance if they were touched since the last sweep.\n\nIt avoids updating a global ordering on every access, which would serialize page faults on one lock. Variants track multiple hands or ghost lists to adapt between recency and frequency, resisting scans that flush naive policies.\n\nClock performs close to true LRU on many workloads at a fraction of the bookkeeping, which is why operating systems and database buffer pools both use descendants of it."
+    },
+    {
+      "id": "vacuum-freeze",
+      "provenance": {
+        "cluster": "database",
+        "near_neighbors": [
+          "mvcc",
+          "index-only-scan"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Vacuum reclaims space from dead row versions that no active snapshot can see, returning pages to the free space map for reuse. It also updates the visibility map that index-only scans rely on and refreshes planner statistics when it analyzes.\n\nTransaction identifiers wrap around after a few billion transactions, so vacuum freezes old rows by marking them visible to everyone regardless of identifier age. Anti-wraparound vacuum runs aggressively when the oldest unfrozen transaction approaches the limit, and it cannot be cancelled safely.\n\nLong-running transactions pin the horizon: vacuum cannot remove versions those snapshots might still read, so one idle session in a transaction can bloat a busy table."
+    },
+    {
+      "id": "paxos",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "raft-consensus",
+          "two-phase-commit"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Paxos reaches agreement among replicas by having a proposer ask acceptors to promise not to accept older proposals, then propose a value once a majority has promised. A value is chosen when a majority accepts it, and any later proposer must adopt the value with the highest proposal number it learns about.\n\nSafety holds with asynchronous messages and crash failures as long as a majority is reachable; progress needs a stable leader, because competing proposers can repeatedly invalidate each other's promises. Multi-decree variants elect a leader once and run cheaper rounds for each log position.\n\nThe protocol separates safety from liveness cleanly, but its many roles and edge cases make implementations subtle compared with leader-based logs that bundle the same ideas into elections and appends.\n\nImplementations also need membership change, log truncation, and snapshotting, none of which the core protocol specifies. A new replica catches up from a snapshot plus the log tail, and the snapshot must carry the highest chosen slot it covers so the replica does not vote on already-decided positions. Distinguished proposers with leases reduce message rounds in steady state, but lease expiry during a partition must not break safety, only liveness."
+    },
+    {
+      "id": "linearizability",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "causal-consistency",
+          "quorum-intersection"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Linearizability makes a replicated object behave as if each operation took effect at a single instant between its invocation and its response. If one operation finishes before another starts, the later one must observe the earlier one's effect, which gives clients the illusion of one copy.\n\nIt is the strongest practical consistency for single objects and the most expensive: reads must coordinate with a quorum or leader, so latency and availability suffer across partitions. A partitioned minority cannot serve linearizable reads or writes at all.\n\nLinearizability composes across objects, so reasoning about each register separately is enough, unlike weaker models where cross-object anomalies appear even when each object looks consistent alone."
+    },
+    {
+      "id": "causal-consistency",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "linearizability",
+          "vector-clock"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Causal consistency guarantees that operations related by cause and effect are observed in that order by every replica, while concurrent operations may be seen in different orders. If a user reads a value and then writes a reply, no replica shows the reply before the original.\n\nImplementations track dependencies with vector clocks or explicit dependency lists and delay applying an update until its causes have arrived. That waiting is local, so replicas stay available during partitions and reads never need a quorum.\n\nThe model matches how people reason about conversations and feeds, but it permits anomalies linearizability forbids, such as two users seeing concurrent edits applied in opposite orders.\n\nSession guarantees are the client-facing slice of causal consistency: read-your-writes, monotonic reads, and monotonic writes can be provided per session even when the store as a whole offers weaker guarantees, by pinning a session to a replica or carrying its dependency frontier in a token. That token grows with the number of replicas touched, so systems compress it to a single version when the topology allows."
+    },
+    {
+      "id": "crdt",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "causal-consistency",
+          "gossip-protocol"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Conflict-free replicated data types merge concurrent updates without coordination by making merge commutative, associative, and idempotent. Counters sum per-replica increments, sets track additions and removals with unique tags, and last-writer-wins registers keep the value with the greatest timestamp.\n\nBecause any delivery order converges to the same state, replicas accept writes during partitions and reconcile later by exchanging states or operations. The price is metadata growth: tombstones and per-replica entries accumulate until causal stability lets them be discarded.\n\nNot every datatype has a sensible merge. Text editing and counters fit well; invariants like a bank balance never going negative cannot be enforced by merge rules alone.\n\nDelta-state variants ship only the changed fragment instead of the whole state, which matters when a set grows large and updates are small. Causal delivery of deltas is required for some types, reintroducing dependency tracking that pure state-based merging avoided. Garbage collection of tombstones waits for causal stability, the point where every replica has seen a deletion, which membership changes can delay indefinitely."
+    },
+    {
+      "id": "lamport-timestamps",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "vector-clock",
+          "causal-consistency"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A Lamport timestamp is a single counter each process increments before an event and merges on message receipt by taking the maximum plus one. If one event happens before another, its timestamp is smaller, so timestamps respect causal order.\n\nThe converse fails: a smaller timestamp does not prove causation, because concurrent events also get ordered numbers. Vector clocks fix that by tracking one counter per process, at the cost of metadata that grows with cluster size.\n\nLamport timestamps still suffice for total-order broadcast tie-breaking and debugging traces, where a consistent ordering matters more than detecting concurrency exactly."
+    },
+    {
+      "id": "phi-accrual-failure-detector",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "heartbeat-failure-detector",
+          "gossip-protocol"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A phi accrual failure detector turns heartbeat arrival history into a suspicion level instead of a binary alive-or-dead verdict. It models inter-arrival times with a normal distribution and reports phi as the negative log of the probability that a heartbeat is merely late.\n\nApplications pick a phi threshold that matches their tolerance: low thresholds detect crashes quickly but falsely accuse nodes during garbage collection pauses or network jitter, while high thresholds wait longer and keep routing to dead nodes meanwhile.\n\nBecause the estimate adapts to each peer's observed rhythm, the same detector works across datacenters with different latencies without retuning fixed timeouts per link."
+    },
+    {
+      "id": "heartbeat-failure-detector",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "phi-accrual-failure-detector",
+          "lease-fencing"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A heartbeat failure detector has each node periodically send a small message to its peers and marks a peer suspect when no heartbeat arrives within a timeout. Simpler detectors use fixed timeouts; adaptive ones scale the timeout with observed round-trip times.\n\nThe fundamental limit is indistinguishability: a crashed node, a partitioned node, and a node paused by a long garbage collection look identical from outside. Acting on suspicion as if it were certainty causes split-brain behaviour unless fencing or quorum rules back it up.\n\nHeartbeat traffic is cheap, but detection latency trades directly against false positives, so systems often layer a suspicion stage before eviction to let transient pauses recover."
+    },
+    {
+      "id": "quorum-intersection",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "linearizability",
+          "consistent-hashing"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Quorum replication writes to W of N replicas and reads from R, choosing W plus R greater than N so every read set overlaps the latest write set in at least one replica. That overlap is what lets a read find the newest version and repair stale copies it encounters.\n\nTuning W and R trades latency and availability: writing to a majority and reading from one is fast for reads but a single surviving replica may hold stale data if writes could not reach a majority. Sloppy quorums relax placement during partitions and weaken the overlap guarantee.\n\nVersion vectors or timestamps decide which of the overlapping values is newest; without them, concurrent writes need application-level reconciliation."
+    },
+    {
+      "id": "anti-entropy-repair",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "merkle-tree",
+          "gossip-protocol"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Anti-entropy repair reconciles replicas that diverged during partitions or missed writes by comparing their data and copying what is missing. Merkle trees make comparison cheap: replicas exchange hashes of key ranges and descend only into ranges whose hashes differ.\n\nRepair runs continuously in the background at a throttled rate, because a full scan competes with foreground traffic. Read repair fixes hot keys opportunistically during reads, while anti-entropy eventually covers cold keys nobody reads.\n\nTombstones must participate in repair; otherwise a replica that missed a deletion can resurrect the value by copying it back to replicas that correctly deleted it."
+    },
+    {
+      "id": "read-repair",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "anti-entropy-repair",
+          "quorum-intersection"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Read repair fixes stale replicas discovered during a quorum read: when responses disagree, the coordinator returns the newest value and writes it back to the replicas that answered with older versions. Hot keys converge quickly because they are read often.\n\nThe repair write is usually asynchronous so read latency does not pay for it, which means a replica can stay stale if the coordinator crashes before the write lands. Cold keys may never be read and rely on background anti-entropy instead.\n\nRead repair assumes versions are comparable; with concurrent writes and no total order, the coordinator can only return siblings for the application to merge."
+    },
+    {
+      "id": "hinted-handoff",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "quorum-intersection",
+          "anti-entropy-repair"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Hinted handoff keeps writes available when a replica that should own a key is down: another node stores the write with a hint naming the intended owner and forwards it when that owner returns. The client sees success without waiting for the owner.\n\nHints are stored locally with a time-to-live; if the owner stays down past expiry, the hint is dropped and the write survives only on the replicas that received it directly. Hint replay adds load exactly when a recovering node is least able to absorb it, so it is throttled.\n\nCombined with sloppy quorums, hinted handoff improves availability while weakening the guarantee that a quorum read overlaps the write."
+    },
+    {
+      "id": "tombstone-garbage-collection",
+      "provenance": {
+        "cluster": "distributed",
+        "near_neighbors": [
+          "sstable-compaction",
+          "crdt"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A tombstone records that a key was deleted so older copies cannot resurrect it during repair or compaction. Tombstones can only be discarded once every replica is known to have seen the deletion, or after a grace period longer than any partition the system tolerates.\n\nDropping tombstones early is a classic data-resurrection bug: a replica that was offline during the delete rejoins, still holds the value, and repair copies it back everywhere. Keeping them forever bloats storage and slows scans that must skip deleted ranges.\n\nSystems track repair completion per range to know when collection is safe, rather than trusting wall-clock grace periods alone."
+    },
+    {
+      "id": "http2-multiplexing",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "quic-streams",
+          "tcp-congestion"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "HTTP/2 multiplexes many request-response streams over one TCP connection, framing each stream's data so responses interleave instead of queueing behind a slow request. Header compression with HPACK removes repeated header bytes, and server push can send resources before they are requested.\n\nThe weakness is inherited from TCP: one lost packet stalls delivery of every stream until retransmission fills the gap, even streams whose data already arrived. That head-of-line blocking is what QUIC later removed by making streams independent at the transport layer.\n\nFlow control exists per stream and per connection, so a slow consumer can apply backpressure to one stream without stopping the rest, if implementations tune windows well.\n\nPrioritization signals let clients hint which streams matter, but implementations historically ignored or misused them, so the original priority tree was replaced with simpler urgency levels. Connection coalescing lets one connection serve several hostnames covered by the same certificate, reducing handshakes at the cost of coupling their fates. Large header blocks and flow-control stalls are also denial-of-service surfaces that servers must bound per connection."
+    },
+    {
+      "id": "quic-streams",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "http2-multiplexing",
+          "tls-handshake"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "QUIC runs over UDP and integrates TLS 1.3, so connection setup and encryption finish together, often in one round trip, and resumed connections can send data immediately. Each stream is delivered independently, so packet loss on one stream does not block others.\n\nConnection identifiers let a session survive address changes, such as a phone moving from Wi-Fi to cellular, without a new handshake. Streams are flow-controlled individually and the congestion controller is implemented in user space, so it can evolve faster than kernel TCP.\n\nThe costs are CPU: encryption and packet processing in user space burn more cycles per byte than kernel TCP with offloads, which matters at datacenter scale.\n\nDeployment shaped the design as much as protocol theory: QUIC packets look like UDP, so middleboxes that drop unknown protocols can block it, and implementations fall back to TCP when UDP is throttled. Amplification limits require servers to validate client addresses before sending large responses, capping bytes sent before validation at three times bytes received. Version negotiation and grease values keep the extension points exercised so future changes do not ossify."
+    },
+    {
+      "id": "websocket-framing",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "http2-multiplexing",
+          "pubsub-fanout"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "WebSocket upgrades an HTTP connection into a full-duplex framed channel: after the handshake either side can send messages at any time, each frame carrying an opcode, length, and payload, with client frames masked to prevent cache poisoning by intermediaries.\n\nPing and pong frames keep idle connections alive through proxies and detect dead peers, while the close frame negotiates a status code before the TCP connection drops. Fragmentation lets a sender stream a large message in pieces without knowing its total length upfront.\n\nThere is no built-in reconnection, ordering across reconnects, or message acknowledgement; applications layer heartbeats, sequence numbers, and replay on top when they need those guarantees."
+    },
+    {
+      "id": "bgp-path-selection",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "dns-resolution",
+          "anycast-routing"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Border Gateway Protocol routers exchange reachability for address prefixes along with the sequence of autonomous systems a route traverses. Path selection prefers routes by local policy first, such as customer over peer over provider routes, then by shorter AS path and other tie-breakers.\n\nPolicy dominates performance: a longer path through a paying customer beats a shorter path through a provider the operator pays. Route leaks and hijacks happen when an operator announces prefixes it does not own and neighbours accept them without validation.\n\nConvergence after a failure can take minutes as updates propagate and routers explore alternative paths, during which traffic may loop or black-hole."
+    },
+    {
+      "id": "nat-traversal",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "websocket-framing",
+          "dns-resolution"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Network address translation lets many private hosts share one public address by rewriting ports, but it breaks inbound connections because no mapping exists until an outbound packet creates one. Traversal techniques exploit that: both peers send packets to each other via a rendezvous server so each NAT creates a mapping the other can use.\n\nSTUN lets a host learn its public mapping; TURN relays traffic through a server when direct paths fail, at bandwidth cost. Symmetric NATs assign a different port per destination, defeating prediction and forcing relay use.\n\nKeepalive packets hold mappings open, since idle UDP mappings expire in as little as thirty seconds on some gateways."
+    },
+    {
+      "id": "path-mtu-discovery",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "tcp-congestion",
+          "quic-streams"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Path MTU discovery finds the largest packet a route can carry without fragmentation by sending packets with the do-not-fragment bit set and learning from ICMP errors that report the next-hop limit. The sender then sizes segments to that limit, avoiding fragmentation overhead and loss amplification.\n\nWhen ICMP is filtered, discovery black-holes: large packets vanish silently while small ones pass, producing connections that handshake fine and stall on bulk transfer. Packetization-layer probing fixes this by testing sizes with acknowledgements instead of trusting ICMP.\n\nTunnels shrink the effective MTU by their encapsulation overhead, a frequent cause of mysterious stalls when tunnel endpoints disagree about the usable size."
+    },
+    {
+      "id": "tcp-nagle-delay",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "tcp-congestion",
+          "backpressure"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Nagle's algorithm coalesces small writes into fewer packets by holding a small segment until outstanding data is acknowledged or enough bytes accumulate for a full segment. It was designed for telnet-era tiny packets and still reduces overhead for chatty protocols.\n\nCombined with delayed acknowledgements on the receiver, it can add forty milliseconds or more to request-response exchanges: the sender waits for an acknowledgement the receiver is delaying in hope of piggybacking. Latency-sensitive applications disable it with TCP_NODELAY.\n\nModern stacks often write complete messages at once, making the algorithm mostly harmless, but partial writes from layered libraries still trigger the stall."
+    },
+    {
+      "id": "dnssec-validation",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "dns-resolution",
+          "certificate-transparency"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "DNSSEC signs DNS records so a resolver can verify that answers came from the zone owner and were not altered in transit. A chain of trust links each zone's keys to its parent through DS records, up to a root trust anchor configured in the resolver.\n\nValidation proves authenticity, not confidentiality: queries and answers remain visible, which DNS over HTTPS or TLS addresses separately. Signed denial of existence uses NSEC records that also let attackers enumerate zone contents unless hashed variants are used.\n\nOperational mistakes are the main failure mode; an expired signature or botched key rollover makes a domain unresolvable for validating resolvers even though the servers are healthy.\n\nAlgorithm rollovers and key sizes are coordinated through the parent zone, and automation must sequence publishing, waiting for caches to expire, and retiring old keys without a window where validators see an unsigned or mismatched chain. Negative trust anchors let operators bypass validation for a broken zone temporarily, a pragmatic escape hatch that reopens spoofing for that zone until removed."
+    },
+    {
+      "id": "grpc-deadlines",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "websocket-framing",
+          "circuit-breaker"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A gRPC deadline is an absolute time by which a call must complete, propagated to the server so it can abandon work whose result nobody will wait for. Deadlines compose across hops: a service splitting its budget among downstream calls should pass each a deadline no later than its own.\n\nWithout propagation, retries and queues amplify load: a client times out and retries while the original request still consumes server resources, a pattern behind cascading overload. Deadline exceeded is a distinct status so callers can tell slow from broken.\n\nSetting deadlines requires knowing realistic latency percentiles; a deadline at the median guarantees half of calls fail under normal variance."
+    },
+    {
+      "id": "anycast-routing",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "bgp-path-selection",
+          "load-balancing"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Anycast announces the same address from many locations, and routing delivers each packet to the topologically nearest announcer. It suits stateless UDP services like DNS, where any instance can answer and failover is automatic when a site withdraws its announcement.\n\nTCP over anycast works when routing is stable, but a mid-connection path change delivers packets to a different site that has no connection state and resets the flow. Operators mitigate this with consistent catchment and draining announcements gradually.\n\nAnycast also absorbs denial-of-service traffic by spreading it across sites, each of which sees only its local share of the flood."
+    },
+    {
+      "id": "ipv6-neighbor-discovery",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "dns-resolution",
+          "nat-traversal"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "IPv6 neighbor discovery replaces ARP with ICMPv6 messages: hosts solicit the link-layer address for a target, routers advertise prefixes and default routes, and duplicate address detection checks that a new address is not already in use before assigning it.\n\nStateless autoconfiguration lets a host build its own address from an advertised prefix plus an interface identifier, needing no DHCP server. Privacy extensions rotate the identifier so the address does not leak a permanent hardware identifier.\n\nBecause discovery messages are unauthenticated by default, a rogue router advertisement can redirect traffic, which switch features like RA guard exist to block."
+    },
+    {
+      "id": "sni-routing",
+      "provenance": {
+        "cluster": "networking",
+        "near_neighbors": [
+          "tls-handshake",
+          "load-balancing"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Server Name Indication carries the requested hostname in cleartext at the start of the TLS handshake, letting a load balancer route encrypted connections to the right backend without terminating TLS. The balancer peeks at the ClientHello, extracts the name, and splices the byte stream onward.\n\nEncrypted Client Hello hides that name, which protects privacy but removes the routing signal, forcing operators toward dedicated addresses or TLS termination. Misconfigured backends that present a certificate for a different name fail validation at the client, not the balancer.\n\nSNI routing preserves end-to-end encryption and client certificate authentication, unlike terminating proxies that must re-encrypt toward backends."
+    },
+    {
+      "id": "oauth-pkce",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "jwt-validation",
+          "csrf-defense"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Proof Key for Code Exchange protects the OAuth authorization code flow for public clients that cannot keep a secret. The client generates a random verifier, sends its hash as a challenge with the authorization request, and presents the verifier when exchanging the code for tokens.\n\nAn attacker who intercepts the code cannot redeem it without the verifier, which never travelled through the browser redirect. This closes the code-injection hole that made the implicit flow necessary on mobile apps, so current guidance uses code flow with PKCE everywhere.\n\nThe challenge method should be SHA-256; the plain method exists for constrained clients and gives little protection against an observer of the first request.\n\nNative apps add a second interception risk: a malicious app can register the same custom URI scheme and receive the redirect. Claimed HTTPS links on mobile platforms bind the redirect to a verified domain, and PKCE ensures that even a captured code is useless without the verifier stored in the legitimate app. Authorization servers should require PKCE for every public client and reject the plain challenge method unless a client genuinely cannot hash."
+    },
+    {
+      "id": "jwt-validation",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "oauth-pkce",
+          "csrf-defense"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A JSON Web Token carries claims signed by its issuer, letting resource servers verify authenticity locally without a database lookup. Validation must check the signature with the expected algorithm, the issuer, the audience, and expiry, in that order of distrust: never trust claims before the signature verifies.\n\nClassic failures include accepting the none algorithm, confusing HMAC and RSA keys so a public key becomes an HMAC secret, and skipping audience checks so a token for one service works on another. Key rotation uses key identifiers so old and new keys overlap during rollover.\n\nTokens cannot be revoked before expiry without a denylist, so short lifetimes plus refresh rotation bound the damage of a leaked token."
+    },
+    {
+      "id": "csrf-defense",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "cors-preflight",
+          "oauth-pkce"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Cross-site request forgery tricks a logged-in browser into issuing a state-changing request to a site, riding its cookies. Defenses include unpredictable tokens embedded in forms that an attacker site cannot read, and SameSite cookies that withhold cookies from cross-site posts.\n\nToken defenses work because the same-origin policy prevents the attacker from reading the token, while the forged request itself cannot include it. Checking the Origin or Referer header adds a second signal, though some legitimate clients omit them.\n\nSafe methods must never change state; a GET that deletes records is forgeable with a simple image tag regardless of token schemes."
+    },
+    {
+      "id": "cors-preflight",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "csrf-defense",
+          "http-caching"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Cross-Origin Resource Sharing lets a server opt in to browser reads from other origins. For requests with custom headers or non-simple methods, the browser first sends a preflight OPTIONS request asking permission, and only sends the real request if the response allows the origin, method, and headers.\n\nCORS is not access control: non-browser clients ignore it, and the server must still authenticate every request. Reflecting any Origin back with credentials allowed effectively disables the protection and is a recurring audit finding.\n\nPreflight responses can be cached with a max-age, which matters for latency-sensitive APIs called from browsers on every keystroke."
+    },
+    {
+      "id": "argon2-password-hashing",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "jwt-validation",
+          "bloom-filter"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Password hashing uses deliberately expensive, salted functions so offline cracking of a leaked database is slow. Argon2id fills a configurable amount of memory and iterates over it, defeating GPU and ASIC parallelism that makes fast hashes like SHA-256 trivial to brute force.\n\nParameters tune memory, iterations, and parallelism to a target verification time, around a few hundred milliseconds, and should be raised as hardware improves. Each password gets a unique random salt so identical passwords hash differently and rainbow tables are useless.\n\nVerification compares in constant time, and the stored string encodes parameters so hashes can be upgraded transparently at next login.\n\nLogin endpoints must also defend the verification cost itself: an attacker flooding login attempts forces the server to spend the same memory and time per attempt, so rate limiting and proof-of-work challenges protect the hashing budget. Peppering, a server-side secret mixed into the hash and stored outside the database, adds protection if only the database leaks, at the cost of key management and rotation complexity."
+    },
+    {
+      "id": "hsts",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "tls-handshake",
+          "content-security-policy"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "HTTP Strict Transport Security tells browsers to use HTTPS for a host for a stated period, upgrading any plain HTTP request before it leaves the browser. This closes the window where a network attacker intercepts the first insecure request and strips the redirect to HTTPS.\n\nThe includeSubDomains directive extends the policy, and preload lists bake it into browsers so even the very first visit is protected. Preloading is hard to undo, so operators stage it after confirming every subdomain serves valid HTTPS.\n\nHSTS does not fix mixed content or expired certificates; browsers refuse click-through on certificate errors for HSTS hosts, which can lock users out during a botched renewal."
+    },
+    {
+      "id": "content-security-policy",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "csrf-defense",
+          "hsts"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A Content Security Policy header whitelists where a page may load scripts, styles, and other resources from, so injected markup cannot execute attacker code even if an XSS hole exists. Nonces or hashes allow specific inline scripts while blocking injected ones.\n\nReport-only mode collects violation reports without enforcing, letting operators tune the policy against real traffic before turning it on. A policy that allows unsafe-inline for scripts gives up most of the protection and usually signals a legacy page that cannot be refactored yet.\n\nCSP also restricts framing through frame-ancestors, replacing the older X-Frame-Options header with finer control."
+    },
+    {
+      "id": "certificate-transparency",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "tls-handshake",
+          "dnssec-validation"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Certificate Transparency requires certificate authorities to publish every issued certificate to append-only public logs, so domain owners can monitor for certificates they never requested. Browsers reject certificates without proof of logging, expressed as signed timestamps embedded in the certificate or stapled in the handshake.\n\nThe logs are Merkle trees, letting auditors verify that a log only ever appends and that a given certificate is included, without downloading the whole log. Monitors watch logs for lookalike domains used in phishing.\n\nTransparency detects misissuance after the fact rather than preventing it, which is why revocation speed still matters when a rogue certificate appears."
+    },
+    {
+      "id": "ocsp-stapling",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "certificate-transparency",
+          "tls-handshake"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "OCSP lets a client ask the issuing authority whether a certificate has been revoked, but live queries leak browsing history to the authority and fail when its responder is unreachable, so clients often soft-fail and accept revoked certificates.\n\nStapling fixes both problems: the server periodically fetches a signed, timestamped OCSP response and attaches it to the TLS handshake, proving freshness without a client query. Must-staple certificates instruct browsers to reject handshakes lacking a stapled response.\n\nShort-lived certificates are the alternative trend, shrinking the revocation window until checking matters less."
+    },
+    {
+      "id": "webauthn-passkeys",
+      "provenance": {
+        "cluster": "security",
+        "near_neighbors": [
+          "oauth-pkce",
+          "argon2-password-hashing"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "WebAuthn authenticates with a public-key credential created per site: the authenticator signs a server challenge with a private key that never leaves the device, and the server verifies with the stored public key. Because the credential is bound to the origin, a phishing site cannot replay the signature.\n\nUser verification with a biometric or PIN can replace passwords entirely, while attestation optionally proves the authenticator model. Synced passkeys copy credentials through platform accounts, trading some hardware binding for recoverability.\n\nServers store only public keys, so a database leak gives attackers nothing they can authenticate with."
+    },
+    {
+      "id": "escape-analysis",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "jit-compilation",
+          "gc-generational"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Escape analysis determines whether an object allocated in a method can be observed outside it. If the object never escapes, the compiler can scalar-replace it, keeping its fields in registers or on the stack and skipping heap allocation and garbage collection entirely.\n\nThe analysis is flow-sensitive and interprocedural within inlined code, which is why inlining enables it: a builder object created, filled, and consumed inside one inlined call tree often vanishes. Storing the reference into a field or passing it to a non-inlined call makes it escape.\n\nLock elision is a sibling optimization: synchronization on an object no other thread can reach is removed because contention is impossible."
+    },
+    {
+      "id": "inline-caching",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "jit-compilation",
+          "escape-analysis"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Inline caching speeds dynamic dispatch by remembering, at each call site, the type seen last time and the method it resolved to. A guard checks the receiver type and jumps straight to the cached target, avoiding hash lookups in the class hierarchy.\n\nPolymorphic sites cache a few type-to-target pairs; megamorphic sites give up and fall back to a global lookup table. Just-in-time compilers use the same profile data to inline the target speculatively and deoptimize if a new type appears.\n\nThe technique is why dynamically typed languages can approach static dispatch speed on monomorphic code, and why mixing types at one call site can suddenly slow a hot loop."
+    },
+    {
+      "id": "work-stealing",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "virtual-threads",
+          "backpressure"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Work-stealing schedulers give each worker its own deque of tasks. A worker pushes and pops from one end for cache locality, while idle workers steal from the opposite end of a busy worker's deque, taking the oldest and usually largest chunk of work.\n\nStealing balances load without a central queue bottleneck, and contention is rare because stealing only happens when a worker runs out of its own tasks. Fork-join frameworks and many language runtimes use it for recursive divide-and-conquer parallelism.\n\nThe scheme assumes tasks are independent and roughly uniform; tasks that block on IO strand workers unless the runtime compensates by spawning replacements.\n\nTask granularity decides whether stealing helps: tasks that are too small spend more time in deque operations and cache misses than in work, so runtimes encourage splitting only until a size threshold, then running sequentially. Priority and locality hints can keep related tasks on one worker to preserve cache warmth, at some cost to balance. The classic analysis bounds expected completion time by work over processors plus the critical path length."
+    },
+    {
+      "id": "epoll-event-loop",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "io-uring",
+          "virtual-threads"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Epoll lets a single thread wait on thousands of sockets and learn which are ready for reading or writing, instead of dedicating a thread per connection. Edge-triggered mode reports readiness only on transitions, so handlers must drain each socket until it would block or risk missing events.\n\nLevel-triggered mode is simpler and forgiving but can wake repeatedly for sockets nobody drains. Either way, one blocking handler stalls every connection on the loop, so CPU-heavy work is offloaded to a thread pool.\n\nThe readiness model copies no data; the application still issues read and write calls, which is the overhead completion-based interfaces later attacked.\n\nFairness is the subtle part: a socket that is always ready can monopolize the loop if its handler reads until exhaustion every time. Production loops cap bytes or events processed per readiness notification and requeue the socket for the next iteration, bounding latency for other connections. Timers are integrated with the same wait, using a timeout computed from the nearest deadline so idle loops sleep instead of spinning."
+    },
+    {
+      "id": "io-uring",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "epoll-event-loop",
+          "zero-copy-sendfile"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "io_uring replaces readiness notification with submission and completion ring buffers shared between application and kernel. The application queues operations such as reads, writes, and accepts, and the kernel posts completions asynchronously, batching many operations per system call.\n\nRegistered buffers and files remove per-operation pinning and lookup costs, and a kernel polling mode can avoid system calls entirely for latency-critical loops. Unlike epoll it works for regular files too, where readiness is meaningless because reads always appear ready.\n\nThe interface is powerful and correspondingly easy to misuse: buffer lifetimes must extend until completion, not until submission.\n\nSecurity review has been a recurring theme because the interface exposes many kernel paths through one entry point; container runtimes often block it by default until workloads prove they need it. Multishot operations reduce resubmission overhead for accept and receive loops, and provided buffer rings let the kernel choose buffers at completion time instead of pinning one per pending receive. These refinements narrow the gap with specialized datapaths without giving up the general ring model."
+    },
+    {
+      "id": "zero-copy-sendfile",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "memory-mapped-io",
+          "io-uring"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Zero-copy transfer moves data from a file to a socket without copying it through user space: the kernel sends page-cache pages directly to the network device, often with DMA gathering headers and file data in one operation. Static file servers and media streaming benefit most.\n\nThe application gives up the chance to inspect or transform bytes in flight, so compression or encryption usually forces a copy back through user buffers, though TLS offload can restore zero-copy for encrypted streams.\n\nSendfile-style calls also avoid context switches per chunk, which matters as much as the saved memory bandwidth at high connection counts."
+    },
+    {
+      "id": "memory-mapped-io",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "zero-copy-sendfile",
+          "page-replacement-clock"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Memory-mapped files project file contents into the process address space, so reads and writes become memory accesses serviced by page faults. The page cache is shared with ordinary file IO, and multiple processes mapping the same file see each other's writes through the same physical pages.\n\nMapping suits random access to large files and shared-memory communication, but error handling is awkward: a truncated file turns access into a bus error signal instead of a read error. Dirty pages are written back lazily, so durability needs explicit msync calls.\n\nDatabases that map their files trade explicit buffer-pool control for the operating system's page replacement, which cannot know which pages the query planner will need next."
+    },
+    {
+      "id": "numa-placement",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "work-stealing",
+          "connection-pooling"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Non-uniform memory access machines attach memory to each socket, so a thread reading memory attached to another socket pays higher latency and consumes interconnect bandwidth. Schedulers try to keep threads and their allocations on the same node, and first-touch placement puts pages where the allocating thread runs.\n\nParallel programs that initialize data on one thread and compute on many suffer silently: every worker but one reads remote memory. Parallel first-touch, where each worker initializes its own slice, fixes placement before computation starts.\n\nVirtual machines and containers complicate placement because the guest topology may not match the host, and live migration can strand memory far from its vCPUs."
+    },
+    {
+      "id": "tail-call-optimization",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "jit-compilation",
+          "inline-caching"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Tail-call optimization reuses the current stack frame when a function's last action is calling another function, turning recursion into a jump. Proper tail calls guarantee unbounded tail recursion in constant stack space, which functional languages rely on for loops expressed as recursion.\n\nThe optimization is constrained by anything that must run after the call, such as destructors, exception handlers, or debugging hooks that expect frames to exist. Stack traces lose the replaced frames, complicating post-mortem debugging.\n\nSibling calls between different functions also qualify when signatures and calling conventions allow the frame to be reused safely."
+    },
+    {
+      "id": "coroutine-stack",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "virtual-threads",
+          "work-stealing"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Stackful coroutines carry their own stack, so they can suspend from nested calls, while stackless coroutines compile suspension points into a state machine and can only suspend in functions marked async. Stackful designs are easier to retrofit onto blocking code; stackless designs allocate less and integrate with type systems.\n\nEach stackful coroutine reserves stack space, so millions of them need segmented or growable stacks that start small and expand on demand, with copying when they grow. Pointers into a moved stack must be fixed up, which constrains languages with raw pointers.\n\nBoth models are cooperative: a coroutine that never yields starves its peers on the same thread."
+    },
+    {
+      "id": "signal-handling",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "epoll-event-loop",
+          "io-uring"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Unix signals interrupt a process asynchronously, and handlers may only call async-signal-safe functions, because the interrupted code could hold any lock. The safe pattern is to write one byte to a self-pipe or set a flag, letting the main loop react in normal context.\n\nSignalfd and kqueue turn signals into readable events that fit an event loop directly. Masking signals in worker threads and handling them in one dedicated thread avoids races where a handler runs on an arbitrary thread.\n\nSIGPIPE deserves special mention: network programs ignore it and handle EPIPE errors instead, so a closed connection does not kill the process."
+    },
+    {
+      "id": "page-fault-handling",
+      "provenance": {
+        "cluster": "runtime",
+        "near_neighbors": [
+          "memory-mapped-io",
+          "numa-placement"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A page fault occurs when a thread touches a virtual page that is not resident: the kernel allocates a frame, reads the content from disk or zeroes it, updates page tables, and restarts the instruction. Minor faults need no IO; major faults wait for storage and dominate latency.\n\nDemand paging lets programs start before their whole image loads and lets sparse allocations cost nothing until touched. Overcommit relies on this, and the out-of-memory killer is the bill when touched pages exceed RAM plus swap.\n\nTransparent huge pages reduce fault counts and TLB pressure for large heaps but can stall on compaction when contiguous memory is scarce."
+    },
+    {
+      "id": "cross-encoder-reranking",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "bm25-ranking",
+          "late-interaction-retrieval"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A cross-encoder reranker scores a query and a candidate document together in one transformer pass, letting attention compare them token by token. That joint view is far more accurate than comparing independently computed embeddings, but it cannot be precomputed, so it only runs over a shortlist from a cheaper first stage.\n\nTypical pipelines retrieve hundreds of candidates with vector or keyword search and rerank the top dozens, trading latency for precision at the head of the ranking. Distilled small cross-encoders narrow the cost gap.\n\nReranking cannot recover documents the first stage missed, so recall of the initial retrieval still bounds end quality.\n\nLatency budgeting decides shortlist size: reranking fifty candidates with a small model can cost more than the retrieval itself, so systems cache reranked results for repeated queries and batch candidates through the model in one forward pass with padding. Training data usually comes from click logs or synthetic hard negatives, and position bias in clicks must be corrected or the reranker learns to favour whatever the previous ranker put first."
+    },
+    {
+      "id": "late-interaction-retrieval",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "cross-encoder-reranking",
+          "embedding-normalization"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Late-interaction retrieval stores one embedding per token instead of one per document. At query time each query token matches its most similar document token, and the summed maxima form the score, capturing fine-grained term matching that a single pooled vector averages away.\n\nThe index is much larger than single-vector search, since every token vector is stored and searched, so compression of token embeddings is essential in practice. Query latency grows with query length because each token needs its own nearest-neighbour lookup.\n\nIt sits between bi-encoders and cross-encoders: more expressive than pooling, cheaper than joint attention over every candidate."
+    },
+    {
+      "id": "reciprocal-rank-fusion",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "bm25-ranking",
+          "cross-encoder-reranking"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Reciprocal rank fusion merges rankings from different retrievers by summing, for each document, one over a constant plus its rank in each list. It needs no score normalization, which matters because BM25 scores and cosine similarities live on incomparable scales.\n\nThe constant, commonly sixty, dampens the difference between top ranks so a document ranked moderately by both systems can beat one ranked first by only one. Hybrid search uses it to combine keyword precision with semantic recall.\n\nFusion ignores score magnitudes entirely, so a document that barely matched and one that matched overwhelmingly contribute equally at the same rank."
+    },
+    {
+      "id": "hard-negative-mining",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "embedding-normalization",
+          "cross-encoder-reranking"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Hard negative mining trains embedding models with negative examples that look relevant but are not, such as documents retrieved highly by the current model that do not answer the query. Random negatives are too easy and teach the model little once basic training converges.\n\nMining must filter false negatives, documents that actually answer the query but lack labels, or training pushes genuinely relevant material away. Cross-encoder scores or click data help identify those cases.\n\nRefreshing mined negatives as the model improves keeps the training signal challenging, a loop that resembles adversarial training against the model's own mistakes."
+    },
+    {
+      "id": "matryoshka-embeddings",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "vector-quantization",
+          "embedding-normalization"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Matryoshka representation learning trains embeddings so that prefixes of the vector are themselves useful embeddings. Truncating a long vector to its first dimensions yields a smaller embedding with graceful quality loss, letting one index serve both coarse and fine search.\n\nA common pattern retrieves candidates with truncated vectors for speed and rescoring with full vectors for accuracy, without storing two models. Training optimizes several prefix lengths jointly with a weighted loss.\n\nThe trick works because the loss forces early dimensions to carry the most important information, unlike arbitrary truncation of a conventionally trained embedding.\n\nStorage layout can exploit the nesting: keeping full vectors in one store and truncated prefixes in a memory-resident index means the expensive rescoring step touches disk only for shortlisted candidates. Quantization composes with truncation, so a short prefix in int8 can prefilter before full float vectors rank the final results. Each stage must be measured, because recall lost at the prefilter cannot be recovered later."
+    },
+    {
+      "id": "query-expansion",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "bm25-ranking",
+          "reciprocal-rank-fusion"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Query expansion adds related terms to a search query to bridge vocabulary mismatch, where the document uses different words than the searcher. Classic methods take terms from top-ranked documents and re-run the search, assuming the first pass found mostly relevant material.\n\nModern variants ask a language model to generate a hypothetical answer document and search with its embedding, which often matches real documents better than the short question does. Expansion can drift: ambiguous queries get pulled toward the wrong sense by early results.\n\nWeighting original terms above expansion terms limits drift while keeping the recall benefit."
+    },
+    {
+      "id": "embedding-drift-monitoring",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "embedding-normalization",
+          "hard-negative-mining"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Embedding drift monitoring watches whether production queries and documents still resemble the distribution an index was built for. Teams track similarity score distributions, nearest-neighbour distances, and cluster occupancy over time, alerting when they shift beyond seasonal norms.\n\nDrift has many causes: a new product line changes vocabulary, a model upgrade changes the space itself, or an upstream bug starts embedding truncated text. Score distributions often reveal the problem before user complaints do.\n\nRe-embedding the corpus with a new model requires a parallel index and a cutover, because vectors from different models are not comparable even at the same dimension."
+    },
+    {
+      "id": "context-packing",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "chunk-overlap",
+          "cross-encoder-reranking"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Context packing decides which retrieved passages fit into a language model's context window and in what order. Models attend unevenly across long contexts, often using the beginning and end better than the middle, so the most relevant passages are placed at the edges.\n\nDeduplication matters because overlapping chunks of one document waste budget repeating the same sentences. Packing also reserves room for instructions and the answer, and truncating mid-sentence can mislead the model more than dropping a passage whole.\n\nCitation requirements change the optimum: passages need stable identifiers the answer can reference, which argues against merging text from several sources into one block."
+    },
+    {
+      "id": "chunk-overlap",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "context-packing",
+          "embedding-normalization"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Chunking splits documents into passages for embedding, and overlap repeats the tail of one chunk at the start of the next so a sentence cut at a boundary still appears whole somewhere. Overlap raises index size and creates near-duplicate results that deduplication must collapse by source.\n\nChunk size trades precision against context: small chunks match specific questions sharply but may lack the surrounding definitions, while large chunks dilute the embedding with unrelated material. Structure-aware splitters cut at headings and paragraphs before falling back to character counts.\n\nThe right size depends on the embedding model's training length; chunks far beyond it get truncated silently by some providers."
+    },
+    {
+      "id": "ivf-index",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "hnsw-index",
+          "vector-quantization"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "An inverted-file index partitions vectors into clusters around learned centroids and searches only the nearest few clusters at query time. Probing more clusters raises recall and latency together, and the partition step is what makes billion-scale search feasible on disk.\n\nCluster sizes skew when data is uneven, so some probes scan far more vectors than others and tail latency suffers. Combining partitioning with product quantization compresses each vector to a short code, trading exact distances for memory.\n\nUnlike graph indexes, inverted files rebuild cleanly and shard naturally, which suits batch-built corpora more than streaming inserts."
+    },
+    {
+      "id": "scalar-quantization",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "vector-quantization",
+          "matryoshka-embeddings"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Scalar quantization compresses each embedding dimension independently to fewer bits, typically int8, by scaling values between observed minimum and maximum. Memory drops fourfold from float32 with small recall loss, and distance computation can stay in integer arithmetic.\n\nOutlier dimensions waste resolution when one extreme value stretches the scale for all others, so per-dimension calibration on a representative sample matters. Rescoring a shortlist with full-precision vectors recovers most lost accuracy.\n\nBinary quantization pushes to one bit per dimension for a thirty-twofold saving, viable only with oversampling and rescoring."
+    },
+    {
+      "id": "kv-cache-attention",
+      "provenance": {
+        "cluster": "retrieval",
+        "near_neighbors": [
+          "context-packing",
+          "jit-compilation"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "During autoregressive generation, each new token attends to keys and values computed for all previous tokens. Caching those keys and values avoids recomputing them per token, at a memory cost that grows linearly with sequence length, layers, and batch size.\n\nThe cache often limits how many requests a GPU can serve concurrently, so techniques compress it: grouped-query attention shares key-value heads across query heads, and paged allocation stores the cache in blocks to avoid fragmentation.\n\nPrefix caching reuses cache blocks for shared prompt beginnings across requests, which is why identical system prompts are nearly free after the first call."
+    },
+    {
+      "id": "change-data-capture",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "outbox-pattern",
+          "log-partitioning"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Change data capture streams row-level inserts, updates, and deletes from a database's transaction log to downstream systems, instead of polling tables for changes. Because it reads the same log recovery uses, it captures deletes and intermediate states that polling misses.\n\nConsumers must handle at-least-once delivery and schema changes mid-stream, and initial snapshot loading must align with a log position so no change is lost or double-applied at the seam. Ordering is preserved per key, not globally, once the stream is partitioned for parallelism.\n\nCDC feeds search indexes, caches, and warehouses with seconds of latency, replacing nightly batch extracts for many pipelines.\n\nOperationally, the capture process is a replication slot or equivalent that pins log segments until consumed, so a stalled consumer can fill the source disk with retained write-ahead log. Monitoring slot lag and setting retention limits are therefore part of running CDC safely, not optional extras. Exactly-once claims stop at the sink: most pipelines deliver at least once and rely on idempotent upserts keyed by primary key and log position."
+    },
+    {
+      "id": "stream-windowing",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "watermark-lateness",
+          "log-partitioning"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Stream processing groups unbounded events into windows for aggregation: tumbling windows are fixed and disjoint, sliding windows overlap, and session windows extend while activity continues and close after a gap. Window assignment uses event time, not arrival time, so late data lands in its true window.\n\nState for a window is kept until the watermark passes its end plus allowed lateness, then emitted and discarded. Window size trades result latency against completeness and state size.\n\nMerging session windows complicate state management because a late event can bridge two sessions into one, forcing their aggregates to combine retroactively."
+    },
+    {
+      "id": "watermark-lateness",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "stream-windowing",
+          "exactly-once-processing"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A watermark is a stream processor's estimate that events older than a timestamp have mostly arrived. When the watermark passes a window's end, the window fires; events arriving later are late and are dropped, side-output, or trigger an updated emission depending on configuration.\n\nWatermarks advance from source timestamps minus a bounded out-of-orderness allowance. One idle partition can stall the global watermark, so sources emit idle markers to let progress continue.\n\nChoosing the allowance is a latency-completeness trade: generous bounds wait longer for stragglers, tight bounds emit sooner and lose more late data.\n\nClock skew between producers distorts event time itself, so watermark generators often clamp timestamps to processing time plus a tolerance to stop one fast clock from closing every window early. Late data volume is a data-quality signal worth dashboarding per source, because a sudden rise usually means a producer broke rather than the world changed. Allowed lateness and state retention must be sized together, since state lives until watermark plus lateness passes."
+    },
+    {
+      "id": "exactly-once-processing",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "watermark-lateness",
+          "idempotency-keys"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Exactly-once stream processing means each input affects output state once despite failures and retries. The usual construction checkpoints operator state together with source offsets atomically, so recovery replays from a consistent cut and reprocessed records rebuild the same state.\n\nEnd-to-end exactly-once also needs idempotent or transactional sinks; checkpointing alone gives at-least-once delivery to an external system that cannot deduplicate. Two-phase commit sinks hold output invisible until the checkpoint completes.\n\nThe cost is checkpoint overhead and output latency tied to checkpoint intervals, which is why many pipelines accept at-least-once plus idempotent consumers instead.\n\nCheckpoint alignment is where the cost hides: barriers flowing through the dataflow must wait for in-flight records on slower inputs, so one lagging partition delays every checkpoint and the state snapshot it produces. Unaligned checkpoints snapshot in-flight data instead, trading larger state for faster, more predictable checkpoint completion under backpressure. Recovery time then depends on restoring that state and replaying from the recorded offsets."
+    },
+    {
+      "id": "schema-evolution",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "change-data-capture",
+          "columnar-storage"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Schema evolution rules let producers and consumers upgrade independently: adding a field with a default is backward compatible, removing a field consumers ignore is forward compatible, and renaming or retyping a field breaks both. Registries enforce these rules at publish time so a breaking change fails before deployment.\n\nFormats like Avro resolve writer and reader schemas by field name, filling defaults for missing fields. JSON without a registry drifts silently until a consumer crashes on an unexpected shape.\n\nCompatibility is directional and must be checked against several previous versions, not only the latest, when consumers upgrade slowly."
+    },
+    {
+      "id": "parquet-predicate-pushdown",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "columnar-storage",
+          "btree-index"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Parquet files store column chunks with minimum and maximum statistics per row group. Predicate pushdown uses those statistics to skip row groups that cannot match a filter, and late materialization reads only the columns a query needs, so scanning a wide table for a narrow question reads a fraction of the bytes.\n\nClustering data by the filtered column makes statistics tight and skipping effective; random order makes every row group's range span everything and pushdown useless. Dictionary encoding further lets filters evaluate against encoded values without decoding strings.\n\nThe format suits immutable analytical data; updates rewrite whole files, which table formats manage with merge-on-read layers."
+    },
+    {
+      "id": "lambda-architecture",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "kappa-architecture",
+          "stream-windowing"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Lambda architecture runs a batch layer that recomputes views from the full dataset and a speed layer that handles recent data with stream processing, merging both at query time. The batch layer corrects the speed layer's approximations on each recompute.\n\nMaintaining the same logic twice, once in batch and once in streaming frameworks, is the well-known cost; subtle divergences between the two implementations produce views that disagree. Reprocessing history also grows more expensive as data accumulates.\n\nIt suited an era when streaming systems could not guarantee correctness, and has largely yielded to streaming-only designs with replayable logs."
+    },
+    {
+      "id": "kappa-architecture",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "lambda-architecture",
+          "log-partitioning"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Kappa architecture drops the batch layer and treats everything as a stream: historical reprocessing is done by replaying the retained log through a new version of the streaming job into a fresh output table, then switching reads over.\n\nIt requires a log that retains data long enough, or an archive that can be replayed as a stream, and jobs whose logic is deterministic under replay. State size for long windows can make replay slow compared with a batch scan.\n\nOne codebase for both live and historical processing is the win; the constraint is that every computation must be expressible as streaming."
+    },
+    {
+      "id": "materialized-view-refresh",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "change-data-capture",
+          "index-only-scan"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "A materialized view stores a query result physically so reads avoid recomputing joins and aggregates. Refresh strategies range from full recomputation, to incremental maintenance that applies only changed rows, to on-commit refresh that keeps the view transactionally current at write cost.\n\nIncremental maintenance is easy for sums and counts, hard for aggregates like median or distinct count, where deletions cannot be undone from the aggregate alone. Staleness bounds must be explicit, or readers silently act on old numbers.\n\nViews trade storage and write amplification for read latency, and the planner may rewrite queries to use a view the author never named."
+    },
+    {
+      "id": "data-skew-salting",
+      "provenance": {
+        "cluster": "data",
+        "near_neighbors": [
+          "hash-join",
+          "shard-rebalancing"
+        ],
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Data skew concentrates work on one partition when a key value is far more frequent than others, such as a celebrity account or a null placeholder. Salting appends a random suffix to hot keys to spread them across partitions, then aggregates partial results per original key in a second stage.\n\nSalting only the hot keys, identified from statistics, avoids paying two-stage aggregation for the whole dataset. Joins with a skewed side can broadcast the small dimension instead of shuffling the hot key to one reducer.\n\nSkew also appears in storage, where one shard fills while others idle, and range splitting must react to hot ranges rather than equal key counts."
     }
   ],
+  "provenance": {
+    "external_dataset": "none",
+    "method": "Documents and queries were written for this evaluation as short technical explanations with paraphrase and distinction questions; no document or query text is copied from an external dataset or publication. Each item records whether it entered in corpus v1 or the v2 expansion, its topic cluster, and for documents the near neighbours it is meant to be separated from.",
+    "origin": "authored-in-repository",
+    "relevance": "exactly one expected document per query; distractors have no query",
+    "v1_recorded": "2026-12-24",
+    "v2_expansion_recorded": "2026-12-25"
+  },
   "queries": [
     {
       "expected": [
         "wal-checkpoint"
       ],
       "id": "q01",
+      "provenance": {
+        "cluster": "storage",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "Why does a database write changes to a sequential log before flushing data pages, and what does a checkpoint bound during recovery?"
     },
     {
@@ -175,6 +1468,11 @@
         "btree-index"
       ],
       "id": "q02",
+      "provenance": {
+        "cluster": "database",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How does a sorted page index support range scans, and why can a filter on only the second column of a composite key not use it well?"
     },
     {
@@ -182,6 +1480,11 @@
         "mvcc"
       ],
       "id": "q03",
+      "provenance": {
+        "cluster": "database",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How can readers avoid blocking writers by seeing an older committed version of a row, and what makes old versions pile up?"
     },
     {
@@ -189,6 +1492,11 @@
         "tcp-congestion"
       ],
       "id": "q04",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "Why does packet loss throttle a sender even on a fast link, and how does a model-based algorithm differ from loss-based control?"
     },
     {
@@ -196,6 +1504,11 @@
         "dns-resolution"
       ],
       "id": "q05",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How does a recursive resolver find the authoritative server for a name, and how long may it cache a name that does not exist?"
     },
     {
@@ -203,6 +1516,11 @@
         "tls-handshake"
       ],
       "id": "q06",
+      "provenance": {
+        "cluster": "security",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "What makes the modern TLS handshake finish in one round trip, and why is early data only safe for requests that can be repeated?"
     },
     {
@@ -210,6 +1528,11 @@
         "gc-generational"
       ],
       "id": "q07",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "Why do short-lived objects get collected separately from long-lived ones, and what records pointers between the generations?"
     },
     {
@@ -217,6 +1540,11 @@
         "jit-compilation"
       ],
       "id": "q08",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How does a runtime decide which methods to compile to native code, and what happens when a speculative assumption breaks?"
     },
     {
@@ -224,6 +1552,11 @@
         "virtual-threads"
       ],
       "id": "q09",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How can millions of lightweight threads block without exhausting operating system threads, and when does pinning break that?"
     },
     {
@@ -231,6 +1564,11 @@
         "raft-consensus"
       ],
       "id": "q10",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How does a leader-based agreement protocol decide an entry is durable, and why do followers wait random intervals before starting an election?"
     },
     {
@@ -238,6 +1576,11 @@
         "log-partitioning"
       ],
       "id": "q11",
+      "provenance": {
+        "cluster": "data",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "Why is ordering only guaranteed inside one partition of a replicated log, and what does consumer lag reveal?"
     },
     {
@@ -245,6 +1588,11 @@
         "vector-quantization"
       ],
       "id": "q12",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How can a large float vector shrink to a few dozen bytes by splitting it into pieces with learned centroids, and why check a shortlist against exact vectors afterwards?"
     },
     {
@@ -252,6 +1600,11 @@
         "hnsw-index"
       ],
       "id": "q13",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How does a layered neighbour graph search for nearest vectors, and which parameter trades recall for latency at query time?"
     },
     {
@@ -259,6 +1612,11 @@
         "bm25-ranking"
       ],
       "id": "q14",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How does keyword scoring discount terms that appear everywhere and documents that are long, and why can it not match paraphrases?"
     },
     {
@@ -266,6 +1624,11 @@
         "embedding-normalization"
       ],
       "id": "q15",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "When does scaling vectors to unit length make a dot product rank like cosine, and what information does that scaling throw away?"
     },
     {
@@ -273,6 +1636,11 @@
         "http-caching"
       ],
       "id": "q16",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How does an entity tag let a cache revalidate without resending the body, and what does the Vary header protect against?"
     },
     {
@@ -280,6 +1648,11 @@
         "load-balancing"
       ],
       "id": "q17",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "When is least-connections better than round robin for spreading requests, and what does connection draining do at shutdown?"
     },
     {
@@ -287,6 +1660,11 @@
         "rate-limiting"
       ],
       "id": "q18",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "Which limiter allows bursts while bounding average rate, and why can fixed windows allow double the limit at a boundary?"
     },
     {
@@ -294,6 +1672,11 @@
         "circuit-breaker"
       ],
       "id": "q19",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How does refusing calls protect a struggling dependency, and how does it test recovery before letting traffic back in?"
     },
     {
@@ -301,6 +1684,11 @@
         "idempotency-keys"
       ],
       "id": "q20",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How can a client safely retry a payment after a timeout without charging twice, and why bind the key to a request fingerprint?"
     },
     {
@@ -308,6 +1696,11 @@
         "outbox-pattern"
       ],
       "id": "q21",
+      "provenance": {
+        "cluster": "data",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How can a database change and its outgoing event commit together without a distributed transaction, and why might the event still be delivered twice?"
     },
     {
@@ -315,6 +1708,11 @@
         "saga-pattern"
       ],
       "id": "q22",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "How do compensating actions undo a multi-service transaction in business terms, and why do the hardest steps go last?"
     },
     {
@@ -322,6 +1720,11 @@
         "bloom-filter"
       ],
       "id": "q23",
+      "provenance": {
+        "cluster": "database",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "Which probabilistic structure can prove a key is absent but may falsely claim presence, and how does its memory per element trade against error rate?"
     },
     {
@@ -329,64 +1732,877 @@
         "consistent-hashing"
       ],
       "id": "q24",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "paraphrase",
+        "origin": "corpus-v1"
+      },
       "text": "Why does adding a node to a hash ring remap only some keys, and how do virtual nodes smooth the load?"
     },
     {
-      "id": "q25",
-      "text": "Which isolation level prevents dirty reads yet still allows two transactions to break an invariant by writing disjoint rows?",
       "expected": [
         "snapshot-isolation"
-      ]
+      ],
+      "id": "q25",
+      "provenance": {
+        "cluster": "database",
+        "kind": "distinction",
+        "origin": "corpus-v1"
+      },
+      "text": "Which isolation level prevents dirty reads yet still allows two transactions to break an invariant by writing disjoint rows?"
     },
     {
-      "id": "q26",
-      "text": "What spreads repeated attempts over time with randomness so a recovering service is not hit by synchronized waves, and why cap total attempts?",
       "expected": [
         "retry-backoff"
-      ]
+      ],
+      "id": "q26",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "distinction",
+        "origin": "corpus-v1"
+      },
+      "text": "What spreads repeated attempts over time with randomness so a recovering service is not hit by synchronized waves, and why cap total attempts?"
     },
     {
-      "id": "q27",
-      "text": "Which structure maps each term to the documents containing it and compresses those lists, rather than scoring matches?",
       "expected": [
         "inverted-index"
-      ]
+      ],
+      "id": "q27",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "distinction",
+        "origin": "corpus-v1"
+      },
+      "text": "Which structure maps each term to the documents containing it and compresses those lists, rather than scoring matches?"
     },
     {
-      "id": "q28",
-      "text": "Which eviction policy discards the entry untouched longest and can be flushed by a one-pass sweep over many keys?",
       "expected": [
         "lru-eviction"
-      ]
+      ],
+      "id": "q28",
+      "provenance": {
+        "cluster": "storage",
+        "kind": "distinction",
+        "origin": "corpus-v1"
+      },
+      "text": "Which eviction policy discards the entry untouched longest and can be flushed by a one-pass sweep over many keys?"
     },
     {
-      "id": "q29",
-      "text": "How does state spread through a cluster by random peer exchanges with eventual convergence and no leader?",
       "expected": [
         "gossip-protocol"
-      ]
+      ],
+      "id": "q29",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "distinction",
+        "origin": "corpus-v1"
+      },
+      "text": "How does state spread through a cluster by random peer exchanges with eventual convergence and no leader?"
     },
     {
-      "id": "q30",
-      "text": "Which atomicity protocol leaves participants holding locks in doubt when its coordinator crashes after they voted to prepare?",
       "expected": [
         "two-phase-commit"
-      ]
+      ],
+      "id": "q30",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "distinction",
+        "origin": "corpus-v1"
+      },
+      "text": "Which atomicity protocol leaves participants holding locks in doubt when its coordinator crashes after they voted to prepare?"
     },
     {
-      "id": "q31",
-      "text": "How do per-replica counters detect that two versions were written concurrently instead of one following the other?",
       "expected": [
         "vector-clock"
-      ]
+      ],
+      "id": "q31",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "distinction",
+        "origin": "corpus-v1"
+      },
+      "text": "How do per-replica counters detect that two versions were written concurrently instead of one following the other?"
     },
     {
-      "id": "q32",
-      "text": "What monotonically increasing token lets a resource reject writes from a stale lease holder after a pause?",
       "expected": [
         "lease-fencing"
-      ]
+      ],
+      "id": "q32",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "distinction",
+        "origin": "corpus-v1"
+      },
+      "text": "What monotonically increasing token lets a resource reject writes from a stale lease holder after a pause?"
+    },
+    {
+      "expected": [
+        "lsm-tree"
+      ],
+      "id": "q33",
+      "provenance": {
+        "cluster": "storage",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why does a storage engine buffer writes in memory and flush sorted runs instead of updating pages in place, and what background process bounds how many runs a read must check?"
+    },
+    {
+      "expected": [
+        "sstable-compaction"
+      ],
+      "id": "q34",
+      "provenance": {
+        "cluster": "storage",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "What does merging immutable sorted files reclaim, and why must deletion markers survive until no older file could bring the value back?"
+    },
+    {
+      "expected": [
+        "copy-on-write-filesystem"
+      ],
+      "id": "q35",
+      "provenance": {
+        "cluster": "storage",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How can a filesystem make snapshots almost free and updates atomic by writing new blocks elsewhere and swapping one root pointer?"
+    },
+    {
+      "expected": [
+        "journaling-filesystem"
+      ],
+      "id": "q36",
+      "provenance": {
+        "cluster": "storage",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why does writing intended metadata updates to a sequential log first make post-crash repair quick, and what ordering does ordered mode enforce between file data and the metadata pointing at it?"
+    },
+    {
+      "expected": [
+        "group-commit"
+      ],
+      "id": "q37",
+      "provenance": {
+        "cluster": "storage",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How can concurrent transactions share a single log flush to cut commit cost, and why must none of them be acknowledged before that flush finishes?"
+    },
+    {
+      "expected": [
+        "hash-join"
+      ],
+      "id": "q38",
+      "provenance": {
+        "cluster": "database",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Which join strategy hashes the smaller input and probes it with the larger one, and how does it cope when the hash table outgrows memory?"
+    },
+    {
+      "expected": [
+        "merge-join"
+      ],
+      "id": "q39",
+      "provenance": {
+        "cluster": "database",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "When both inputs arrive sorted on the join key, which join walks them in lockstep, and why does its ordered output help later operators?"
+    },
+    {
+      "expected": [
+        "index-only-scan"
+      ],
+      "id": "q40",
+      "provenance": {
+        "cluster": "database",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "What lets a query be answered from a covering index alone, and why does row visibility still force heap visits after bulk updates?"
+    },
+    {
+      "expected": [
+        "serializable-snapshot-isolation"
+      ],
+      "id": "q41",
+      "provenance": {
+        "cluster": "database",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does adding read-write conflict tracking to snapshot reads catch write-skew anomalies without locking, and what does it abort?"
+    },
+    {
+      "expected": [
+        "phantom-reads"
+      ],
+      "id": "q42",
+      "provenance": {
+        "cluster": "database",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why can repeating a predicate query reveal newly inserted rows even when existing rows are locked, and what kind of lock covers the gap?"
+    },
+    {
+      "expected": [
+        "page-replacement-clock"
+      ],
+      "id": "q43",
+      "provenance": {
+        "cluster": "storage",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does a circular sweep with reference bits approximate LRU eviction without updating an ordering on every access?"
+    },
+    {
+      "expected": [
+        "paxos"
+      ],
+      "id": "q44",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How do promises from a majority and adopting the highest-numbered accepted value keep agreement safe even when proposers compete?"
+    },
+    {
+      "expected": [
+        "linearizability"
+      ],
+      "id": "q45",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "What guarantee makes a replicated object appear to be a single copy, with finished operations always visible to later ones?"
+    },
+    {
+      "expected": [
+        "causal-consistency"
+      ],
+      "id": "q46",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Which consistency model preserves cause-and-effect order everywhere while letting concurrent updates arrive in different orders and staying available in partitions?"
+    },
+    {
+      "expected": [
+        "crdt"
+      ],
+      "id": "q47",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "What algebraic properties let replicas merge concurrent updates in any order and converge, and what metadata cost accumulates?"
+    },
+    {
+      "expected": [
+        "lamport-timestamps"
+      ],
+      "id": "q48",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why does a single logical counter respect causal order yet fail to prove that one event caused another?"
+    },
+    {
+      "expected": [
+        "phi-accrual-failure-detector"
+      ],
+      "id": "q49",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does modelling heartbeat arrival times as a distribution produce a tunable suspicion level instead of a fixed timeout verdict?"
+    },
+    {
+      "expected": [
+        "quorum-intersection"
+      ],
+      "id": "q50",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why does requiring read and write set sizes to sum beyond the replica count guarantee overlap, and what does that overlap buy?"
+    },
+    {
+      "expected": [
+        "anti-entropy-repair"
+      ],
+      "id": "q51",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How do hash trees over key ranges let diverged replicas find and copy only the differences, including deletions?"
+    },
+    {
+      "expected": [
+        "read-repair"
+      ],
+      "id": "q52",
+      "provenance": {
+        "cluster": "distributed",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "What does a coordinator write back when quorum responses disagree, and which keys does that mechanism never fix?"
+    },
+    {
+      "expected": [
+        "http2-multiplexing"
+      ],
+      "id": "q53",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does framing many streams over one connection remove request queueing, and why does one lost packet still stall all of them?"
+    },
+    {
+      "expected": [
+        "quic-streams"
+      ],
+      "id": "q54",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Which UDP-based transport merges encryption into setup and keeps streams independent so loss on one does not stall the rest?"
+    },
+    {
+      "expected": [
+        "websocket-framing"
+      ],
+      "id": "q55",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "What does the HTTP upgrade to a framed full-duplex channel provide, and which reliability features must applications still build themselves?"
+    },
+    {
+      "expected": [
+        "bgp-path-selection"
+      ],
+      "id": "q56",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why do inter-domain routers rank customer routes above shorter provider paths, and what breaks when a network claims address space belonging to someone else?"
+    },
+    {
+      "expected": [
+        "nat-traversal"
+      ],
+      "id": "q57",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How do two hosts behind address translation punch a direct path using a rendezvous server, and when must traffic fall back to a relay?"
+    },
+    {
+      "expected": [
+        "path-mtu-discovery"
+      ],
+      "id": "q58",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does a sender learn the largest unfragmented packet a route carries, and why does filtered ICMP create connections that stall only on bulk data?"
+    },
+    {
+      "expected": [
+        "tcp-nagle-delay"
+      ],
+      "id": "q59",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why can coalescing small writes until acknowledgement add tens of milliseconds when the receiver also delays acknowledgements?"
+    },
+    {
+      "expected": [
+        "dnssec-validation"
+      ],
+      "id": "q60",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does a chain of signatures from the root let a resolver verify DNS answers, and why does an expired signature break resolution completely?"
+    },
+    {
+      "expected": [
+        "grpc-deadlines"
+      ],
+      "id": "q61",
+      "provenance": {
+        "cluster": "networking",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why should an absolute completion time travel with a remote call across hops, and what overload pattern appears when it does not?"
+    },
+    {
+      "expected": [
+        "oauth-pkce"
+      ],
+      "id": "q62",
+      "provenance": {
+        "cluster": "security",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does sending a hash of a secret first and the secret itself at token exchange stop an intercepted authorization code from being redeemed?"
+    },
+    {
+      "expected": [
+        "jwt-validation"
+      ],
+      "id": "q63",
+      "provenance": {
+        "cluster": "security",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "What must a resource server verify before trusting signed token claims, and why does revocation push toward short lifetimes?"
+    },
+    {
+      "expected": [
+        "csrf-defense"
+      ],
+      "id": "q64",
+      "provenance": {
+        "cluster": "security",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why does an unreadable per-session token in forms stop forged cross-site posts, and how do cookie attributes help?"
+    },
+    {
+      "expected": [
+        "cors-preflight"
+      ],
+      "id": "q65",
+      "provenance": {
+        "cluster": "security",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "When does a browser ask permission with an OPTIONS request before the real cross-origin call, and why is that mechanism not access control?"
+    },
+    {
+      "expected": [
+        "argon2-password-hashing"
+      ],
+      "id": "q66",
+      "provenance": {
+        "cluster": "security",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why must password storage be salted and memory-hard rather than a fast hash, and how are its cost parameters chosen?"
+    },
+    {
+      "expected": [
+        "hsts"
+      ],
+      "id": "q67",
+      "provenance": {
+        "cluster": "security",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does a remembered HTTPS-only policy stop downgrade attacks on the first insecure request, and what makes preload risky?"
+    },
+    {
+      "expected": [
+        "content-security-policy"
+      ],
+      "id": "q68",
+      "provenance": {
+        "cluster": "security",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does whitelisting resource sources blunt script injection, and why deploy the policy in report-only mode first?"
+    },
+    {
+      "expected": [
+        "certificate-transparency"
+      ],
+      "id": "q69",
+      "provenance": {
+        "cluster": "security",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How do append-only public logs of issued certificates let domain owners catch rogue certificates, and what proof do browsers demand?"
+    },
+    {
+      "expected": [
+        "escape-analysis"
+      ],
+      "id": "q70",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How can proving an object never leaves its method let the compiler keep its fields in registers instead of allocating on the heap?"
+    },
+    {
+      "expected": [
+        "inline-caching"
+      ],
+      "id": "q71",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why does remembering the last receiver type at a call site make dynamic dispatch fast, and what happens when many types flow through it?"
+    },
+    {
+      "expected": [
+        "work-stealing"
+      ],
+      "id": "q72",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How do per-worker deques with stealing from the opposite end balance load without a central queue bottleneck?"
+    },
+    {
+      "expected": [
+        "epoll-event-loop"
+      ],
+      "id": "q73",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does one thread watch thousands of sockets for readiness, and why must edge-triggered handlers drain until they would block?"
+    },
+    {
+      "expected": [
+        "io-uring"
+      ],
+      "id": "q74",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How do shared submission and completion rings batch asynchronous IO, and why does completion beat readiness for regular files?"
+    },
+    {
+      "expected": [
+        "zero-copy-sendfile"
+      ],
+      "id": "q75",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does sending file pages straight to the network device avoid user-space copies, and what processing forces the copy back?"
+    },
+    {
+      "expected": [
+        "memory-mapped-io"
+      ],
+      "id": "q76",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "What changes when file contents are projected into the address space, and why do durability and truncation become awkward?"
+    },
+    {
+      "expected": [
+        "numa-placement"
+      ],
+      "id": "q77",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why does which socket's memory a thread touches change its speed, and how does parallel initialization fix placement?"
+    },
+    {
+      "expected": [
+        "tail-call-optimization"
+      ],
+      "id": "q78",
+      "provenance": {
+        "cluster": "runtime",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "When can a call reuse its caller's stack frame so recursion runs in constant space, and what must not be pending after it?"
+    },
+    {
+      "expected": [
+        "cross-encoder-reranking"
+      ],
+      "id": "q79",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why does scoring query and document jointly in one pass beat comparing separate embeddings, and why can it only run on a shortlist?"
+    },
+    {
+      "expected": [
+        "late-interaction-retrieval"
+      ],
+      "id": "q80",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does keeping a vector per token and summing best matches per query token capture detail a pooled embedding loses?"
+    },
+    {
+      "expected": [
+        "reciprocal-rank-fusion"
+      ],
+      "id": "q81",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How can keyword and vector rankings be merged without normalizing their incomparable scores, and what does the constant control?"
+    },
+    {
+      "expected": [
+        "hard-negative-mining"
+      ],
+      "id": "q82",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why train embedding models on retrieved-but-irrelevant documents instead of random negatives, and what label trap must be filtered?"
+    },
+    {
+      "expected": [
+        "matryoshka-embeddings"
+      ],
+      "id": "q83",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How can truncating an embedding to its first dimensions still search well, and what two-stage pattern does that enable?"
+    },
+    {
+      "expected": [
+        "query-expansion"
+      ],
+      "id": "q84",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does adding terms from first-pass results or a hypothetical answer bridge vocabulary mismatch, and what is query drift?"
+    },
+    {
+      "expected": [
+        "embedding-drift-monitoring"
+      ],
+      "id": "q85",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Which production signals show that incoming questions have shifted away from what the index was built around, and why can vectors from a replacement model not share the old index?"
+    },
+    {
+      "expected": [
+        "context-packing"
+      ],
+      "id": "q86",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why does passage order inside a long context window matter, and how do overlapping chunks waste the budget?"
+    },
+    {
+      "expected": [
+        "chunk-overlap"
+      ],
+      "id": "q87",
+      "provenance": {
+        "cluster": "retrieval",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why repeat text across chunk boundaries, and how does chunk size trade match precision against missing context?"
+    },
+    {
+      "expected": [
+        "change-data-capture"
+      ],
+      "id": "q88",
+      "provenance": {
+        "cluster": "data",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does streaming row changes from the transaction log beat polling tables, and what must align at the initial snapshot seam?"
+    },
+    {
+      "expected": [
+        "stream-windowing"
+      ],
+      "id": "q89",
+      "provenance": {
+        "cluster": "data",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How do tumbling, sliding, and session windows differ, and why is assignment by event time rather than arrival time?"
+    },
+    {
+      "expected": [
+        "watermark-lateness"
+      ],
+      "id": "q90",
+      "provenance": {
+        "cluster": "data",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "What estimate lets a stream processor fire a window despite possible stragglers, and how does one idle partition stall progress?"
+    },
+    {
+      "expected": [
+        "exactly-once-processing"
+      ],
+      "id": "q91",
+      "provenance": {
+        "cluster": "data",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How do atomic checkpoints of state plus source offsets give exactly-once state, and why do sinks still need idempotence?"
+    },
+    {
+      "expected": [
+        "schema-evolution"
+      ],
+      "id": "q92",
+      "provenance": {
+        "cluster": "data",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Which schema changes are safe for old and new readers, and why enforce the rules in a registry at publish time?"
+    },
+    {
+      "expected": [
+        "parquet-predicate-pushdown"
+      ],
+      "id": "q93",
+      "provenance": {
+        "cluster": "data",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How do per-row-group min-max statistics let a columnar scan skip data, and why does row ordering decide whether it works?"
+    },
+    {
+      "expected": [
+        "lambda-architecture"
+      ],
+      "id": "q94",
+      "provenance": {
+        "cluster": "data",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "Why run batch recomputation beside a streaming speed layer, and what maintenance cost made the pattern fall out of favour?"
+    },
+    {
+      "expected": [
+        "kappa-architecture"
+      ],
+      "id": "q95",
+      "provenance": {
+        "cluster": "data",
+        "kind": "distinction",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "How does replaying a retained log through a new streaming job replace a separate batch layer for reprocessing history?"
+    },
+    {
+      "expected": [
+        "materialized-view-refresh"
+      ],
+      "id": "q96",
+      "provenance": {
+        "cluster": "data",
+        "kind": "paraphrase",
+        "origin": "corpus-v2-expansion"
+      },
+      "text": "When is incremental maintenance of a stored query result easy or impossible, and what staleness contract do readers need?"
     }
   ],
-  "version": 1
+  "version": 2
 }

@@ -7,14 +7,27 @@ level quality gate, not a general retrieval benchmark.
 
 ## Corpus
 
-`corpus.json` version 1 holds 40 short technical documents and 32 queries.
-Documents are 505 to 764 characters (mean 644, median 654). Each query has
-exactly one expected source document. Eight documents are distractors with
-no query, and several topics have near neighbours on purpose (MVCC against
-snapshot isolation, circuit breaker against retry backoff, BM25 against
-inverted index), so ranking has to separate related topics rather than
-unrelated ones. Queries are paraphrases and distinction questions, not
-copies of document sentences.
+`corpus.json` version 2 holds 120 technical documents and 96 queries.
+Documents are 505 to 1275 characters (mean 748, median 694); 20 documents
+exceed 1000 characters, so chunking configurations differ more than they
+did on the uniformly short v1 text. Each query has exactly one expected
+source document. Twenty-four documents are distractors with no query, and
+topics sit in clusters with named near neighbours on purpose (MVCC against
+snapshot isolation and serializable snapshot isolation, circuit breaker
+against retry backoff, BM25 against inverted index and rank fusion), so
+ranking has to separate related topics rather than unrelated ones.
+Queries are paraphrases (67) and distinction questions (29), not copies
+of document sentences.
+
+Provenance is recorded in the corpus itself and validated by the harness.
+The top level states the origin and authoring method; every document and
+query records whether it entered in corpus v1 (40 documents and 32
+queries, kept verbatim from v1) or in the v2 expansion (80 documents and
+64 queries), its topic cluster, and, for documents, the near neighbours
+it is meant to be separated from. The text was written for this
+evaluation; no document or query is copied from an external dataset or
+publication. The JSON report carries that provenance block next to the
+corpus hash.
 
 Changing documents or queries changes the measurement. Bump the corpus
 version when either changes and record a fresh run; numbers across corpus
@@ -58,12 +71,14 @@ different source document, and the raw margin is the gap to the second
 raw entry, which may be another chunk of the same document. Chunked
 configurations separate the two; unchunked they coincide.
 
-With 32 queries, point estimates alone overstate what is known, so the
-report carries intervals: Wilson 95% intervals for recall@k over queries,
-and a deterministic percentile bootstrap 95% interval for MRR over
-per-query reciprocal ranks (fixed seed and resample count, both recorded
-in the JSON). Hit counts (for example 31/32) are reported next to every
-recall figure.
+With 96 queries, point estimates alone still overstate what is known, so
+the report carries intervals: Wilson 95% intervals for recall@k over
+queries, and a deterministic percentile bootstrap 95% interval for MRR
+over per-query reciprocal ranks (fixed seed and resample count, both
+recorded in the JSON). Hit counts (for example 89/96) are reported next
+to every recall figure, and configuration differences whose intervals
+overlap are reported as observed ordering on this corpus, not as a
+measured advantage.
 
 The harness fails explicitly when Ollama is unreachable, the model is not
 pulled, or the model digest cannot be read from the same server. It never
@@ -72,10 +87,11 @@ no numbers.
 
 ### Minimum gate
 
-For the recorded protocol only (corpus v1, `nomic-embed-text:latest`, its
+For the recorded protocol only (corpus v2, `nomic-embed-text:latest`, its
 task prefixes) the harness enforces a minimum gate and exits nonzero when
-any configuration falls below it: recall@1 at least 0.875 (28/32),
-recall@3 at least 0.9375 (30/32), MRR at least 0.90. It is a
+any configuration falls below it: recall@1 at least 0.875 (84/96),
+recall@3 at least 0.9375 (90/96), MRR at least 0.90. The thresholds keep
+the v1 proportions at the larger n. It is a
 gross-breakage floor for this corpus and protocol, sized to allow a few
 queries to flip while catching broken model wiring, chunking, prefixes,
 or ranking. Passing it is not evidence of general retrieval quality, and
@@ -84,7 +100,8 @@ rather than silently applied to another corpus or model.
 
 CI runs the harness offline checks (`--self-test` and
 `--validate-corpus`: metric arithmetic, deduplication before truncation,
-intervals, task prefixes, gate applicability, corpus shape) in the Lua
+intervals, task prefixes, gate applicability, corpus shape and
+provenance) in the Lua
 tests job. The real-model run and its gate need a pulled Ollama model, so
 they remain a maintainer-machine run recorded below; CI never substitutes
 a fake embedding to produce quality numbers.
@@ -134,51 +151,59 @@ margins, and per-configuration summaries with hit counts and intervals.
 Raw result files are local artifacts; do not commit them. Record the
 summary table here instead.
 
-## Recorded run (series 2)
+## Recorded run (series 2, corpus v2)
 
-2026-12-24, maintainer machine (Ubuntu, Ollama 0.40.25), corpus v1
-(SHA-256 `e5a52f0e0a0ed897e852ae15e78bd582ea895eb55937d485b8c6bac939c7dbaa`),
-40 documents of 505 to 764 characters, 32 queries, model
+2026-12-25, maintainer machine (Ubuntu, Ollama 0.40.25), corpus v2
+(SHA-256 `c1f622360601e9aa97c284b099e93c1e9122ed0bcb1b739bb8d87542d79c9d42`),
+120 documents of 505 to 1275 characters, 96 queries, model
 `nomic-embed-text:latest` (digest
 `0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f`, 137M,
 F16, 768 dimensions), task prefixes applied, in-memory store with cosine
-similarity, evaluated depth 10 distinct sources. Two consecutive runs
-produced identical summaries and rankings. The minimum gate passed in
-every configuration.
+similarity, evaluated depth 10 distinct sources after deduplication.
+Two consecutive runs produced identical summaries and rankings. The
+minimum gate passed in every configuration. Corpus v1 numbers (40
+documents, 32 queries, recall@1 0.9688 and MRR 0.9844 in every
+configuration) belong to the previous corpus and are not comparable
+with the table below.
 
 | Configuration | Indexed | recall@1 | recall@3 | recall@5 | recall@10 | MRR | Mean source margin | Min source margin | Mean raw margin |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `unchunked` | 40 | 0.9688 (31/32) | 1.0000 (32/32) | 1.0000 | 1.0000 | 0.9844 | 0.0924 | 0.0117 | 0.0924 |
-| `chunk-600-80` | 64 | 0.9688 (31/32) | 1.0000 (32/32) | 1.0000 | 1.0000 | 0.9844 | 0.0938 | 0.0150 | 0.0799 |
-| `chunk-280-40` | 119 | 0.9688 (31/32) | 1.0000 (32/32) | 1.0000 | 1.0000 | 0.9844 | 0.0843 | 0.0059 | 0.0391 |
+| `unchunked` | 120 | 0.9271 (89/96) | 0.9792 (94/96) | 0.9896 (95/96) | 1.0000 (96/96) | 0.9550 | 0.0746 | 0.0008 | 0.0746 |
+| `chunk-600-80` | 236 | 0.9479 (91/96) | 0.9792 (94/96) | 0.9896 (95/96) | 0.9896 (95/96) | 0.9644 | 0.0752 | 0.0023 | 0.0673 |
+| `chunk-280-40` | 402 | 0.9583 (92/96) | 1.0000 (96/96) | 1.0000 (96/96) | 1.0000 (96/96) | 0.9774 | 0.0663 | 0.0011 | 0.0363 |
 
-Intervals at n = 32, identical in every configuration because the hit
-counts and reciprocal ranks coincide: recall@1 95% Wilson interval 0.8426
-to 0.9945, recall@3, recall@5 and recall@10 intervals 0.8928 to 1.0000,
-MRR bootstrap interval 0.9531 to 1.0000. A perfect 32/32 on this corpus
-is still compatible with a true hit rate near 0.89, which is the honest
-reading of the saturated figures.
+Intervals at n = 96: recall@1 95% Wilson intervals are 0.8571 to 0.9642
+(unchunked), 0.8838 to 0.9776 (`chunk-600-80`), and 0.8977 to 0.9837
+(`chunk-280-40`); recall@3 intervals are 0.9272 to 0.9943, 0.9272 to
+0.9943, and 0.9615 to 1.0000. MRR bootstrap intervals are 0.9194 to
+0.9844, 0.9288 to 0.9922, and 0.9531 to 0.9948. The intervals overlap
+across configurations, so the ordering in the table is what this corpus
+and model produced, not a measured general advantage of smaller chunks.
 
-Every configuration missed the top rank on the same single query: MVCC
-ranked above the expected vector-clock document for the
-concurrent-versions query, which sat at rank 2. On this corpus chunking
-neither helped nor hurt recall or MRR; smaller chunks narrowed both the
-source margin and, much more, the raw margin, because the runner-up raw
-entry is usually another chunk of the winning document.
+Four queries missed the top rank in every configuration, all against
+named near neighbours: MVCC and quorum intersection above vector clock,
+snapshot isolation above serializable snapshot isolation, causal
+consistency above Lamport timestamps, and the heartbeat detector above
+the phi accrual detector. The gRPC deadlines query was the deepest miss,
+at rank 10 unchunked and outside the evaluated depth under
+`chunk-600-80`, while `chunk-280-40` placed it first. Smaller
+chunks again narrowed the raw margin, because the runner-up raw entry is
+usually another chunk of the winning document.
 
 ## Limits
 
-- 32 queries over 40 short documents saturate quickly: recall@3 is already
-  1.0000 in every configuration, and the intervals above show how little
-  a saturated figure at n = 32 actually pins down. This gate catches
-  gross breakage (wrong model wiring, missing task prefixes, broken
-  chunking, broken ranking) and little else.
-- One embedding model, one store, English technical text only. Nothing
-  here measures other models, PostgreSQL or Qdrant ranking, metadata
-  filters, long documents, or answer quality of a downstream chat model.
-- Documents are 505 to 764 characters, so chunking configurations differ
-  less than they would on real long-form corpora, and retrieving every
-  indexed entry to deduplicate before truncation is an evaluation
-  protocol for a 40-document corpus, not a production retrieval pattern.
-- A saturated or near-saturated result is reported as measured; it is not
-  evidence of general RAG quality.
+- 96 queries over 120 documents pin the figures down better than v1 did,
+  and the intervals above still span several points of recall. This gate
+  catches gross breakage (wrong model wiring, missing task prefixes,
+  broken chunking, broken ranking) and little else.
+- One embedding model, one store, English technical text only, authored
+  for this evaluation rather than sampled from a production corpus.
+  Nothing here measures other models, PostgreSQL or Qdrant ranking,
+  metadata filters, long-form documents beyond 1275 characters, or
+  answer quality of a downstream chat model.
+- Retrieving every indexed entry to deduplicate before truncation is an
+  evaluation protocol for a 120-document corpus, not a production
+  retrieval pattern.
+- A near-saturated result is reported as measured; it is not evidence of
+  general RAG quality, and no configuration is claimed better than
+  another beyond this corpus, this model, and these intervals.
