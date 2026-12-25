@@ -510,7 +510,7 @@ public final class AitherClientSmokeTest {
                 );
             }
         }
-        check(requestCount.get() == 18, "SERVICE_ONLY request count");
+        check(requestCount.get() == 19, "SERVICE_ONLY request count");
     }
 
     private static void testServiceOnlyFailsWhenUnavailable() throws IOException {
