@@ -169,6 +169,19 @@ exist.
   instead of pinning the workflow run commit, so a manual
   `fetch-darwin` rehearsal fetches the artifact of the tag it names
   (#315).
+- Lockfile guard, not shipped behavior: CI now fails when a committed
+  npm lockfile can install a version different from its manifest or
+  from `VERSION`, including a resolved tarball URL that disagrees with
+  the lockfile version or lacks an integrity hash. The mismatches that
+  exist only between the 0.9.0 version bump and npm publish are
+  declared entry by entry in `scripts/lockfile-pending.json` and
+  printed as warnings; anything undeclared, and any declaration left
+  behind after the mismatch is gone, fails. After publishing 0.9.0 to
+  npm, run `python3 scripts/regenerate-lockfiles.py` as the
+  regeneration commit: it refreshes every lockfile, clears the pending
+  declarations and verifies in strict mode. Until that commit lands,
+  installing from the JavaScript quickstart lockfile is not a supported
+  path to 0.9.0.
 
 ## Breaking changes and removed APIs
 
