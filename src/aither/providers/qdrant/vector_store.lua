@@ -344,6 +344,20 @@ local function ensure_collection(store, context, create_missing,
             2
         )
     end
+    -- Payload indexes for the tombstone prune filter. Created on
+    -- every ensure so collections created before pruning existed
+    -- gain them too; Qdrant accepts re-creating an existing index.
+    request_json(
+        store, "PUT", collection_path .. "/index?wait=true",
+        { field_name = "aither_tombstone", field_schema = "bool" },
+        context)
+    request_json(
+        store, "PUT", collection_path .. "/index?wait=true",
+        {
+            field_name = "aither_tombstone_deleted_at",
+            field_schema = "float"
+        },
+        context)
     store.collection_ready = true
 end
 
@@ -512,8 +526,7 @@ function QdrantVectorStore.new(options)
                 end
                 local deleted_at = payload.aither_tombstone_deleted_at
                 if not Validation.is_finite_number(deleted_at) then
-                    backfill_ids[#backfill_ids + 1] =
-                        payload.aither_document_id
+                    backfill_ids[#backfill_ids + 1] = point.id
                 elseif deleted_at <= cutoff then
                     expired_point_ids[#expired_point_ids + 1] = point.id
                 end
@@ -538,26 +551,64 @@ function QdrantVectorStore.new(options)
                 #expired_point_ids) do
                 point_ids[#point_ids + 1] = expired_point_ids[index]
             end
+            -- Conditional on the point still being an expired
+            -- tombstone: an upsert between the scroll and this
+            -- delete revives the ID under the same point ID, and
+            -- deleting by ID alone would remove the live document.
             request_json(
                 store,
                 "POST",
                 points_path .. "/delete?wait=true",
-                { points = point_ids },
+                {
+                    filter = {
+                        must = {
+                            { has_id = point_ids },
+                            {
+                                key = "aither_tombstone",
+                                match = { value = true }
+                            },
+                            {
+                                key = "aither_tombstone_deleted_at",
+                                range = { lte = cutoff }
+                            }
+                        }
+                    }
+                },
                 context
             )
         end
         for first = 1, #backfill_ids, TOMBSTONE_BATCH_SIZE do
-            local points = {}
+            local point_ids = {}
             for index = first, math.min(
                 first + TOMBSTONE_BATCH_SIZE - 1, #backfill_ids) do
-                points[#points + 1] =
-                    tombstone_point(store, backfill_ids[index], now)
+                point_ids[#point_ids + 1] = backfill_ids[index]
             end
+            -- Set only the timestamp, conditional on the point
+            -- still being a tombstone without one, so a document
+            -- revived since the scroll is never overwritten.
             request_json(
                 store,
                 "PUT",
-                points_path .. "?wait=true",
-                { points = points },
+                points_path .. "/payload?wait=true",
+                {
+                    payload = {
+                        aither_tombstone_deleted_at = now
+                    },
+                    filter = {
+                        must = {
+                            { has_id = point_ids },
+                            {
+                                key = "aither_tombstone",
+                                match = { value = true }
+                            },
+                            {
+                                is_empty = {
+                                    key = "aither_tombstone_deleted_at"
+                                }
+                            }
+                        }
+                    }
+                },
                 context
             )
         end

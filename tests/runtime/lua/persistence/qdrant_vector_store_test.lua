@@ -30,12 +30,24 @@ local function make_transport(options)
                 if not found then
                     return false
                 end
+            elseif condition.is_empty then
+                if point.payload[condition.is_empty.key] ~= nil then
+                    return false
+                end
             elseif condition.key then
                 local value = point.payload
                 for part in condition.key:gmatch("[^%.]+") do
                     value = type(value) == "table" and value[part] or nil
                 end
-                if value ~= condition.match.value then
+                if condition.range then
+                    if type(value) ~= "number"
+                        or (condition.range.lte ~= nil
+                            and value > condition.range.lte)
+                        or (condition.range.gte ~= nil
+                            and value < condition.range.gte) then
+                        return false
+                    end
+                elseif value ~= condition.match.value then
                     return false
                 end
             end
@@ -112,6 +124,19 @@ local function make_transport(options)
                             status = "ok"
                         })
                     end
+                elseif method == "PUT"
+                    and path == "/collections/documents/index?wait=true" then
+                    response_body = JSON.encode({ result = { status = "completed" } })
+                elseif method == "PUT"
+                    and path == "/collections/documents/points/payload?wait=true" then
+                    for _, point in pairs(state.points) do
+                        if point_matches(point, decoded_body.filter) then
+                            for key, value in pairs(decoded_body.payload) do
+                                point.payload[key] = value
+                            end
+                        end
+                    end
+                    response_body = JSON.encode({ result = { status = "completed" } })
                 elseif method == "PUT" and path == "/collections/documents" then
                     state.collection_exists = true
                     state.collection_dimensions = decoded_body.vectors.size
@@ -291,23 +316,30 @@ assert(state.requests[1].method == "GET")
 assert(state.requests[2].method == "PUT")
 assert(state.requests[2].body.vectors.distance == "Cosine")
 assert(state.requests[3].method == "GET")
+-- Ensuring the collection also creates the tombstone payload
+-- indexes the prune filter uses.
+assert(state.requests[4].path
+    == "/collections/documents/index?wait=true")
+assert(state.requests[4].body.field_name == "aither_tombstone")
+assert(state.requests[5].body.field_name
+    == "aither_tombstone_deleted_at")
 -- The first write also runs the opportunistic tombstone prune,
 -- which scrolls tombstone points before the upsert lands.
-assert(state.requests[4].path
+assert(state.requests[6].path
     == "/collections/documents/points/scroll")
-assert(state.requests[5].method == "PUT")
-assert(state.requests[5].body.points[1].payload.aither_document_id == "doc-1")
-assert(state.requests[5].body.points[1].payload.embedding_model == "embedding-model")
+assert(state.requests[7].method == "PUT")
+assert(state.requests[7].body.points[1].payload.aither_document_id == "doc-1")
+assert(state.requests[7].body.points[1].payload.embedding_model == "embedding-model")
 assert(state.requests[1].headers:find("api-key: test-api-key", 1, true))
 assert(state.tls_opens > 0)
-local point_id = state.requests[5].body.points[1].id
+local point_id = state.requests[7].body.points[1].id
 -- Known UUIDv5 vector: DNS namespace plus "doc-1". Point IDs must stay
 -- byte-identical to the mapping existing collections already use.
 assert(point_id == "eea9cb72-744e-5814-a929-652d970d86ac", point_id)
 assert(package.loaded["openssl.digest"] == nil)
 
 assert(store:upsert({ entry }) == true)
-assert(state.requests[6].body.points[1].id == point_id)
+assert(state.requests[8].body.points[1].id == point_id)
 
 local results = store:search({ 1, 0, 0 }, {
     limit = 2,
@@ -321,7 +353,7 @@ assert(results[1].document.id == "doc-1")
 assert(results[1].document.text == "first document")
 assert(results[1].document.metadata.source == "unit")
 assert(results[1].score == 0.875)
-assert(state.requests[7].body.filter.must[1].key == "embedding_model")
+assert(state.requests[9].body.filter.must[1].key == "embedding_model")
 
 -- A 100-byte ID crosses the SHA-1 padding boundary into a second block;
 -- known UUIDv5 vector for the DNS namespace plus 100 "a" bytes.
