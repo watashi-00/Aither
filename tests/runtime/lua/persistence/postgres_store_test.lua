@@ -299,6 +299,18 @@ local function compute_result(statement, parameters)
     end
     if statement:find("SELECT document_id, document_text", 1, true)
         and statement:find("embedding_model, dimensions", 1, true) then
+        -- The scan SQL is assembled from Lua long strings. Reject any
+        -- Lua source leaking into the statement (an unclosed long
+        -- string once swallowed the branch below it into the SQL,
+        -- which only the live PostgreSQL job caught): this fake
+        -- matches by substring, so it must not mirror garbage SQL.
+        for _, lua_token in ipairs({
+            "elseif", "table_exists", "tombstone_exists then",
+            "scanned =", "local scanned"
+        }) do
+            assert(not statement:find(lua_token, 1, true),
+                "scan SQL contains Lua source token: " .. lua_token)
+        end
         local cursor = statement:find("document_id > $1", 1, true)
             and parameters[1] or nil
         local limit = tonumber(parameters[cursor and 2 or 1])

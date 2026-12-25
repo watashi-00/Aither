@@ -576,7 +576,7 @@ function PostgresVectorStore.new(options)
                         SELECT 1 FROM ]] .. store.table .. [[ AS document
                         WHERE document.document_id
                             = tombstone.document_id
-                    )
+                    )]]
             elseif table_exists then
                 scanned = [[
                     SELECT document_id, document_text,
