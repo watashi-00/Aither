@@ -28,7 +28,7 @@ local function validate_ids(ids, max_batch_size)
 end
 
 function DocumentDelete.new(runtime, max_batch_size)
-    return function(request)
+    return function(request, transport)
         local payload, decode_error = Utils.decode_object(request)
         if not payload then
             return Utils.error_response(400, "invalid_request", decode_error)
@@ -38,7 +38,8 @@ function DocumentDelete.new(runtime, max_batch_size)
             return Utils.error_response(400, "invalid_request", validation_error)
         end
 
-        local ok, deleted = pcall(runtime.delete_documents, runtime, ids)
+        local ok, deleted = pcall(
+            runtime.delete_documents_async, runtime, ids, transport)
         if not ok then
             error(deleted, 0)
         end

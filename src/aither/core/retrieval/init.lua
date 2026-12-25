@@ -3,6 +3,7 @@ local JSON = require("aither.codecs.json")
 local Errors = require("aither.errors")
 local Validation = require("aither.utils.validation")
 local Observability = require("aither.core.observability")
+local Cancellation = require("aither.transport.cancellation")
 
 local Retrieval = {}
 
@@ -99,7 +100,9 @@ local function validate_index_options(options)
         error("Index options must be a table", 3)
     end
     for key in pairs(options) do
-        if key ~= "chunking" and key ~= "embedding_batch_size" then
+        if key ~= "chunking" and key ~= "embedding_batch_size"
+            and key ~= "_aither_cancel_token"
+            and key ~= "_aither_is_cancelled" then
             error("Unsupported index option: " .. tostring(key), 3)
         end
     end
@@ -133,6 +136,68 @@ local function validate_index_options(options)
         chunking = { max_chars = max_chars, overlap_chars = overlap }
     end
     return { chunking = chunking, embedding_batch_size = batch_size }
+end
+
+-- Merge reserved cancellation options carried on a public options table
+-- into the operation context. SDKs pass the token this way; the service
+-- and scheduler pass a predicate through the context instead.
+local function context_with_options(context, options)
+    if type(options) ~= "table"
+        or (options._aither_cancel_token == nil
+            and options._aither_is_cancelled == nil) then
+        return context
+    end
+    local merged = {}
+    for key, value in pairs(context or {}) do
+        merged[key] = value
+    end
+    if merged.cancel_token == nil then
+        merged.cancel_token = options._aither_cancel_token
+    end
+    if merged.is_cancelled == nil then
+        merged.is_cancelled = options._aither_is_cancelled
+    end
+    return merged
+end
+
+local function store_name(config)
+    local name = Observability.provider_identity(config.vector_store)
+    if name == "unknown" then
+        return "VectorStore"
+    end
+    return name
+end
+
+-- Call options for one VectorStore operation: timeouts, the reserved
+-- cancellation keys, and the worker transport when the store declares
+-- it can run on one. The native token is withheld on the worker
+-- transport, which owns cancellation through the execution and rejects
+-- token-bearing requests; the predicate still checks between stages.
+local function store_options(config, context, transport, extra, store)
+    local options = {
+        timeout = config.timeout,
+        total_timeout = config.total_timeout,
+        _aither_cancel_token = transport == nil
+            and context and context.cancel_token or nil,
+        _aither_is_cancelled = context and context.is_cancelled or nil
+    }
+    store = store or config.vector_store
+    if transport ~= nil and type(store) == "table"
+        and store.supports_worker_transport == true then
+        options._aither_transport = transport
+    end
+    for key, value in pairs(extra or {}) do
+        options[key] = value
+    end
+    return options
+end
+
+local function check_cancelled(config, context, operation, fields)
+    local merged = { operation = operation }
+    for key, value in pairs(fields or {}) do
+        merged[key] = value
+    end
+    Cancellation.check_context(context, store_name(config), merged)
 end
 
 -- Split on byte offsets without cutting a UTF-8 continuation byte, and
@@ -250,7 +315,9 @@ local function dimension_mismatch_code(message)
     return nil
 end
 
-local function upsert_embeddings(config, normalized_documents, embeddings)
+local function upsert_embeddings(
+    config, normalized_documents, embeddings, context, transport
+)
     local count = #normalized_documents
     local expected_dimensions = embeddings[1].dimensions
     local entries = {}
@@ -268,11 +335,14 @@ local function upsert_embeddings(config, normalized_documents, embeddings)
     end
 
     local vector_store = require_vector_store(config)
-    local ok, success, failure = pcall(vector_store.upsert, vector_store, entries, {
-        timeout = config.timeout,
-        total_timeout = config.total_timeout
-    })
+    check_cancelled(config, context, "upsert")
+    local ok, success, failure = pcall(
+        vector_store.upsert, vector_store, entries,
+        store_options(config, context, transport))
     if not ok then
+        if Errors.is(success, "cancelled") then
+            error(success, 0)
+        end
         local message = tostring(success)
         local code = dimension_mismatch_code(message)
         if code then
@@ -301,6 +371,9 @@ local function upsert_embeddings(config, normalized_documents, embeddings)
                 .. (code == "dimension_mismatch" and DIMENSION_GUIDE or "")
         }), 2)
     end
+    -- No check after the write: the batch is persisted even when
+    -- cancellation landed during it, and the caller counts it before
+    -- its next check so the partial progress it reports is exact.
     return count
 end
 
@@ -332,21 +405,27 @@ local function validate_search_results(results, limit)
     return normalized
 end
 
-local function retrieve_with_embedding(config, embedding, options)
+local function retrieve_with_embedding(
+    config, embedding, options, context, transport
+)
     local vector_store = require_vector_store(config)
     local filter = validate_metadata_filter(options.filter)
     if filter and vector_store.supports_metadata_filter ~= true then
         error("Configured VectorStore does not support metadata filters", 3)
     end
-    local ok, results = pcall(vector_store.search, vector_store, embedding.vector, {
-        limit = options.limit,
-        filter = filter,
-        timeout = config.timeout,
-        total_timeout = config.total_timeout,
-        model = embedding.model,
-        dimensions = embedding.dimensions
-    })
+    check_cancelled(config, context, "search")
+    local ok, results = pcall(
+        vector_store.search, vector_store, embedding.vector,
+        store_options(config, context, transport, {
+            limit = options.limit,
+            filter = filter,
+            model = embedding.model,
+            dimensions = embedding.dimensions
+        }))
     if not ok then
+        if Errors.is(results, "cancelled") then
+            error(results, 0)
+        end
         local message = tostring(results)
         local code = dimension_mismatch_code(message)
         if code then
@@ -358,10 +437,13 @@ local function retrieve_with_embedding(config, embedding, options)
             message = message
         }), 0)
     end
+    check_cancelled(config, context, "search")
     return validate_search_results(results, options.limit)
 end
 
-local function cleanup_stale_chunks(config, source_documents, indexed_documents)
+local function cleanup_stale_chunks(
+    config, source_documents, indexed_documents, context, transport
+)
     local vector_store = require_vector_store(config)
     if type(vector_store.delete_matching) ~= "function" then
         return
@@ -371,15 +453,17 @@ local function cleanup_stale_chunks(config, source_documents, indexed_documents)
         keep_ids[document.id] = true
     end
     for _, source in ipairs(source_documents) do
+        check_cancelled(config, context, "delete_matching")
         local ok, deleted, failure = pcall(
             vector_store.delete_matching, vector_store,
             { aither_source_id = source.id },
-            {
-                exclude_ids = keep_ids,
-                timeout = config.timeout,
-                total_timeout = config.total_timeout
-            })
+            store_options(config, context, transport, {
+                exclude_ids = keep_ids
+            }))
         if not ok then
+            if Errors.is(deleted, "cancelled") then
+                error(deleted, 0)
+            end
             error(Errors.new("vector_store", {
                 operation = "delete_matching",
                 message = tostring(deleted)
@@ -465,12 +549,15 @@ local function observed(config, context, operation, payload, fn, describe)
     return result
 end
 
-local function index_documents_impl(config, documents, options, generate_many, context)
+local function index_documents_impl(
+    config, documents, options, generate_many, context, transport
+)
     local normalized_documents = validate_documents(documents)
     if #normalized_documents == 0 then
         return 0
     end
     local index_options = validate_index_options(options)
+    context = context_with_options(context, options)
     local vector_store = require_vector_store(config)
     if index_options.chunking
         and type(vector_store.delete_matching) ~= "function" then
@@ -483,18 +570,51 @@ local function index_documents_impl(config, documents, options, generate_many, c
     end
     local expanded = expand_documents(normalized_documents, index_options.chunking)
     local batch_size = index_options.embedding_batch_size
-    for first = 1, #expanded, batch_size do
-        local last = math.min(first + batch_size - 1, #expanded)
-        local batch_documents = {}
-        local inputs = {}
-        for index = first, last do
-            batch_documents[#batch_documents + 1] = expanded[index]
-            inputs[#inputs + 1] = expanded[index].text
-        end
-        local embeddings = generate_many(inputs, context)
-        upsert_embeddings(config, batch_documents, embeddings)
+    -- Indexing is not atomic across batches: batches already upserted
+    -- stay indexed when a later batch is cancelled, and stale-chunk
+    -- cleanup only runs after every batch succeeds. The cancelled
+    -- error therefore carries how much was persisted and whether
+    -- cleanup is still pending, instead of leaving the caller to guess.
+    local indexed = 0
+    local function partial_fields()
+        return {
+            operation = "index_documents",
+            indexed_count = indexed,
+            total_count = #expanded,
+            cleanup_pending = index_options.chunking ~= nil
+        }
     end
-    cleanup_stale_chunks(config, normalized_documents, expanded)
+    local ok, failure = pcall(function()
+        for first = 1, #expanded, batch_size do
+            check_cancelled(config, context, "index_documents",
+                partial_fields())
+            local last = math.min(first + batch_size - 1, #expanded)
+            local batch_documents = {}
+            local inputs = {}
+            for index = first, last do
+                batch_documents[#batch_documents + 1] = expanded[index]
+                inputs[#inputs + 1] = expanded[index].text
+            end
+            local embeddings = generate_many(inputs, context)
+            upsert_embeddings(
+                config, batch_documents, embeddings, context, transport)
+            indexed = indexed + #batch_documents
+        end
+        check_cancelled(config, context, "index_documents",
+            partial_fields())
+        cleanup_stale_chunks(
+            config, normalized_documents, expanded, context, transport)
+    end)
+    if not ok then
+        if Errors.is(failure, "cancelled") then
+            for key, value in pairs(partial_fields()) do
+                if failure[key] == nil then
+                    failure[key] = value
+                end
+            end
+        end
+        error(failure, 0)
+    end
     return #expanded
 end
 
@@ -509,7 +629,7 @@ function Retrieval.index_documents(config, documents, options, context)
             return index_documents_impl(
                 config, documents, options, function(inputs, ctx)
                     return Embeddings.generate_many(config, inputs, ctx)
-                end, child_context)
+                end, child_context, nil)
         end,
         function(indexed)
             return { document_count = indexed }
@@ -531,7 +651,7 @@ function Retrieval.index_documents_async(
                 config, documents, options, function(inputs, ctx)
                     return Embeddings.generate_many_async(
                         config, inputs, transport, ctx)
-                end, child_context)
+                end, child_context, transport)
         end,
         function(indexed)
             return { document_count = indexed }
@@ -541,7 +661,7 @@ end
 ---@param config AitherConfig
 ---@param document_ids string[]
 ---@return integer
-local function delete_documents_impl(config, document_ids)
+local function delete_documents_impl(config, document_ids, context, transport)
     local normalized_ids = validate_document_ids(document_ids)
     if #normalized_ids == 0 then
         return 0
@@ -552,11 +672,14 @@ local function delete_documents_impl(config, document_ids)
         error("Configured VectorStore does not support document deletion", 2)
     end
 
-    local ok, deleted, failure = pcall(vector_store.delete, vector_store, normalized_ids, {
-        timeout = config.timeout,
-        total_timeout = config.total_timeout
-    })
+    check_cancelled(config, context, "delete")
+    local ok, deleted, failure = pcall(
+        vector_store.delete, vector_store, normalized_ids,
+        store_options(config, context, transport))
     if not ok then
+        if Errors.is(deleted, "cancelled") then
+            error(deleted, 0)
+        end
         error(Errors.new("vector_store", {
             operation = "delete",
             message = tostring(deleted)
@@ -573,14 +696,35 @@ local function delete_documents_impl(config, document_ids)
         or deleted > #normalized_ids then
         error("VectorStore delete must return a valid deleted-document count", 2)
     end
+    check_cancelled(config, context, "delete",
+        { deleted_count = deleted })
     return deleted
 end
 
 function Retrieval.delete_documents(config, document_ids, context)
     return observed(
         config, context, "delete_documents", document_ids,
-        function()
-            return delete_documents_impl(config, document_ids)
+        function(child_context)
+            return delete_documents_impl(
+                config, document_ids, child_context, nil)
+        end,
+        function(deleted)
+            return { document_count = deleted }
+        end)
+end
+
+---@param config AitherConfig
+---@param document_ids string[]
+---@param transport AitherTransport
+---@return integer
+function Retrieval.delete_documents_async(
+    config, document_ids, transport, context
+)
+    return observed(
+        config, context, "delete_documents", document_ids,
+        function(child_context)
+            return delete_documents_impl(
+                config, document_ids, child_context, transport)
         end,
         function(deleted)
             return { document_count = deleted }
@@ -597,13 +741,13 @@ function Retrieval.retrieve(config, query, options, context)
         error("Retrieval options.limit must be a positive integer", 2)
     end
     return observed(
-        config, context, "retrieve", query,
+        config, context_with_options(context, options), "retrieve", query,
         function(child_context)
             require_vector_store(config)
             local embedding =
                 Embeddings.generate(config, query, child_context)
-            local results =
-                retrieve_with_embedding(config, embedding, options)
+            local results = retrieve_with_embedding(
+                config, embedding, options, child_context, nil)
             return { results = results, model = embedding.model }
         end,
         function(outcome)
@@ -626,13 +770,13 @@ function Retrieval.retrieve_async(config, query, options, transport, context)
         error("Retrieval options.limit must be a positive integer", 3)
     end
     return observed(
-        config, context, "retrieve", query,
+        config, context_with_options(context, options), "retrieve", query,
         function(child_context)
             require_vector_store(config)
             local embedding = Embeddings.generate_async(
                 config, query, transport, child_context)
-            local results =
-                retrieve_with_embedding(config, embedding, options)
+            local results = retrieve_with_embedding(
+                config, embedding, options, child_context, transport)
             return { results = results, model = embedding.model }
         end,
         function(outcome)
@@ -673,6 +817,8 @@ local function validate_migration_options(options, allow_delete_stale)
     for key in pairs(options) do
         if key ~= "source" and key ~= "batch_size"
             and key ~= "model" and key ~= "dimensions"
+            and key ~= "_aither_cancel_token"
+            and key ~= "_aither_is_cancelled"
             and not (allow_delete_stale and key == "delete_stale") then
             error("Unsupported embedding migration option: "
                 .. tostring(key), 3)
@@ -803,19 +949,25 @@ end
 -- bounded pages, dense entries, no duplicate document IDs, and a cursor
 -- that always makes progress. A store that violates the contract fails
 -- the migration instead of silently skipping or double counting entries.
-local function scan_store(config, store, batch_size, operation, on_page)
+local function scan_store(
+    config, store, batch_size, operation, on_page, context, transport
+)
     local cursor
     local seen_cursors = {}
     local seen_ids = {}
     local scanned = 0
     while true do
-        local ok, page = pcall(store.scan_entries, store, {
-            limit = batch_size,
-            cursor = cursor,
-            timeout = config.timeout,
-            total_timeout = config.total_timeout
-        })
+        check_cancelled(config, context, operation)
+        local ok, page = pcall(
+            store.scan_entries, store,
+            store_options(config, context, transport, {
+                limit = batch_size,
+                cursor = cursor
+            }, store))
         if not ok then
+            if Errors.is(page, "cancelled") then
+                error(page, 0)
+            end
             error(migration_error(nil, operation,
                 "VectorStore scan_entries failed: " .. tostring(page)), 0)
         end
@@ -867,8 +1019,9 @@ local function is_current(entry, target)
 end
 
 local function embedding_index_status_impl(
-    config, options, generate_one, context
+    config, options, generate_one, context, transport
 )
+    context = context_with_options(context, options)
     local normalized = validate_migration_options(options, false)
     local target_store = require_vector_store(config)
     local source = normalized.source or target_store
@@ -901,7 +1054,7 @@ local function embedding_index_status_impl(
                     groups[key].count = groups[key].count + 1
                 end
             end
-        end)
+        end, context, transport)
     table.sort(group_order, function(left, right)
         if left.model == right.model then
             return left.dimensions < right.dimensions
@@ -924,8 +1077,9 @@ local function embedding_index_status_impl(
 end
 
 local function reindex_embeddings_impl(
-    config, options, generate_one, generate_many, context
+    config, options, generate_one, generate_many, context, transport
 )
+    context = context_with_options(context, options)
     local normalized = validate_migration_options(options, true)
     local target_store = require_vector_store(config)
     local source = normalized.source or target_store
@@ -969,7 +1123,12 @@ local function reindex_embeddings_impl(
     local reindexed = 0
     local skipped_matching = 0
     local migrated_ids = {}
-    local scanned = scan_store(config, source, normalized.batch_size,
+    -- Like indexing, reindexing is not atomic across batches: batches
+    -- already migrated stay migrated when a later batch is cancelled,
+    -- and rerunning resumes because migrated entries now match the
+    -- target model. The cancelled error carries the confirmed counts.
+    local scan_ok, scanned = pcall(scan_store, config, source,
+        normalized.batch_size,
         "reindex_embeddings", function(entries)
             local documents = {}
             local inputs = {}
@@ -1000,14 +1159,24 @@ local function reindex_embeddings_impl(
                             .. "the provider configuration and rerun"), 0)
                 end
             end
-            upsert_embeddings(config, documents, embeddings)
+            upsert_embeddings(
+                config, documents, embeddings, context, transport)
             reindexed = reindexed + #documents
             if normalized.delete_stale then
                 for _, document in ipairs(documents) do
                     migrated_ids[document.id] = true
                 end
             end
-        end)
+        end, context, transport)
+    if not scan_ok then
+        if Errors.is(scanned, "cancelled") then
+            scanned.operation = "reindex_embeddings"
+            scanned.reindexed_count = reindexed
+            scanned.skipped_matching = skipped_matching
+            scanned.delete_stale_pending = normalized.delete_stale
+        end
+        error(scanned, 0)
+    end
 
     local deleted_stale = 0
     if normalized.delete_stale then
@@ -1026,18 +1195,29 @@ local function reindex_embeddings_impl(
                         stale_ids[#stale_ids + 1] = entry.document.id
                     end
                 end
-            end)
+            end, context, transport)
         for first = 1, #stale_ids, normalized.batch_size do
             local batch = {}
             for index = first,
                 math.min(first + normalized.batch_size - 1, #stale_ids) do
                 batch[#batch + 1] = stale_ids[index]
             end
-            local ok, deleted, failure = pcall(source.delete, source, batch, {
-                timeout = config.timeout,
-                total_timeout = config.total_timeout
+            check_cancelled(config, context, "reindex_embeddings", {
+                reindexed_count = reindexed,
+                deleted_stale_count = deleted_stale,
+                delete_stale_pending = true
             })
+            local ok, deleted, failure = pcall(
+                source.delete, source, batch,
+                store_options(config, context, transport, nil, source))
             if not ok then
+                if Errors.is(deleted, "cancelled") then
+                    deleted.operation = "reindex_embeddings"
+                    deleted.reindexed_count = reindexed
+                    deleted.deleted_stale_count = deleted_stale
+                    deleted.delete_stale_pending = true
+                    error(deleted, 0)
+                end
                 error(migration_error(nil, "reindex_embeddings",
                     "Source VectorStore delete failed after migration: "
                         .. tostring(deleted)), 0)
@@ -1092,7 +1272,7 @@ function Retrieval.embedding_index_status(config, options, context)
             return embedding_index_status_impl(
                 config, options, function(input, ctx)
                     return Embeddings.generate(config, input, ctx)
-                end, child_context)
+                end, child_context, nil)
         end,
         function(status)
             return {
@@ -1117,7 +1297,7 @@ function Retrieval.embedding_index_status_async(
                 config, options, function(input, ctx)
                     return Embeddings.generate_async(
                         config, input, transport, ctx)
-                end, child_context)
+                end, child_context, transport)
         end,
         function(status)
             return {
@@ -1142,7 +1322,7 @@ function Retrieval.reindex_embeddings(config, options, context)
                 end,
                 function(inputs, ctx)
                     return Embeddings.generate_many(config, inputs, ctx)
-                end, child_context)
+                end, child_context, nil)
         end,
         function(result)
             return {
@@ -1172,7 +1352,7 @@ function Retrieval.reindex_embeddings_async(
                 function(inputs, ctx)
                     return Embeddings.generate_many_async(
                         config, inputs, transport, ctx)
-                end, child_context)
+                end, child_context, transport)
         end,
         function(result)
             return {
