@@ -5,6 +5,8 @@ local OllamaChat = require("aither.providers.ollama.chat")
 local OllamaEmbeddings = require("aither.providers.ollama.embeddings")
 local OpenAIChat = require("aither.providers.openai.chat")
 local OpenAIEmbeddings = require("aither.providers.openai.embeddings")
+local CompatibleEmbeddings =
+    require("aither.providers.openai_compatible.embeddings")
 local AnthropicChat = require("aither.providers.anthropic.chat")
 local OpenAIChatResponse = require("aither.providers.openai.chat_response")
 local AnthropicChatResponse = require("aither.providers.anthropic.chat_response")
@@ -597,7 +599,20 @@ local function make_openai_embedding_provider(model)
 
     return provider, function()
         return state.requests
-    end, "openai"
+    end, "embeddings_api"
+end
+
+local function make_compatible_embedding_provider(model)
+    local transport, state = make_provider_transport()
+    local provider = CompatibleEmbeddings.new({
+        model = model,
+        base_url = "http://127.0.0.1:11434/v1",
+        transport = transport
+    })
+
+    return provider, function()
+        return state.requests
+    end, "embeddings_api"
 end
 
 local function run_embedding_conformance(name, provider_factory, model)
@@ -625,11 +640,11 @@ local function run_embedding_conformance(name, provider_factory, model)
         assert(calls[1].payload.input == "single", "Ollama: single input shape changed")
         assert(calls[2].payload.input[1] == "first", "Ollama: first batch input changed")
         assert(calls[2].payload.input[2] == "second-longer", "Ollama: second batch input changed")
-    elseif batch_mode == "openai" then
-        assert(#calls == 2, "OpenAI: batch should use one native request")
-        assert(calls[1].payload.input[1] == "single", "OpenAI: single input shape changed")
-        assert(calls[2].payload.input[1] == "first", "OpenAI: first batch input changed")
-        assert(calls[2].payload.input[2] == "second-longer", "OpenAI: second batch input changed")
+    elseif batch_mode == "embeddings_api" then
+        assert(#calls == 2, name .. ": batch should use one native request")
+        assert(calls[1].payload.input[1] == "single", name .. ": single input shape changed")
+        assert(calls[2].payload.input[1] == "first", name .. ": first batch input changed")
+        assert(calls[2].payload.input[2] == "second-longer", name .. ": second batch input changed")
     else
         assert(batch_mode == "sequential", name .. ": unexpected batch mode")
         assert(#calls == 3, "fake provider: batch should fall back to single embeddings")
@@ -670,6 +685,11 @@ end, "use chat_stream")
 run_embedding_conformance("fake provider", make_fake_embedding_provider, "fake-embedding-model")
 run_embedding_conformance("Ollama", make_ollama_embedding_provider, "ollama-embedding-model")
 run_embedding_conformance("OpenAI", make_openai_embedding_provider, "openai-embedding-model")
+run_embedding_conformance(
+    "OpenAI-compatible",
+    make_compatible_embedding_provider,
+    "compatible-embedding-model"
+)
 
 local ollama_embedding_error_transport, ollama_embedding_error_state =
     make_provider_transport()

@@ -56,6 +56,17 @@ exist.
 - Cancellation interrupts an in-flight provider call instead of only
   taking effect between steps. A cancelled call is not retried and does
   not fall back to another provider.
+- The `openai_compatible` provider now exposes embeddings, not only
+  chat: configure it as the embedding provider with the same `model`,
+  `base_url`, and optional `api_key`, and it calls `POST /embeddings`
+  on the compatible server. The adapter tolerates local servers that
+  omit the response `model` or the per-item `index` (or send them as
+  JSON `null`), omits `encoding_format` from the request, sends
+  `dimensions` only when configured and fails explicitly when the
+  server returns a different vector size, and checks readiness against
+  the `GET /models` list that local servers implement. The OpenAI
+  adapter keeps requiring the complete envelope from
+  `api.openai.com`.
 - Native builds compile the bundled Lua 5.5.1 sources from the pinned
   Umbra fork commit `7579fc9d7ed90240487251dfb69168f8e64e9294`,
   byte-identical to the upstream v5.5.1 tag, with per-platform build

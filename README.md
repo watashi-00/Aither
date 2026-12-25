@@ -88,7 +88,7 @@ consistent Runtime API while the host chooses models, credentials, and storage.
 | Capability | Included options |
 | --- | --- |
 | Chat | Ollama, OpenAI, Anthropic, and OpenAI-compatible; streaming where supported |
-| Embeddings | Ollama and OpenAI |
+| Embeddings | Ollama, OpenAI, and OpenAI-compatible |
 | Retrieval | In-memory, PostgreSQL, and Qdrant VectorStores |
 | Conversation persistence | In-memory and PostgreSQL SessionStores |
 | Extensions | Trusted Lua extensions, with typed function declarations, loaded by the Runtime |
