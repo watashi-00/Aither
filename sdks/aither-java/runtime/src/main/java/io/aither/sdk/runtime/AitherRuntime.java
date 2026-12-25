@@ -11,6 +11,9 @@ import io.aither.sdk.internal.configuration.ProviderConfiguration;
 import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import io.aither.sdk.internal.stream.StreamCancellationRegistry;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
+import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -567,6 +570,102 @@ public final class AitherRuntime implements AutoCloseable {
         return RuntimeValueMapper.readVectorSearchResults(
             invokeInternal("retrieve", new Object[] { query, Map.of("limit", limit) }, true)
         );
+    }
+
+
+    /**
+     * Reports how stored entries line up with the current embedding
+     * model. Search filters by model and dimensions, so stale entries
+     * are orphaned until {@link #reindexEmbeddings} migrates them.
+     *
+     * @return embedding index status for the configured store
+     */
+    public EmbeddingIndexStatus embeddingIndexStatus() {
+        return embeddingIndexStatus(EmbeddingMigrationOptions.defaults());
+    }
+
+    /**
+     * Reports how stored entries line up with the current embedding
+     * model, optionally inspecting an old store given as the source.
+     *
+     * @param options migration options
+     * @return embedding index status
+     */
+    public EmbeddingIndexStatus embeddingIndexStatus(
+        EmbeddingMigrationOptions options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(options, "options");
+        return RuntimeValueMapper.readEmbeddingIndexStatus(
+            invokeInternal(
+                "embedding_index_status",
+                new Object[] { embeddingMigrationOptionsMap(options, false) },
+                true
+            )
+        );
+    }
+
+    /**
+     * Reindexes stale entries in place from their stored text and
+     * metadata using the current embedding model.
+     *
+     * @return reindex outcome
+     */
+    public ReindexEmbeddingsResult reindexEmbeddings() {
+        return reindexEmbeddings(EmbeddingMigrationOptions.defaults());
+    }
+
+    /**
+     * Reindexes entries from their stored text and metadata using the
+     * current embedding model. With a source store, every source entry
+     * is migrated into the configured store, which is how a dimension
+     * change moves to a new table or collection.
+     *
+     * @param options migration options
+     * @return reindex outcome
+     */
+    public ReindexEmbeddingsResult reindexEmbeddings(
+        EmbeddingMigrationOptions options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(options, "options");
+        return RuntimeValueMapper.readReindexEmbeddingsResult(
+            invokeInternal(
+                "reindex_embeddings",
+                new Object[] { embeddingMigrationOptionsMap(options, true) },
+                true
+            )
+        );
+    }
+
+    private static Map<String, Object> embeddingMigrationOptionsMap(
+        EmbeddingMigrationOptions options,
+        boolean allowDeleteStale
+    ) {
+        if (options.deleteStale() && !allowDeleteStale) {
+            throw new IllegalArgumentException(
+                "deleteStale is only valid for reindexEmbeddings"
+            );
+        }
+        Map<String, Object> value = new LinkedHashMap<>();
+        if (options.source() != null) {
+            Map<String, Object> source = new LinkedHashMap<>(
+                options.source().options()
+            );
+            source.put("provider", options.source().provider());
+            value.put("source", source);
+        }
+        if (options.batchSize() != null) {
+            value.put("batch_size", options.batchSize());
+        }
+        if (options.model() != null) {
+            value.put("model", options.model());
+            value.put("dimensions", options.dimensions());
+        }
+        if (allowDeleteStale && options.deleteStale()) {
+            value.put("delete_stale", true);
+        }
+        return value;
     }
 
     /**
@@ -1783,7 +1882,8 @@ public final class AitherRuntime implements AutoCloseable {
 
     private static void rejectInternalOptionsForInvoke(String method, Object[] arguments) {
         int optionsIndex = switch (method) {
-            case "retry_persistence" -> 0;
+            case "retry_persistence", "embedding_index_status",
+                "reindex_embeddings" -> 0;
             case "retrieve", "retrieve_async", "chat", "open_chat_stream",
                 "chat_stream", "run_agent", "open_agent_stream",
                 "agent_stream" -> 1;

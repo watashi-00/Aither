@@ -1,0 +1,38 @@
+package io.aither.sdk.retrieval;
+
+import java.util.Objects;
+
+/**
+ * Outcome of an embedding reindex.
+ *
+ * @param model embedding model entries were reindexed with
+ * @param dimensions embedding dimensions entries were reindexed with
+ * @param scanned stored entries scanned in the source
+ * @param reindexed entries embedded and upserted into the configured
+ *     store
+ * @param skippedMatching in-place entries already current and left
+ *     untouched
+ * @param deletedStale source entries deleted after migration when
+ *     {@code deleteStale} was set
+ */
+public record ReindexEmbeddingsResult(
+    String model,
+    int dimensions,
+    long scanned,
+    long reindexed,
+    long skippedMatching,
+    long deletedStale
+) {
+    /** Validates the values returned by the Runtime. */
+    public ReindexEmbeddingsResult {
+        Objects.requireNonNull(model, "model");
+        if (dimensions <= 0 || scanned < 0 || reindexed < 0
+            || skippedMatching < 0 || deletedStale < 0
+            || reindexed + skippedMatching > scanned
+            || deletedStale > reindexed) {
+            throw new IllegalArgumentException(
+                "Reindex counts must be consistent"
+            );
+        }
+    }
+}
