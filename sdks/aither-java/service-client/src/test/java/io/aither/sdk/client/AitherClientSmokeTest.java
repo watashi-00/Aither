@@ -209,7 +209,8 @@ public final class AitherClientSmokeTest {
         );
         try {
             testDeploymentConfiguration();
-            testServiceOnly(serviceUri, requestCount, requestIdHeader);
+            testServiceOnly(
+                serviceUri, requestCount, requestIdHeader, lastRetrieveRequest);
             testBearerToken(serviceUri, authorizationHeader, requestIdHeader);
             testBearerTokenSecurityPolicy();
             testHttpsServiceClient();
@@ -249,7 +250,8 @@ public final class AitherClientSmokeTest {
     private static void testServiceOnly(
         URI serviceUri,
         AtomicInteger requestCount,
-        AtomicReference<String> requestIdHeader
+        AtomicReference<String> requestIdHeader,
+        AtomicReference<JsonNode> lastRetrieveRequest
     ) {
         try (AitherClient client = AitherClient.builder()
             .mode(AitherClient.Mode.SERVICE_ONLY)
