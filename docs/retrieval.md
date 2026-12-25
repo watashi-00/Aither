@@ -299,8 +299,11 @@ embedded Runtime operation, and the service client rejects `source` and
 of 40 documents and 32 queries with one expected document each, indexed and
 queried through the Runtime with a real Ollama embedding model, reporting
 recall@k and MRR for unchunked and two chunking configurations under an
-identical protocol. The recorded run and its limits are in
-[benchmarks/retrieval/README.md](../benchmarks/retrieval/README.md). The
-corpus is small enough to saturate, so it catches gross retrieval breakage;
-it is not evidence of general RAG quality, and the harness produces no
-numbers without a real embedding model.
+identical protocol (series 2: deduplication by source document before
+truncating to the evaluated depth, model task prefixes, intervals at
+n = 32, model digest and corpus hash in the report, and a declared
+minimum gate for the recorded protocol). The recorded run and its limits
+are in [benchmarks/retrieval/README.md](../benchmarks/retrieval/README.md).
+The corpus is small enough to saturate, so it catches gross retrieval
+breakage; it is not evidence of general RAG quality, and the harness
+produces no numbers without a real embedding model.
