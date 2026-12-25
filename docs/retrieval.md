@@ -53,18 +53,6 @@ returns a table with `new(options)`. The created store implements:
   When a caller supplies a filter and the store does not declare support,
   retrieval fails explicitly; a filter is never silently ignored, so tenant
   isolation cannot be lost by accident.
-- `supports_min_score = true` declares that `search` honors
-  `options.min_score`, an inclusive minimum score in the store's own score
-  scale: results scoring below it are excluded, a result scoring exactly
-  `min_score` is kept, and the threshold applies before `options.limit` so
-  below-threshold entries never consume a result slot. When a caller
-  supplies `min_score` and the store does not declare support, retrieval
-  fails explicitly before any embedding call; the threshold is never
-  silently ignored and never applied by post-filtering in the Runtime,
-  because only the store knows its scale and can push the condition into
-  its own search. A store that declares support but still returns a result
-  below `min_score` violates the contract and retrieval fails naming both
-  scores.
 - Optional `delete_matching(filter, options)`: delete documents whose metadata
   matches the equality filter, honoring `options.exclude_ids` (a set of IDs
   to keep), and return the number removed. Chunked indexing requires this
@@ -159,17 +147,10 @@ number of indexed documents only after the store accepts the batch.
 `VectorStore:search` with the query vector, result limit, and configured
 timeout. It returns validated results in the order supplied by the store.
 `limit` must be a positive integer. An optional `filter` table restricts
-results by metadata equality, and an optional finite `min_score` keeps only
-results scoring at least that much in the store's own scale, as described
-above. The built-in stores push the threshold into their search: the
-in-memory store skips below-threshold entries before its limit heap,
-PostgreSQL adds the inclusive score condition inside the filtered query
-before `LIMIT`, and Qdrant sends it as `score_threshold`. Retrieve options
-are a closed set (`limit`, `filter`, `min_score`): an unknown option, such
-as `hybrid` or a typo, fails explicitly instead of being ignored, before
-any embedding call. Missing capabilities, malformed documents or results,
-inconsistent embedding dimensions, and adapter failures are reported as
-errors; the Runtime does not substitute empty results.
+results by metadata equality, as described above. Missing capabilities,
+malformed documents or results, inconsistent embedding dimensions, and
+adapter failures are reported as errors; the Runtime does not substitute
+empty results.
 
 Indexing accepts optional chunking and bounded embedding batches:
 
@@ -180,8 +161,7 @@ local indexed = runtime:index_documents(documents, {
 })
 local matches = runtime:retrieve("query", {
     limit = 5,
-    filter = { tenant = "acme" },
-    min_score = 0.5
+    filter = { tenant = "acme" }
 })
 ```
 
@@ -199,19 +179,16 @@ capability. Embedding and upsert run in batches of at most
 batches remain indexed and the error propagates, so a failed call is not
 atomic across batches and stale-chunk cleanup does not run.
 
-The JavaScript SDK exposes chunking, metadata filters, and `min_score`
-through `indexDocuments(documents, options)` and
-`retrieve(query, { limit, filter, min_score })`; its `RetrieveOptions`
-type is closed, so unknown options fail at compile time in TypeScript and
-at runtime in JavaScript. The typed Java API exposes the same contract
-through `indexDocuments(documents, IndexDocumentsOptions)` with
+The JavaScript SDK exposes chunking and metadata filters through
+`indexDocuments(documents, options)` and `retrieve(query, { limit, filter })`.
+The typed Java API exposes the same contract through
+`indexDocuments(documents, IndexDocumentsOptions)` with
 `ChunkingOptions`, and `retrieve(query, RetrieveOptions)` with a metadata
-filter map and an optional inclusive `minScore`; the Java service client
-sends the same options to the standalone service or the embedded Runtime.
-The standalone HTTP service accepts the same `options` object on
-`POST /v1/documents/index` and `filter` plus `min_score` fields on
-`POST /v1/retrieve`; unknown fields, invalid options, and unsupported
-filters or thresholds fail explicitly on every surface.
+filter map; the Java service client sends the same options to the
+standalone service or the embedded Runtime. The standalone HTTP service
+accepts the same `options` object on `POST /v1/documents/index` and a
+`filter` object on `POST /v1/retrieve`; invalid options and unsupported
+filters fail explicitly on every surface.
 
 ```lua
 local indexed = runtime:index_documents({
@@ -222,14 +199,13 @@ local indexed = runtime:index_documents({
 local matches = runtime:retrieve("How does retrieval work?", { limit = 3 })
 ```
 
-The Java API uses immutable `Document`, `VectorSearchResult`, and
-`RetrieveOptions` values. `indexDocuments(documents)` returns
+The Java API uses immutable `Document` and
+`VectorSearchResult` values. `indexDocuments(documents)` returns
 the number accepted by the store, and
 `indexDocuments(documents, options)` returns the number of indexed chunks
 when chunking is enabled; `retrieve(query, limit)` and
 `retrieve(query, options)` return results in the adapter's ranking order,
-the latter optionally restricted by a metadata equality filter and an
-inclusive `minScore` threshold. See the
+the latter optionally restricted by a metadata equality filter. See the
 [Java SDK guide](../sdks/aither-java/README.md) for the typed retrieval API and the [persistence examples](../examples/runtime/persistence/)
 for runnable PostgreSQL and Qdrant adapter checks.
 
@@ -388,36 +364,3 @@ are in [benchmarks/retrieval/README.md](../benchmarks/retrieval/README.md).
 The corpus is small enough to saturate, so it catches gross retrieval
 breakage; it is not evidence of general RAG quality, and the harness
 produces no numbers without a real embedding model.
-
-## Beyond dense retrieval: the host extension point
-
-Hybrid search, sparse vectors, reranking, and query expansion are
-deliberately outside the 1.0 retrieval contract. The contract stays one
-dense embedding space per search, with `limit`, metadata `filter`, and
-`min_score` as the only retrieve options, and unknown options fail
-explicitly so a caller cannot mistake plain dense results for a hybrid or
-reranked ranking. The decision and its revisit criteria are recorded in
-issue #323, which also lists the criteria for revisiting it after 1.0.
-
-Hosts that need those techniques today have two extension points, and
-neither requires forking the Runtime:
-
-- A host-supplied VectorStore adapter. The adapter owns its backend, so it
-  can run hybrid or sparse search internally behind the existing
-  `search(vector, options)` contract, declaring `supports_metadata_filter`
-  and `supports_min_score` only when it honors them in its own score scale.
-  The Runtime still embeds the query, validates results, and enforces the
-  declared contract; the ranking strategy stays inside the adapter, where
-  the backend's native hybrid support already lives.
-- Host-side composition around `retrieve`. Query expansion (rewriting or
-  multiplying the query before embedding), merging several `retrieve`
-  calls, and reranking the returned documents with a host model or service
-  all compose in host code, in any SDK language, without new Runtime
-  options. A Lua extension can package the same composition as a declared
-  capability for hosts that want it inside the Runtime.
-
-What the Runtime will not do before a post-1.0 contract decision is grow
-half-specified options (`hybrid`, `sparse`, `rerank`, `expand`) whose
-semantics differ per backend: score fusion, sparse vocabularies, and
-reranker identity are not portable across stores, and silently degrading
-them to dense search would return plausible but wrong rankings.

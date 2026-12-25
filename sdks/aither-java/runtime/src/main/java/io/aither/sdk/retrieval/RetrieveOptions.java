@@ -15,32 +15,17 @@ import java.util.regex.Pattern;
  * silently ignored: a VectorStore without metadata filter support fails
  * the call explicitly.</p>
  *
- * <p>The optional {@code minScore} keeps only results scoring at least
- * that much in the VectorStore's own score scale; the threshold is
- * inclusive, so a result scoring exactly {@code minScore} is kept. A
- * store without declared min-score support fails the call explicitly
- * instead of returning unthresholded results.</p>
- *
  * @param limit positive maximum number of results
  * @param filter metadata equality filter, or {@code null} for no filter;
  *     when present it must not be empty
- * @param minScore inclusive minimum score in the store's own scale, or
- *     {@code null} for no threshold; when present it must be finite
  */
-public record RetrieveOptions(
-    int limit,
-    Map<String, Object> filter,
-    Double minScore
-) {
+public record RetrieveOptions(int limit, Map<String, Object> filter) {
     private static final Pattern FILTER_KEY = Pattern.compile("[A-Za-z0-9_-]+");
 
     /** Validates the retrieval options and copies the filter. */
     public RetrieveOptions {
         if (limit <= 0) {
             throw new IllegalArgumentException("limit must be positive");
-        }
-        if (minScore != null && !Double.isFinite(minScore)) {
-            throw new IllegalArgumentException("minScore must be finite");
         }
         if (filter != null) {
             if (filter.isEmpty()) {
@@ -72,7 +57,7 @@ public record RetrieveOptions(
 
     /** Returns options with the given limit and no metadata filter. */
     public static RetrieveOptions of(int limit) {
-        return new RetrieveOptions(limit, null, null);
+        return new RetrieveOptions(limit, null);
     }
 
     /** Returns options with the given limit and metadata filter. */
@@ -80,21 +65,7 @@ public record RetrieveOptions(
         Objects.requireNonNull(filter, "filter");
         Map<String, Object> copy = new LinkedHashMap<>();
         copy.putAll(filter);
-        return new RetrieveOptions(limit, copy, null);
-    }
-
-    /** Returns options with limit, metadata filter, and min score. */
-    public static RetrieveOptions of(
-        int limit,
-        Map<String, ?> filter,
-        Double minScore
-    ) {
-        Map<String, Object> copy = null;
-        if (filter != null) {
-            copy = new LinkedHashMap<>();
-            copy.putAll(filter);
-        }
-        return new RetrieveOptions(limit, copy, minScore);
+        return new RetrieveOptions(limit, copy);
     }
 
     /** Returns a builder for retrieval options. */
@@ -106,7 +77,6 @@ public record RetrieveOptions(
     public static final class Builder {
         private int limit;
         private final Map<String, Object> filter = new LinkedHashMap<>();
-        private Double minScore;
 
         private Builder() {}
 
@@ -134,18 +104,11 @@ public record RetrieveOptions(
             return this;
         }
 
-        /** Sets the inclusive minimum score in the store's own scale. */
-        public Builder minScore(double minScore) {
-            this.minScore = minScore;
-            return this;
-        }
-
         /** Validates and builds the options. */
         public RetrieveOptions build() {
             return new RetrieveOptions(
                 limit,
-                filter.isEmpty() ? null : filter,
-                minScore
+                filter.isEmpty() ? null : filter
             );
         }
     }

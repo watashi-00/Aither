@@ -618,14 +618,10 @@ public final class AitherRuntime implements AutoCloseable {
 
     /**
      * Embeds a query and retrieves VectorStore results in adapter ranking
-     * order, optionally restricted by a metadata equality filter and an
-     * inclusive {@code minScore} threshold in the store's own score
-     * scale. A store without declared support for either fails
-     * explicitly.
+     * order, optionally restricted by a metadata equality filter.
      *
      * @param query non-empty query text
-     * @param options result limit, optional metadata filter, and
-     *     optional minimum score
+     * @param options result limit and optional metadata filter
      * @return immutable search results in relevance order
      */
     public List<VectorSearchResult> retrieve(
@@ -642,9 +638,6 @@ public final class AitherRuntime implements AutoCloseable {
         value.put("limit", options.limit());
         if (options.filter() != null) {
             value.put("filter", options.filter());
-        }
-        if (options.minScore() != null) {
-            value.put("min_score", options.minScore());
         }
         return RuntimeValueMapper.readVectorSearchResults(
             invokeCancellable(

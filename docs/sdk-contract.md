@@ -27,7 +27,7 @@ extension contract is in [extensions.md](extensions.md).
 | Chat and streaming | Yes; pull-based | Generic Runtime dispatch | Yes; pull-based | Yes; async iterable | Uses documented Lua Runtime methods when the Runtime is running; no automatic event broadcast | Stateless text chat; JSON and SSE |
 | Agent loop | Yes; `run_agent` and pull-based `agent_stream`, per Aitheron or stateless | Generic Runtime dispatch | Yes; `runAgent`/`agentStream` and Aitheron `run`/`agentStream` | Yes; `runAgent`/`agentStream` and Aitheron `run`/`agentStream` | Uses documented Lua Runtime methods when the Runtime is running | Not exposed |
 | Embeddings and batches | Yes | Generic Runtime dispatch | Yes | Yes | Calls documented Runtime methods | Yes |
-| Indexing and retrieval | Yes, including chunking, metadata filters, `min_score`, and delete when the store supports it | Generic Runtime dispatch | Index (with chunking options), retrieve (typed `RetrieveOptions` with metadata filter and `minScore`), and delete | Index (with chunking options), retrieve (with metadata filter and `min_score`), and delete | Calls documented Runtime methods | Index (with chunking options), retrieve (with metadata filter and `min_score`), and delete |
+| Indexing and retrieval | Yes, including chunking, metadata filters, and delete when the store supports it | Generic Runtime dispatch | Index (with chunking options), retrieve (with metadata filter), and delete | Index (with chunking options), retrieve (with metadata filter), and delete | Calls documented Runtime methods | Index (with chunking options), retrieve (with metadata filter), and delete |
 | Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Typed Aitheron lifecycle and session operations | Calls documented Runtime methods | Not exposed |
 | Context budget token counting | Function, registered-name, or fixed-ratio counter, per Runtime or per Aitheron | Generic Runtime dispatch | Named or fixed-ratio `TokenCounter`, per Runtime or per Aitheron | Named or fixed-ratio `tokenCounter`, per Runtime or per Aitheron | Registers named counters before start | Not exposed |
 | History compaction and long-term memory | Yes; per-Aitheron `compaction` and `memory` config, `aitheron_remember`, accounting in the context usage snapshot | Generic Runtime dispatch | Yes; `AitheronCompactionConfig` and `AitheronMemoryConfig` on `AitheronConfig`, `Aitheron.remember`, accounting in `contextUsageSnapshot()` | Yes; `compaction` and `memory` on `AitheronConfiguration`, `remember`, accounting in `contextUsageSnapshot()` | Calls documented Runtime methods | Not exposed |
@@ -153,15 +153,6 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
 - **Retrieval:** documents require non-empty IDs and text and may include
   metadata. Search results preserve adapter ranking order and have finite,
   adapter-defined scores; score scales are not comparable across stores.
-  Retrieve options are a closed set (`limit`, `filter`, `min_score` in Lua,
-  JavaScript, and HTTP; typed `RetrieveOptions` in Java): unknown options
-  fail explicitly instead of being ignored. `min_score` is an inclusive
-  threshold in the store's own score scale, pushed into the built-in
-  stores' search before the limit; a store that does not declare
-  `supports_min_score` fails explicitly, like metadata filters. Hybrid
-  search, sparse vectors, reranking, and query expansion are outside the
-  1.0 contract and compose host-side or inside a host-supplied adapter;
-  see the [retrieval guide](retrieval.md#beyond-dense-retrieval-the-host-extension-point).
   Java's `deleteDocuments` returns the count confirmed by the VectorStore; a
   queued outbox delete returns zero until remote confirmation. Invalid data
   and adapter failures are errors, not empty-result fallbacks. Changing the

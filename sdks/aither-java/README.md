@@ -671,10 +671,8 @@ opt-in; with it, `indexDocuments` returns the number of indexed chunks
 instead of the number of documents, each chunk is stored as
 `<document id>#chunk-<n>` with `aither_source_id` and chunk offset metadata,
 and reindexing a document removes its stale chunks. `maxChars` is measured
-in bytes. Retrieval filters restrict results by metadata equality, and the optional
-inclusive `minScore` keeps only results scoring at least that much in the
-store's own score scale; both fail explicitly on a VectorStore without
-declared support instead of being ignored:
+in bytes. Retrieval filters restrict results by metadata equality and fail
+explicitly on a VectorStore without metadata filter support:
 
 ```java
 import io.aither.sdk.retrieval.ChunkingOptions;
@@ -696,8 +694,7 @@ int chunks = runtime.indexDocuments(
 );
 List<VectorSearchResult> matches = runtime.retrieve(
     "How does retrieval work?",
-    RetrieveOptions.builder().limit(5).filter("tenant", "acme")
-        .minScore(0.5).build()
+    RetrieveOptions.builder().limit(5).filter("tenant", "acme").build()
 );
 ```
 
