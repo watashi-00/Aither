@@ -272,7 +272,8 @@ export interface ReindexEmbeddingsResult {
 }
 
 export interface RetrieveOptions {
-  limit?: number;
+  /** Maximum number of results; a positive integer, always required. */
+  limit: number;
   /** Metadata equality filter; every key must match. */
   filter?: Record<string, string | number | boolean>;
   /**
@@ -1028,7 +1029,7 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
   deleteAitheronSession(sessionId: string): Promise<void>;
   retrieve(
     query: string,
-    options?: RetrieveOptions,
+    options: RetrieveOptions,
     callOptions?: { signal?: AbortSignal }
   ): Promise<VectorSearchResult[]>;
   chatStream(

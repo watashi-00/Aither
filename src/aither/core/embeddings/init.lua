@@ -25,11 +25,22 @@ local function normalize_response(response)
         error("Embedding provider returned an invalid vector shape", 3)
     end
 
+    local is_zero = true
     for index = 1, dimensions do
         local value = response.vector[index]
         if not Validation.is_finite_number(value) then
             error("Embedding provider returned an invalid vector value at index " .. index, 3)
         end
+        if value ~= 0 then
+            is_zero = false
+        end
+    end
+    -- A zero vector has no direction: cosine stores (PostgreSQL,
+    -- Qdrant) reject it, so reject it here once instead of letting
+    -- indexing or retrieval succeed against one store and fail
+    -- against another with the same provider response.
+    if is_zero then
+        error("Embedding provider returned a zero vector", 3)
     end
 
     if not Validation.is_non_empty_string(response.model) then
@@ -58,6 +69,30 @@ local function validate_inputs(inputs)
     end
 
     return count
+end
+
+-- One batch is one embedding space. A provider that answers part of
+-- a batch with a different model or dimension count (a fallback
+-- route, a mid-batch model swap) would index entries search can
+-- never match together, because search filters by the query model
+-- and dimensions; reject the batch before anything is written.
+local function validate_batch_uniform(embeddings)
+    local first = embeddings[1]
+    if not first then
+        return embeddings
+    end
+    for index = 2, #embeddings do
+        local embedding = embeddings[index]
+        if embedding.model ~= first.model
+            or embedding.dimensions ~= first.dimensions then
+            error("Embedding provider returned inconsistent models or dimensions in "
+                .. "batch: '" .. first.model .. "' with "
+                .. first.dimensions .. " dimensions and '"
+                .. embedding.model .. "' with "
+                .. embedding.dimensions .. " dimensions", 3)
+        end
+    end
+    return embeddings
 end
 
 local function validate_batch_responses(responses, expected_count)
@@ -227,7 +262,7 @@ function Embeddings.generate_many(config, inputs, context)
                     embeddings[index] =
                         normalize_response(responses[index])
                 end
-                return embeddings
+                return validate_batch_uniform(embeddings)
             end, true)
     end
 
@@ -235,7 +270,7 @@ function Embeddings.generate_many(config, inputs, context)
     for index = 1, count do
         embeddings[index] = Embeddings.generate(config, inputs[index], context)
     end
-    return embeddings
+    return validate_batch_uniform(embeddings)
 end
 
 ---@param config AitherConfig
@@ -302,7 +337,7 @@ function Embeddings.generate_many_async(config, inputs, transport, context)
                     embeddings[index] =
                         normalize_response(responses[index])
                 end
-                return embeddings
+                return validate_batch_uniform(embeddings)
             end, true, true)
     end
 
@@ -310,7 +345,7 @@ function Embeddings.generate_many_async(config, inputs, transport, context)
     for index = 1, count do
         embeddings[index] = Embeddings.generate_async(config, inputs[index], transport, context)
     end
-    return embeddings
+    return validate_batch_uniform(embeddings)
 end
 
 return Embeddings

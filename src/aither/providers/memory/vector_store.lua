@@ -18,10 +18,21 @@ local function vector_dimensions(vector)
     if dimensions == 0 then
         return nil
     end
+    local is_zero = true
     for index = 1, dimensions do
         if not Validation.is_finite_number(vector[index]) then
             return nil
         end
+        if vector[index] ~= 0 then
+            is_zero = false
+        end
+    end
+    -- Zero vectors are invalid in every built-in store: the cosine
+    -- stores (PostgreSQL, Qdrant) reject them because a zero vector
+    -- has no direction, and this store follows the same contract in
+    -- both similarity modes instead of ranking them with score 0.
+    if is_zero then
+        return nil
     end
     return dimensions
 end
@@ -244,7 +255,8 @@ function MemoryVectorStore.new(options)
             options = options or {}
             local query_dimensions = vector_dimensions(vector)
             if not query_dimensions then
-                error("In-memory VectorStore search vector is invalid", 2)
+                error("In-memory VectorStore search vector is invalid "
+                    .. "or a zero vector", 2)
             end
             if type(options) ~= "table"
                 or not Validation.is_positive_integer(options.limit) then

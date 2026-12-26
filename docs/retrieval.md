@@ -8,8 +8,14 @@ their Runtime APIs.
 ## Documents and entries
 
 A document has a non-empty string `id`, non-empty string `text`, and optional
-`metadata` table. An indexed entry pairs one document with its dense numeric
-embedding vector, the model that generated it, and its dimension count:
+`metadata` table. Metadata keys starting with `aither_` are reserved for the
+Runtime (chunk stamps such as `aither_source_id`, the Aitheron memory
+namespace) and indexing input that sets one is rejected: chunking would
+otherwise silently overwrite the caller's value, and an unchunked document
+carrying a spoofed `aither_source_id` would be removed by that source's
+reindex cleanup. Stored documents read back from a store keep their reserved
+metadata, and metadata filters may still match on it. An indexed entry pairs
+one document with its dense numeric embedding vector, the model that generated it, and its dimension count:
 
 ```lua
 {
@@ -51,6 +57,11 @@ returns a table with `new(options)`. The created store implements:
   With the durable outbox policy, a queued deletion returns zero until a
   remote deletion count is confirmed; inspect
   `Runtime:persistence_status()` for pending writes.
+  `Runtime:delete_documents` deletes each requested ID in every form it was
+  indexed: the plain entry under the ID and, when the store implements
+  `delete_matching`, every chunk stamped with that ID as `aither_source_id`.
+  Its return value counts requested IDs that had something removed, never
+  chunks.
 - `supports_metadata_filter = true` declares that `search` honors
   `options.filter`, a metadata equality filter (every key must match; values
   are strings, finite numbers, or booleans; keys match `[A-Za-z0-9_-]+`).
@@ -73,7 +84,9 @@ returns a table with `new(options)`. The created store implements:
   matches the equality filter, honoring `options.exclude_ids` (a set of IDs
   to keep), and return the number removed. The built-in stores record a
   tombstone for every document removed this way. Chunked indexing requires
-  this capability so stale chunks are removed when a document is reindexed.
+  this capability so stale chunks are removed when a document is reindexed. The
+  durable outbox wrapper queues `delete_matching` like `delete`, preserving
+  its order behind queued upserts, and returns zero while queued.
 - Optional `scan_entries(options)`: page through every stored entry without
   its vector, for embedding migration. `options.limit` bounds the page and
   `options.cursor` is the opaque `next_cursor` from the previous page. Return
@@ -193,7 +206,12 @@ are a closed set (`limit`, `filter`, `min_score`): an unknown option, such
 as `hybrid` or a typo, fails explicitly instead of being ignored, before
 any embedding call. Missing capabilities, malformed documents or results,
 inconsistent embedding dimensions, and adapter failures are reported as
-errors; the Runtime does not substitute empty results.
+errors; the Runtime does not substitute empty results. One embedding batch
+is one embedding space: a provider that answers part of a batch with a
+different model or dimension count fails the batch before anything is
+written, and a zero embedding vector is rejected at the provider boundary,
+matching the built-in stores, which all reject zero vectors on upsert and
+search in every similarity mode.
 
 Indexing accepts optional chunking and bounded embedding batches:
 
@@ -213,8 +231,11 @@ Chunking is opt-in. Each chunk gets the stable ID `<document id>#chunk-<n>`
 (1-based) and inherits the document metadata plus `aither_source_id`,
 `aither_chunk_index`, `aither_chunk_count`, and byte offsets
 `aither_chunk_start`/`aither_chunk_end`. Boundaries prefer the last whitespace
-in the second half of the window and never split a UTF-8 continuation byte;
-`max_chars` is measured in bytes. `index_documents` returns the number of
+in the second half of the window and never split a UTF-8 character;
+`max_chars` is measured in bytes, and a window smaller than the first
+character still emits that whole character, so a chunk can exceed
+`max_chars` by the rest of one character but is never a partial character.
+The overlap start likewise advances to a character boundary. `index_documents` returns the number of
 indexed chunks when chunking is enabled. Reindexing a document replaces its
 chunks: after the new chunks are upserted, stale chunks of the same source are
 deleted through `delete_matching`, which is why chunked indexing requires that
@@ -226,8 +247,8 @@ atomic across batches and stale-chunk cleanup does not run.
 The JavaScript SDK exposes chunking, metadata filters, and `min_score`
 through `indexDocuments(documents, options)` and
 `retrieve(query, { limit, filter, min_score })`; its `RetrieveOptions`
-type is closed, so unknown options fail at compile time in TypeScript and
-at runtime in JavaScript. The typed Java API exposes the same contract
+type is closed and `limit` is required, so unknown options and a missing
+limit fail at compile time in TypeScript and at runtime in JavaScript. The typed Java API exposes the same contract
 through `indexDocuments(documents, IndexDocumentsOptions)` with
 `ChunkingOptions`, and `retrieve(query, RetrieveOptions)` with a metadata
 filter map and an optional inclusive `minScore`; the Java service client

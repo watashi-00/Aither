@@ -80,6 +80,10 @@ async function verifyPublicTypes() {
   });
   // @ts-expect-error unknown retrieve options are rejected, not ignored
   await runtime.retrieve("hello", { limit: 3, hybrid: true });
+  // @ts-expect-error the retrieve limit is required, as in the Runtime
+  await runtime.retrieve("hello", {});
+  // @ts-expect-error retrieve options are required, as in the Runtime
+  await runtime.retrieve("hello");
   const controller = new AbortController();
   await runtime.embed("hello", { signal: controller.signal });
   await runtime.embedMany(["hello"], { signal: controller.signal });
