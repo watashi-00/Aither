@@ -195,10 +195,18 @@ The source tree is being prepared for version `0.9.0`. It adds the
 Aither Extension Processor for Java, so `@AitherExtensions` generates the
 typed extension interface during the normal build, the
 `aither-maven-plugin` as the explicit generation alternative,
-cancellation that interrupts an in-flight provider call, and guided
+cancellation that interrupts an in-flight provider call, guided
 embedding model migration (`embedding_index_status` and
-`reindex_embeddings`) so changing the embedding model does not silently
-orphan indexed documents. Native builds
+`reindex_embeddings`) with tombstones and pruning so changing the
+embedding model does not silently orphan or resurrect indexed
+documents, typed persistence status and retry results in both SDKs,
+`openai_compatible` embeddings, typed Java chunking and metadata
+filter parity, an inclusive `min_score` retrieval threshold, and a
+Qdrant store that needs no external Lua packages. Configuration and
+options are closed sets in 0.9.0: unknown keys and silently ignored
+options fail naming the key instead of being dropped. The full delta,
+breaking changes, and migration steps are in
+[docs/release-0.9.0.md](docs/release-0.9.0.md). Native builds
 now compile the bundled Lua 5.5.1 sources from the pinned Umbra fork
 commit, byte-identical to the upstream v5.5.1 tag, on every platform
 including the Windows `lua55.dll`. Umbra stays stock in these builds;
