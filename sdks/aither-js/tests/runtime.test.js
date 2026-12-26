@@ -1041,6 +1041,104 @@ test("adapter create failures reject as AitherError", async () => {
   );
 });
 
+test("explicit native options with a supplied adapter fail instead of being ignored", async () => {
+  const { adapter } = createAdapter();
+  await assert.rejects(
+    createRuntime({}, { adapter, nativeAddonPath: "/tmp/aither_napi.node" }),
+    (error) => error instanceof TypeError
+      && error.message.includes("nativeAddonPath")
+      && error.message.includes("cannot be combined with a supplied adapter")
+      && error.message.includes("new NapiAdapter(...)")
+  );
+  await assert.rejects(
+    createRuntime({}, { adapter, luaPath: "/tmp/lua", bootstrapPath: "/tmp/b.lua" }),
+    /luaPath, bootstrapPath|bootstrapPath, luaPath/
+  );
+  await assert.rejects(
+    createRuntime({}, { adapter, nativeAddonpath: "/tmp/aither_napi.node" }),
+    /Unknown createRuntime option: nativeAddonpath/
+  );
+});
+
+test("retrieve without a positive integer limit fails before the adapter", async () => {
+  const { adapter, calls } = createAdapter();
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+
+  await assert.rejects(runtime.retrieve("hello"), /options are required/);
+  await assert.rejects(runtime.retrieve("hello", {}), /limit is required/);
+  await assert.rejects(runtime.retrieve("hello", { limit: 0 }), /positive integer/);
+  await assert.rejects(runtime.retrieve("hello", { limit: 1.5 }), /positive integer/);
+  await assert.rejects(
+    runtime.retrieve("hello", { limit: 3, hybrid: true }),
+    /Unknown retrieve option: hybrid/
+  );
+  assert.equal(calls.some(({ method }) => method === "retrieve"), false);
+  await runtime.close();
+});
+
+test("connection errors name the provider host and the next step", async () => {
+  const failure = new Error("chat: transport: connection failed");
+  failure.code = "LUA_ERROR";
+  const { adapter } = createAdapter({
+    invoke: async (_handle, method) => {
+      if (method === "chat") {
+        throw failure;
+      }
+      return null;
+    }
+  });
+  const runtime = await AitherRuntime.create(
+    { chat: { provider: "ollama", model: "llama3.2:latest" } },
+    { adapter }
+  );
+  await runtime.start();
+
+  await assert.rejects(
+    runtime.chat([{ role: "user", content: "hi" }]),
+    (error) => error instanceof AitherError
+      && error.code === "transport"
+      && error.message.includes("ollama at 127.0.0.1:11434")
+      && error.message.includes("Check that the provider is running")
+      && error.message.includes("base_url")
+  );
+  await runtime.close();
+});
+
+test("connection errors name an explicit base_url host without its credentials", async () => {
+  const failure = new Error("embed: transport: name resolution failed");
+  failure.code = "LUA_ERROR";
+  const { adapter } = createAdapter({
+    invoke: async (_handle, method) => {
+      if (method === "embed") {
+        throw failure;
+      }
+      return null;
+    }
+  });
+  const runtime = await AitherRuntime.create(
+    {
+      embedding: {
+        provider: "openai_compatible",
+        model: "embed",
+        base_url: "https://user:secret@embed.example.test:8443/v1?key=secret"
+      }
+    },
+    { adapter }
+  );
+  await runtime.start();
+
+  await assert.rejects(
+    runtime.embed("hello"),
+    (error) => error instanceof AitherError
+      && error.code === "transport"
+      && error.message.includes(
+        "openai_compatible at embed.example.test:8443")
+      && !error.message.includes("secret")
+  );
+  await runtime.close();
+});
+
 test("indexDocuments and retrieve forward chunking, filter, and min_score options", async () => {
   const { adapter, calls } = createAdapter();
   const runtime = await AitherRuntime.create({}, { adapter });

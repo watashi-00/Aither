@@ -3,11 +3,13 @@
 Run the complete Aither workspace application with the Java SDK
 `io.github.watashi-00:aither-sdk` and the shared React interface.
 
-The `pom.xml` in this source tree pins version `0.9.0`, which has not
-been published yet; the latest published release on Maven Central is
-`0.8.0`. To run against the published packages today, set
-`aither.version` in the quickstart `pom.xml` to `0.8.0`. To run the
-code in this tree, install the local artifacts as described next.
+The `pom.xml` pins the published release, so it resolves as cloned;
+the latest published release on Maven Central is `0.8.0`. This source tree is prepared for
+`0.9.0`, which has not been published yet; after it ships, the
+follow-up that moves `PUBLISHED_VERSION` to 0.9.0 and reruns
+`scripts/sync-version.py` moves this pin to 0.9.0 with it. To run the
+code in this tree instead, install the local artifacts as described
+next and pass `-Daither.version=0.9.0` to the Maven command below.
 
 To run this quickstart against a repository checkout instead of Maven
 Central, build

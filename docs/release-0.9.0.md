@@ -324,7 +324,14 @@ spending the grace period deliberately, not retrying blindly.
   the registry dependency snippets in the Java SDK, Spring, and
   quickstart guides move from 0.8.0 to 0.9.0, and drops the
   not-yet-published labels; until that publish, those guides name
-  0.8.0 as the latest published release.
+  0.8.0 as the latest published release. The same rerun moves the
+  quickstart build pins (`examples/quickstart/javascript/package.json`
+  and `examples/quickstart/java/pom.xml`) from 0.8.0 to 0.9.0; that
+  follow-up also regenerates
+  `examples/quickstart/javascript/package-lock.json` with
+  `npm install --package-lock-only` in that directory so its resolved
+  and integrity entries match the 0.9.0 pin, and verifies both
+  quickstarts resolve against the published 0.9.0 packages.
 - Candidate validation triage resolved: the Node 26 abort during retry
   backoff was a stale native build without the cancellation check, and
   the Runtime now fails explicitly on that mismatch instead of

@@ -200,6 +200,12 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 }
 ```
 
+A provider connection failure names the configured provider host and the
+next step, for example `Could not connect to provider ollama at
+127.0.0.1:11434. Check that the provider is running and reachable, and
+that base_url in the host configuration points at it, then retry.` The
+service client does the same for its service host.
+
 Application-owned tools can be registered before `start()`:
 
 ```java

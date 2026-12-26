@@ -14,7 +14,9 @@ then refreshes the lockfile of each JavaScript project, clears the
 declared pending mismatches in scripts/lockfile-pending.json and
 verifies the result with scripts/check-lockfiles.py --strict, so a
 lockfile that still resolves an old internal package fails here
-instead of shipping.
+instead of shipping. The JavaScript quickstart pins the published
+release, so its lockfile only moves when the follow-up that bumps
+PUBLISHED_VERSION reruns scripts/sync-version.py and regenerates it.
 
 Usage:
     python3 scripts/regenerate-lockfiles.py --dry-run  # print the plan

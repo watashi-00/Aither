@@ -4,6 +4,7 @@ import io.aither.sdk.chat.ChatProviderConfig;
 import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import io.aither.sdk.internal.configuration.ProviderConfiguration;
 import io.aither.sdk.internal.runtime.NativeRuntimeLoader;
+import io.aither.sdk.internal.runtime.ProviderConnectionErrors;
 import io.aither.sdk.retrieval.VectorStoreConfig;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -431,9 +432,16 @@ public final class AitherRuntimeBuilder {
                 ownerThread,
                 Boolean.TRUE.equals(hostConfiguration.get("aitherons_enabled")),
                 hostConfiguration.containsKey("session_store"),
-                Map.copyOf(hostTools)
+                Map.copyOf(hostTools),
+                ProviderConnectionErrors.endpointsFrom(hostConfiguration)
             );
-        } catch (RuntimeException | Error error) {
+        } catch (RuntimeException error) {
+            ownerExecutor.shutdownNow();
+            throw ProviderConnectionErrors.enrich(
+                error,
+                ProviderConnectionErrors.endpointsFrom(hostConfiguration)
+            );
+        } catch (Error error) {
             ownerExecutor.shutdownNow();
             throw error;
         }

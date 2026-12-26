@@ -1,6 +1,6 @@
 import { AgentStream } from "./agent-stream.js";
 import { ChatStream } from "./chat-stream.js";
-import { normalizeError } from "./errors.js";
+import { normalizeError, providerEndpoints } from "./errors.js";
 import {
   createExtensionInterface,
   declarationFromLoadMetadata
@@ -76,6 +76,7 @@ export class AitherRuntime {
   #adapter;
   #handle;
   #hostTools;
+  #providerEndpoints;
   #state = "created";
   #queue = Promise.resolve();
   #streams = new Set();
@@ -89,10 +90,17 @@ export class AitherRuntime {
   #startPromise;
   #stopPromise;
 
-  constructor(adapter, handle, hostTools = new Map()) {
+  constructor(adapter, handle, hostTools = new Map(), endpoints = []) {
     this.#adapter = adapter;
     this.#handle = handle;
     this.#hostTools = hostTools;
+    this.#providerEndpoints = endpoints;
+  }
+
+  // Internal: streams normalize through the Runtime so a connection
+  // error names the configured provider host wherever it surfaces.
+  _normalizeError(error) {
+    return normalizeError(error, this.#providerEndpoints);
   }
 
   static async create(hostConfiguration, { adapter, tools, onEvent } = {}) {
@@ -147,13 +155,14 @@ export class AitherRuntime {
         host: [...hostTools.values()].map((tool) => tool.descriptor)
       };
     }
+    const endpoints = providerEndpoints(hostConfiguration);
     let handle;
     try {
       handle = await adapter.create(normalizedConfiguration);
     } catch (error) {
-      throw normalizeError(error);
+      throw normalizeError(error, endpoints);
     }
-    const runtime = new AitherRuntime(adapter, handle, hostTools);
+    const runtime = new AitherRuntime(adapter, handle, hostTools, endpoints);
     if (onEvent !== undefined) {
       runtime.onEvent(onEvent);
     }
@@ -176,7 +185,7 @@ export class AitherRuntime {
         return this;
       } catch (error) {
         this.#state = "created";
-        throw normalizeError(error);
+        throw this._normalizeError(error);
       } finally {
         this.#startPromise = undefined;
       }
@@ -228,7 +237,7 @@ export class AitherRuntime {
             this.#adapter.invoke(this.#handle, "stop", [options])
           );
         } catch (error) {
-          stopError = normalizeError(error);
+          stopError = this._normalizeError(error);
         } finally {
           this.#state = "stopped";
         }
@@ -267,7 +276,7 @@ export class AitherRuntime {
             this.#adapter.invoke(this.#handle, "stop", [options])
           );
         } catch (error) {
-          errors.push(normalizeError(error));
+          errors.push(this._normalizeError(error));
         }
       }
       await this.#drainEvents();
@@ -277,7 +286,7 @@ export class AitherRuntime {
         await this.#enqueue(() => this.#adapter.close(this.#handle));
         handleClosed = true;
       } catch (error) {
-        errors.push(normalizeError(error));
+        errors.push(this._normalizeError(error));
       }
       if (handleClosed) {
         for (const token of this.#retainedTokens) {
@@ -285,7 +294,7 @@ export class AitherRuntime {
             this.#adapter.destroyCancellationToken(token);
             this.#retainedTokens.delete(token);
           } catch (error) {
-            errors.push(normalizeError(error));
+            errors.push(this._normalizeError(error));
           }
         }
       }
@@ -546,7 +555,26 @@ export class AitherRuntime {
     return this.#call(methods.deleteAitheronSession, [sessionId]);
   }
 
-  async retrieve(query, options = {}, { signal } = {}) {
+  async retrieve(query, options, { signal } = {}) {
+    // RetrieveOptions.limit is required in the TypeScript declarations
+    // and in the Runtime; fail here with the same contract instead of
+    // forwarding an empty options table for the Runtime to reject.
+    if (!isRecord(options)) {
+      throw new TypeError(
+        "retrieve options are required and must include limit, "
+          + "a positive integer");
+    }
+    for (const key of Object.keys(options)) {
+      if (key !== "limit" && key !== "filter" && key !== "min_score") {
+        throw new TypeError(
+          `Unknown retrieve option: ${key}. `
+            + "Supported options: limit, filter, min_score");
+      }
+    }
+    if (!Number.isSafeInteger(options.limit) || options.limit <= 0) {
+      throw new TypeError(
+        "retrieve options.limit is required and must be a positive integer");
+    }
     return normalizeResultList(
       await this.#invokeCancellable(
         methods.retrieve, [query, options], signal, 0),
@@ -688,7 +716,7 @@ export class AitherRuntime {
         } catch (cleanupError) {
           failure = failure
             ? new AggregateError(
-              [normalizeError(failure), normalizeError(cleanupError)],
+              [this._normalizeError(failure), this._normalizeError(cleanupError)],
               "Chat failed and its cancellation token could not be released")
             : cleanupError;
         }
@@ -700,7 +728,7 @@ export class AitherRuntime {
           && !(failure instanceof AggregateError)) {
         throw createAbortError(signal.reason);
       }
-      throw normalizeError(failure);
+      throw this._normalizeError(failure);
     }
     return result;
   }
@@ -766,7 +794,7 @@ export class AitherRuntime {
                 [streamId]
               );
             } catch (cleanupError) {
-              cleanupErrors.push(normalizeError(cleanupError));
+              cleanupErrors.push(this._normalizeError(cleanupError));
             }
           }
           if (registered) {
@@ -774,12 +802,12 @@ export class AitherRuntime {
               await this.#adapter.unregisterCancellationToken(this.#handle, token);
               registered = false;
             } catch (cleanupError) {
-              cleanupErrors.push(normalizeError(cleanupError));
+              cleanupErrors.push(this._normalizeError(cleanupError));
             }
           }
           if (cleanupErrors.length > 0) {
             throw new AggregateError(
-              [normalizeError(error), ...cleanupErrors],
+              [this._normalizeError(error), ...cleanupErrors],
               "Could not open chat stream or release its resources"
             );
           }
@@ -794,19 +822,19 @@ export class AitherRuntime {
         try {
           this.#adapter.destroyCancellationToken(token);
         } catch (cleanupError) {
-          cleanupErrors.push(normalizeError(cleanupError));
+          cleanupErrors.push(this._normalizeError(cleanupError));
         }
       }
       if (cleanupErrors.length > 0) {
         throw new AggregateError(
-          [normalizeError(error), ...cleanupErrors],
+          [this._normalizeError(error), ...cleanupErrors],
           "Could not open chat stream or release its cancellation token"
         );
       }
       if (signal?.aborted) {
         throw createAbortError(signal.reason);
       }
-      throw normalizeError(error);
+      throw this._normalizeError(error);
     } finally {
       signal?.removeEventListener("abort", abortListener);
       this.#activeTokens.delete(entry);
@@ -1107,7 +1135,7 @@ export class AitherRuntime {
         [streamId]
       ));
     } catch (error) {
-      errors.push(normalizeError(error));
+      errors.push(this._normalizeError(error));
     }
     let unregistered = false;
     try {
@@ -1117,14 +1145,14 @@ export class AitherRuntime {
       ));
       unregistered = true;
     } catch (error) {
-      errors.push(normalizeError(error));
+      errors.push(this._normalizeError(error));
       this.#retainedTokens.add(token);
     } finally {
       if (unregistered) {
         try {
           this.#adapter.destroyCancellationToken(token);
         } catch (error) {
-          errors.push(normalizeError(error));
+          errors.push(this._normalizeError(error));
         }
       }
       this.#streams.delete(stream);
@@ -1151,7 +1179,7 @@ export class AitherRuntime {
         args
       ));
     } catch (error) {
-      failure = normalizeError(error);
+      failure = this._normalizeError(error);
     }
     if (method !== methods.pollObservabilityEvents
         && method !== methods.usageSnapshot) {
@@ -1210,7 +1238,7 @@ export class AitherRuntime {
     const results = await Promise.allSettled(streams.map((stream) => stream.return()));
     return results
       .filter((result) => result.status === "rejected")
-      .map((result) => normalizeError(result.reason));
+      .map((result) => this._normalizeError(result.reason));
   }
 
   #ensureCanLoadExtensions() {

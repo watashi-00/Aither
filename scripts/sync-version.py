@@ -51,16 +51,26 @@ TARGETS = {
         # lockfile needs one regeneration commit after each release.
         rf'("@aither-runtime/sdk-js-(?:linux-x64|linux-arm64|win32-x64|darwin-arm64)": ")({SEMVER})(")',
     ],
+    # The quickstarts are what a stranger clones and runs, so they pin
+    # the published version the registries actually serve, never the
+    # unpublished tree version. After a release is published, setting
+    # PUBLISHED_VERSION to it and rerunning this script moves the
+    # quickstart pins to that release; the JavaScript lockfile then
+    # needs one regeneration (npm install --package-lock-only in
+    # examples/quickstart/javascript) so its resolved and integrity
+    # entries match the new pin.
     "examples/quickstart/javascript/package.json": [
-        rf'("@aither-runtime/sdk-js": "[^"]*?)({SEMVER})(")'
+        (rf'("@aither-runtime/sdk-js": "[^"]*?)({SEMVER})(")', "published")
     ],
     "examples/quickstart/javascript/package-lock.json": [
-        rf'("@aither-runtime/sdk-js": "[^"]*?)({SEMVER})(")',
-        rf'("node_modules/@aither-runtime/sdk-js": \{{\s*"version": ")({SEMVER})(")',
+        (rf'("@aither-runtime/sdk-js": "[^"]*?)({SEMVER})(")', "published"),
+        (rf'("node_modules/@aither-runtime/sdk-js": \{{\s*"version": ")({SEMVER})(")',
+         "published"),
     ],
     "examples/quickstart/java/pom.xml": [
-        rf"(<aither\.version>)({SEMVER})(</aither\.version>)",
-        rf"(<artifactId>aither-sdk</artifactId>\s*<version>)({SEMVER})(</version>)",
+        (rf"(<aither\.version>)({SEMVER})(</aither\.version>)", "published"),
+        (rf"(<artifactId>aither-sdk</artifactId>\s*<version>)({SEMVER})(</version>)",
+         "published"),
     ],
 }
 
@@ -107,12 +117,13 @@ TREE_DOC_PATTERNS = [
 # processor it documents ships in the upcoming release.
 PUBLISHED_DOC_PATTERNS = [
     rf"(Version `)({SEMVER})(` of the core SDK is the latest published)",
-    rf"(latest published release is `)({SEMVER})(`)",
-    rf"(latest published release on (?:Maven Central|npm) is\s*`)({SEMVER})(`)",
+    rf"(latest published\s+release is `)({SEMVER})(`)",
+    rf"(latest published\s+release on (?:Maven Central|npm) is\s*`)({SEMVER})(`)",
     rf"(<version>)({SEMVER})(</version>)",
     rf"(\| `aither-[a-z-]+` \| )({SEMVER})( \|)",
 ]
 PUBLISHED_DOC_FILES = [
+    "examples/quickstart/README.md",
     "sdks/aither-java/README.md",
     "sdks/aither-java/spring-ai/README.md",
     "sdks/aither-java/spring-boot-starter/README.md",

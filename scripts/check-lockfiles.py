@@ -3,7 +3,9 @@
 
 Manifests, lockfile root entries, resolved tarball URLs and integrity
 hashes must agree. Internal @aither-runtime packages must resolve to
-the VERSION file. The one legitimate exception is the window between
+the VERSION file, except in the JavaScript quickstart, which pins the
+published release a stranger can install and must resolve to
+PUBLISHED_VERSION. The one legitimate exception is the window between
 a version bump and npm publish, when the new internal packages do not
 exist on the registry yet. That window is declared entry by entry in
 scripts/lockfile-pending.json: every declared mismatch is printed as
@@ -32,6 +34,10 @@ PROJECTS = [
     "examples/quickstart/web",
 ]
 PENDING_FILE = "scripts/lockfile-pending.json"
+# Projects whose internal packages track the published release instead
+# of the tree version: the quickstart is cloned and run as is, so it
+# pins what the registry serves (see scripts/sync-version.py).
+PUBLISHED_PROJECTS = {"examples/quickstart/javascript"}
 DEPENDENCY_FIELDS = (
     "dependencies",
     "devDependencies",
@@ -52,8 +58,15 @@ def package_name(lock_path):
 def collect_issues(root):
     """Return {key: description} for every lockfile inconsistency."""
     version = (root / "VERSION").read_text(encoding="utf-8").strip()
+    published = (root / "PUBLISHED_VERSION").read_text(
+        encoding="utf-8").strip()
     issues = {}
     for project in PROJECTS:
+        expected = published if project in PUBLISHED_PROJECTS else version
+        expected_name = (
+            "PUBLISHED_VERSION" if project in PUBLISHED_PROJECTS
+            else "VERSION"
+        )
         manifest = load_json(root / project / "package.json")
         lock = load_json(root / project / "package-lock.json")
         lock_root = lock.get("packages", {}).get("", {})
@@ -100,11 +113,11 @@ def collect_issues(root):
                         f"resolved tarball without an integrity hash"
                     )
             if name.startswith("@aither-runtime/"):
-                if entry_version != version:
+                if entry_version != expected:
                     key = f"{project}:{lock_path}:internal-version"
                     issues[key] = (
                         f"{project} {name} resolves to "
-                        f"{entry_version}, VERSION is {version}"
+                        f"{entry_version}, {expected_name} is {expected}"
                     )
     return issues
 
@@ -155,7 +168,10 @@ def main(argv=None, root=ROOT):
             f"pending mismatch(es) awaiting npm publish"
         )
     else:
-        print("lockfiles consistent with manifests and VERSION")
+        print(
+            "lockfiles consistent with manifests, VERSION and "
+            "PUBLISHED_VERSION"
+        )
     return 0
 
 

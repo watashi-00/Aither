@@ -44,12 +44,15 @@ Choose a backend:
 - [JavaScript with npm](javascript/README.md), using
   `@aither-runtime/sdk-js`.
 
-The quickstart build files in this source tree pin version `0.9.0`,
-which has not been published yet; the latest published release is
-`0.8.0`. Until 0.9.0 ships, either install the SDK artifacts from this
-checkout as the Java quickstart describes, or set the quickstart
-dependency version to `0.8.0` to resolve the published packages from
-Maven Central and npm.
+The quickstart build files pin the published release, so they
+resolve from Maven Central and npm as cloned. The latest published
+release is `0.8.0`. This source tree is prepared for `0.9.0`, which
+has not been published yet; to run the quickstarts against this
+checkout instead, install
+the SDK artifacts from it as the Java quickstart describes. After
+0.9.0 is published, the follow-up that moves `PUBLISHED_VERSION` to
+0.9.0 and reruns `scripts/sync-version.py` moves these pins to 0.9.0
+with it.
 
 The published Java and JavaScript SDK packages include native runtime
 binaries for Windows x86_64, Linux x86_64 and ARM64, and macOS arm64

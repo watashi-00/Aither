@@ -3,11 +3,12 @@
 Run the complete Aither workspace application with the npm package
 `@aither-runtime/sdk-js` and the shared React interface.
 
-The `package.json` in this source tree pins version `0.9.0`, which has
-not been published yet; the latest published release on npm is
-`0.8.0`. To run against the published packages today, set the
-`@aither-runtime/sdk-js` dependency in the quickstart `package.json`
-to `0.8.0` and reinstall.
+The `package.json` pins the published release, so `npm ci` resolves
+as cloned; the latest published release on npm is `0.8.0`. This source tree is
+prepared for `0.9.0`, which has not been published yet; after it
+ships, the follow-up that moves `PUBLISHED_VERSION` to 0.9.0 and
+reruns `scripts/sync-version.py` moves this pin to 0.9.0, and the
+lockfile is regenerated in the same change.
 
 ## Requirements
 
