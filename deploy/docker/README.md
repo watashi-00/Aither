@@ -35,8 +35,9 @@ AITHER_SERVICE_SECRET_FILE=/path/to/token-file \
 docker compose -f deploy/docker/compose.yaml up -d
 ```
 
-A bearer token is required unless `AITHER_SERVICE_ALLOW_NO_AUTH=1` is
-explicitly set. `/healthz` and `/readyz` stay public for health checks;
+A bearer token of at least 32 bytes is required unless
+`AITHER_SERVICE_ALLOW_NO_AUTH=1` is explicitly set; generate one with
+`openssl rand -hex 32`. `/healthz` and `/readyz` stay public for health checks;
 other routes require `Authorization: Bearer <token>`. The service speaks
 plain HTTP and is not intended for direct remote exposure; put it behind
 a reverse proxy for anything beyond loopback.

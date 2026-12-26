@@ -6,6 +6,18 @@ exist.
 
 ## Highlights
 
+- Release supply chain hardening: third-party GitHub Actions are
+  pinned by commit SHA and third-party build images by digest, npm
+  packages publish with Sigstore provenance from a protected
+  environment with a required reviewer, the Docker image and every
+  GitHub Release asset carry keyless cosign signatures, and release
+  builds verify restored dependency caches against a recorded
+  content manifest before reuse. Verification commands live in
+  CONTRIBUTING.md under "Verifying release artifacts".
+- The standalone service rejects service tokens shorter than 32
+  bytes at startup, and the public `/readyz` route is rate limited
+  (burst of 60, one refill per second, `429` beyond that) so
+  unauthenticated probes cannot amplify into provider traffic.
 - Java typed extensions now generate during the normal build. Declare
   `@AitherExtensions("metrics")` and the Aither Extension Processor, a
   standard `javax.annotation.processing` processor shipped in the SDK,
@@ -304,6 +316,11 @@ exist.
 
 ## Breaking changes and removed APIs
 
+- Service bearer tokens shorter than 32 bytes are rejected at
+  startup, and the Java service client rejects them in
+  `bearerToken(...)`. Migration: generate at least 32 random bytes,
+  for example with `openssl rand -hex 32`, and update the service
+  token file and clients together.
 - Extension declarations no longer accept `optional` on array `items`
   or map `values`. An absent array item would be a hole in a dense Lua
   table and an absent map value would be a missing key, so neither can

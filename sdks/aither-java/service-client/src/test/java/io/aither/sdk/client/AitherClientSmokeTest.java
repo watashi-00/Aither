@@ -550,7 +550,7 @@ public final class AitherClientSmokeTest {
         AtomicReference<String> authorizationHeader,
         AtomicReference<String> requestIdHeader
     ) {
-        String token = "java-client-smoke-token";
+        String token = "java-client-smoke-token-0123456789";
         AitherClient.Builder builder = AitherClient.builder();
         builder.bearerToken(token);
         check(!builder.toString().contains(token), "builder does not expose bearer token");
@@ -575,6 +575,16 @@ public final class AitherClientSmokeTest {
         }
 
         try {
+            AitherClient.builder().bearerToken("too-short");
+            throw new AssertionError("Bearer token accepted a short value");
+        } catch (IllegalArgumentException error) {
+            check(
+                error.getMessage().contains("between 32 and 1024"),
+                "short bearer token names the minimum length"
+            );
+        }
+
+        try {
             AitherClient.builder().bearerToken("invalid\n" + token);
             throw new AssertionError("Bearer token accepted a line break");
         } catch (IllegalArgumentException error) {
@@ -587,7 +597,7 @@ public final class AitherClientSmokeTest {
             () -> AitherClient.builder()
                 .mode(AitherClient.Mode.SERVICE_ONLY)
                 .serviceUri("http://192.0.2.1:8080")
-                .bearerToken("test-token")
+                .bearerToken("test-token-0123456789-abcdefghij")
                 .build(),
             "Bearer tokens may only be sent over HTTPS or loopback HTTP"
         );
@@ -600,7 +610,7 @@ public final class AitherClientSmokeTest {
             try (AitherClient client = AitherClient.builder()
                 .mode(AitherClient.Mode.SERVICE_ONLY)
                 .serviceUri(endpoint)
-                .bearerToken("test-token")
+                .bearerToken("test-token-0123456789-abcdefghij")
                 .build()) {
                 check(client.transport() == AitherClient.Transport.SERVICE,
                     "loopback bearer endpoint accepted");
@@ -665,7 +675,7 @@ public final class AitherClientSmokeTest {
             int port = server.getAddress().getPort();
             SSLParameters parameters = new SSLParameters();
             parameters.setEndpointIdentificationAlgorithm(null);
-            String token = "tls-client-smoke-token";
+            String token = "tls-client-smoke-token-0123456789";
             try (AitherClient client = AitherClient.builder()
                 .mode(AitherClient.Mode.SERVICE_ONLY)
                 .serviceUri("https://localhost:" + port)

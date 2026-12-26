@@ -125,7 +125,7 @@ final class AitherD1ConfigurationTests {
         AitherProperties insecureService = new AitherProperties();
         insecureService.setTransport(AitherProperties.Transport.SERVICE);
         insecureService.getService().setUri("http://192.0.2.1:8080");
-        insecureService.getService().setBearerToken("test-token");
+        insecureService.getService().setBearerToken("test-token-0123456789-abcdefghij");
         AitherConfigurationException bearerFailure = assertThrows(
             AitherConfigurationException.class,
             () -> AitherClientAutoConfiguration.createClient(

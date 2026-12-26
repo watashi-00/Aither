@@ -634,7 +634,7 @@ jobs:
               }
           }
           LUA
-          printf '%s\n' 'docker-ci-service-token' > "$test_config/service-token"
+          printf '%s\n' 'docker-ci-service-token-0123456789' > "$test_config/service-token"
           chmod 755 "$test_config"
           chmod 644 "$test_config/provider.lua" "$test_config/service.lua" "$test_config/service-token"
 
@@ -679,7 +679,7 @@ jobs:
           curl --silent --show-error --fail \
             -H 'Host: 127.0.0.1:8080' \
             -H 'Content-Type: application/json' \
-            -H 'Authorization: Bearer docker-ci-service-token' \
+            -H 'Authorization: Bearer docker-ci-service-token-0123456789' \
             --data '{"input":"docker"}' \
             "$endpoint/v1/embeddings" > "$test_config/embedding.json"
           python3 -c 'import json,sys; result=json.load(open(sys.argv[1]))["embedding"]; assert result["model"] == "docker-test" and result["dimensions"] == 2' \
@@ -691,7 +691,7 @@ jobs:
           test "$unauthenticated_metrics_status" = "401"
           curl --silent --show-error --fail \
             -H 'Host: 127.0.0.1:8080' \
-            -H 'Authorization: Bearer docker-ci-service-token' \
+            -H 'Authorization: Bearer docker-ci-service-token-0123456789' \
             "$endpoint/metrics" > "$test_config/metrics.txt"
           grep -q 'aither_http_in_flight' "$test_config/metrics.txt"
 

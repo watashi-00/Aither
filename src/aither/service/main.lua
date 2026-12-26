@@ -92,7 +92,7 @@ end
 local function service_token_from_environment()
     local token = environment_secret("AITHER_SERVICE_TOKEN")
     if token ~= nil and not Validation.is_bearer_token(token) then
-        error("AITHER_SERVICE_TOKEN must be a non-empty bearer token of at most 1024 bytes", 3)
+        error("AITHER_SERVICE_TOKEN must be a bearer token of between 32 and 1024 bytes", 3)
     end
     return token
 end
@@ -372,7 +372,7 @@ local function validate_config(config)
     end
     if config.service_token ~= nil
         and not Validation.is_bearer_token(config.service_token) then
-        error("Service token must be a non-empty bearer token of at most 1024 bytes", 3)
+        error("Service token must be a bearer token of between 32 and 1024 bytes", 3)
     end
     if type(config.runtime) ~= "table" then
         error("Service runtime configuration must be a table", 3)

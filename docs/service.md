@@ -60,8 +60,11 @@ only when a worker-transport-capable chat provider is configured.
 The VM deployment accepts an optional bearer token configured through
 `AITHER_SERVICE_TOKEN` or `AITHER_SERVICE_TOKEN_FILE` (set exactly one).
 Docker deployment requires one unless `AITHER_SERVICE_ALLOW_NO_AUTH=1` is
-explicitly set. `/healthz` and `/readyz` remain public for health checks; all
-other routes require `Authorization: Bearer <token>` when a token is configured.
+explicitly set. The token must be between 32 and 1024 bytes; generate at
+least 32 random bytes, for example with `openssl rand -hex 32`, because a
+shorter token is rejected at startup. `/healthz` and `/readyz` remain public
+for health checks; all other routes require
+`Authorization: Bearer <token>` when a token is configured.
 A query string does not change routing or authentication, so probes such as
 `/healthz?probe=1` reach the same public route.
 The Java service client sends a bearer token only over HTTPS or loopback HTTP.
@@ -147,7 +150,12 @@ waiting on provider I/O. This is a liveness check:
 Returns `200` only when the Runtime is running, the embedding provider is
 ready, and the configured chat provider (if any) is ready. Probe failures and
 configured providers without a readiness probe return `503`; all probes share
-an async worker transport and a maximum two-second deadline:
+an async worker transport and a maximum two-second deadline. Because the
+route is public and each call probes the providers, readiness checks are
+rate limited globally to a burst of 60 with one refill per second; beyond
+that the route returns `429` with `Retry-After: 1` and code
+`rate_limited` without probing the providers. `/healthz` is not rate
+limited, since it answers from local state only:
 
 ```json
 {"status":"ready"}
@@ -558,7 +566,8 @@ Connection options and credentials belong in host-managed environment
 variables or secret files, never in the repository or logs.
 
 For the service bearer token, set exactly one of `AITHER_SERVICE_TOKEN` or
-`AITHER_SERVICE_TOKEN_FILE`. A token file may end with a newline. In Docker,
+`AITHER_SERVICE_TOKEN_FILE`. The token must be between 32 and 1024 bytes.
+A token file may end with a newline. In Docker,
 the token is mandatory unless `AITHER_SERVICE_ALLOW_NO_AUTH=1` is explicitly
 set; Compose uses a file-backed Docker secret:
 
