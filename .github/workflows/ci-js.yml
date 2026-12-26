@@ -52,14 +52,14 @@ jobs:
         with:
           ref: ${{ inputs.checkout_ref }}
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !inputs.release_build }}
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: sdks/aither-js/package-lock.json
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: inputs.release_build
         with:
           node-version: "22"
@@ -365,7 +365,7 @@ jobs:
         with:
           ref: ${{ inputs.checkout_ref }}
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -442,7 +442,7 @@ jobs:
           name: ${{ matrix.native-artifact }}
           path: ${{ github.workspace }}
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.runtime == 'node'
         with:
           node-version: ${{ matrix.node-version }}
