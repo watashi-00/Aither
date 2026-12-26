@@ -14,8 +14,9 @@ check_lockfiles = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_lockfiles)
 
 
-def write_tree(root, sdk_entry, pending):
+def write_tree(root, sdk_entry, pending, quickstart_entry=None):
     (root / "VERSION").write_text("0.9.0\n", encoding="utf-8")
+    (root / "PUBLISHED_VERSION").write_text("0.8.0\n", encoding="utf-8")
     for project in check_lockfiles.PROJECTS:
         directory = root / project
         directory.mkdir(parents=True)
@@ -35,6 +36,17 @@ def write_tree(root, sdk_entry, pending):
             lock["packages"][
                 "node_modules/@aither-runtime/sdk-js-linux-x64"
             ] = sdk_entry
+        if project == "examples/quickstart/javascript" \
+                and quickstart_entry is not None:
+            manifest["dependencies"] = {
+                "@aither-runtime/sdk-js": quickstart_entry["version"]
+            }
+            lock["packages"][""]["dependencies"] = dict(
+                manifest["dependencies"]
+            )
+            lock["packages"][
+                "node_modules/@aither-runtime/sdk-js"
+            ] = quickstart_entry
         (directory / "package.json").write_text(
             json.dumps(manifest), encoding="utf-8"
         )
@@ -61,10 +73,10 @@ PENDING_KEY = (
 
 
 class CheckLockfilesTest(unittest.TestCase):
-    def run_check(self, entry, pending, argv=()):
+    def run_check(self, entry, pending, argv=(), quickstart_entry=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write_tree(root, entry, pending)
+            write_tree(root, entry, pending, quickstart_entry)
             return check_lockfiles.main(list(argv), root=root)
 
     def test_consistent_tree_passes_strict(self):
@@ -91,6 +103,25 @@ class CheckLockfilesTest(unittest.TestCase):
     def test_resolved_tarball_version_mismatch_fails(self):
         entry = dict(OLD_ENTRY, version="0.9.0")
         self.assertEqual(self.run_check(entry, []), 1)
+
+    def test_quickstart_resolves_to_published_version(self):
+        entry = dict(OLD_ENTRY, version="0.9.0")
+        entry["resolved"] = entry["resolved"].replace("0.8.0", "0.9.0")
+        quickstart = {
+            "version": "0.8.0",
+            "resolved": "https://registry.npmjs.org/@aither-runtime/"
+            "sdk-js/-/sdk-js-0.8.0.tgz",
+            "integrity": "sha512-fixture",
+        }
+        self.assertEqual(
+            self.run_check(entry, [], ["--strict"], quickstart), 0
+        )
+        quickstart["version"] = "0.9.0"
+        quickstart["resolved"] = quickstart["resolved"].replace(
+            "0.8.0", "0.9.0")
+        self.assertEqual(
+            self.run_check(entry, [], ["--strict"], quickstart), 1
+        )
 
     def test_missing_integrity_fails(self):
         entry = dict(OLD_ENTRY, version="0.9.0")

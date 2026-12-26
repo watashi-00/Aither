@@ -80,8 +80,13 @@ jobs:
             throw "JNI boundary smoke test failed with code $LASTEXITCODE"
           }
 
+      # The quickstart pom pins the published release; override it so
+      # this proves the packaged SDK from this tree.
       - name: Test Java quickstart against packaged SDK
-        run: mvn -B -f examples/quickstart/java/pom.xml test
+        shell: bash
+        run: >-
+          mvn -B -f examples/quickstart/java/pom.xml
+          -Daither.version="$(cat VERSION)" test
 
       - name: Prepare service-client test classpath on Unix
         if: runner.os != 'Windows'

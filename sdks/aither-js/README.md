@@ -772,7 +772,11 @@ separate Runtime instances when independent native execution is required.
 `closed`.
 
 Provider and native-operation failures reject as `AitherError` values with a
-`code`. JavaScript-side lifecycle and argument checks can reject with standard
+`code`. A provider connection failure names the configured provider host and
+the next step, for example `Could not connect to provider ollama at
+127.0.0.1:11434. Check that the provider is running and reachable, and that
+base_url in the host configuration points at it, then retry.` JavaScript-side
+lifecycle and argument checks can reject with standard
 `Error` or `TypeError` values. A stream aborted through its signal rejects with
 an `AbortError` whose code is `ABORT_ERR`. Errors are not converted into empty
 results.
@@ -834,7 +838,11 @@ deno test --no-check --allow-ffi --allow-read --allow-env tests
 
 An explicitly configured `nativeAddonPath` or `AITHER_NODE_ADDON` that does
 not exist, or is not a file, fails immediately naming the path instead of
-falling through to the next candidate.
+falling through to the next candidate. Native adapter options passed to
+`createRuntime` configure the built-in Node-API adapter, so combining them
+with a supplied `adapter` fails naming the options instead of silently
+ignoring them; pass them to `new NapiAdapter(...)` and supply that adapter
+instead.
 
 Its other path options are `bootstrapPath`, `runtimeSourcePath`, `luaPath`,
 `luaCPath`, and `luaNativePath`. In an installed package, the adapter uses the

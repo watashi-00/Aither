@@ -529,8 +529,13 @@ public final class AitherClientSmokeTest {
                 client.embed("unavailable");
                 throw new AssertionError("Expected unavailable service failure");
             } catch (IllegalStateException error) {
-                check(error.getMessage().equals("Could not call the Aither service"),
-                    "SERVICE_ONLY unavailable error");
+                check(error.getMessage().contains(
+                        "Could not connect to the Aither service at 127.0.0.1:"
+                            + unusedPort),
+                    "SERVICE_ONLY unavailable error names the service host");
+                check(error.getMessage().contains(
+                        "Check that the service is running"),
+                    "SERVICE_ONLY unavailable error names the next step");
             }
         }
     }

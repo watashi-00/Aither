@@ -845,7 +845,7 @@ public final class AitherClient implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while calling the Aither service", error);
         } catch (IOException error) {
-            throw new IllegalStateException("Could not call the Aither service", error);
+            throw serviceConnectionFailure(error);
         }
 
         InputStream body = response.body();
@@ -1315,6 +1315,19 @@ public final class AitherClient implements AutoCloseable {
         return requestBuilder;
     }
 
+    private IllegalStateException serviceConnectionFailure(IOException error) {
+        String host = serviceUri.getHost();
+        String target = serviceUri.getPort() >= 0
+            ? host + ":" + serviceUri.getPort()
+            : host;
+        return new IllegalStateException(
+            "Could not connect to the Aither service at " + target
+                + ". Check that the service is running and reachable, "
+                + "and that serviceUri points at it, then retry.",
+            error
+        );
+    }
+
     private JsonNode send(HttpRequest request) {
         HttpResponse<byte[]> response;
         try {
@@ -1323,7 +1336,7 @@ public final class AitherClient implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while calling the Aither service", error);
         } catch (IOException error) {
-            throw new IllegalStateException("Could not call the Aither service", error);
+            throw serviceConnectionFailure(error);
         }
 
         JsonNode responseBody;

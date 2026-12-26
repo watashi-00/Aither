@@ -8,6 +8,7 @@ import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.internal.chat.AsyncAgentChatCoordinator;
 import io.aither.sdk.internal.configuration.ProviderConfiguration;
+import io.aither.sdk.internal.runtime.ProviderConnectionErrors;
 import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import io.aither.sdk.internal.stream.StreamCancellationRegistry;
 import io.aither.sdk.retrieval.Document;
@@ -64,6 +65,7 @@ public final class AitherRuntime implements AutoCloseable {
     private final boolean aitheronsEnabled;
     private final boolean sessionStoreConfigured;
     private final Map<String, AitherTool> hostTools;
+    private final List<String> providerEndpoints;
     private final List<Consumer<ObservabilityEvent>> eventListeners =
         new CopyOnWriteArrayList<>();
     private final AtomicBoolean drainingEvents = new AtomicBoolean();
@@ -88,7 +90,8 @@ public final class AitherRuntime implements AutoCloseable {
         AtomicReference<Thread> ownerThread,
         boolean aitheronsEnabled,
         boolean sessionStoreConfigured,
-        Map<String, AitherTool> hostTools
+        Map<String, AitherTool> hostTools,
+        List<String> providerEndpoints
     ) {
         this.handle = handle;
         this.ownerExecutor = ownerExecutor;
@@ -96,6 +99,7 @@ public final class AitherRuntime implements AutoCloseable {
         this.aitheronsEnabled = aitheronsEnabled;
         this.sessionStoreConfigured = sessionStoreConfigured;
         this.hostTools = Map.copyOf(hostTools);
+        this.providerEndpoints = List.copyOf(providerEndpoints);
         this.streamCancellation = new StreamCancellationRegistry(
             AitherRuntime::nativeCreateStreamCancelToken,
             AitherRuntime::nativeCancelStream,
@@ -201,7 +205,14 @@ public final class AitherRuntime implements AutoCloseable {
         }
         try {
             awaitOperation(operation, "Could not start the Aither Runtime");
-        } catch (RuntimeException | Error error) {
+        } catch (RuntimeException error) {
+            synchronized (lifecycleLock) {
+                if (operation.isDone()) {
+                    starting = false;
+                }
+            }
+            throw ProviderConnectionErrors.enrich(error, providerEndpoints);
+        } catch (Error error) {
             synchronized (lifecycleLock) {
                 if (operation.isDone()) {
                     starting = false;
@@ -2253,7 +2264,8 @@ public final class AitherRuntime implements AutoCloseable {
             drainObservabilityEvents();
         }
         if (failure instanceof RuntimeException runtimeError) {
-            throw runtimeError;
+            throw ProviderConnectionErrors.enrich(
+                runtimeError, providerEndpoints);
         }
         if (failure instanceof Error fatalError) {
             throw fatalError;
@@ -2339,7 +2351,8 @@ public final class AitherRuntime implements AutoCloseable {
         }
         drainObservabilityEvents();
         if (failure instanceof RuntimeException runtimeError) {
-            throw runtimeError;
+            throw ProviderConnectionErrors.enrich(
+                runtimeError, providerEndpoints);
         }
         if (failure instanceof Error fatalError) {
             throw fatalError;

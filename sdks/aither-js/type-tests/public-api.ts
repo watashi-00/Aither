@@ -84,6 +84,8 @@ async function verifyPublicTypes() {
   await runtime.retrieve("hello", {});
   // @ts-expect-error retrieve options are required, as in the Runtime
   await runtime.retrieve("hello");
+  // @ts-expect-error native options cannot combine with a supplied adapter
+  await createRuntime({}, { adapter, nativeAddonPath: "/tmp/aither_napi.node" });
   const controller = new AbortController();
   await runtime.embed("hello", { signal: controller.signal });
   await runtime.embedMany(["hello"], { signal: controller.signal });

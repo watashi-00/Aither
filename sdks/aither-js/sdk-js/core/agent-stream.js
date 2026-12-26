@@ -1,4 +1,4 @@
-import { createAbortError, normalizeError } from "./errors.js";
+import { createAbortError } from "./errors.js";
 
 /**
  * Pull-based stream of agent-loop step events. Host tool batches and
@@ -83,14 +83,14 @@ export class AgentStream {
     } catch (error) {
       await this.return().catch((closeError) => {
         throw new AggregateError(
-          [normalizeError(error), normalizeError(closeError)],
+          [this.#runtime._normalizeError(error), this.#runtime._normalizeError(closeError)],
           "Agent stream failed and cleanup also failed"
         );
       });
       if (this.#signal?.aborted) {
         throw createAbortError(this.#signal.reason);
       }
-      throw normalizeError(error);
+      throw this.#runtime._normalizeError(error);
     }
   }
 
