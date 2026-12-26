@@ -43,7 +43,7 @@ final class AitherD1ConfigurationTests {
                 .withPropertyValues(
                     "aither.transport=service",
                     "aither.service.uri=http://127.0.0.1:" + server.getAddress().getPort(),
-                    "aither.service.bearer-token=config-tree-token\n"
+                    "aither.service.bearer-token=config-tree-token-0123456789abcdefghij\n"
                 )
                 .withBean(
                     AitherClientCustomizer.class,
@@ -52,7 +52,7 @@ final class AitherD1ConfigurationTests {
                 .run(context -> {
                     assertNull(context.getStartupFailure());
                     assertTrue(context.getBean(AitherClient.class).health());
-                    assertEquals("Bearer config-tree-token", authorization.get());
+                    assertEquals("Bearer config-tree-token-0123456789abcdefghij", authorization.get());
                     assertEquals("customizer-request", requestId.get());
                 });
         } finally {
