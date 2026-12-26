@@ -401,14 +401,14 @@ the CI-class Windows machine used, not a universal supported capacity.
 
 Reproduce from the repository root:
 
-`powershell
+```powershell
 # Requires the bundled native build (build/native) and Java 17+.
 cd sdks/aither-java
 mvn -B -f runtime/pom.xml clean install
 java --enable-native-access=ALL-UNNAMED 
   -cp "runtime\target\classes;runtime\target\test-classes" 
   CapacityProbe <target_aitheron_count> chat-each
-`
+```
 
 The CapacityProbe harness lives under benchmark tooling and creates each
 Aitheron, chats one turn, then proceeds to the next. It reports PASS when

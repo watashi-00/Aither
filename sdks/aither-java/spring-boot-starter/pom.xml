@@ -6,8 +6,8 @@
     <artifactId>aither-spring-boot-starter</artifactId>
     <version>0.9.0</version>
     <name>Aither Spring Boot Starter</name>
-    <description>Optional Spring Boot auto-configuration for the Aither Java SDK.</description>
-    <url>https://github.com/watashi-00/Aither</url>
+    <description>Spring Boot auto-configuration for Aither, an embeddable LLM runtime for Java.</description>
+    <url>https://aither-site.pages.dev/docs/spring-boot/</url>
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

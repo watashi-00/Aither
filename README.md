@@ -2,6 +2,9 @@
 
 **Run AI inside your application, in the language you already use.**
 
+Aither is an embeddable LLM runtime for Java and TypeScript.
+[Documentation](https://aither-site.pages.dev/docs/quickstart/) · [Benchmarks](https://aither-site.pages.dev/benchmarks/) · [FAQ](https://aither-site.pages.dev/faq/)
+
 ![Aither streaming chat demo](docs/public/demo.gif)
 
 [![CI](https://github.com/watashi-00/Aither/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/watashi-00/Aither/actions/workflows/ci.yml)
