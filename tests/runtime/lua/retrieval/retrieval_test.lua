@@ -252,7 +252,7 @@ local mismatched_runtime = Aither.new({
 mismatched_runtime:start()
 assert_error(function()
     mismatched_runtime:index_documents(documents)
-end, "inconsistent dimensions")
+end, "inconsistent models or dimensions in batch")
 assert(mismatch_store_calls == 0)
 mismatched_runtime:stop()
 
@@ -439,12 +439,6 @@ local similarity_entries = {
         vector = { 1, 1 },
         model = "cosine-test-model",
         dimensions = 2
-    },
-    {
-        document = { id = "zero", text = "zero vector" },
-        vector = { 0, 0 },
-        model = "cosine-test-model",
-        dimensions = 2
     }
 }
 local dot_store = BuiltInMemoryVectorStore.new()
@@ -468,8 +462,6 @@ assert(cosine_results[1].document.id == "aligned")
 assert(math.abs(cosine_results[1].score - 1) < 1e-12)
 assert(cosine_results[2].document.id == "large-x")
 assert(math.abs(cosine_results[2].score - math.sqrt(0.5)) < 1e-12)
-assert(cosine_results[3].document.id == "zero")
-assert(cosine_results[3].score == 0)
 local cosine_top_two = cosine_store:search({ 1, 1 }, {
     limit = 2,
     model = "cosine-test-model",
@@ -480,24 +472,29 @@ for index, result in ipairs(cosine_top_two) do
     assert(result.document.id == cosine_results[index].document.id)
     assert(result.score == cosine_results[index].score)
 end
-local zero_query_results = cosine_store:search({ 0, 0 }, {
-    limit = 3,
-    model = "cosine-test-model",
-    dimensions = 2
-})
-assert(zero_query_results[1].document.id == "aligned")
-assert(zero_query_results[2].document.id == "large-x")
-assert(zero_query_results[3].document.id == "zero")
-for _, result in ipairs(zero_query_results) do
-    assert(result.score == 0)
+-- Zero vectors are rejected by every built-in store, in both
+-- similarity modes, on upsert and on search: the cosine stores
+-- cannot rank a vector with no direction, and the in-memory store
+-- follows the same contract instead of scoring it 0.
+for _, zero_store in ipairs({ dot_store, cosine_store }) do
+    local zero_upserted, zero_reason = zero_store:upsert({
+        {
+            document = { id = "zero", text = "zero vector" },
+            vector = { 0, 0 },
+            model = "cosine-test-model",
+            dimensions = 2
+        }
+    })
+    assert(zero_upserted == false)
+    assert(zero_reason == "invalid_vector")
+    assert_error(function()
+        zero_store:search({ 0, 0 }, {
+            limit = 3,
+            model = "cosine-test-model",
+            dimensions = 2
+        })
+    end, "zero vector")
 end
-local zero_query_top_two = cosine_store:search({ 0, 0 }, {
-    limit = 2,
-    model = "cosine-test-model",
-    dimensions = 2
-})
-assert(zero_query_top_two[1].document.id == "aligned")
-assert(zero_query_top_two[2].document.id == "large-x")
 
 local built_in_store = BuiltInMemoryVectorStore.new()
 assert(built_in_store:upsert({
@@ -817,5 +814,244 @@ assert_error(function()
     lying_runtime:retrieve("query", { limit = 1, min_score = 0.9 })
 end, "below the requested min_score")
 lying_runtime:stop()
+
+
+-- Reserved metadata, chunked deletion, batch model uniformity,
+-- UTF-8 chunk boundaries, zero vectors, and the required retrieve
+-- limit.
+local hardening_store = BuiltInMemoryVectorStore.new()
+local hardening_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        embed = function(_, input)
+            return { vector = { #input, 1 }, model = "hardening-model" }
+        end,
+        embed_many = function(_, inputs)
+            local responses = {}
+            for index, input in ipairs(inputs) do
+                responses[index] = {
+                    vector = { #input, index },
+                    model = "hardening-model"
+                }
+            end
+            return responses
+        end
+    },
+    vector_store = hardening_store
+})
+hardening_runtime:start()
+
+-- Caller metadata cannot set reserved aither_ keys, chunked or not:
+-- chunking would silently overwrite them, and an unchunked spoof of
+-- aither_source_id would be deleted by that source's reindex cleanup.
+assert_error(function()
+    hardening_runtime:index_documents({
+        { id = "spoof", text = "spoofed chunk",
+          metadata = { aither_source_id = "victim" } }
+    })
+end, "reserved for the Runtime")
+assert_error(function()
+    hardening_runtime:index_documents({
+        { id = "spoof", text = "spoofed chunk",
+          metadata = { aither_chunk_index = 1 } }
+    }, { chunking = { max_chars = 4 } })
+end, "reserved for the Runtime")
+assert_error(function()
+    hardening_runtime:index_documents({
+        { id = "spoof", text = "spoofed memory",
+          metadata = { aither_memory = true,
+                       aither_memory_namespace = "session" } }
+    })
+end, "reserved for the Runtime")
+hardening_runtime:index_documents({
+    { id = "bystander", text = "bystander document",
+      metadata = { tenant = "a" } }
+})
+hardening_runtime:index_documents({
+    { id = "victim", text = "alpha beta gamma delta" }
+}, { chunking = { max_chars = 6 } })
+hardening_runtime:index_documents({
+    { id = "victim", text = "alpha beta" }
+}, { chunking = { max_chars = 6 } })
+assert(#hardening_runtime:retrieve("bystander", {
+    limit = 5, filter = { tenant = "a" }
+}) == 1)
+
+-- Deleting a chunked source deletes its chunks and counts the
+-- source once; a plain copy beside the chunks goes too, and a
+-- repeated delete counts nothing.
+assert(hardening_runtime:delete_documents({ "victim" }) == 1)
+assert(#hardening_runtime:retrieve("alpha", {
+    limit = 10, filter = { aither_source_id = "victim" }
+}) == 0)
+assert(hardening_runtime:delete_documents({ "victim" }) == 0)
+hardening_runtime:index_documents({
+    { id = "both", text = "plain copy" }
+})
+hardening_runtime:index_documents({
+    { id = "both", text = "chunked copy with several words here" }
+}, { chunking = { max_chars = 8 } })
+hardening_runtime:index_documents({
+    { id = "plain", text = "plain only" }
+})
+assert(hardening_runtime:delete_documents(
+    { "both", "plain", "missing" }) == 2)
+assert(#hardening_runtime:retrieve("copy", {
+    limit = 10, filter = { aither_source_id = "both" }
+}) == 0)
+assert(#hardening_runtime:retrieve("plain", { limit = 10 }) == 1)
+
+-- A one-byte window over multibyte text emits whole characters,
+-- and an overlap landing inside a character advances to its end.
+local function chunked_documents(id, text, max_chars, overlap)
+    hardening_runtime:index_documents({
+        { id = id, text = text }
+    }, { chunking = {
+        max_chars = max_chars, overlap_chars = overlap } })
+    local results = hardening_runtime:retrieve("chunk", {
+        limit = 50, filter = { aither_source_id = id }
+    })
+    table.sort(results, function(left, right)
+        return left.document.metadata.aither_chunk_index
+            < right.document.metadata.aither_chunk_index
+    end)
+    local documents = {}
+    for index, result in ipairs(results) do
+        documents[index] = result.document
+        assert(utf8.len(result.document.text) ~= nil,
+            "chunk is not valid UTF-8: " .. result.document.id)
+        local start_byte = text:byte(
+            result.document.metadata.aither_chunk_start)
+        assert(start_byte < 128 or start_byte >= 192,
+            "chunk starts inside a character: " .. result.document.id)
+    end
+    return documents
+end
+local e_acute = "\195\169"
+local one_byte = chunked_documents(
+    "utf8-one", e_acute .. e_acute .. "x", 1, 0)
+assert(#one_byte == 3)
+assert(one_byte[1].text == e_acute)
+assert(one_byte[1].metadata.aither_chunk_start == 1)
+assert(one_byte[1].metadata.aither_chunk_end == 2)
+assert(one_byte[2].metadata.aither_chunk_start == 3)
+assert(one_byte[3].text == "x")
+local overlapped = chunked_documents(
+    "utf8-overlap", e_acute .. e_acute .. e_acute, 2, 1)
+assert(#overlapped == 3)
+for _, document in ipairs(overlapped) do
+    assert(document.text == e_acute)
+end
+local emoji = "\240\159\152\128"
+local emoji_chunks = chunked_documents(
+    "utf8-emoji", emoji .. emoji, 3, 2)
+assert(#emoji_chunks == 2)
+assert(emoji_chunks[1].text == emoji)
+assert(emoji_chunks[2].text == emoji)
+hardening_runtime:stop()
+
+-- A batch answered by two embedding models (or two dimension
+-- counts) is rejected before anything is stored, whether the
+-- provider batches or the Runtime falls back to single embeds.
+local mixed_store = BuiltInMemoryVectorStore.new()
+local mixed_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        embed = function()
+            return { vector = { 1, 0 }, model = "model-a" }
+        end,
+        embed_many = function(_, inputs)
+            local responses = {}
+            for index in ipairs(inputs) do
+                responses[index] = {
+                    vector = { 1, index },
+                    model = index == 1 and "model-a" or "model-b"
+                }
+            end
+            return responses
+        end
+    },
+    vector_store = mixed_store
+})
+mixed_runtime:start()
+assert_error(function()
+    mixed_runtime:index_documents({
+        { id = "a", text = "aaa" },
+        { id = "b", text = "bbb" }
+    })
+end, "inconsistent models or dimensions in batch")
+assert(#mixed_store:scan_entries({ limit = 10 }).entries == 0)
+mixed_runtime:stop()
+
+local switching_calls = 0
+local switching_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        embed = function()
+            switching_calls = switching_calls + 1
+            return {
+                vector = { 1, switching_calls },
+                model = switching_calls == 1 and "model-a" or "model-b"
+            }
+        end
+    },
+    vector_store = BuiltInMemoryVectorStore.new()
+})
+switching_runtime:start()
+assert_error(function()
+    switching_runtime:embed_many({ "one", "two" })
+end, "inconsistent models or dimensions in batch")
+switching_runtime:stop()
+
+-- A zero embedding vector is rejected at the provider boundary, so
+-- indexing and retrieval fail the same way against every store.
+local zero_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        embed = function()
+            return { vector = { 0, 0 }, model = "zero-model" }
+        end,
+        embed_many = function(_, inputs)
+            local responses = {}
+            for index in ipairs(inputs) do
+                responses[index] = {
+                    vector = { 0, 0 }, model = "zero-model" }
+            end
+            return responses
+        end
+    },
+    vector_store = BuiltInMemoryVectorStore.new()
+})
+zero_runtime:start()
+assert_error(function()
+    zero_runtime:embed("query")
+end, "zero vector")
+assert_error(function()
+    zero_runtime:index_documents({ { id = "z", text = "zero" } })
+end, "zero vector")
+assert_error(function()
+    zero_runtime:retrieve("query", { limit = 1 })
+end, "zero vector")
+zero_runtime:stop()
+
+-- The retrieve limit is required, matching the TypeScript type:
+-- omitting options or the limit fails instead of defaulting.
+local limit_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        embed = function()
+            return { vector = { 1, 0 }, model = "limit-model" }
+        end
+    },
+    vector_store = BuiltInMemoryVectorStore.new()
+})
+limit_runtime:start()
+assert_error(function()
+    limit_runtime:retrieve("query", {})
+end, "options.limit must be a positive integer")
+assert_error(function()
+    limit_runtime:retrieve("query")
+end, "options.limit must be a positive integer")
+limit_runtime:stop()
 
 print("retrieval tests passed")

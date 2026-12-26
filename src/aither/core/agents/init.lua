@@ -2042,6 +2042,9 @@ function AgentManager:remember(id, text, cancellation)
     local document_id = memory_document_id(aitheron.session_id, text)
     local context = {
         aitheron_id = id,
+        -- Memory facts carry reserved aither_memory metadata that
+        -- caller indexing input may not set.
+        allow_reserved_metadata = true,
         cancel_token = cancellation and cancellation.cancel_token or nil,
         is_cancelled = cancellation and cancellation.is_cancelled or nil
     }

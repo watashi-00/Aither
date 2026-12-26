@@ -19,7 +19,17 @@ local function validate_dense_array(values, name)
     return count
 end
 
-local function validate_document(document, index)
+-- Metadata keys starting with "aither_" belong to the Runtime:
+-- chunking stamps aither_source_id and the chunk offsets, and
+-- Aitheron memory stamps its namespace. A caller-supplied reserved
+-- key would be silently overwritten by chunking, or worse, survive
+-- on an unchunked document and make another document's reindex
+-- cleanup (delete_matching on aither_source_id) or memory retrieval
+-- treat it as a chunk or memory fact it is not. Indexing input
+-- therefore rejects reserved keys; stored documents read back from
+-- a store keep them, and internal writers (Aitheron memory) opt in
+-- through the operation context.
+local function validate_document(document, index, allow_reserved_metadata)
     local label = "Document"
     if index then
         label = label .. " at index " .. index
@@ -35,6 +45,20 @@ local function validate_document(document, index)
     end
     if document.metadata ~= nil and type(document.metadata) ~= "table" then
         error(label .. " metadata must be a table when provided", 3)
+    end
+    if document.metadata ~= nil and not allow_reserved_metadata then
+        local reserved = {}
+        for key in pairs(document.metadata) do
+            if type(key) == "string" and key:sub(1, 7) == "aither_" then
+                reserved[#reserved + 1] = key
+            end
+        end
+        if #reserved > 0 then
+            table.sort(reserved)
+            error(label .. " metadata key '" .. reserved[1]
+                .. "' is reserved for the Runtime; metadata keys "
+                .. "starting with 'aither_' cannot be set by callers", 3)
+        end
     end
     if document.metadata ~= nil then
         -- Metadata is persisted as JSON by the built-in stores. Reject
@@ -55,13 +79,14 @@ local function validate_document(document, index)
     }
 end
 
-local function validate_documents(documents)
+local function validate_documents(documents, allow_reserved_metadata)
     local count = validate_dense_array(documents, "Documents")
     local normalized = {}
     local seen_ids = {}
 
     for index = 1, count do
-        local document = validate_document(documents[index], index)
+        local document = validate_document(
+            documents[index], index, allow_reserved_metadata)
         if seen_ids[document.id] then
             error("Documents contain duplicate id '" .. document.id .. "'", 3)
         end
@@ -240,8 +265,48 @@ local function check_cancelled(config, context, operation, fields)
     Cancellation.check_context(context, store_name(config), merged)
 end
 
--- Split on byte offsets without cutting a UTF-8 continuation byte, and
--- prefer the last whitespace boundary in the second half of the window.
+-- Byte length of the UTF-8 character starting at position, or 1
+-- when the byte does not start a well-formed character (invalid or
+-- truncated input keeps byte-at-a-time behavior instead of merging
+-- unrelated bytes into one chunk).
+local function utf8_char_length(text, position)
+    local byte = text:byte(position)
+    if not byte or byte < 128 then
+        return 1
+    end
+    local length
+    if byte >= 194 and byte < 224 then
+        length = 2
+    elseif byte >= 224 and byte < 240 then
+        length = 3
+    elseif byte >= 240 and byte < 245 then
+        length = 4
+    else
+        return 1
+    end
+    for offset = 1, length - 1 do
+        local continuation = text:byte(position + offset)
+        if not continuation
+            or continuation < 128 or continuation >= 192 then
+            return 1
+        end
+    end
+    return length
+end
+
+local function is_continuation_byte(text, position)
+    local byte = text:byte(position)
+    return byte ~= nil and byte >= 128 and byte < 192
+end
+
+-- Split on byte offsets without cutting a UTF-8 character, and
+-- prefer the last whitespace boundary in the second half of the
+-- window. max_chars is a byte window, but a window smaller than
+-- the first character (max_chars = 1 over a two-byte character)
+-- still emits that whole character: a chunk is never a partial
+-- character, even when it exceeds the window. The overlap start
+-- likewise advances to the next character boundary instead of
+-- landing inside the overlapped character.
 local function chunk_text(text, max_chars, overlap)
     local chunks = {}
     local length = #text
@@ -254,14 +319,14 @@ local function chunk_text(text, max_chars, overlap)
             break
         end
         local finish = math.min(start + max_chars - 1, length)
-        if finish < length then
-            while finish > start do
-                local byte = text:byte(finish + 1)
-                if byte and byte >= 128 and byte < 192 then
-                    finish = finish - 1
-                else
-                    break
-                end
+        local first_char_finish =
+            start + utf8_char_length(text, start) - 1
+        if finish < first_char_finish then
+            finish = math.min(first_char_finish, length)
+        elseif finish < length then
+            while finish > start
+                and is_continuation_byte(text, finish + 1) do
+                finish = finish - 1
             end
             local boundary
             for index = finish, start + math.floor(max_chars / 2), -1 do
@@ -286,6 +351,9 @@ local function chunk_text(text, max_chars, overlap)
             break
         end
         start = math.max(start + 1, finish - overlap + 1)
+        while start <= finish and is_continuation_byte(text, start) do
+            start = start + 1
+        end
     end
     return chunks
 end
@@ -384,11 +452,14 @@ local function upsert_embeddings(
 )
     local count = #normalized_documents
     local expected_dimensions = embeddings[1].dimensions
+    local expected_model = embeddings[1].model
     local entries = {}
     for index = 1, count do
         local embedding = embeddings[index]
-        if embedding.dimensions ~= expected_dimensions then
-            error("Embedding provider returned inconsistent dimensions in batch", 2)
+        if embedding.dimensions ~= expected_dimensions
+            or embedding.model ~= expected_model then
+            error("Embedding provider returned inconsistent models "
+                .. "or dimensions in batch", 2)
         end
         entries[index] = {
             document = normalized_documents[index],
@@ -454,7 +525,10 @@ local function validate_search_results(results, limit, min_score)
             error("VectorStore result at index " .. index .. " must be a table", 3)
         end
 
-        local document = validate_document(result.document, index)
+        -- Stored documents legitimately carry reserved metadata
+        -- (chunk stamps, memory namespace); only indexing input
+        -- is barred from setting it.
+        local document = validate_document(result.document, index, true)
         local score = result.score
         if not Validation.is_finite_number(score) then
             error("VectorStore result score at index " .. index .. " must be finite", 3)
@@ -563,6 +637,10 @@ local function cleanup_stale_chunks(
                     .. (failure ~= nil and ": " .. tostring(failure) or "")
             }), 2)
         end
+        if not Validation.is_non_negative_integer(deleted) then
+            error("VectorStore delete_matching must return a valid "
+                .. "deleted-document count", 2)
+        end
     end
 end
 
@@ -639,12 +717,14 @@ end
 local function index_documents_impl(
     config, documents, options, generate_many, context, transport
 )
-    local normalized_documents = validate_documents(documents)
+    context = context_with_options(context, options)
+    local normalized_documents = validate_documents(
+        documents,
+        context ~= nil and context.allow_reserved_metadata == true)
     if #normalized_documents == 0 then
         return 0
     end
     local index_options = validate_index_options(options)
-    context = context_with_options(context, options)
     local vector_store = require_vector_store(config)
     if index_options.chunking
         and type(vector_store.delete_matching) ~= "function" then
@@ -745,6 +825,17 @@ function Retrieval.index_documents_async(
         end)
 end
 
+-- Deleting a document ID deletes the document in every form it was
+-- indexed: the plain entry under the ID itself and, when the store
+-- supports delete_matching, every chunk stamped with that ID as
+-- aither_source_id. A chunked source has no entry under its own ID,
+-- so deleting only the ID left its chunks searchable. The return
+-- value counts requested IDs that had something removed (plain
+-- entry, chunks, or both), never chunks, so it stays within the
+-- requested ID count. The plain delete still runs for chunked IDs:
+-- it removes a plain copy indexed beside the chunks and records
+-- the source tombstone. A store without delete_matching cannot
+-- have accepted chunked indexing, so its plain delete is complete.
 ---@param config AitherConfig
 ---@param document_ids string[]
 ---@return integer
@@ -759,29 +850,92 @@ local function delete_documents_impl(config, document_ids, context, transport)
         error("Configured VectorStore does not support document deletion", 2)
     end
 
-    check_cancelled(config, context, "delete")
-    local ok, deleted, failure = pcall(
-        vector_store.delete, vector_store, normalized_ids,
-        store_options(config, context, transport))
-    if not ok then
-        if Errors.is(deleted, "cancelled") then
-            error(deleted, 0)
+    local deleted = 0
+    local function call_delete(ids)
+        check_cancelled(config, context, "delete",
+            { deleted_count = deleted })
+        local ok, count, failure = pcall(
+            vector_store.delete, vector_store, ids,
+            store_options(config, context, transport))
+        if not ok then
+            if Errors.is(count, "cancelled") then
+                if count.deleted_count == nil then
+                    count.deleted_count = deleted
+                end
+                error(count, 0)
+            end
+            error(Errors.new("vector_store", {
+                operation = "delete",
+                message = tostring(count)
+            }), 0)
         end
-        error(Errors.new("vector_store", {
-            operation = "delete",
-            message = tostring(deleted)
-        }), 0)
+        if count == false then
+            error(Errors.new("vector_store", {
+                operation = "delete",
+                message = "VectorStore delete failed"
+                    .. (failure ~= nil and ": " .. tostring(failure) or "")
+            }), 2)
+        end
+        if not Validation.is_non_negative_integer(count)
+            or count > #ids then
+            error("VectorStore delete must return a valid "
+                .. "deleted-document count", 2)
+        end
+        return count
     end
-    if deleted == false then
-        error(Errors.new("vector_store", {
-            operation = "delete",
-            message = "VectorStore delete failed"
-                .. (failure ~= nil and ": " .. tostring(failure) or "")
-        }), 2)
+
+    local chunked_ids = {}
+    local plain_ids = {}
+    if type(vector_store.delete_matching) == "function" then
+        for _, id in ipairs(normalized_ids) do
+            check_cancelled(config, context, "delete_matching",
+                { deleted_count = deleted })
+            local ok, removed, failure = pcall(
+                vector_store.delete_matching, vector_store,
+                { aither_source_id = id },
+                store_options(config, context, transport))
+            if not ok then
+                if Errors.is(removed, "cancelled") then
+                    if removed.deleted_count == nil then
+                        removed.deleted_count = deleted
+                    end
+                    error(removed, 0)
+                end
+                error(Errors.new("vector_store", {
+                    operation = "delete_matching",
+                    message = tostring(removed)
+                }), 0)
+            end
+            if removed == false then
+                error(Errors.new("vector_store", {
+                    operation = "delete_matching",
+                    message = "VectorStore delete_matching failed"
+                        .. (failure ~= nil
+                            and ": " .. tostring(failure) or "")
+                }), 2)
+            end
+            if not Validation.is_non_negative_integer(removed) then
+                error("VectorStore delete_matching must return a valid "
+                    .. "deleted-document count", 2)
+            end
+            if removed > 0 then
+                chunked_ids[#chunked_ids + 1] = id
+                deleted = deleted + 1
+            else
+                plain_ids[#plain_ids + 1] = id
+            end
+        end
+    else
+        plain_ids = normalized_ids
     end
-    if not Validation.is_non_negative_integer(deleted)
-        or deleted > #normalized_ids then
-        error("VectorStore delete must return a valid deleted-document count", 2)
+
+    if #plain_ids > 0 then
+        deleted = deleted + call_delete(plain_ids)
+    end
+    -- Chunked IDs are deleted one by one so a plain copy beside the
+    -- chunks is removed without double counting the ID.
+    for _, id in ipairs(chunked_ids) do
+        call_delete({ id })
     end
     check_cancelled(config, context, "delete",
         { deleted_count = deleted })
@@ -1114,7 +1268,8 @@ local function validate_scanned_entry(entry, operation)
         error(migration_error("stored_entry_invalid", operation,
             "VectorStore scan_entries returned a non-table entry"), 0)
     end
-    local document_ok, document = pcall(validate_document, entry.document)
+    local document_ok, document = pcall(
+        validate_document, entry.document, nil, true)
     if not document_ok then
         local id = type(entry.document) == "table"
             and entry.document.id or nil
