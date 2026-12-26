@@ -76,13 +76,62 @@ provider available to the host.
 
 ## Quickstart
 
-Prerequisites: Node.js 22+, a supported platform from the table above, and a model provider.
-For a fully local first run, install [Ollama](https://ollama.com), then:
+Prerequisites: Node.js 22+ and a supported platform from the table
+above. No API key, no Ollama, and no provider account are needed for
+the first run: the scripted fake provider drives the same Runtime
+tool loop a real provider would.
 
 ```bash
-ollama pull llama3.2
 npm install @aither-runtime/sdk-js
 ```
+
+```js
+import { createRuntime, fakeProvider } from "@aither-runtime/sdk-js";
+
+const runtime = await createRuntime({
+  chat: fakeProvider([
+    {
+      content: "",
+      tool_calls: [{ name: "get_weather", arguments: { city: "Springfield" } }],
+    },
+    { content: "It is 18°C in Springfield.", match_contains: "18°C" },
+  ]),
+}, {
+  tools: [{
+    name: "get_weather",
+    description: "Get the current temperature for a city",
+    inputSchema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+    handler: async () => "18°C",
+  }],
+});
+
+try {
+  await runtime.start();
+  const response = await runtime.chat([
+    { role: "user", content: "What is the weather in Springfield?" },
+  ]);
+  console.log(response.message.content);
+} finally {
+  await runtime.close();
+}
+```
+
+This prints `It is 18°C in Springfield.` The same program runs as
+cloned from the repository with `npm ci --prefix
+examples/quickstart/javascript` and `npm run hello --prefix
+examples/quickstart/javascript`. The fake provider is also the testing
+surface; see [Testing with the fake provider](#testing-with-the-fake-provider)
+below and the [testing guide](../../docs/testing.md).
+
+### Then connect a real provider
+
+Swap only the provider configuration; tools, lifecycle, and chat calls
+stay as above. For a fully local model, install
+[Ollama](https://ollama.com), run `ollama pull llama3.2`, and use:
 
 ```js
 import { createRuntime } from "@aither-runtime/sdk-js";
