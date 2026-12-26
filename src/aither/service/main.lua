@@ -97,6 +97,36 @@ local function service_token_from_environment()
     return token
 end
 
+-- One environment token per scope, each with the usual _FILE form.
+-- AITHER_SERVICE_TOKEN remains the legacy full-access token.
+local SCOPED_TOKEN_ENVIRONMENT = {
+    { scope = "observe", name = "AITHER_SERVICE_OBSERVE_TOKEN" },
+    { scope = "data", name = "AITHER_SERVICE_DATA_TOKEN" },
+    { scope = "tools", name = "AITHER_SERVICE_TOOLS_TOKEN" },
+    { scope = "admin", name = "AITHER_SERVICE_ADMIN_TOKEN" }
+}
+
+local function scoped_tokens_from_environment()
+    local tokens = {}
+    for _, entry in ipairs(SCOPED_TOKEN_ENVIRONMENT) do
+        local token = environment_secret(entry.name)
+        if token ~= nil then
+            if not Validation.is_bearer_token(token) then
+                error(
+                    entry.name .. " must be a non-empty bearer token "
+                        .. "of between 32 and 1024 bytes",
+                    3
+                )
+            end
+            tokens[#tokens + 1] = {
+                token = token,
+                scopes = { entry.scope }
+            }
+        end
+    end
+    return tokens
+end
+
 local function allow_no_auth_from_environment()
     local value = environment("AITHER_SERVICE_ALLOW_NO_AUTH", nil)
     if value == nil then
@@ -235,6 +265,7 @@ local ROOT_CONFIG_KEYS = {
     persistence_retry_interval_ms = true,
     worker_count = true,
     service_token = true,
+    service_tokens = true,
     allow_no_auth = true,
     runtime = true,
     extensions = true
@@ -250,7 +281,8 @@ local RUNTIME_CONFIG_KEYS = {
     chat = true,
     embedding = true,
     vector_store = true,
-    session_store = true
+    session_store = true,
+    tools = true
 }
 
 local CONCURRENCY_CONFIG_KEYS = {
@@ -331,6 +363,13 @@ local function load_config()
         environment_secret("AITHER_CHAT_API_KEY")
     end
     config.service_token = service_token_from_environment()
+    config.service_tokens = config.service_tokens or {}
+    for _, entry in ipairs(scoped_tokens_from_environment()) do
+        config.service_tokens[#config.service_tokens + 1] = entry
+    end
+    if #config.service_tokens == 0 then
+        config.service_tokens = nil
+    end
     config.allow_no_auth = allow_no_auth_from_environment()
     return config
 end
@@ -356,10 +395,13 @@ local function validate_config(config)
     end
     if config.deployment == "DOCKER"
         and not config.service_token
+        and not (type(config.service_tokens) == "table"
+            and #config.service_tokens > 0)
         and config.allow_no_auth ~= true then
         error(
-            "Docker deployment requires AITHER_SERVICE_TOKEN or "
-                .. "AITHER_SERVICE_TOKEN_FILE unless AITHER_SERVICE_ALLOW_NO_AUTH=1",
+            "Docker deployment requires AITHER_SERVICE_TOKEN, a scoped "
+                .. "service token, or their _FILE forms unless "
+                .. "AITHER_SERVICE_ALLOW_NO_AUTH=1",
             3
         )
     end
@@ -374,6 +416,34 @@ local function validate_config(config)
         and not Validation.is_bearer_token(config.service_token) then
         error("Service token must be a bearer token of between 32 and 1024 bytes", 3)
     end
+    if config.service_tokens ~= nil then
+        if type(config.service_tokens) ~= "table" then
+            error("Service service_tokens must be an array", 3)
+        end
+        local scopes = {
+            observe = true, data = true, tools = true, admin = true
+        }
+        for _, entry in ipairs(config.service_tokens) do
+            if type(entry) ~= "table"
+                or not Validation.is_bearer_token(entry.token)
+                or type(entry.scopes) ~= "table"
+                or #entry.scopes == 0 then
+                error(
+                    "Service service_tokens entries require a bearer "
+                        .. "token and a non-empty scopes array",
+                    3
+                )
+            end
+            for _, scope in ipairs(entry.scopes) do
+                if not scopes[scope] then
+                    error(
+                        "Unknown service token scope: " .. tostring(scope),
+                        3
+                    )
+                end
+            end
+        end
+    end
     if type(config.runtime) ~= "table" then
         error("Service runtime configuration must be a table", 3)
     end
@@ -382,6 +452,35 @@ local function validate_config(config)
     end
     if config.runtime.chat ~= nil and type(config.runtime.chat) ~= "table" then
         error("Service chat provider configuration must be a table", 3)
+    end
+    if config.runtime.tools ~= nil then
+        if type(config.runtime.tools) ~= "table" then
+            error("Service runtime.tools must be a table", 3)
+        end
+        for key in pairs(config.runtime.tools) do
+            if key ~= "allow" then
+                error(
+                    "Service runtime.tools only supports allow; host "
+                        .. "tools need an SDK dispatch channel the "
+                        .. "standalone service does not have",
+                    3
+                )
+            end
+        end
+        if config.runtime.tools.allow ~= nil then
+            if type(config.runtime.tools.allow) ~= "table" then
+                error("Service runtime.tools.allow must be an array", 3)
+            end
+            for _, name in ipairs(config.runtime.tools.allow) do
+                if not Validation.is_non_empty_string(name) then
+                    error(
+                        "Service runtime.tools.allow must contain only "
+                            .. "non-empty tool names",
+                        3
+                    )
+                end
+            end
+        end
     end
     if config.runtime.vector_store == nil then
         config.runtime.vector_store = { provider = "memory" }
@@ -498,6 +597,7 @@ function Service.run(config)
                 max_concurrent_requests = config.max_concurrent_requests,
                 worker_count = config.worker_count,
                 service_token = config.service_token,
+                service_tokens = config.service_tokens,
                 log_format = config.log_format,
                 metrics = metrics
             }

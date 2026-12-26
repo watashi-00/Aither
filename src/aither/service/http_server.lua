@@ -44,6 +44,7 @@ local STATUS_REASONS = {
     [415] = "Unsupported Media Type",
     [431] = "Request Header Fields Too Large",
     [401] = "Unauthorized",
+    [403] = "Forbidden",
     [429] = "Too Many Requests",
     [500] = "Internal Server Error",
     [502] = "Bad Gateway",
@@ -70,6 +71,7 @@ end
 local function is_chat_route(request)
     return request.path == "/v1/chat"
         or request.path == "/v1/chat/stream"
+        or request.path == "/v1/agent/run"
 end
 
 local function handler_error_response(request, failure)
@@ -211,16 +213,129 @@ local function is_public_health_request(request)
         and (request.path == "/healthz" or request.path == "/readyz")
 end
 
-local function request_requires_auth(self, request)
+-- Bearer token scopes. observe reads metrics and persistence status,
+-- data calls chat, embeddings, documents, and retrieval, tools
+-- additionally executes operator-allowlisted tools named by a chat or
+-- agent request, and admin triggers operational actions such as a
+-- persistence retry. The legacy single service_token carries every
+-- scope; scoped tokens carry only the scopes they were issued with.
+local TOKEN_SCOPES = {
+    observe = true,
+    data = true,
+    tools = true,
+    admin = true
+}
+
+local function all_scopes()
+    return { observe = true, data = true, tools = true, admin = true }
+end
+
+local function normalize_service_tokens(options)
+    local tokens = {}
+    local by_value = {}
+    local function add(token, scopes)
+        if not Validation.is_bearer_token(token) then
+            error(
+                "HTTP server service tokens must be bearer "
+                    .. "tokens of between 32 and 1024 bytes",
+                3
+            )
+        end
+        local entry = by_value[token]
+        if not entry then
+            entry = { token = token, scopes = {} }
+            by_value[token] = entry
+            tokens[#tokens + 1] = entry
+        end
+        for scope in pairs(scopes) do
+            entry.scopes[scope] = true
+        end
+    end
+    if options.service_token ~= nil then
+        add(options.service_token, all_scopes())
+    end
+    if options.service_tokens ~= nil then
+        if type(options.service_tokens) ~= "table" then
+            error("HTTP server service_tokens must be an array", 3)
+        end
+        for _, entry in ipairs(options.service_tokens) do
+            if type(entry) ~= "table"
+                or type(entry.scopes) ~= "table"
+                or #entry.scopes == 0 then
+                error(
+                    "HTTP server service_tokens entries require a token "
+                        .. "and a non-empty scopes array",
+                    3
+                )
+            end
+            local scopes = {}
+            for _, scope in ipairs(entry.scopes) do
+                if not TOKEN_SCOPES[scope] then
+                    error(
+                        "Unknown service token scope: " .. tostring(scope),
+                        3
+                    )
+                end
+                scopes[scope] = true
+            end
+            add(entry.token, scopes)
+        end
+    end
+    return tokens
+end
+
+-- Scopes that satisfy a route. Chat and agent routes accept data or
+-- tools, because a tools token is issued for those routes and the
+-- handler still requires tools before executing a named tool.
+local function required_scopes(request)
+    if request.path == "/metrics"
+        or (request.path == "/v1/persistence"
+            and request.method == "GET") then
+        return { "observe" }
+    end
+    if request.path == "/v1/persistence/retry" then
+        return { "admin" }
+    end
+    if request.path == "/v1/chat"
+        or request.path == "/v1/chat/stream"
+        or request.path == "/v1/agent/run" then
+        return { "data", "tools" }
+    end
+    if request.path == "/v1/embeddings"
+        or request.path == "/v1/retrieve"
+        or request.path:sub(1, 14) == "/v1/documents/" then
+        return { "data" }
+    end
+    return nil
+end
+
+-- Returns the scope set the request carries, or nil when a token is
+-- required and none matched. Every configured token is compared so
+-- the match does not leak which entry matched through timing.
+local function authenticate(self, request)
     if is_public_health_request(request) then
-        return false
+        return {}
     end
-    if self.options.service_token ~= nil then
-        return true
+    local tokens = self.options.service_tokens
+    if #tokens == 0 then
+        if request.path == "/metrics"
+            and self.options.host ~= "127.0.0.1"
+            and self.options.host ~= "::1" then
+            return nil
+        end
+        return all_scopes()
     end
-    return request.path == "/metrics"
-        and self.options.host ~= "127.0.0.1"
-        and self.options.host ~= "::1"
+    local matched = nil
+    for _, entry in ipairs(tokens) do
+        if constant_time_token_match(
+            entry.token, request.headers.authorization) then
+            matched = matched or {}
+            for scope in pairs(entry.scopes) do
+                matched[scope] = true
+            end
+        end
+    end
+    return matched
 end
 
 local function receive_request_chunk(
@@ -429,7 +544,7 @@ function HTTPServer.new(handler, options)
             normalized[key] = default
         end
     end
-    normalized.service_token = options.service_token
+    normalized.service_tokens = normalize_service_tokens(options)
     normalized.metrics = options.metrics or Metrics.new()
     if not Validation.is_non_empty_string(normalized.host) then
         error("HTTP server host must be a non-empty string", 2)
@@ -679,17 +794,39 @@ local function process_request(self, task)
     task.request = request
     request.request_id = task.request_id
 
-    if request_requires_auth(self, request)
-        and not constant_time_token_match(
-            self.options.service_token,
-            request.headers.authorization
-        ) then
+    local auth_scopes = authenticate(self, request)
+    if auth_scopes == nil then
         send_task_response(
             self,
             task,
             401,
             error_body("unauthorized", "A valid bearer token is required"),
             { ["WWW-Authenticate"] = "Bearer" }
+        )
+        return
+    end
+    request.auth_scopes = auth_scopes
+    local scopes = required_scopes(request)
+    local scope = scopes and scopes[1]
+    local scope_satisfied = scope == nil
+    for _, candidate in ipairs(scopes or {}) do
+        if auth_scopes[candidate] == true then
+            scope_satisfied = true
+        end
+    end
+    if not scope_satisfied then
+        send_task_response(
+            self,
+            task,
+            403,
+            error_body(
+                "insufficient_scope",
+                "This route requires a bearer token with the "
+                    .. scope .. " scope"
+            ),
+            { ["WWW-Authenticate"] =
+                'Bearer error="insufficient_scope", scope="'
+                    .. scope .. '"' }
         )
         return
     end

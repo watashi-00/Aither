@@ -42,6 +42,19 @@ exist.
   optional `last_error` diagnostic (Java: `lastError`) that the Lua
   Runtime already produced. The generic map and `JsonValue` shapes are
   gone; see the breaking changes below (#305).
+- The standalone HTTP service reaches the chat surface the Runtime
+  already had, within declared limits: typed text, image, and audio
+  content, assistant tool calls and tool results in the transcript,
+  structured output with bounded repairs, and a stateless
+  `POST /v1/agent/run` executing only operator-allowlisted Lua tools
+  the request names, under step, tool, token, and duration budgets.
+  Approval, host dispatch, Aitheron history, the transcript, and tool
+  results stay off the HTTP surface and fail explicitly when named.
+  Bearer tokens gain `observe`, `data`, `tools`, and `admin` scopes
+  (the legacy token keeps every scope), tool execution requires the
+  `tools` scope, and `POST /v1/persistence/retry` triggers an outbox
+  retry under the `admin` scope. Chat no longer offers registered
+  tools the request did not name.
 - The Qdrant VectorStore no longer needs the optional `luaossl`
   package: stable UUIDv5 point IDs are derived in Lua, so Qdrant works
   from a clean SDK-only install with no external Lua packages, like

@@ -1078,7 +1078,7 @@ assert(status == 400 and response.error.code == "invalid_request")
 status, response = post("/v1/chat", {
     messages = JSON.array({ { role = "user", content = { "multimodal" } } })
 })
-assert(status == 400 and response.error.code == "invalid_request")
+assert(status == 400 and response.error.code == "invalid_content")
 status, response = post("/v1/chat", {
     messages = JSON.array({ { role = "user", content = "x" } }),
     options = { tools = JSON.array() }
@@ -1112,7 +1112,7 @@ status, response = chat_routes({
     path = "/v1/chat",
     body = oversized_chat
 }, {})
-assert(status == 400 and response.error.message:find("aggregate content size", 1, true))
+assert(status == 400 and response.error.message:find("aggregate text size", 1, true))
 
 status, response = post("/v1/chat", {
     messages = JSON.array({ { role = "user", content = "provider-failure" } })
