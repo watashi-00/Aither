@@ -25,15 +25,16 @@ workflow; runtime persistence PoCs do not trigger the full core suite. Filters
 target source roots, so new files within those roots are included automatically;
 a new source root or test suite needs a CI update.
 
-To validate a release bundle without publishing, run the **Publish Java SDK and
-Spring modules** or **Publish JavaScript SDK to npm** workflow with
-`workflow_dispatch`, leaving `publish_release` unchecked (the default). That
-is a dry run: it builds the Windows and Linux native bundles, packages and
-smoke-tests the artifacts, and publishes nothing. The Docker workflow dry-runs
-the same way (build only, no login, push, or overview update), the **Package
-artifacts** workflow only ever keeps run artifacts, and **Attach published
-packages to GitHub Release** takes a `dry_run` input that downloads and
-checksums without uploading.
+To validate a release without publishing, dispatch the **Release** workflow
+(`.github/workflows/release.yml`) with `publish_release` unchecked (the
+default). That is the full dry run: it requires a green `ci-gate` on the
+exact dispatched commit, builds and validates the npm and Java artifacts,
+builds the Docker image without pushing, and publishes nothing. A pre-tag
+dry run has no darwin artifact, because CircleCI builds macOS on release
+tags only and hosted macOS runners queue long enough to be cancelled;
+darwin is gated on the exact CircleCI tag and commit at publish time
+instead. The individual publish workflows remain as manual recovery entry
+points and dry-run the same way.
 
 Every release run verifies its version and commit before anything is built
 for publication or uploaded (`scripts/ci/verify_release_ref.py`): the version
@@ -49,8 +50,8 @@ darwin for. Native build artifacts exchanged between GitHub Actions jobs expire
 after one day.
 The Java validation job also compiles the published-artifact Java quickstart
 and inventories the unsigned Central bundle (five components, no aggregator,
-at most 48 files and 7 MiB; a signed release adds one `.asc` per file, for
-64 files total).
+at most 60 files and 16 MiB; a signed release adds one `.asc` per file, for
+80 files total, gated against the remaining Central quota before upload).
 
 Maven Central receives final releases only, as one reactor deployment bundle
 containing the five artifacts. Intermediate builds and snapshots are not
@@ -87,17 +88,25 @@ files.
 
 ## Publish a release
 
-For an npm-only release, push a `npm-vMAJOR.MINOR.PATCH` tag, for example
-`npm-v0.3.0`, after CI passes. This builds and validates the npm package, then
-publishes it using `NPM_TOKEN`; it does not publish the Java artifacts or
-Docker image. Check that the npm version is available before creating the tag;
-published npm versions cannot be overwritten.
-
 For a full release, publish a GitHub Release with a `vMAJOR.MINOR.PATCH` tag,
-for example `v0.3.0`. The release workflows build and validate the packages
-first. The `maven-central` environment approval is then required before the
-Java publish job runs `mvn deploy`; the npm publish job uses `NPM_TOKEN`, and
-the matching `v*.*.*` tag publishes the Docker image.
+for example `v0.3.0`, on a commit whose `ci-gate` is green. The **Release**
+workflow is the only automatic entry point and runs one declared order:
+CI gate on the exact commit, npm, Maven Central, Docker, GitHub Release
+assets, lockfile regeneration, and the site rebuild verified to name the
+new version. Nothing else triggers on the release or the tag, so registries,
+assets, and the site cannot race. The `maven-central` environment approval
+is required before the Java publish job uploads; it stages and signs the
+exact deployment bundle, gates the signed file count and bytes against the
+remaining Central quota inputs, and uploads that same zip as a
+USER_MANAGED deployment. Press Publish in the Central Portal, then re-run
+the Release workflow on the same tag: npm skips byte-identical packages,
+Java skips a version already serving on Central, and assets, lockfiles,
+and the site finish. The assets step verifies the registry bytes against
+the SHA-256 hashes of the validated artifacts and attaches
+`release-record.json` naming version, commit, and every artifact hash.
+Check registry availability before creating the tag; published npm and
+Maven versions cannot be overwritten, and a divergent already-published
+npm tarball fails the run instead of being skipped.
 
 To publish manually from the Actions interface, select the Java, npm, or Docker
 publish workflow on the release tag ref and set `publish_release` to `true`.

@@ -15,6 +15,7 @@ Gates:
 
 import argparse
 import io
+import pathlib
 import sys
 import zipfile
 from collections import defaultdict
@@ -27,6 +28,12 @@ def main() -> int:
                         help="comma-separated expected artifactIds")
     parser.add_argument("--max-files", type=int, required=True)
     parser.add_argument("--max-bytes", type=int, required=True)
+    parser.add_argument("--require-signed", action="store_true",
+                        help="every file must carry a .asc signature")
+    parser.add_argument("--quota-files", type=int, default=0,
+                        help="remaining Central quota in files; 0 disables")
+    parser.add_argument("--quota-bytes", type=int, default=0,
+                        help="remaining Central quota in bytes; 0 disables")
     args = parser.parse_args()
 
     expected = {name.strip() for name in args.components.split(",") if name.strip()}
@@ -48,6 +55,25 @@ def main() -> int:
             size = sum(info.file_size for info in files)
             print(f"  {component}: {len(files)} files, {size} bytes")
         print(f"  total: {len(entries)} files, {total_bytes} bytes")
+        zip_bytes = pathlib.Path(args.bundle).stat().st_size
+        print(f"  bundle zip: {zip_bytes} bytes")
+        if args.require_signed:
+            names = {info.filename for info in entries}
+            unsigned = [n for n in sorted(names)
+                        if not n.endswith(".asc") and f"{n}.asc" not in names]
+            if unsigned:
+                print(f"Unsigned bundle entries: {unsigned}", file=sys.stderr)
+                return 1
+        if args.quota_files and len(entries) > args.quota_files:
+            print(f"Signed file count {len(entries)} exceeds remaining "
+                  f"Central quota of {args.quota_files} files",
+                  file=sys.stderr)
+            return 1
+        if args.quota_bytes and max(total_bytes, zip_bytes) > args.quota_bytes:
+            print(f"Signed bundle size {max(total_bytes, zip_bytes)} bytes "
+                  f"exceeds remaining Central quota of "
+                  f"{args.quota_bytes} bytes", file=sys.stderr)
+            return 1
 
         found = set(by_component)
         if found != expected:

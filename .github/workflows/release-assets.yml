@@ -18,8 +18,24 @@ name: Attach published packages to GitHub Release
 # verified before any download.
 
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      expected_commit:
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        required: false
+        type: boolean
+        default: false
+      expected_hashes:
+        description: JSON map of artifact name to SHA-256 of the validated bytes.
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       tag:
@@ -35,6 +51,11 @@ on:
         required: false
         type: boolean
         default: false
+      expected_hashes:
+        description: JSON map of artifact name to SHA-256 of the validated bytes.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -157,6 +178,27 @@ jobs:
           sha256sum *.tgz *.jar > SHA256SUMS.txt
           cat SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
+
+      - name: Verify registry bytes against validated hashes and write release record
+        env:
+          EXPECTED_HASHES: ${{ inputs.expected_hashes }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          commit="$(git rev-list -n 1 "refs/tags/$TAG")"
+          if [[ -n "$EXPECTED_HASHES" && "$EXPECTED_HASHES" != "{}" ]]; then
+            printf '%s' "$EXPECTED_HASHES" > "$RUNNER_TEMP/expected-hashes.json"
+            python3 scripts/ci/release_gate.py manifest \
+              --directory release-assets --version "$VERSION" \
+              --commit "$commit" \
+              --expected "$RUNNER_TEMP/expected-hashes.json"
+          else
+            python3 scripts/ci/release_gate.py manifest \
+              --directory release-assets --version "$VERSION" \
+              --commit "$commit"
+          fi
+          cat release-assets/release-record.json
 
       - name: Dry run summary
         if: inputs.dry_run
