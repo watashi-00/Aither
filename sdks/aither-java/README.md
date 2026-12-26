@@ -62,14 +62,14 @@ as `hasNext()` may block while waiting for provider output. `isStarted()` and
 
 ## Maven dependency
 
-Version `0.9.0` of the core SDK is published on Maven Central. Add this
-dependency to a Maven project:
+Version `0.8.0` of the core SDK is the latest published on Maven
+Central. Add this dependency to a Maven project:
 
 ```xml
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.9.0</version>
+    <version>0.8.0</version>
 </dependency>
 ```
 
@@ -82,9 +82,15 @@ standalone HTTP client, also add:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.9.0</version>
+    <version>0.8.0</version>
 </dependency>
 ```
+
+The latest published release is `0.8.0`; this source tree is prepared
+for `0.9.0`, which has not been published yet. The dependency snippets
+below use the published version so they resolve from Maven Central
+today, and behavior described from this tree may differ from the
+published packages until 0.9.0 ships.
 
 ## Installing CI-built artifacts (pre-release)
 
@@ -129,12 +135,12 @@ use Spring Boot:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-spring-boot-starter</artifactId>
-    <version>0.9.0</version>
+    <version>0.8.0</version>
 </dependency>
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.9.0</version>
+    <version>0.8.0</version>
 </dependency>
 ```
 
@@ -260,11 +266,10 @@ AgentRunResult result = runtime.runAgent(
         .maxDurationMillis(30000)
         .approvalTools(List.of("refund_order"))
         .approvalTimeoutMillis(15000)
-        .approvalHandler(request -> confirmWithUser(request)
-            ? AgentApprovalDecision.approve()
-            : AgentApprovalDecision.deny("not approved"))
+        // Replace with the host's own confirmation UI.
+        .approvalHandler(request -> AgentApprovalDecision.approve())
         .toolRetries(Map.of("get_order", 2))
-        .onEvent(event -> renderProgress(event))
+        .onEvent(System.out::println)
         .build());
 if (result.stopReason() == AgentStopReason.COMPLETED) {
     System.out.println(result.response().message().content());
@@ -570,14 +575,14 @@ unless the host opts in. Register a listener or poll the bounded buffer:
 
 ```java
 try (AitherRuntime runtime = AitherRuntime.builder()
-    .chatProvider("ollama", Map.of("model", "llama3.2:latest"))
+    .chatProvider("ollama", "llama3.2:latest")
     .observability(ObservabilityConfig.builder()
         .prices("USD", List.of(ObservabilityConfig.ModelPrice.of(
             "ollama", "llama3.2:latest", 0, 0)))
         .build())
     .build()
     .start()) {
-    Runnable unsubscribe = runtime.onEvent(exporter::send);
+    Runnable unsubscribe = runtime.onEvent(System.out::println);
     runtime.chat(List.of(ChatMessage.user("Hello")));
     Map<String, Object> usage = runtime.usageSnapshot();
     System.out.println(usage.get("totals"));
@@ -666,7 +671,10 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 ```
 
 Indexing accepts the same chunking and metadata filter contract as the Lua
-Runtime, the JavaScript SDK, and the standalone HTTP service. Chunking is
+Runtime, the JavaScript SDK, and the standalone HTTP service. The typed
+`IndexDocumentsOptions`, `ChunkingOptions`, and `RetrieveOptions` values in
+the example below are part of the upcoming 0.9.0 release and are not in the
+published 0.8.0 packages. Chunking is
 opt-in; with it, `indexDocuments` returns the number of indexed chunks
 instead of the number of documents, each chunk is stored as
 `<document id>#chunk-<n>` with `aither_source_id` and chunk offset metadata,
@@ -683,6 +691,7 @@ import io.aither.sdk.retrieval.IndexDocumentsOptions;
 import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
 
+String longText = "A long guide text to split into chunks.";
 int chunks = runtime.indexDocuments(
     List.of(Document.builder()
         .id("guide")
@@ -805,15 +814,17 @@ unavailable:
 
 ```java
 import io.aither.sdk.client.AitherClient;
+import io.aither.sdk.retrieval.VectorStoreConfig;
 import io.aither.sdk.runtime.AitherRuntime;
-import java.util.Map;
 
 try (AitherClient client = AitherClient.builder()
     .mode(AitherClient.Mode.AUTO)
     .serviceUri("http://127.0.0.1:8080")
     .embeddedRuntime(() -> AitherRuntime.builder()
         .embeddingProvider("ollama", "nomic-embed-text:latest")
-        .vectorStore("memory", Map.of("max_documents", 10_000))
+        .vectorStore(VectorStoreConfig.builder("memory")
+            .option("max_documents", 10_000)
+            .build())
         .build())
     .build()) {
     // The Shim is preferred; HTTP is selected only if it cannot be loaded.
@@ -873,14 +884,14 @@ table with a `new(options)` factory. The factory result implements `chat` or
 `embed`, and `chat_stream` is optional:
 
 ```java
+import io.aither.sdk.chat.ChatProviderConfig;
 import io.aither.sdk.runtime.AitherRuntime;
-import java.util.Map;
 
 try (AitherRuntime runtime = AitherRuntime.builder()
-    .chatProvider("acme-chat", Map.of(
-        "module_path", "/opt/my-app/providers/acme_chat.lua",
-        "model", "my-model"
-    ))
+    .chatProvider(ChatProviderConfig.builder("acme-chat")
+        .modulePath("/opt/my-app/providers/acme_chat.lua")
+        .model("my-model")
+        .build())
     .build()
     .start()) {
     // Use runtime.chat(...) as usual.
@@ -1015,18 +1026,18 @@ Use try-with-resources when ending iteration early so the transport is released.
 An Aitheron's history includes the streamed turn only after successful completion.
 The built-in Ollama provider supports streaming; custom providers must implement
 the Lua `chat_stream(messages, options)` contract. To pass provider-specific
-options, use the map overload:
+options, set them on the typed provider configuration:
 
 ```java
+import io.aither.sdk.chat.ChatProviderConfig;
 import io.aither.sdk.runtime.AitherRuntime;
-import java.util.Map;
 
 AitherRuntime.builder()
-    .chatProvider("ollama", Map.of(
-        "model", "llama3.2:latest",
-        "mode", "cloud",
-        "api_key", System.getenv("OLLAMA_API_KEY")
-    ));
+    .chatProvider(ChatProviderConfig.builder("ollama")
+        .model("llama3.2:latest")
+        .option("mode", "cloud")
+        .option("api_key", System.getenv("OLLAMA_API_KEY"))
+        .build());
 ```
 
 Chat generation options can be passed as a map to either the stateless

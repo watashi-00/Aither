@@ -11,9 +11,14 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
 import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.StandardJavaFileManager;
 import javax.tools.ToolProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -708,5 +713,233 @@ final class ExtensionCodegenTest {
         assertTrue(Files.isRegularFile(generatedSource));
         String source = Files.readString(generatedSource);
         assertTrue(source.contains("ConfigResult config();"));
+    }
+
+    private record CompileResult(int exitCode, String diagnostics) {
+    }
+
+    private static String manifest(String name, String extraFields) {
+        return """
+            return {
+                name = "%s",
+                version = "1.0.0",
+                aither_version = "0.9.0",
+                compatibility = 1,
+                entrypoint = "init",
+                functions = "functions"%s
+            }
+            """.formatted(name, extraFields);
+    }
+
+    private static void writeExtension(
+        Path extensions,
+        String directoryName,
+        String manifestSource
+    ) throws Exception {
+        Path extension = extensions.resolve(directoryName);
+        Files.createDirectories(extension);
+        Files.writeString(extension.resolve("manifest.lua"), manifestSource);
+        Files.writeString(extension.resolve("functions.lua"), """
+            return {
+                config = {
+                    description = "Effective configuration",
+                    params = {},
+                    returns = { type = "table", fields = {
+                        port = { type = "integer", min = 1, max = 65535 }
+                    } }
+                }
+            }
+            """);
+    }
+
+    private static CompileResult compileWithProcessor(
+        Path directory,
+        String mainSource,
+        Path... extraSources
+    ) throws Exception {
+        Path app = directory.resolve("app");
+        Files.createDirectories(app);
+        Path main = app.resolve("Main.java");
+        Files.writeString(main, mainSource);
+        Path classes = directory.resolve("classes");
+        Path generated = directory.resolve("generated");
+        Files.createDirectories(classes);
+        Files.createDirectories(generated);
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        assertNotNull(compiler);
+        DiagnosticCollector<JavaFileObject> diagnostics =
+            new DiagnosticCollector<>();
+        List<Path> sources = new ArrayList<>();
+        sources.add(main);
+        sources.addAll(List.of(extraSources));
+        int exitCode;
+        try (StandardJavaFileManager files = compiler
+                .getStandardFileManager(diagnostics, null, null)) {
+            exitCode = Boolean.TRUE.equals(compiler.getTask(
+                null, files, diagnostics,
+                List.of(
+                    "-cp", System.getProperty("java.class.path"),
+                    "-proc:full",
+                    "-Aaither.extensions.dir="
+                        + directory.resolve("extensions"),
+                    "-d", classes.toString(),
+                    "-s", generated.toString()),
+                null,
+                files.getJavaFileObjectsFromPaths(sources)).call())
+                ? 0 : 1;
+        }
+        StringBuilder text = new StringBuilder();
+        for (Diagnostic<? extends JavaFileObject> diagnostic
+                : diagnostics.getDiagnostics()) {
+            text.append(diagnostic.getMessage(null)).append('\n');
+        }
+        return new CompileResult(exitCode, text.toString());
+    }
+
+    @Test
+    void processorRejectsManifestsTheLoaderRejects(
+        @TempDir Path directory
+    ) throws Exception {
+        // Each manifest below is one the Lua loader rejects; the
+        // processor must fail the compile with the same reason
+        // instead of generating an interface that can never load.
+        Map<String, String> cases = Map.ofEntries(
+            Map.entry(
+                manifest("dev.aither.metrics", "")
+                    .replace("aither_version = \"0.9.0\",\n", ""),
+                "requires aither_version"),
+            Map.entry(
+                manifest("dev.aither.metrics",
+                    ",\n                aither_api = \">=1, <2\""),
+                "aither_api is no longer supported"),
+            Map.entry(
+                manifest("dev.aither.metrics", "")
+                    .replace("compatibility = 1", "compatibility = 1.5"),
+                "compatibility must be a non-negative integer"),
+            Map.entry(
+                manifest("dev.aither.metrics", "")
+                    .replace("compatibility = 1", "compatibility = -1"),
+                "compatibility must be a non-negative integer"),
+            Map.entry(
+                manifest("dev.aither.metrics", "")
+                    .replace("compatibility = 1", "compatibility = 2"),
+                "requires Aither compatibility 2"),
+            Map.entry(
+                manifest("9metrics", ""),
+                "name must be a valid extension identifier"),
+            Map.entry(
+                manifest("dev.aither.metrics", "")
+                    .replace("version = \"1.0.0\"", "version = \"\""),
+                "requires a version"),
+            Map.entry(
+                manifest("dev.aither.metrics", "")
+                    .replace("entrypoint = \"init\",\n", ""),
+                "requires a non-empty entrypoint"),
+            Map.entry(
+                manifest("dev.aither.metrics", "")
+                    .replace("entrypoint = \"init\"",
+                        "entrypoint = \"init..main\""),
+                "entrypoint must be a dotted Lua module name"),
+            Map.entry(
+                manifest("dev.aither.metrics", "")
+                    .replace("functions = \"functions\"",
+                        "functions = \"my functions\""),
+                "functions must be a dotted Lua module name"),
+            Map.entry(
+                manifest("dev.aither.metrics",
+                    ",\n                requires = { 42 }"),
+                "requires must be a dense array"),
+            Map.entry(
+                manifest("dev.aither.metrics",
+                    ",\n                provides = { search ="
+                        + " { \"dev.aither.search\","
+                        + " \"dev.aither.search\" } }"),
+                "capability names must not contain duplicates"));
+        int index = 0;
+        for (Map.Entry<String, String> testCase : cases.entrySet()) {
+            Path root = directory.resolve("case-" + index++);
+            writeExtension(
+                root.resolve("extensions"), "metrics", testCase.getKey());
+            CompileResult result = compileWithProcessor(root, """
+                package app;
+                import io.aither.sdk.runtime.AitherExtensions;
+                @AitherExtensions("metrics")
+                public class Main {
+                }
+                """);
+            assertTrue(result.exitCode() != 0,
+                "expected failure for: " + testCase.getValue());
+            assertTrue(result.diagnostics().contains(testCase.getValue()),
+                "diagnostics for " + testCase.getValue() + ":\n"
+                    + result.diagnostics());
+        }
+    }
+
+    @Test
+    void processorNamesGeneratedInterfaceCollisions(
+        @TempDir Path directory
+    ) throws Exception {
+        // Two extensions whose names end in the same segment would
+        // both generate app.MetricsExtension; the second must fail
+        // naming both extensions instead of being silently skipped.
+        Path extensions = directory.resolve("extensions");
+        writeExtension(extensions, "metrics",
+            manifest("dev.aither.metrics", ""));
+        writeExtension(extensions, "acme-metrics",
+            manifest("com.acme.metrics", ""));
+        CompileResult collision = compileWithProcessor(directory, """
+            package app;
+            import io.aither.sdk.runtime.AitherExtensions;
+            @AitherExtensions({ "metrics", "acme-metrics" })
+            public class Main {
+            }
+            """);
+        assertTrue(collision.exitCode() != 0);
+        assertTrue(collision.diagnostics().contains(
+            "generated interface app.MetricsExtension"
+                + " for extension com.acme.metrics collides with"
+                + " the interface already generated for extension"
+                + " dev.aither.metrics"),
+            collision.diagnostics());
+
+        // The same extension declared twice generates once.
+        Path duplicate = directory.resolve("duplicate");
+        writeExtension(duplicate.resolve("extensions"), "metrics",
+            manifest("dev.aither.metrics", ""));
+        CompileResult repeated = compileWithProcessor(duplicate, """
+            package app;
+            import io.aither.sdk.runtime.AitherExtensions;
+            @AitherExtensions({ "metrics", "metrics" })
+            public class Main {
+                MetricsExtension metrics;
+            }
+            """);
+        assertEquals(0, repeated.exitCode(), repeated.diagnostics());
+
+        // A hand-written type with the generated name is a collision
+        // with a clear reason, not a filer failure.
+        Path existing = directory.resolve("existing");
+        writeExtension(existing.resolve("extensions"), "metrics",
+            manifest("dev.aither.metrics", ""));
+        Path existingType = existing.resolve("app/MetricsExtension.java");
+        Files.createDirectories(existingType.getParent());
+        Files.writeString(existingType, """
+            package app;
+            public interface MetricsExtension {
+            }
+            """);
+        CompileResult clash = compileWithProcessor(existing, """
+            package app;
+            import io.aither.sdk.runtime.AitherExtensions;
+            @AitherExtensions("metrics")
+            public class Main {
+            }
+            """, existingType);
+        assertTrue(clash.exitCode() != 0);
+        assertTrue(clash.diagnostics().contains(
+            "generated interface app.MetricsExtension"
+                + " for extension dev.aither.metrics collides with"
+                + " the existing type app.MetricsExtension"),
+            clash.diagnostics());
     }
 }

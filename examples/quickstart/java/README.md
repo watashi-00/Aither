@@ -1,7 +1,13 @@
 # Java quickstart
 
 Run the complete Aither workspace application with the Java SDK
-`io.github.watashi-00:aither-sdk:0.9.0` and the shared React interface.
+`io.github.watashi-00:aither-sdk` and the shared React interface.
+
+The `pom.xml` in this source tree pins version `0.9.0`, which has not
+been published yet; the latest published release on Maven Central is
+`0.8.0`. To run against the published packages today, set
+`aither.version` in the quickstart `pom.xml` to `0.8.0`. To run the
+code in this tree, install the local artifacts as described next.
 
 To run this quickstart against a repository checkout instead of Maven
 Central, build
@@ -19,7 +25,8 @@ anything to Maven Central.
 ## Requirements
 
 - JDK 17 or newer and Maven.
-- Windows or Linux on x86_64.
+- Windows x86_64, Linux x86_64 or ARM64, or macOS arm64 (Apple
+  Silicon, macOS 11 or newer); macOS Intel is not built.
 - Ollama running locally with `llama3.2:latest` and `nomic-embed-text:latest`.
 - The React interface built as described in the
   [quickstart overview](../README.md).

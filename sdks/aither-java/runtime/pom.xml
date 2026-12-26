@@ -6,8 +6,8 @@
     <artifactId>aither-sdk</artifactId>
     <version>0.9.0</version>
     <name>Aither Java SDK</name>
-    <description>Java SDK for the embeddable Aither AI Runtime.</description>
-    <url>https://github.com/watashi-00/Aither</url>
+    <description>Embeddable LLM runtime for Java: chat, streaming, tools, embeddings and RAG inside the JVM, no Python.</description>
+    <url>https://aither-site.pages.dev/docs/java-sdk/</url>
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

@@ -8,7 +8,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.apache.maven.plugin.AbstractMojo;
 import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.project.MavenProject;
@@ -123,9 +125,10 @@ public class GenerateExtensionInterfacesMojo extends AbstractMojo {
             }
         }
         Path output = outputDirectory.toPath();
+        Map<Path, String> generatedFiles = new LinkedHashMap<>();
         try (AitherRuntime runtime = AitherRuntime.builder().build()) {
             for (ExtensionConfig extension : extensions) {
-                generate(runtime, extension, output);
+                generate(runtime, extension, output, generatedFiles);
             }
         } catch (IOException e) {
             throw new MojoExecutionException(
@@ -137,7 +140,8 @@ public class GenerateExtensionInterfacesMojo extends AbstractMojo {
     private void generate(
         AitherRuntime runtime,
         ExtensionConfig extension,
-        Path output
+        Path output,
+        Map<Path, String> generatedFiles
     ) throws IOException, MojoExecutionException {
         ExtensionDeclarationDocument document =
             runtime.readExtensionDeclaration(
@@ -159,13 +163,39 @@ public class GenerateExtensionInterfacesMojo extends AbstractMojo {
             document.declaration(), packageName, interfaceName,
             extension.getManifest().getPath().replace('\\', '/'));
         Path directory = output.resolve(packageName.replace('.', '/'));
-        Files.createDirectories(directory);
         Path file = directory.resolve(interfaceName + ".java");
+        claimGeneratedFile(
+            generatedFiles, file, document.name(),
+            packageName + "." + interfaceName);
+        Files.createDirectories(directory);
         Files.writeString(file, source, StandardCharsets.UTF_8);
         getLog().info(
             "Generated " + packageName + "." + interfaceName
                 + " from extension " + document.name() + " "
                 + document.version());
+    }
+
+    /**
+     * Two extensions generating the same interface type must fail
+     * naming both, instead of the second silently overwriting the
+     * first generated source.
+     */
+    static void claimGeneratedFile(
+        Map<Path, String> generatedFiles,
+        Path file,
+        String extensionName,
+        String qualifiedInterface
+    ) throws MojoExecutionException {
+        String claimedBy = generatedFiles.putIfAbsent(file, extensionName);
+        if (claimedBy != null) {
+            throw new MojoExecutionException(
+                "Generated interface " + qualifiedInterface
+                    + " for extension " + extensionName
+                    + " collides with the interface already generated"
+                    + " for extension " + claimedBy
+                    + "; set a distinct interfaceName or packageName"
+                    + " for one of them in the plugin configuration");
+        }
     }
 
     /**

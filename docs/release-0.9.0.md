@@ -319,6 +319,12 @@ spending the grace period deliberately, not retrying blindly.
   does not rebuild Lua from scratch on every run.
 - No tag, no registry publish, and no Maven Central deployment from
   the preparation pull request.
+- After the registries serve 0.9.0, a follow-up pull request sets
+  `PUBLISHED_VERSION` to 0.9.0, reruns `scripts/sync-version.py` so
+  the registry dependency snippets in the Java SDK, Spring, and
+  quickstart guides move from 0.8.0 to 0.9.0, and drops the
+  not-yet-published labels; until that publish, those guides name
+  0.8.0 as the latest published release.
 - Candidate validation triage resolved: the Node 26 abort during retry
   backoff was a stale native build without the cancellation check, and
   the Runtime now fails explicitly on that mismatch instead of
