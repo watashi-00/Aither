@@ -1484,6 +1484,26 @@ status, response = exchange(
     external_pool
 )
 assert(status == 200 and response.status == "ok")
+-- A query string on a public probe must not break routing or turn the
+-- request into an authenticated one.
+status, response = exchange(
+    "GET /healthz?probe=1 HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. external_port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "external health check with query string",
+    external_server,
+    external_pool
+)
+assert(status == 200 and response.status == "ok")
+status, response = exchange(
+    "GET /readyz?probe=1 HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. external_port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "external readiness check with query string",
+    external_server,
+    external_pool
+)
+assert(status == 200 and response.status == "ready")
 local external_chat_body = JSON.encode({
     messages = JSON.array({ { role = "user", content = "authorized-chat" } })
 })

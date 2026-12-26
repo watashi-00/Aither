@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -89,30 +89,53 @@ function resolvePlatformPrebuild() {
   }
 }
 
+// An explicitly configured addon path is a hard requirement: a typo must
+// fail here naming the path, never fall through to another candidate and
+// silently load a different addon than the one that was asked for.
+function explicitAddonPath(candidate, source) {
+  let stats;
+  try {
+    stats = statSync(candidate);
+  } catch {
+    throw new Error(`Aither ${source} does not exist: ${candidate}`);
+  }
+  if (!stats.isFile()) {
+    throw new Error(`Aither ${source} is not a file: ${candidate}`);
+  }
+  return candidate;
+}
+
 function loadNativeAddon(configuredPath) {
   const platform = `${process.platform}-${process.arch}`;
-  const platformPrebuild = resolvePlatformPrebuild();
 
-  if (
-    !configuredPath &&
-    !process.env.AITHER_NODE_ADDON &&
-    !supportedPlatforms.has(platform)
-  ) {
-    throw new Error(
-      `Aither JavaScript SDK does not support platform ${platform}. ` +
-        "Supported platforms: linux-x64, linux-arm64, win32-x64, darwin-arm64. " +
-        "Set AITHER_NODE_ADDON to a locally built addon to override.",
+  let addonPath;
+  if (configuredPath !== undefined && configuredPath !== null) {
+    if (typeof configuredPath !== "string" || configuredPath === "") {
+      throw new Error("Aither nativeAddonPath must be a non-empty string");
+    }
+    addonPath = explicitAddonPath(configuredPath, "nativeAddonPath");
+  } else if (process.env.AITHER_NODE_ADDON) {
+    addonPath = explicitAddonPath(
+      process.env.AITHER_NODE_ADDON,
+      "AITHER_NODE_ADDON",
     );
+  } else {
+    if (!supportedPlatforms.has(platform)) {
+      throw new Error(
+        `Aither JavaScript SDK does not support platform ${platform}. ` +
+          "Supported platforms: linux-x64, linux-arm64, win32-x64, darwin-arm64. " +
+          "Set AITHER_NODE_ADDON to a locally built addon to override.",
+      );
+    }
+
+    const platformPrebuild = resolvePlatformPrebuild();
+    const candidates = [
+      platformPrebuild && path.join(platformPrebuild, "aither_napi.node"),
+      path.join(repositoryRoot, "build", "native", "aither_napi.node"),
+    ].filter(Boolean);
+
+    addonPath = candidates.find((candidate) => existsSync(candidate));
   }
-
-  const candidates = [
-    configuredPath,
-    process.env.AITHER_NODE_ADDON,
-    platformPrebuild && path.join(platformPrebuild, "aither_napi.node"),
-    path.join(repositoryRoot, "build", "native", "aither_napi.node"),
-  ].filter(Boolean);
-
-  const addonPath = candidates.find((candidate) => existsSync(candidate));
 
   if (!addonPath) {
     throw new Error(

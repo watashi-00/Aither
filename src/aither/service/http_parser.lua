@@ -3,8 +3,10 @@ local Validation = require("aither.utils.validation")
 --- HTTP/1.1 request-head parser for the standalone service.
 ---
 --- The parser is intentionally small and strict: uppercase method token,
---- origin-form path, HTTP/1.0 or 1.1, unique `name: value` headers, loopback
---- Host matching the service port, and Content-Length body framing.
+--- origin-form target, HTTP/1.0 or 1.1, unique `name: value` headers, loopback
+--- Host matching the service port, and Content-Length body framing. The
+--- target query string is split into `request.query` so routing, auth, and
+--- metrics always compare against the bare `request.path`.
 --- Transfer-Encoding is rejected by the caller-visible error below.
 --- Header bytes, header count, and body bytes are bounded by options so the
 --- same entry point can be fuzzed with explicit resource limits.
@@ -30,16 +32,21 @@ function HTTPParser.parse_request_line(line)
     if type(line) ~= "string" or has_control_bytes(line, false) then
         return nil
     end
-    local method, path, version = line:match("^(%u+) ([^ ]+) HTTP/(1%.[01])$")
-    if not method
-        or #method > 32
-        or path:sub(1, 1) ~= "/"
-        or has_control_bytes(path, false) then
+    local method, target, version = line:match("^(%u+) ([^ ]+) HTTP/(1%.[01])$")
+    if not method or #method > 32 or has_control_bytes(target, false) then
+        return nil
+    end
+    local path, query = target:match("^([^?]*)%?(.*)$")
+    if not path then
+        path = target
+    end
+    if path:sub(1, 1) ~= "/" then
         return nil
     end
     return {
         method = method,
         path = path,
+        query = query,
         version = version
     }
 end

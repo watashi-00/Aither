@@ -156,3 +156,63 @@ test(
     }
   },
 );
+
+test("Node-API bridge fails explicitly for a nonexistent nativeAddonPath", () => {
+  const missingPath = path.join(
+    packageRoot,
+    "does-not-exist",
+    "aither_napi.node",
+  );
+  // Even with a loadable fallback configured, the explicit path must win
+  // by failing, not be skipped in favor of the fallback.
+  const previousAddon = process.env.AITHER_NODE_ADDON;
+  process.env.AITHER_NODE_ADDON = path.join(packageRoot, "package.json");
+  try {
+    assert.throws(
+      () => new NapiAdapter({ nativeAddonPath: missingPath }),
+      new RegExp(
+        "nativeAddonPath does not exist: " +
+          missingPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      ),
+    );
+  } finally {
+    if (previousAddon === undefined) {
+      delete process.env.AITHER_NODE_ADDON;
+    } else {
+      process.env.AITHER_NODE_ADDON = previousAddon;
+    }
+  }
+});
+
+test("Node-API bridge fails explicitly for a nonexistent AITHER_NODE_ADDON", () => {
+  const missingPath = path.join(
+    packageRoot,
+    "does-not-exist",
+    "aither_napi.node",
+  );
+  const previousAddon = process.env.AITHER_NODE_ADDON;
+  process.env.AITHER_NODE_ADDON = missingPath;
+  try {
+    assert.throws(
+      () => new NapiAdapter(),
+      /AITHER_NODE_ADDON does not exist:/,
+    );
+  } finally {
+    if (previousAddon === undefined) {
+      delete process.env.AITHER_NODE_ADDON;
+    } else {
+      process.env.AITHER_NODE_ADDON = previousAddon;
+    }
+  }
+});
+
+test("Node-API bridge rejects a nativeAddonPath that is not a file", () => {
+  assert.throws(
+    () => new NapiAdapter({ nativeAddonPath: packageRoot }),
+    /nativeAddonPath is not a file:/,
+  );
+  assert.throws(
+    () => new NapiAdapter({ nativeAddonPath: "" }),
+    /nativeAddonPath must be a non-empty string/,
+  );
+});
