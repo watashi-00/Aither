@@ -24,58 +24,219 @@ export function declarationFromLoadMetadata(metadata) {
   return metadata.functions;
 }
 
-// Optional means the value may be absent, which only a parameter, a
-// table field and the return value can represent. The transport has
-// no absent array item (a null item becomes a hole in the Lua table,
-// not a dense array) and no absent map value (a null value becomes a
-// missing key), so the Runtime loader rejects optional on array items
-// and map values. Declarations that reach this module without the
-// loader (hand-built, or from an older Runtime) get the same explicit
-// rejection here instead of a generated type that silently drops the
-// optional marker.
+// The declaration contract the Lua loader validates, mirrored here
+// so a declaration that reaches this module without the loader
+// (hand-built, or from an older Runtime) is rejected with the
+// loader's reason instead of generating a type for an extension that
+// can never load. Optional means the value may be absent, which only
+// a parameter, a table field and the return value can represent; the
+// transport has no absent array item (a null item becomes a hole in
+// the Lua table, not a dense array) and no absent map value (a null
+// value becomes a missing key), so optional on array items and map
+// values is rejected instead of silently dropping the marker. Both
+// the raw declaration form (type name shorthands, absent params) and
+// the normalized form the loader carries are accepted.
+const TYPE_NAMES = new Set([
+  "string", "integer", "float", "number",
+  "boolean", "table", "array", "map"
+]);
+const TYPE_OPTIONS = new Set([
+  "type", "optional", "fields", "items", "values", "min", "max", "name"
+]);
+const MAX_DEPTH = 8;
+
+function declarationError(extensionName, detail) {
+  return new TypeError(
+    `Extension ${extensionName} function declaration is invalid: ${detail}`
+  );
+}
+
+function isIdentifier(value) {
+  return typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
+}
+
 function validateDeclaration(extensionName, declaration) {
+  if (!isRecord(declaration)) {
+    throw declarationError(
+      extensionName, "the declaration must be a table of functions");
+  }
   for (const name of Object.keys(declaration)) {
+    if (!isIdentifier(name)) {
+      throw declarationError(
+        extensionName, "function names must be valid identifiers");
+    }
     const entry = declaration[name];
-    if (isRecord(entry?.params)) {
-      for (const field of Object.keys(entry.params)) {
-        validateDeclaredType(
-          extensionName, `${name}.params.${field}`, entry.params[field], null);
+    if (!isRecord(entry)) {
+      throw declarationError(
+        extensionName, `${name} must declare a table with params and returns`);
+    }
+    for (const key of Object.keys(entry)) {
+      if (key !== "description" && key !== "params" && key !== "returns") {
+        throw declarationError(
+          extensionName, `${name} has unknown declaration option ${key}`);
       }
     }
-    if (entry?.returns !== undefined) {
+    if (entry.description !== undefined
+        && typeof entry.description !== "string") {
+      throw declarationError(
+        extensionName, `${name} description must be a string`);
+    }
+    if (entry.params !== undefined) {
+      if (!isRecord(entry.params)) {
+        throw declarationError(
+          extensionName,
+          `${name} params fields must be a table of field types`);
+      }
+      validateFields(extensionName, `${name}.params`, entry.params, 1, true);
+    }
+    if (entry.returns !== undefined) {
       validateDeclaredType(
-        extensionName, `${name}.returns`, entry.returns, null);
+        extensionName, `${name}.returns`, entry.returns, 1, null);
     }
   }
 }
 
-function validateDeclaredType(extensionName, path, spec, container) {
-  if (!isRecord(spec)) {
+function validateFields(extensionName, path, fields, depth, allowEmpty) {
+  if (!allowEmpty && Object.keys(fields).length === 0) {
+    throw declarationError(
+      extensionName,
+      `${path} fields must declare at least one field; ` +
+        "omit fields for an open table");
+  }
+  for (const field of Object.keys(fields)) {
+    if (!isIdentifier(field)) {
+      throw declarationError(
+        extensionName, `${path} field names must be valid identifiers`);
+    }
+    validateDeclaredType(
+      extensionName, `${path}.${field}`, fields[field], depth + 1, null);
+  }
+}
+
+function validateBound(extensionName, path, value, typeName) {
+  if (value === undefined) {
     return;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw declarationError(
+      extensionName, `${path} min and max must be finite numbers`);
+  }
+  if (typeName === "integer") {
+    if (value !== Math.floor(value)) {
+      throw declarationError(
+        extensionName, `${path} integer bounds must be whole numbers`);
+    }
+    if (value < -9223372036854775808 || value > 9223372036854775807) {
+      throw declarationError(
+        extensionName,
+        `${path} integer bounds must fit the signed 64-bit range`);
+    }
+  }
+}
+
+function validateDeclaredType(extensionName, path, spec, depth, container) {
+  if (depth > MAX_DEPTH) {
+    throw declarationError(extensionName, `${path} is nested too deeply`);
+  }
+  if (typeof spec === "string") {
+    if (!TYPE_NAMES.has(spec) || spec === "array" || spec === "map") {
+      throw declarationError(
+        extensionName, `${path} has unknown type ${spec}`);
+    }
+    return;
+  }
+  if (!isRecord(spec)) {
+    throw declarationError(
+      extensionName, `${path} must be a type name or a type table`);
+  }
+  for (const key of Object.keys(spec)) {
+    if (!TYPE_OPTIONS.has(key)) {
+      throw declarationError(
+        extensionName, `${path} has unknown type option ${key}`);
+    }
+  }
+  if (!TYPE_NAMES.has(spec.type)) {
+    throw declarationError(
+      extensionName, `${path} has unknown type ${spec.type}`);
+  }
+  if (spec.optional !== undefined && typeof spec.optional !== "boolean") {
+    throw declarationError(
+      extensionName, `${path} optional must be a boolean`);
   }
   if (spec.optional && container !== null) {
     const absent = container === "array items" ? "array item" : "map value";
     const containing = container === "array items" ? "array" : "map";
     const element = container === "array items" ? "item" : "value";
-    throw new TypeError(
-      `Extension ${extensionName} function declaration is invalid: ` +
-        `${path} optional is not supported on ${container}: the ` +
+    throw declarationError(
+      extensionName,
+      `${path} optional is not supported on ${container}: the ` +
         `transport has no absent ${absent}; declare optional on the ` +
         `containing ${containing} itself, or wrap each ${element} in ` +
-        "a table with optional fields"
-    );
+        "a table with optional fields");
   }
-  if (spec.type === "array") {
-    validateDeclaredType(
-      extensionName, `${path}[]`, spec.items, "array items");
-  } else if (spec.type === "map") {
-    validateDeclaredType(
-      extensionName, `${path}{}`, spec.values, "map values");
-  } else if (spec.type === "table" && isRecord(spec.fields)) {
-    for (const field of Object.keys(spec.fields)) {
-      validateDeclaredType(
-        extensionName, `${path}.${field}`, spec.fields[field], null);
+  if (spec.name !== undefined
+      && (spec.type !== "table" || !isIdentifier(spec.name))) {
+    throw declarationError(
+      extensionName, `${path} name must be an identifier on a table type`);
+  }
+  if (spec.min !== undefined || spec.max !== undefined) {
+    if (spec.type !== "integer" && spec.type !== "float"
+        && spec.type !== "number") {
+      throw declarationError(
+        extensionName, `${path} min and max apply to numeric types only`);
     }
+    validateBound(extensionName, path, spec.min, spec.type);
+    validateBound(extensionName, path, spec.max, spec.type);
+    if (spec.min !== undefined && spec.max !== undefined
+        && spec.min > spec.max) {
+      throw declarationError(
+        extensionName, `${path} min must not exceed max`);
+    }
+  }
+  const hasFields = spec.fields !== undefined;
+  const hasItems = spec.items !== undefined;
+  const hasValues = spec.values !== undefined;
+  if (spec.type === "table") {
+    if (hasItems || hasValues) {
+      throw declarationError(
+        extensionName,
+        `${path} table type takes fields, not items or values`);
+    }
+    if (hasFields) {
+      if (!isRecord(spec.fields)) {
+        throw declarationError(
+          extensionName, `${path} fields must be a table of field types`);
+      }
+      validateFields(extensionName, path, spec.fields, depth, false);
+    }
+  } else if (spec.type === "array") {
+    if (hasFields || hasValues) {
+      throw declarationError(
+        extensionName,
+        `${path} array type takes items, not fields or values`);
+    }
+    if (!hasItems) {
+      throw declarationError(
+        extensionName, `${path} array type requires items`);
+    }
+    validateDeclaredType(
+      extensionName, `${path}[]`, spec.items, depth + 1, "array items");
+  } else if (spec.type === "map") {
+    if (hasFields || hasItems) {
+      throw declarationError(
+        extensionName,
+        `${path} map type takes values, not fields or items`);
+    }
+    if (!hasValues) {
+      throw declarationError(
+        extensionName, `${path} map type requires values`);
+    }
+    validateDeclaredType(
+      extensionName, `${path}{}`, spec.values, depth + 1, "map values");
+  } else if (hasFields || hasItems || hasValues) {
+    throw declarationError(
+      extensionName,
+      `${path} ${spec.type} type takes no fields, items or values`);
   }
 }
 

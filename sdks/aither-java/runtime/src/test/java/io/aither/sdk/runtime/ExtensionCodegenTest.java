@@ -942,4 +942,182 @@ final class ExtensionCodegenTest {
                 + " the existing type app.MetricsExtension"),
             clash.diagnostics());
     }
+
+    @Test
+    void processorRejectsDeclarationsTheLoaderRejects(
+        @TempDir Path directory
+    ) throws Exception {
+        // Each declaration below is one the Lua loader rejects in
+        // validate_declaration; the processor must fail the compile
+        // with the same reason instead of generating an interface
+        // for an extension that can never load.
+        Map<String, String> cases = Map.ofEntries(
+            Map.entry(
+                "return { f = { params = {}, bogus = 1 } }",
+                "f has unknown declaration option bogus"),
+            Map.entry(
+                "return { f = { params = { x ="
+                    + " { type = 'string', bogus = true } } } }",
+                "f.params.x has unknown type option bogus"),
+            Map.entry(
+                "return { f = { params = { x = 'array' } } }",
+                "f.params.x has unknown type array"),
+            Map.entry(
+                "return { f = { params = { x = { type = 'array' } } } }",
+                "f.params.x array type requires items"),
+            Map.entry(
+                "return { f = { params = { x ="
+                    + " { type = 'table', items = 'string' } } } }",
+                "table type takes fields, not items or values"),
+            Map.entry(
+                "return { f = { returns ="
+                    + " { type = 'table', fields = {} } } }",
+                "fields must declare at least one field"),
+            Map.entry(
+                "return { f = { params = { x ="
+                    + " { type = 'integer', min = 10, max = 1 } } } }",
+                "f.params.x min must not exceed max"),
+            Map.entry(
+                "return { f = { params = { x ="
+                    + " { type = 'string', min = 1 } } } }",
+                "min and max apply to numeric types only"),
+            Map.entry(
+                "return { f = { params = { x ="
+                    + " { type = 'integer', min = '0' } } } }",
+                "min and max must be finite numbers"),
+            Map.entry(
+                "return { f = { params = { x ="
+                    + " { type = 'integer', min = 0.5 } } } }",
+                "integer bounds must be whole numbers"),
+            Map.entry(
+                "return { f = { params = { x ="
+                    + " { type = 'string', optional = 'yes' } } } }",
+                "f.params.x optional must be a boolean"),
+            Map.entry(
+                "return { f = { description = 42, params = {} } }",
+                "f description must be a string"),
+            Map.entry(
+                "return { f = { params = 'nope' } }",
+                "f params fields must be a table of field types"),
+            Map.entry(
+                "return { ['bad-name'] = { params = {} } }",
+                "function names must be valid identifiers"),
+            Map.entry(
+                "return { f = { params = { ['bad-name'] = 'string' } } }",
+                "field names must be valid identifiers"),
+            Map.entry(
+                "return { f = { params = { x ="
+                    + " { type = 'string', name = 'Foo' } } } }",
+                "name must be an identifier on a table type"),
+            Map.entry(
+                "return { f = { params = {}, returns = 42 } }",
+                "f.returns must be a type name or a type table"),
+            Map.entry(
+                "return { f = 'string' }",
+                "f must declare a table with params and returns"),
+            Map.entry(
+                "return { f = { description = '\\q', params = {} } }",
+                "invalid escape sequence"),
+            Map.entry(
+                "return { f = { params = { x ="
+                    + " { type = 'integer', min = 1_000 } } } }",
+                "malformed number"));
+        int index = 0;
+        for (Map.Entry<String, String> testCase : cases.entrySet()) {
+            Path root = directory.resolve("case-" + index++);
+            Path extension = root.resolve("extensions/metrics");
+            Files.createDirectories(extension);
+            Files.writeString(extension.resolve("manifest.lua"),
+                manifest("dev.aither.metrics", ""));
+            Files.writeString(
+                extension.resolve("functions.lua"), testCase.getKey());
+            CompileResult result = compileWithProcessor(root, """
+                package app;
+                import io.aither.sdk.runtime.AitherExtensions;
+                @AitherExtensions("metrics")
+                public class Main {
+                }
+                """);
+            assertTrue(result.exitCode() != 0,
+                "expected failure for: " + testCase.getValue());
+            assertTrue(result.diagnostics().contains(testCase.getValue()),
+                "diagnostics for " + testCase.getValue() + ":\n"
+                    + result.diagnostics());
+        }
+    }
+
+    @Test
+    void processorReadsLuaLiteralEscapesAndNumbers(
+        @TempDir Path directory
+    ) throws Exception {
+        // The literal parser mirrors Lua: hex, decimal and unicode
+        // escapes, long strings with the first newline skipped,
+        // hexadecimal and leading-dot numerals, and table fields
+        // assigned in order with nil removing a key.
+        Path extension = directory.resolve("extensions/metrics");
+        Files.createDirectories(extension);
+        Files.writeString(extension.resolve("manifest.lua"),
+            manifest("dev.aither.metrics", ""));
+        Files.writeString(extension.resolve("functions.lua"), """
+            return {
+                config = {
+                    description = "\\x43onfig \\066\\u{1F600}" .. [[
+            details]],
+                    params = {
+                        port = { type = "integer", min = 0x1, max = 0xFFFF },
+                        ratio = { type = "float", min = .5, max = 5. },
+                        gone = "string",
+                        gone = nil
+                    },
+                    returns = {
+                        type = "table",
+                        fields = { port = "integer" }
+                    }
+                }
+            }
+            """);
+        CompileResult result = compileWithProcessor(directory, """
+            package app;
+            import io.aither.sdk.runtime.AitherExtensions;
+            @AitherExtensions("metrics")
+            public class Main {
+                MetricsExtension metrics;
+            }
+            """);
+        assertEquals(0, result.exitCode(), result.diagnostics());
+        String source = Files.readString(
+            directory.resolve("generated/app/MetricsExtension.java"));
+        assertTrue(source.contains("Config B"), source);
+        assertTrue(source.contains("details"), source);
+        assertTrue(source.contains(
+            "record ConfigParams(int port, double ratio)"), source);
+    }
+
+    @Test
+    void typedHandleCreationValidatesMethodsAndName() {
+        ExtensionDeclaration declaration =
+            ExtensionDeclaration.fromLoadMetadata(metricsMetadata());
+        IllegalArgumentException unknown = assertThrows(
+            IllegalArgumentException.class,
+            () -> ExtensionInterfaces.createWithInvoker(
+                (name, operation, arguments) -> null,
+                "dev.aither.metrics",
+                DeveloperWrittenUnknown.class,
+                declaration));
+        assertTrue(unknown.getMessage().contains(
+            "does not declare function missing"));
+
+        interface OtherExtension {
+            String EXTENSION_NAME = "com.acme.other";
+            Object config();
+        }
+        IllegalStateException wrongName = assertThrows(
+            IllegalStateException.class,
+            () -> ExtensionInterfaces.createWithInvoker(
+                (name, operation, arguments) -> null,
+                "dev.aither.metrics",
+                OtherExtension.class,
+                declaration));
+        assertTrue(wrongName.getMessage().contains("com.acme.other"));
+    }
 }

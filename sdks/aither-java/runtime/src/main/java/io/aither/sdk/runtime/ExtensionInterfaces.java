@@ -86,23 +86,47 @@ public final class ExtensionInterfaces {
                 interfaceType, identity, "declaration fingerprint",
                 generatedFingerprint, identity.declaration().fingerprint());
         }
+        validateMethods(
+            interfaceType, identity.name(), identity.declaration());
+    }
+
+    /**
+     * Every abstract method of the handle interface must name a
+     * declared function, checked when the handle is created instead
+     * of at first call through a proxy that can never dispatch it.
+     */
+    static void validateMethods(
+        Class<?> interfaceType,
+        String extensionName,
+        ExtensionDeclaration declaration
+    ) {
+        String generatedName = stringConstant(interfaceType, "EXTENSION_NAME");
+        if (generatedName != null && !generatedName.equals(extensionName)) {
+            throw new IllegalStateException(
+                "Generated interface " + interfaceType.getName()
+                    + " was generated for extension " + generatedName
+                    + " but the handle was requested for extension "
+                    + extensionName
+                    + "; rebuild against the extension package that"
+                    + " will be loaded");
+        }
         for (Method method : interfaceType.getMethods()) {
             if (method.isDefault() || java.lang.reflect.Modifier.isStatic(
                     method.getModifiers())) {
                 continue;
             }
-            boolean declared = identity.declaration().functions().values()
+            boolean declared = declaration.functions().values()
                 .stream()
                 .anyMatch(function -> ExtensionCodegen.camelCase(
                     function.name()).equals(method.getName()));
             if (!declared) {
                 throw new IllegalArgumentException(
-                    "Extension " + identity.name()
+                    "Extension " + extensionName
                         + " does not declare function " + method.getName()
                         + " required by interface "
                         + interfaceType.getName()
                         + "; declared functions are "
-                        + identity.declaration().functionNames());
+                        + declaration.functionNames());
             }
         }
     }
@@ -209,6 +233,7 @@ public final class ExtensionInterfaces {
         Class<T> interfaceType,
         ExtensionDeclaration declaration
     ) {
+        validateMethods(interfaceType, extensionName, declaration);
         InvocationHandler handler = (proxy, method, args) -> invoke(
             invoker, extensionName, declaration, proxy, method, args);
         Object handle = Proxy.newProxyInstance(
@@ -341,6 +366,11 @@ public final class ExtensionInterfaces {
         if (value == null) {
             return null;
         }
+        if (target == Object.class) {
+            // A developer-written interface may take the transport
+            // value as it is instead of a generated record.
+            return value;
+        }
         return switch (type.kind()) {
             case STRING -> String.valueOf(value);
             case INTEGER -> {
@@ -363,7 +393,7 @@ public final class ExtensionInterfaces {
                 ? (Boolean) value
                 : Boolean.valueOf((Boolean) value);
             case TABLE -> {
-                if (type.fields().isEmpty()) {
+                if (type.fields().isEmpty() || target == Map.class) {
                     yield value;
                 }
                 yield mapToRecord(type.fields(), (Map<?, ?>) value, target);

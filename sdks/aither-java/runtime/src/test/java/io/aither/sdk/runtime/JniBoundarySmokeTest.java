@@ -80,6 +80,7 @@ public final class JniBoundarySmokeTest {
         }
 
         verifyCustomProviderModulePath();
+        verifyStaleInterfaceFailsBeforeInitialize();
         verifyPersistenceAndDeleteApis();
 
         Path extensionRoot = Files.createTempDirectory("aither-test-extension-root-");
@@ -1446,6 +1447,107 @@ public final class JniBoundarySmokeTest {
             }
             matched = value == headerEnd[matched] ? matched + 1
                 : value == headerEnd[0] ? 1 : 0;
+        }
+    }
+
+    interface StaleIdentityExtension {
+        String EXTENSION_NAME = "example.java-identity";
+        String EXTENSION_VERSION = "1.0.0";
+        int EXTENSION_COMPATIBILITY = 1;
+        Object ping();
+    }
+
+    interface MatchingIdentityExtension {
+        String EXTENSION_NAME = "example.java-identity";
+        String EXTENSION_VERSION = "2.0.0";
+        int EXTENSION_COMPATIBILITY = 1;
+        Object ping();
+    }
+
+    // A generated interface whose identity diverges from the
+    // extension package must fail before initialize runs, leaving
+    // nothing loaded, so the same Runtime can load the extension
+    // through a matching interface afterwards.
+    private static void verifyStaleInterfaceFailsBeforeInitialize()
+        throws IOException {
+        Path extension = Files.createTempDirectory(
+            "aither-test-identity-extension-");
+        Path marker = extension.resolve("initialized.txt");
+        Files.writeString(
+            extension.resolve("manifest.lua"),
+            "return {\n"
+                + "    name = \"example.java-identity\",\n"
+                + "    version = \"2.0.0\",\n"
+                + "    aither_version = \"0.9.0\",\n"
+                + "    compatibility = 1,\n"
+                + "    entrypoint = \"init\",\n"
+                + "    functions = \"functions\"\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            extension.resolve("functions.lua"),
+            "return {\n"
+                + "    ping = {\n"
+                + "        params = {},\n"
+                + "        returns = { type = \"table\", fields = {"
+                + " ok = \"boolean\" } }\n"
+                + "    }\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            extension.resolve("init.lua"),
+            "return {\n"
+                + "    initialize = function(runtime, config)\n"
+                + "        local file = io.open(config.marker, \"w\")\n"
+                + "        file:write(\"initialized\")\n"
+                + "        file:close()\n"
+                + "        return {\n"
+                + "            ping = function(arguments)\n"
+                + "                return { ok = true }\n"
+                + "            end\n"
+                + "        }\n"
+                + "    end\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+        String manifest = extension.resolve("manifest.lua").toString();
+        Map<String, Object> config =
+            Map.of("marker", marker.toAbsolutePath().toString());
+        try (AitherRuntime runtime = AitherRuntime.builder().build()) {
+            try {
+                runtime.loadExtension(
+                    manifest, config, StaleIdentityExtension.class);
+                throw new AssertionError(
+                    "Stale interface load should have failed");
+            } catch (IllegalStateException divergence) {
+                if (!divergence.getMessage().contains("extension version")) {
+                    throw divergence;
+                }
+            }
+            if (Files.exists(marker)) {
+                throw new AssertionError(
+                    "Stale interface load ran initialize");
+            }
+            if (runtime.extensionDeclaration("example.java-identity")
+                    != null) {
+                throw new AssertionError(
+                    "Stale interface load left the extension loaded");
+            }
+            MatchingIdentityExtension handle = runtime.loadExtension(
+                manifest, config, MatchingIdentityExtension.class);
+            if (!Files.exists(marker)) {
+                throw new AssertionError(
+                    "Matching interface load did not run initialize");
+            }
+            runtime.start();
+            Object result = handle.ping();
+            if (!(result instanceof Map<?, ?> map)
+                    || !Boolean.TRUE.equals(map.get("ok"))) {
+                throw new AssertionError(
+                    "Matching interface handle did not dispatch ping");
+            }
         }
     }
 
