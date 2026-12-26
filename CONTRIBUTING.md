@@ -227,8 +227,8 @@ sha256sum --check SHA256SUMS.txt
 Java artifacts on Maven Central carry the project's GPG signatures,
 as Central requires. The native binaries inside the npm tarballs
 and jars are ad-hoc signed on macOS and unsigned on Windows; see
-the open issue tracking Developer ID notarization and Authenticode
-signing, which wait on signing credentials the project does not
+#365, which tracks Developer ID notarization and Authenticode
+signing; both wait on signing credentials the project does not
 hold yet.
 
 One-time setup, maintainer only: enable the project in CircleCI
