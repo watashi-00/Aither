@@ -23,6 +23,11 @@ on:
         required: false
         default: ""
         type: string
+      release_build:
+        description: Build release artifacts. Release builds restore dependency caches only under release-only keys, verify the restored Lua tree against its content manifest before use, and skip the npm and Windows vcpkg caches, so nothing a pull request or branch run cached feeds a publish job.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -48,10 +53,16 @@ jobs:
           ref: ${{ inputs.checkout_ref }}
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: ${{ !inputs.release_build }}
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: sdks/aither-js/package-lock.json
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: inputs.release_build
+        with:
+          node-version: "22"
 
       - name: Cache Lua 5.5 runtime
         if: runner.os == 'Linux'
@@ -59,7 +70,11 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-${{ matrix.platform }}-ubuntu2204-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+          key: ${{ inputs.release_build && 'release-' || '' }}lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-${{ matrix.platform }}-ubuntu2204-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+
+      - name: Verify restored release Lua cache
+        if: inputs.release_build && runner.os == 'Linux' && steps.lua-cache.outputs.cache-hit == 'true'
+        run: python3 scripts/ci/cache_manifest.py verify native/.deps/lua-5.5.1
 
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
@@ -86,13 +101,15 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-win32-x64-windows2022-msvc-release-md-o2-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
+          key: ${{ inputs.release_build && 'release-' || '' }}lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-win32-x64-windows2022-msvc-release-md-o2-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
 
       # Prepared vcpkg tree with OpenSSL already installed. The binary
       # cache alone still recompiled OpenSSL on cache hits, so cache
       # the installed tree and skip clone, bootstrap, and install.
+      # Skipped on release builds: the tree is cloned and built from
+      # the pinned vcpkg revision instead of restored.
       - name: Cache Windows vcpkg tree
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !inputs.release_build
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -106,6 +123,15 @@ jobs:
             !${{ runner.temp }}/aither-vcpkg/downloads
             !${{ runner.temp }}/aither-vcpkg/downloads/**
           key: windows-vcpkg-tree-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-windows-core
+
+      - name: Verify restored release Lua cache (Windows)
+        if: inputs.release_build && runner.os == 'Windows' && steps.lua-windows-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          python scripts/ci/cache_manifest.py verify native/.deps/lua-5.5.1
+          if ($LASTEXITCODE -ne 0) {
+            throw "Restored release Lua cache failed content verification."
+          }
 
       - name: Install Windows native dependencies
         if: runner.os == 'Windows'
@@ -168,6 +194,19 @@ jobs:
             "-DAITHER_LUA_RUNTIME_LIBRARY:FILEPATH=$luaRuntime"
           if ($LASTEXITCODE -ne 0) {
             throw "Native CMake configuration failed."
+          }
+
+      - name: Record release Lua cache content manifest
+        if: inputs.release_build && runner.os == 'Linux'
+        run: python3 scripts/ci/cache_manifest.py write native/.deps/lua-5.5.1
+
+      - name: Record release Lua cache content manifest (Windows)
+        if: inputs.release_build && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python scripts/ci/cache_manifest.py write native/.deps/lua-5.5.1
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not record the release Lua cache content manifest."
           }
 
       - name: Install JavaScript SDK dependencies

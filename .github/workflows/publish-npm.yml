@@ -38,6 +38,11 @@ jobs:
       release_version: ${{ inputs.release_version || '' }}
       darwin_tag: ${{ inputs.darwin_tag || '' }}
       release_commit: ${{ inputs.release_commit || '' }}
+    permissions:
+      contents: read
+      # Ceiling for the reusable publish job, which mints the OIDC
+      # token npm provenance signing needs.
+      id-token: write
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}

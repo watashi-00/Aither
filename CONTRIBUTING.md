@@ -182,6 +182,55 @@ every registry. The boundary is one checksummed artifact:
 3. Manual publish or packaging runs pass `darwin_tag` naming the
    release tag CircleCI built; darwin is never built on demand.
 
+Publish jobs run behind protected environments with a required
+reviewer (`maven-central` for Maven Central, `npm` for npm), so the
+registry secrets are only exposed after approval. Release builds
+restore dependency caches only under release-only cache keys and
+verify the restored tree against the SHA-256 content manifest the
+previous release recorded inside it (`scripts/ci/cache_manifest.py`)
+before reuse; the Docker publish job and the Maven publish job
+restore no cache at all. Third-party actions are pinned by commit
+SHA with a version comment and third-party build images by digest;
+Dependabot proposes the bumps.
+
+## Verifying release artifacts
+
+Every published artifact carries a keyless Sigstore signature or
+provenance attestation tied to the GitHub Actions workflow identity
+that produced it. No long-lived signing key exists.
+
+npm packages publish with provenance. Verify an installed tree with
+`npm audit signatures`, or inspect the attestation on the package
+page at npmjs.com, which names the source repository, commit, and
+workflow run.
+
+The Docker image is signed by digest. Verify the digest you pulled:
+
+```sh
+cosign verify watashi00/aither@sha256:<digest> \
+  --certificate-identity-regexp \
+    'https://github.com/watashi-00/Aither/.github/workflows/publish-docker.yml@.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Each GitHub Release asset, `SHA256SUMS.txt` included, ships a
+`<asset>.cosign.bundle` next to it:
+
+```sh
+cosign verify-blob <asset> --bundle <asset>.cosign.bundle \
+  --certificate-identity-regexp \
+    'https://github.com/watashi-00/Aither/.github/workflows/release-assets.yml@.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --check SHA256SUMS.txt
+```
+
+Java artifacts on Maven Central carry the project's GPG signatures,
+as Central requires. The native binaries inside the npm tarballs
+and jars are ad-hoc signed on macOS and unsigned on Windows; see
+the open issue tracking Developer ID notarization and Authenticode
+signing, which wait on signing credentials the project does not
+hold yet.
+
 One-time setup, maintainer only: enable the project in CircleCI
 (Projects, Aither, Set up, use the `.circleci/config.yml` in the repo,
 branch `main`), create a CircleCI project API token with Read Only

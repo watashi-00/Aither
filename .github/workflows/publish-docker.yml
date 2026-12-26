@@ -45,6 +45,9 @@ on:
 
 permissions:
   contents: read
+  # Lets cosign sign the pushed image digest keylessly through
+  # Sigstore after a publish.
+  id-token: write
 
 concurrency:
   group: publish-docker-${{ github.ref }}
@@ -120,7 +123,13 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # No layer cache here: this job holds the Docker Hub secret,
+      # so the release image builds from the pinned base image and
+      # the checked-out tree only, never from a cache a pull request
+      # or branch run wrote. The CI docker job keeps its own cache
+      # scope for speed.
       - name: Build image (publish only when verified as a release)
+        id: build
         if: steps.release.outputs.publish != 'true' || steps.secrets.outputs.configured == 'true'
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
@@ -130,10 +139,24 @@ jobs:
           push: ${{ steps.release.outputs.publish == 'true' }}
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
-          cache-from: type=gha,scope=aither-service-image
-          cache-to: type=gha,scope=aither-service-image,mode=max
           provenance: ${{ steps.release.outputs.publish == 'true' }}
           sbom: ${{ steps.release.outputs.publish == 'true' }}
+
+      - name: Install cosign
+        if: steps.release.outputs.publish == 'true' && steps.secrets.outputs.configured == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+
+      # Keyless signing tied to this workflow identity; the
+      # signature lands next to the image on Docker Hub and verifies
+      # against the digest, not a mutable tag. See CONTRIBUTING.md,
+      # "Verifying release artifacts".
+      - name: Sign published image digest with cosign
+        if: steps.release.outputs.publish == 'true' && steps.secrets.outputs.configured == 'true'
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "watashi00/aither@${IMAGE_DIGEST}"
 
       - name: Update Docker Hub overview
         if: steps.release.outputs.publish == 'true' && steps.secrets.outputs.configured == 'true'

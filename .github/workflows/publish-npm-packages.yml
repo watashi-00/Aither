@@ -118,6 +118,7 @@ jobs:
       # the release path; the full SDK matrix already runs on pull
       # requests through the orchestrator.
       native_only: true
+      release_build: true
     permissions:
       contents: read
 
@@ -138,6 +139,14 @@ jobs:
     if: github.event_name == 'release' || (github.event_name == 'push' && startsWith(github.ref_name, 'npm-v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     needs: [verify-release, validate]
     runs-on: ubuntu-22.04
+    # Protected environment, like maven-central: a required reviewer
+    # approves before this job starts and before the npm token is
+    # exposed to it. id-token: write lets npm sign the provenance
+    # attestation for every tarball through Sigstore.
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       published: ${{ steps.publish.outputs.published }}
       artifact_hashes: ${{ steps.publish.outputs.artifact_hashes }}
@@ -243,6 +252,7 @@ jobs:
             echo "Publishing $package_name..."
             npm publish "$GITHUB_WORKSPACE/$tarball" \
               --access public \
+              --provenance \
               --registry=https://registry.npmjs.org
             published_integrity="$(npm view "$npm_name@$RELEASE_VERSION" \
               dist.integrity --registry=https://registry.npmjs.org)"

@@ -578,8 +578,8 @@ jobs:
       - name: Build hardened service image
         run: |
           docker buildx build --load --tag aither-service:ci \
-            --cache-from type=gha,scope=aither-service-image \
-            --cache-to type=gha,scope=aither-service-image,mode=max,ignore-error=true \
+            --cache-from type=gha,scope=aither-service-image-ci \
+            --cache-to type=gha,scope=aither-service-image-ci,mode=max,ignore-error=true \
             --file deploy/docker/Dockerfile .
 
       - name: Smoke-test read-only non-root container

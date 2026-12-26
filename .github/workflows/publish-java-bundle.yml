@@ -140,7 +140,11 @@ jobs:
         with:
           ref: ${{ inputs.checkout_ref }}
 
+      # The Maven cache is restored only for pull request devkit
+      # builds. Release builds (include_darwin) resolve dependencies
+      # fresh, so no cache a branch run wrote feeds the publish job.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: ${{ !inputs.include_darwin }}
         with:
           distribution: temurin
           java-version: "17"
@@ -149,6 +153,12 @@ jobs:
             sdks/aither-java/**/pom.xml
             examples/quickstart/java/pom.xml
 
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: inputs.include_darwin
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4 # v1.13.1
 
       - name: Cache Lua 5.5 Windows runtime
@@ -156,7 +166,16 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-windows-x64-windows2022-msvc-release-md-o2-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
+          key: ${{ inputs.include_darwin && 'release-' || '' }}lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-windows-x64-windows2022-msvc-release-md-o2-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
+
+      - name: Verify restored release Lua cache (Windows)
+        if: inputs.include_darwin && steps.lua-windows-cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          python scripts/ci/cache_manifest.py verify native/.deps/lua-5.5.1
+          if ($LASTEXITCODE -ne 0) {
+            throw "Restored release Lua cache failed content verification."
+          }
 
       - name: Build Windows native libraries
         shell: pwsh
@@ -256,6 +275,15 @@ jobs:
             throw "Windows native TLS integration tests failed."
           }
 
+      - name: Record release Lua cache content manifest (Windows)
+        if: inputs.include_darwin
+        shell: pwsh
+        run: |
+          python scripts/ci/cache_manifest.py write native/.deps/lua-5.5.1
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not record the release Lua cache content manifest."
+          }
+
       - name: Package and smoke-test Java modules on Windows
         shell: pwsh
         run: |
@@ -298,15 +326,20 @@ jobs:
       # Same key as the runtime layer: stock Lua commit, platform,
       # compiler and flags, plus the setup script hash.
       - name: Cache Lua built against manylinux2014
+        id: lua-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-manylinux2014-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+          key: ${{ inputs.include_darwin && 'release-' || '' }}lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-manylinux2014-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Verify restored release Lua cache
+        if: inputs.include_darwin && steps.lua-cache.outputs.cache-hit == 'true'
+        run: python3 scripts/ci/cache_manifest.py verify native/.deps/lua-5.5.1
 
       - name: Build Linux native libraries against glibc 2.17
         shell: bash
@@ -360,13 +393,17 @@ jobs:
         shell: bash
         run: |
           # The manylinux container build leaves root-owned outputs.
-          sudo chown -R "$(id -u)" build/native
+          sudo chown -R "$(id -u)" build/native native/.deps/lua-5.5.1
           bash scripts/strip-and-check-linux-native.sh \
             build/native/libaither_java.so \
             build/native/libaither_shim.so \
             build/native/liblua5.5.so.0 \
             build/native/lua/aither/transport/_native.so \
             build/native/lua/aither/fs/_native.so
+
+      - name: Record release Lua cache content manifest
+        if: inputs.include_darwin
+        run: python3 scripts/ci/cache_manifest.py write native/.deps/lua-5.5.1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -390,10 +427,11 @@ jobs:
           ref: ${{ inputs.checkout_ref }}
 
       - name: Cache Lua built against manylinux2014
+        id: lua-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
-          key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-arm64-manylinux2014-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
+          key: ${{ inputs.include_darwin && 'release-' || '' }}lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-arm64-manylinux2014-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
 
       # Microsoft OpenJDK on ARM64: no cached Temurin on this runner
       # image and the Adoptium API is its download path. Same Java
@@ -403,6 +441,10 @@ jobs:
           distribution: microsoft
           java-version: "17"
           verify-signature: true
+
+      - name: Verify restored release Lua cache
+        if: inputs.include_darwin && steps.lua-cache.outputs.cache-hit == 'true'
+        run: python3 scripts/ci/cache_manifest.py verify native/.deps/lua-5.5.1
 
       - name: Build Linux ARM64 native libraries against glibc 2.17
         shell: bash
@@ -455,13 +497,17 @@ jobs:
       - name: Strip and check Linux ARM64 native libraries
         shell: bash
         run: |
-          sudo chown -R "$(id -u)" build/native
+          sudo chown -R "$(id -u)" build/native native/.deps/lua-5.5.1
           bash scripts/strip-and-check-linux-native.sh \
             build/native/libaither_java.so \
             build/native/libaither_shim.so \
             build/native/liblua5.5.so.0 \
             build/native/lua/aither/transport/_native.so \
             build/native/lua/aither/fs/_native.so
+
+      - name: Record release Lua cache content manifest
+        if: inputs.include_darwin
+        run: python3 scripts/ci/cache_manifest.py write native/.deps/lua-5.5.1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -785,10 +831,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          cache: maven
-          cache-dependency-path: |
-            sdks/aither-java/**/pom.xml
-            examples/quickstart/java/pom.xml
+          # No Maven cache in this job: it holds the Central and GPG
+          # secrets, so it resolves every dependency fresh instead of
+          # restoring a cache a branch run could have written.
           server-id: central
           server-username-env-var: CENTRAL_USERNAME
           server-password-env-var: CENTRAL_PASSWORD
