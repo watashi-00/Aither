@@ -266,7 +266,7 @@ are part of the upcoming 0.9.0 release: they are not in the published
 from a CI-built artifact or a local install until 0.9.0 is published.
 A static extension is declared in the consumer code itself:
 
-```java
+```java no-compile
 import io.aither.sdk.runtime.AitherExtensions;
 import io.aither.sdk.runtime.AitherRuntime;
 
@@ -931,7 +931,7 @@ The binary SDK embeds the Lua interpreter and Aither Runtime; extension source
 files remain separate and are loaded at runtime. The Java SDK provides typed,
 fluent options for extension discovery and calls:
 
-```java
+```java no-compile
 import java.nio.file.Path;
 import java.util.List;
 import io.aither.sdk.runtime.ExtensionLoadOptions;

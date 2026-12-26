@@ -361,12 +361,13 @@ Lua validation, provider, and adapter failures are raised to the caller.
 Asynchronous scheduler submission can additionally return `nil` and a bounded
 error code when it cannot accept work. The C Shim maps boundary failures to its
 status enum. Java argument validation uses Java exceptions; Runtime failures
-propagate as runtime exceptions, with checked failures wrapped by the SDK.
-The HTTP service returns JSON error codes and HTTP statuses, and intentionally
-redacts internal provider details. There is no shared cross-language error
-taxonomy. Language-specific clients must preserve
-failure-vs-success behavior and report errors using their documented native
-error types; the C Shim and HTTP service retain their own status/code sets.
+propagate as `io.aither.sdk.error.AitherException` with a structured
+`AitherErrorCode`, category, and retryable flag, frozen in
+[java-api-freeze.md](java-api-freeze.md). The HTTP service returns JSON
+error codes and HTTP statuses, and intentionally redacts internal provider
+details. Wire error codes are shared across surfaces; each language client
+preserves failure-vs-success behavior and reports errors using its documented
+native error type.
 
 ## Compatibility policy
 

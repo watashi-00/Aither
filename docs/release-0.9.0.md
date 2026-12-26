@@ -409,9 +409,30 @@ exist.
   native paths at the addon that should actually load or remove them
   to use candidate resolution.
 
-No public API was removed in this release. The explicit-path
-`loadExtension(String, Class)` overload and the dynamic proxy path for
-runtime-discovered extensions remain valid.
+- The Java public API is frozen for 1.0.0 (#356, #357), recorded in
+  `docs/java-api-freeze.md` with the checked-in listing at
+  `sdks/aither-java/api/java-api.txt` enforced in CI. Runtime failures
+  now throw `io.aither.sdk.error.AitherException` with a structured
+  `AitherErrorCode`, category, and retryable flag instead of
+  `IllegalStateException` with the code only in the message; messages
+  no longer carry the `Aither invoke failed: <method>:` or leading
+  `code:` prefixes. Closed-set record components are enums instead of
+  strings beside an enum (`ChatMessage.role`, `ChatStreamEvent.type`,
+  `ContentPart.type`, `AgentEvent.type`,
+  `ObservabilityEvent.outcome` and `stopReason`), `typedRole()` and
+  `typedType()` are removed, `AitherRuntime.stop(Map)` is
+  `stop(RuntimeStopMode, Duration)`, `ServiceException.errorCode()`
+  returns the structured code with `rawErrorCode()` for the wire
+  string, and `AgentRunError` carries the structured code plus
+  `rawCode`. Public packages are `@NullMarked` with `@Nullable`
+  where null is contractual, adding the annotations-only JSpecify
+  dependency. Migration: catch `AitherException` and branch on
+  `code()` instead of message text, compare enum components against
+  constants, and see the freeze document for the full registry and
+  migration list.
+
+The explicit-path `loadExtension(String, Class)` overload and the
+dynamic proxy path for runtime-discovered extensions remain valid.
 
 ## Maven Central quota check
 

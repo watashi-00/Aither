@@ -58,6 +58,26 @@ jobs:
       - name: Package Java SDK modules
         run: mvn -B -f sdks/aither-java/build/pom.xml clean install
 
+      # The frozen Java surface (#356): the checked-in listing must
+      # match the compiled classes, the error registry table must
+      # match the enum, and the Java guide examples must compile
+      # against the built SDK. One leg proves it; the surface is the
+      # same on every leg.
+      - name: Check Java API listing and guide examples
+        if: matrix.os == 'ubuntu-22.04' && matrix.java-version == '21'
+        shell: bash
+        run: |
+          python3 scripts/java-api-snapshot.py --check
+          mvn -B -q -f sdks/aither-java/build/pom.xml \
+            dependency:build-classpath \
+            -Dmdep.outputFile=target/guide-classpath.txt
+          classpath="$(find sdks/aither-java -path '*/target/classes' \
+            -type d | tr '\n' ':')"
+          classpath="${classpath}$(cat sdks/aither-java/runtime/target/guide-classpath.txt)"
+          classpath="${classpath}:$(cat sdks/aither-java/service-client/target/guide-classpath.txt)"
+          classpath="${classpath}:$(cat sdks/aither-java/spring-ai/target/guide-classpath.txt)"
+          python3 scripts/check-java-guides.py --classpath "$classpath"
+
       # Main-class smoke test, not a Surefire test: run it explicitly
       # on every matrix leg. This is the Java-to-native integration
       # proof for this layer.
