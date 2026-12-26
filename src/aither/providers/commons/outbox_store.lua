@@ -2,6 +2,8 @@ local FileSystem = require("aither.fs")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
 local Cancellation = require("aither.transport.cancellation")
+local MetadataFilter = require(
+    "aither.providers.commons.metadata_filter")
 
 local OutboxStore = {}
 
@@ -136,7 +138,8 @@ local function validate_state(state, kind)
                 error("Outbox state contains invalid session tool messages", 3)
             end
         else
-            if operation.action ~= "upsert" and operation.action ~= "delete" then
+            if operation.action ~= "upsert" and operation.action ~= "delete"
+                and operation.action ~= "delete_matching" then
                 error("Outbox state contains an unsupported vector operation", 3)
             end
             local arguments = operation.arguments
@@ -148,6 +151,12 @@ local function validate_state(state, kind)
             end
             if operation.action == "delete" and type(arguments.document_ids) ~= "table" then
                 error("Outbox state contains invalid vector document IDs", 3)
+            end
+            if operation.action == "delete_matching"
+                and (type(arguments.filter) ~= "table"
+                    or type(arguments.exclude_ids) ~= "table") then
+                error("Outbox state contains invalid delete_matching "
+                    .. "arguments", 3)
             end
         end
         previous_sequence = operation.sequence
@@ -238,6 +247,14 @@ local function call_remote(kind, remote, operation, call_options)
 
         if operation.action == "upsert" then
             return remote:upsert(arguments.entries, options)
+        end
+        if operation.action == "delete_matching" then
+            local exclude_ids = {}
+            for _, id in ipairs(arguments.exclude_ids) do
+                exclude_ids[id] = true
+            end
+            options.exclude_ids = exclude_ids
+            return remote:delete_matching(arguments.filter, options)
         end
         return remote:delete(arguments.document_ids, options)
     end)
@@ -375,10 +392,17 @@ function OutboxStore.new(kind, remote, options)
         if not valid then
             fail_initialization(tostring(state_error))
         end
-        if kind == "vector" and type(remote.delete) ~= "function" then
+        if kind == "vector" then
             for _, operation in ipairs(state.operations) do
-                if operation.action == "delete" then
+                if operation.action == "delete"
+                    and type(remote.delete) ~= "function" then
                     fail_initialization("Outbox state has pending deletes but remote VectorStore does not support delete")
+                end
+                if operation.action == "delete_matching"
+                    and type(remote.delete_matching) ~= "function" then
+                    fail_initialization("Outbox state has pending "
+                        .. "delete_matching operations but remote "
+                        .. "VectorStore does not support delete_matching")
                 end
             end
         end
@@ -503,7 +527,8 @@ function OutboxStore.new(kind, remote, options)
             return false, save_error
         end
         local flush_result = flush(false, call_options)
-        if kind == "vector" and action == "delete" then
+        if kind == "vector"
+            and (action == "delete" or action == "delete_matching") then
             if flush_result.last_delivered_sequence == sequence
                 and type(flush_result.last_delivered_result) == "number" then
                 return flush_result.last_delivered_result
@@ -607,6 +632,50 @@ function OutboxStore.new(kind, remote, options)
                 return enqueue("delete", {
                     document_ids = document_ids,
                     options = options
+                })
+            end
+        end
+        -- delete_matching queues like delete, so chunked indexing
+        -- stale-chunk cleanup and chunk deletion on delete_documents
+        -- keep their ordering behind queued upserts instead of the
+        -- wrapper hiding the capability. The exclude_ids set is
+        -- stored as a sorted array, the JSON form of the set.
+        if type(remote.delete_matching) == "function" then
+            store.delete_matching = function(_, filter, options)
+                local normalized = MetadataFilter.validate(
+                    filter, "Outbox VectorStore")
+                if normalized == nil then
+                    error("Outbox VectorStore delete_matching requires "
+                        .. "a filter", 2)
+                end
+                local exclude_ids = {}
+                local exclude_set = options and options.exclude_ids
+                if exclude_set ~= nil then
+                    if type(exclude_set) ~= "table" then
+                        error("Outbox VectorStore delete_matching "
+                            .. "exclude_ids must be a set of document "
+                            .. "IDs", 2)
+                    end
+                    for id in pairs(exclude_set) do
+                        if not Validation.is_non_empty_string(id) then
+                            error("Outbox VectorStore delete_matching "
+                                .. "exclude_ids must be a set of "
+                                .. "document IDs", 2)
+                        end
+                        exclude_ids[#exclude_ids + 1] = id
+                    end
+                    table.sort(exclude_ids)
+                end
+                local call_options = {}
+                for key, value in pairs(options or {}) do
+                    if key ~= "exclude_ids" then
+                        call_options[key] = value
+                    end
+                end
+                return enqueue("delete_matching", {
+                    filter = normalized,
+                    exclude_ids = JSON.array(exclude_ids),
+                    options = call_options
                 })
             end
         end

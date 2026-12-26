@@ -1,6 +1,7 @@
 local Aither = require("aither")
 local HostBootstrap = require("aither.host.bootstrap")
 local OutboxStore = require("aither.providers.commons.outbox_store")
+local MemoryVectorStore = require("aither.providers.memory.vector_store")
 
 local function new_path()
     local path = os.tmpname()
@@ -363,6 +364,93 @@ do
     assert(recovered:retry_pending({ force = true }).delivered == 0)
     assert(#session_backend.history == 2)
     recovered:close()
+    remove_path(path)
+end
+
+
+-- delete_matching queues through the outbox like delete, honoring
+-- exclude_ids, so chunked indexing cleanup and chunk deletion keep
+-- their order behind queued upserts instead of being hidden.
+do
+    local path = new_path()
+    local remote = MemoryVectorStore.new()
+    local store = OutboxStore.new("vector", remote, {
+        path = path,
+        retry_base_delay = 3600,
+        retry_max_delay = 7200
+    })
+    assert(type(store.delete_matching) == "function")
+    local function chunk(id, source)
+        return {
+            document = {
+                id = id,
+                text = "chunk " .. id,
+                metadata = { aither_source_id = source }
+            },
+            vector = { 1, 0 },
+            model = "test-model",
+            dimensions = 2
+        }
+    end
+    assert(store:upsert({
+        chunk("doc#chunk-1", "doc"),
+        chunk("doc#chunk-2", "doc"),
+        chunk("other#chunk-1", "other")
+    }, { timeout = 2 }) == true)
+    assert(store:status().pending == 0)
+    -- Synchronous delivery returns the removed count and keeps the
+    -- excluded chunk.
+    assert(store:delete_matching(
+        { aither_source_id = "doc" },
+        { timeout = 2, exclude_ids = { ["doc#chunk-2"] = true } }
+    ) == 1)
+    local remaining = remote:search({ 1, 0 }, {
+        limit = 10, model = "test-model", dimensions = 2 })
+    assert(#remaining == 2)
+    assert_error(function()
+        store:delete_matching(nil, { timeout = 2 })
+    end, "requires a filter")
+    assert_error(function()
+        store:delete_matching({ ["bad.key"] = "x" }, { timeout = 2 })
+    end, "metadata filter keys")
+    store:close()
+
+    -- A queued delete_matching survives reopening and delivers
+    -- after the upsert queued ahead of it.
+    local failing_remote = MemoryVectorStore.new()
+    assert(failing_remote:upsert({
+        chunk("other#chunk-1", "other")
+    }) ~= false)
+    local real_delete_matching = failing_remote.delete_matching
+    local fail_matching = true
+    failing_remote.delete_matching = function(...)
+        if fail_matching then
+            error("remote unavailable")
+        end
+        return real_delete_matching(...)
+    end
+    local queued = OutboxStore.new("vector", failing_remote, {
+        path = path,
+        retry_base_delay = 3600,
+        retry_max_delay = 7200
+    })
+    local queued_count, queued_reason = queued:delete_matching(
+        { aither_source_id = "other" }, { timeout = 2 })
+    assert(queued_count == 0)
+    assert(queued_reason == "queued in local outbox")
+    assert(queued:status().pending == 1)
+    queued:close()
+    fail_matching = false
+    local reopened = OutboxStore.new("vector", failing_remote, {
+        path = path,
+        retry_base_delay = 3600,
+        retry_max_delay = 7200
+    })
+    assert(reopened:status().pending == 1)
+    assert(reopened:retry_pending({ force = true }).delivered == 1)
+    assert(#failing_remote:search({ 1, 0 }, {
+        limit = 10, model = "test-model", dimensions = 2 }) == 0)
+    reopened:close()
     remove_path(path)
 end
 

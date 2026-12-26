@@ -126,9 +126,9 @@ and apply their data-retention policy.
 In outbox mode, each mutation is persisted locally before it is acknowledged;
 the remote write is then attempted immediately. Failed deliveries remain
 pending and use exponential backoff capped by `retry_max_delay`. Session
-appends carry a stable persisted idempotency key; vector upserts and deletes
-are replayed in order. `Runtime:start()` attempts to recover due work after a
-restart. Hosts should call `Runtime:retry_persistence()` periodically to keep
+appends carry a stable persisted idempotency key; vector upserts, deletes,
+and `delete_matching` operations are replayed in order. `Runtime:start()`
+attempts to recover due work after a restart. Hosts should call `Runtime:retry_persistence()` periodically to keep
 retrying while idle; the core does not create a background thread. Retry
 results and pending/failure state are available through
 `Runtime:retry_persistence()` and `Runtime:persistence_status()`. Both return
@@ -143,9 +143,10 @@ SDKs expose the same fields as typed `PersistenceStatus` and
 The outbox is not a local read fallback. Session loads still go to the
 configured remote store and fail while that session has undelivered writes.
 Vector searches always go to the remote VectorStore; pending vectors are never
-searched locally. A queued vector deletion returns zero until a remote
-deletion count is confirmed. `index_documents` counts documents accepted by
-the configured store, which in outbox mode means durably accepted locally,
+searched locally. A queued vector deletion or `delete_matching` returns zero
+until a remote deletion count is confirmed, so chunked indexing and deleting
+a chunked source keep working through the outbox, in queue order.
+`index_documents` counts documents accepted by the configured store, which in outbox mode means durably accepted locally,
 not necessarily delivered remotely yet. `clear` and `delete` session mutations
 are also queued and delivered in order.
 
