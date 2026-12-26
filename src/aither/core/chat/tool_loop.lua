@@ -271,6 +271,7 @@ local function start_state(
     provider_options.timeout = runtime.config.timeout
     provider_options.total_timeout = runtime.config.total_timeout
     Cancellation.with_predicate(provider_options)
+    provider_options._aither_streaming_provider = nil
     provider_options.max_repairs = nil
     provider_options.response_format = copy_value(response_format)
     if #tools > 0 then
@@ -325,6 +326,7 @@ local function start_state(
         tool_messages = {},
         tool_events = {},
         response_format = copy_value(response_format),
+        streaming_provider = options._aither_streaming_provider == true,
         max_repairs = max_repairs or 0,
         repairs = 0,
         steps = 0,
@@ -1177,9 +1179,10 @@ function ToolLoop.complete_turn(
     return complete_with_state(state)
 end
 
-function ToolLoop.complete(runtime, messages, options, context)
+function ToolLoop.complete(
+    runtime, messages, options, context, allowed_tool_names)
     local response = ToolLoop.complete_turn(
-        runtime, messages, options, nil, nil, context)
+        runtime, messages, options, allowed_tool_names, nil, context)
     return response
 end
 
@@ -1831,6 +1834,13 @@ function AgentStream:close()
     end
     self.pending_approvals = nil
     self.pending_host = nil
+    if self.provider_stream then
+        local provider_stream = self.provider_stream
+        self.provider_stream = nil
+        pcall(function()
+            provider_stream:close()
+        end)
+    end
 end
 
 local function agent_entry_outcome(entry, ok, content, error_code, retryable)
@@ -1922,6 +1932,73 @@ function AgentStream:_begin_step()
     self.phase = "provider"
 end
 
+-- Provider step over the streaming transport, for hosts whose event
+-- loop must not block on a synchronous provider call (the standalone
+-- HTTP service). Semantics match request_chat: one provider call, the
+-- same deadline and cancellation boundaries, and the completed
+-- response drives tools or structured-output repair. Deltas are
+-- queued as agent events; reasoning deltas are dropped here because
+-- they are not user-visible text.
+local function request_chat_stream(agent_stream, state)
+    local stream = open_provider_stream(state)
+    agent_stream.provider_stream = stream
+    local function close_stream()
+        if agent_stream.provider_stream == stream then
+            agent_stream.provider_stream = nil
+        end
+        pcall(function()
+            stream:close()
+        end)
+    end
+    while true do
+        local stream_ok, event = pcall(function()
+            return stream:next()
+        end)
+        if not stream_ok then
+            local code = Observability.error_code(event, "provider_error")
+            emit_stream_segment(state, outcome_for_code(code), code)
+            close_stream()
+            error(event, 0)
+        end
+        if not event then
+            emit_stream_segment(state, "error", "stream_ended")
+            close_stream()
+            error("Chat provider stream ended before completion", 2)
+        end
+        if event.type == "delta" then
+            if type(event.content) ~= "string" then
+                emit_stream_segment(state, "error", "provider_error")
+                close_stream()
+                error("Chat provider returned an invalid stream event", 2)
+            end
+            agent_stream:_queue({
+                type = "delta",
+                step = agent_stream.steps,
+                content = event.content
+            })
+        elseif event.type == "reasoning_delta" then
+            -- Not user-visible; see the header comment.
+        elseif event.type == "completed" then
+            local valid_response, response = pcall(
+                Contract.validate_response, event.response)
+            if not valid_response then
+                emit_stream_segment(state, "error", "provider_error")
+                close_stream()
+                error(response, 0)
+            end
+            emit_stream_segment(state, "success", nil, response)
+            close_stream()
+            observe_provider_response(state, response)
+            remaining_seconds(state)
+            return response
+        else
+            emit_stream_segment(state, "error", "provider_error")
+            close_stream()
+            error("Chat provider returned an invalid stream event", 2)
+        end
+    end
+end
+
 function AgentStream:_provider_step()
     local state = self.state
     local agent = state.agent
@@ -1937,7 +2014,12 @@ function AgentStream:_provider_step()
         })
         return
     end
-    local ok, response = pcall(request_chat, state)
+    local ok, response
+    if state.streaming_provider then
+        ok, response = pcall(request_chat_stream, self, state)
+    else
+        ok, response = pcall(request_chat, state)
+    end
     if not ok then
         self:_finish_error(response)
         return

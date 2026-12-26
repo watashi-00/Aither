@@ -24,21 +24,24 @@ extension contract is in [extensions.md](extensions.md).
 
 | Capability | Lua Runtime | Native C Shim | Java typed API | JavaScript typed API | Extension access | Standalone HTTP |
 | --- | --- | --- | --- | --- | --- | --- |
-| Chat and streaming | Yes; pull-based | Generic Runtime dispatch | Yes; pull-based | Yes; async iterable | Uses documented Lua Runtime methods when the Runtime is running; no automatic event broadcast | Stateless text chat; JSON and SSE |
-| Agent loop | Yes; `run_agent` and pull-based `agent_stream`, per Aitheron or stateless | Generic Runtime dispatch | Yes; `runAgent`/`agentStream` and Aitheron `run`/`agentStream` | Yes; `runAgent`/`agentStream` and Aitheron `run`/`agentStream` | Uses documented Lua Runtime methods when the Runtime is running | Not exposed |
+| Chat and streaming | Yes; pull-based | Generic Runtime dispatch | Yes; pull-based | Yes; async iterable | Uses documented Lua Runtime methods when the Runtime is running; no automatic event broadcast | Stateless chat with typed content, named operator tools, and structured output; JSON and SSE |
+| Agent loop | Yes; `run_agent` and pull-based `agent_stream`, per Aitheron or stateless | Generic Runtime dispatch | Yes; `runAgent`/`agentStream` and Aitheron `run`/`agentStream` | Yes; `runAgent`/`agentStream` and Aitheron `run`/`agentStream` | Uses documented Lua Runtime methods when the Runtime is running | Stateless `POST /v1/agent/run` over operator-allowlisted Lua tools; no Aitheron, approval, host dispatch, transcript, or agent stream |
 | Embeddings and batches | Yes | Generic Runtime dispatch | Yes | Yes | Calls documented Runtime methods | Yes |
 | Indexing and retrieval | Yes, including chunking, metadata filters, `min_score`, and delete when the store supports it | Generic Runtime dispatch | Index (with chunking options), retrieve (typed `RetrieveOptions` with metadata filter and `minScore`), and delete | Index (with chunking options), retrieve (with metadata filter and `min_score`), and delete | Calls documented Runtime methods | Index (with chunking options), retrieve (with metadata filter and `min_score`), and delete |
 | Aitherons and sessions | Aitherons plus an independent SessionStore | Generic Runtime dispatch | Resident Aitherons, typed SessionStore configuration, and session deletion | Typed Aitheron lifecycle and session operations | Calls documented Runtime methods | Not exposed |
 | Context budget token counting | Function, registered-name, or fixed-ratio counter, per Runtime or per Aitheron | Generic Runtime dispatch | Named or fixed-ratio `TokenCounter`, per Runtime or per Aitheron | Named or fixed-ratio `tokenCounter`, per Runtime or per Aitheron | Registers named counters before start | Not exposed |
 | History compaction and long-term memory | Yes; per-Aitheron `compaction` and `memory` config, `aitheron_remember`, accounting in the context usage snapshot | Generic Runtime dispatch | Yes; `AitheronCompactionConfig` and `AitheronMemoryConfig` on `AitheronConfig`, `Aitheron.remember`, accounting in `contextUsageSnapshot()` | Yes; `compaction` and `memory` on `AitheronConfiguration`, `remember`, accounting in `contextUsageSnapshot()` | Calls documented Runtime methods | Not exposed |
-| Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Typed status and retry result records | Calls documented Runtime methods | Status route; no retry route |
+| Persistence status | Pending and failed write status, plus retry | Generic Runtime dispatch | Typed status records and retry results | Typed status and retry result records | Calls documented Runtime methods | Status route and admin-scoped retry route |
 | Extensions | Load, read declaration documents, inspect capabilities, and invoke operations | Generic Runtime dispatch | Load, read declaration documents, and invoke operations | Load, read declaration documents, and invoke operations | Declared operations and capabilities are invocable through the Runtime | No extension invocation route |
 | Testing tooling | Fake provider, record/replay, and eval harness | Generic Runtime dispatch | `io.aither.sdk.testing.FakeProvider` configuration helper | `fakeProvider` / `replayProvider` configuration helpers | Uses documented Lua Runtime methods | Not exposed; the fake provider has no worker transport |
 
 The standalone HTTP routes for these operations are `POST /v1/chat`,
-`POST /v1/chat/stream`, `POST /v1/embeddings`,
-`POST /v1/documents/index`, `POST /v1/documents/delete`, `POST /v1/retrieve`, and
-`GET /v1/persistence`. Health and metrics endpoints are operational routes;
+`POST /v1/chat/stream`, `POST /v1/agent/run`, `POST /v1/embeddings`,
+`POST /v1/documents/index`, `POST /v1/documents/delete`,
+`POST /v1/documents/embedding-index-status`, `POST /v1/documents/reindex`,
+`POST /v1/documents/prune-tombstones`, `POST /v1/retrieve`,
+`GET /v1/persistence`, and `POST /v1/persistence/retry`. Health and
+metrics endpoints are operational routes;
 their request and response details are in [service.md](service.md).
 
 Bindings may expose different subsets of the capabilities in the table, but
@@ -57,7 +60,7 @@ These are separate mechanisms, and availability differs by surface:
 | --- | --- | --- | --- | --- | --- |
 | Extension lifecycle | Not applicable | Not applicable | Not applicable | `initialize`, `start`, and `shutdown` callbacks | Not exposed |
 | Provider/tool hooks | `before_provider`, `after_provider`, `before_tool`, `after_tool` | Not in the typed API | Not in the typed API | Register hooks before Runtime start | Not exposed |
-| Chat stream | `delta`, `reasoning_delta`, optional tool-call events, and `completed` | `delta`, `reasoning_delta`, and `completed` | `delta`, `reasoning_delta`, and `completed` | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | `delta` and `completed`; reasoning and internal tool events are not forwarded |
+| Chat stream | `delta`, `reasoning_delta`, optional tool-call events, and `completed` | `delta`, `reasoning_delta`, and `completed` | `delta`, `reasoning_delta`, and `completed` | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | `delta`, tool lifecycle (`tool_call_started`/`tool_call_finished` without arguments or results), and `completed`; reasoning is not forwarded |
 | Agent stream | `step_started`, `step_completed`, tool-call events, `approval_requested`, `tool_calls_requested`, and terminal `completed` or `stopped` | Step, tool lifecycle, approval, and terminal events; host dispatch is internal | Step, tool lifecycle, approval, and terminal events; host dispatch is internal | An extension can use the Lua Runtime stream API; events are not broadcast to every extension | Not exposed |
 | Tool-call event inspection | `Runtime:tool_events()` and Lua stream/scheduled execution events | Through observability `tool` events | Through observability `tool` events | Available through the Runtime method and applicable Lua stream APIs | Not exposed |
 | Bounded observability events | `Runtime:use_event(callback)`, `Runtime:poll_events()`, `Runtime:usage_snapshot()` | `onEvent(handler)`, `pollObservabilityEvents()`, `usageSnapshot()` | `onEvent(handler)`, `pollObservabilityEvents()`, `usageSnapshot()` | Register `runtime:use_event` before start, or poll | Not exposed |
@@ -123,8 +126,10 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   schema results once by default (`max_repairs`); exhausted repairs fail
   with `invalid_structured_output`. Streaming does not repair: its
   completed event carries `parsed` and `max_repairs` must be zero. The
-  standalone HTTP service does not accept `response_format` or
-  `max_repairs`.
+  standalone HTTP service accepts top-level `response_format` and
+  `max_repairs` (at most 8) on chat and agent run, and on chat stream
+  with `max_repairs` zero; repairs run as further streaming provider
+  calls so the service event loop never blocks on a synchronous call.
 - **Cross-provider chat options:** a small provider-neutral option set
   (`temperature`, `top_p`, `max_output_tokens`, `seed`, `stop`) is validated
   against each provider's declared support (`supported_chat_options`).
@@ -146,11 +151,16 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   is never retried. Java exposes the same policy through
   `ProviderResilience`; TypeScript through `ProviderResilienceOptions`.
   See the [provider guide](providers.md) for defaults and error fields.
-- **HTTP chat:** the service accepts stateless plain-text messages with
-  `system`, `user`, or `assistant` roles. It does not accept tool calls,
-  multimodal content, provider/model selection, or internal `_aither_*`
-  options. Generation options are restricted to the configured provider's
-  service allowlist.
+- **HTTP chat:** the service accepts stateless messages with `system`,
+  `user`, `assistant`, or `tool` roles, plain-text or typed text, image,
+  and audio content, assistant `tool_calls`, and tool results, within
+  the service request limits. Reasoning parts, provider/model
+  selection, client-defined tool definitions, and internal `_aither_*`
+  options are refused explicitly. A top-level `tools` array names Lua
+  tools the operator registered and allowlisted; naming one requires
+  the `tools` token scope, and no tool is offered when the field is
+  absent. Generation options are restricted to the configured
+  provider's service allowlist.
 - **Embeddings:** a result contains a model name and a dense vector of finite
   numbers. Batch embedding preserves input order, returns an empty list for
   empty input, and fails the whole operation if an item fails. The Runtime
@@ -264,8 +274,15 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   names. The `on_event`/`onEvent` step observer is isolated like an
   observability listener: a throwing observer never fails the run,
   blocks an approval dispatch, or destroys a terminal result. The
-  standalone HTTP service and scheduled executions do not expose agent
-  runs. See the [concurrency guide](concurrency.md) for batch,
+  standalone HTTP service exposes a stateless agent run
+  (`POST /v1/agent/run`) over the streaming provider transport with the
+  same step, tool, token, duration, structured-output, and tool-retry
+  budgets (service-capped), executing only operator-allowlisted Lua
+  tools the request names under the `tools` token scope; approval,
+  host dispatch, `on_event`, Aitheron history, the transcript, tool
+  results, and an agent stream are not exposed, and naming approval or
+  `on_event` fails explicitly. Scheduled executions do not expose
+  agent runs. See the [concurrency guide](concurrency.md) for batch,
   deadline, cancellation, and overhead semantics.
 - **Extensions:** manifests declare the extension `version`, the targeted
   `aither_version`, and an integer `compatibility` level. The Runtime can

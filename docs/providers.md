@@ -105,8 +105,10 @@ Reasoning text, provider state, and inline media data are excluded
 from observability event payloads even when payload capture is opted
 in, and from recorded fixtures (see [testing](testing.md)). They are
 also excluded from compaction summaries and memory queries. The
-standalone HTTP service stays text-only: it rejects multimodal input
-and strips reasoning from its responses and SSE stream.
+standalone HTTP service accepts text, image, and audio parts within
+its request limits, refuses reasoning parts explicitly with
+`unsupported_content`, and strips reasoning from its responses and
+SSE stream; see [service.md](service.md).
 
 Java hosts build parts with `ContentPart` factories and read them with
 `ChatMessage.parts()` / `textContent()`; JavaScript hosts use the
