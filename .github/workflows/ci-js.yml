@@ -43,11 +43,11 @@ jobs:
           - os: windows-2022
             platform: win32-x64
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.checkout_ref }}
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
           cache: npm
@@ -56,7 +56,7 @@ jobs:
       - name: Cache Lua 5.5 runtime
         if: runner.os == 'Linux'
         id: lua-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
           key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-${{ matrix.platform }}-ubuntu2204-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
@@ -77,13 +77,13 @@ jobs:
             -DLUA_INCLUDE_DIR:PATH="$PWD/native/.deps/lua-5.5.1/include" \
             -DLUA_LIBRARIES:FILEPATH="$PWD/native/.deps/lua-5.5.1/liblua5.5.so.0"
 
-      - uses: step-security/msvc-dev-cmd@v1
+      - uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4 # v1.13.1
         if: runner.os == 'Windows'
 
       - name: Cache Lua 5.5 Windows runtime
         if: runner.os == 'Windows'
         id: lua-windows-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
           key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-win32-x64-windows2022-msvc-release-md-o2-${{ hashFiles('native/scripts/setup_lua_dev.ps1') }}
@@ -93,7 +93,7 @@ jobs:
       # the installed tree and skip clone, bootstrap, and install.
       - name: Cache Windows vcpkg tree
         if: runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ${{ runner.temp }}/aither-vcpkg
@@ -183,7 +183,7 @@ jobs:
 
       - name: Upload Linux native test build
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: js-native-${{ matrix.platform }}
           path: |
@@ -197,7 +197,7 @@ jobs:
 
       - name: Upload Windows native test build
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: js-native-${{ matrix.platform }}
           path: |
@@ -309,7 +309,7 @@ jobs:
             }
           "
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.package_prebuilds
         with:
           name: npm-prebuild-${{ matrix.platform }}
@@ -322,11 +322,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.checkout_ref }}
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
           cache: npm
@@ -394,27 +394,29 @@ jobs:
             runtime: node
             node-version: "22"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.checkout_ref }}
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.native-artifact }}
           path: ${{ github.workspace }}
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         if: matrix.runtime == 'node'
         with:
           node-version: ${{ matrix.node-version }}
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: matrix.runtime == 'bun'
+        with:
+          bun-version: "1.5.0"
 
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         if: matrix.runtime == 'deno'
         with:
-          deno-version: v2.x
+          deno-version: v2.9.10
 
       - name: Add Windows native runtime DLLs to PATH
         if: runner.os == 'Windows'

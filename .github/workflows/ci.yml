@@ -58,7 +58,7 @@ jobs:
       fuzz: ${{ steps.final.outputs.fuzz }}
       packaging: ${{ steps.final.outputs.packaging }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -73,7 +73,7 @@ jobs:
       - name: Test devkit packaging and retention scripts
         run: python3 -m unittest discover -s scripts/devkits -p 'test_*.py'
 
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:
           base: >-
