@@ -34,10 +34,10 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.matrix_include) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download native SDK resources
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.native-artifact }}
           path: build/native-platforms/${{ matrix.native-dir }}
@@ -45,7 +45,7 @@ jobs:
       # ARM64 legs use Microsoft OpenJDK: the ARM64 runner image has
       # no cached Temurin and the Adoptium API is its download path.
       # The Java version and the SDK proof are unchanged.
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: ${{ matrix.distribution || 'temurin' }}
           java-version: ${{ matrix.java-version }}

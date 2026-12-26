@@ -107,6 +107,54 @@ assert(tostring(synchronous_embedding_error):find(
 ))
 async_only_runtime:stop()
 
+-- Public /readyz probes the providers, so it is rate limited: a
+-- burst of 60 probes passes, the next one is a 429 that never
+-- reaches the provider, and /healthz stays unlimited.
+local Health = require("aither.service.handlers.health")
+local readiness_probes = 0
+local rate_limited_health = Health.new({
+    status = function()
+        return "RUNNING"
+    end,
+    config = {
+        timeout = 1,
+        embedding_provider = {
+            ready_async = function()
+                readiness_probes = readiness_probes + 1
+                return true
+            end
+        }
+    }
+})
+for _ = 1, 60 do
+    local probe_status = rate_limited_health.ready(
+        { request_id = "rate-limit-test" },
+        {}
+    )
+    assert(probe_status == 200)
+end
+local limited_status, limited_body, limited_headers =
+    rate_limited_health.ready({ request_id = "rate-limit-test" }, {})
+assert(limited_status == 429)
+assert(limited_body.error.code == "rate_limited")
+assert(limited_headers["Retry-After"] == "1")
+assert(readiness_probes == 60)
+local live_status = rate_limited_health.live()
+assert(live_status == 200)
+
+-- A configured service token below 32 bytes is rejected at startup.
+local short_token_ok, short_token_error = pcall(function()
+    return HTTPServer.new(function()
+        return 200, { status = "ok" }
+    end, {
+        host = "127.0.0.1",
+        port = 0,
+        service_token = "too-short"
+    })
+end)
+assert(not short_token_ok)
+assert(tostring(short_token_error):find("between 32 and 1024 bytes", 1, true))
+
 -- Chunked indexing against a store without delete_matching is an explicit
 -- 400 chunking_unsupported, never a generic 500.
 local unchunked_runtime = Aither.new({
@@ -1495,7 +1543,7 @@ local external_server = HTTPServer.new(
         request_timeout_ms = 1000,
         metrics = external_metrics,
         log_format = "keyvalue",
-        service_token = "service-test-token"
+        service_token = "service-test-token-0123456789abcdef"
     }
 )
 local external_pool = NativeTransport.new_worker_pool(1, 1, 8)
@@ -1557,7 +1605,7 @@ assert(status == 401 and response.error.code == "unauthorized")
 status, response = exchange(
     "POST /v1/chat HTTP/1.1\r\n"
         .. "Host: 127.0.0.1:" .. external_port .. "\r\n"
-        .. "Authorization: Bearer service-test-token\r\n"
+        .. "Authorization: Bearer service-test-token-0123456789abcdef\r\n"
         .. "Content-Type: application/json\r\n"
         .. "Content-Length: " .. #external_chat_body .. "\r\n\r\n"
         .. external_chat_body,

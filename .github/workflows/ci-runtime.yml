@@ -38,9 +38,9 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
@@ -49,7 +49,7 @@ jobs:
 
       - name: Cache Lua built with API checks and sanitizers
         id: lua-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
           key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-ubuntu2204-gcc-apicheck-asan-ubasan-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
@@ -89,9 +89,9 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
@@ -102,7 +102,7 @@ jobs:
           python -m pip install --disable-pip-version-check "cmake>=4.3,<5" ninja
 
       - name: Restore working fuzz corpus
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: build/fuzz-corpus
           key: fuzz-corpus-${{ hashFiles('tests/fuzz/corpus/**') }}
@@ -111,7 +111,7 @@ jobs:
 
       - name: Cache Lua built with API checks and sanitizers
         id: lua-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
           key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-ubuntu2204-clang-apicheck-asan-ubasan-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
@@ -160,7 +160,7 @@ jobs:
 
       - name: Upload fuzz crash artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-crash-artifacts
           path: |
@@ -172,21 +172,21 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache Linux vcpkg binaries
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/aither-vcpkg-binary-cache
           key: vcpkg-linux-manylinux2014-x64-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-linux-core
 
       - name: Cache Lua built against manylinux2014
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
           key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-manylinux2014-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
@@ -202,7 +202,7 @@ jobs:
             --workdir /workspace \
             --env JAVA_HOME=/opt/aither-jdk \
             --env VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-binary-cache \
-            quay.io/pypa/manylinux2014_x86_64 \
+            quay.io/pypa/manylinux2014_x86_64:2026.12.26-1@sha256:f81113e126974508e12937930bb5a5bcee46584068c63bad39b0c2f55b9ed302 \
             bash -lc '
               set -euo pipefail
               yum install -y zip kernel-headers perl-IPC-Cmd perl-Time-Piece
@@ -245,7 +245,7 @@ jobs:
             build/native/lua/aither/transport/_native.so \
             build/native/lua/aither/fs/_native.so
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-native-ci
           path: |
@@ -263,10 +263,10 @@ jobs:
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache Linux ARM64 vcpkg binaries
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/aither-vcpkg-binary-cache
           key: vcpkg-linux-manylinux2014-arm64-0e54c56a29db185d784a3afeb864b8ca822c1866-arm64-linux-core
@@ -276,7 +276,7 @@ jobs:
       # different commit or script hash and can never restore the stock
       # artifact under the stock key.
       - name: Cache Lua built against manylinux2014
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
           key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-arm64-manylinux2014-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
@@ -285,7 +285,7 @@ jobs:
       # Adoptium API is the download path, so this leg uses the
       # Microsoft OpenJDK build of the same Java version. Only the
       # JNI headers and the Java version are under test here.
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: microsoft
           java-version: "17"
@@ -302,7 +302,7 @@ jobs:
             --workdir /workspace \
             --env JAVA_HOME=/opt/aither-jdk \
             --env VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-binary-cache \
-            quay.io/pypa/manylinux2014_aarch64 \
+            quay.io/pypa/manylinux2014_aarch64:2026.12.26-1@sha256:e4d7d26b1d37a6b0d7a81375578c40f30caeed714f4c4e4ef0d2bce2468dc8db \
             bash -lc '
               set -euo pipefail
               yum install -y zip kernel-headers perl-IPC-Cmd perl-Time-Piece
@@ -344,7 +344,7 @@ jobs:
             build/native/lua/aither/transport/_native.so \
             build/native/lua/aither/fs/_native.so
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-arm64-native-ci
           path: |
@@ -362,18 +362,18 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-native-ci
           path: build/native
 
-      - uses: leafo/gh-actions-lua@v13
+      - uses: leafo/gh-actions-lua@32909a2dea0a48c433aec79e7fcd31b4cd55800f # v13.1.0
         with:
           luaVersion: "5.5.1"
 
-      - uses: leafo/gh-actions-luarocks@v5
+      - uses: leafo/gh-actions-luarocks@4c082a5fad45388feaeb0798dbd82dbd7dc65bca # v5.0.0
         with:
           luaRocksVersion: "3.13.0"
 
@@ -423,7 +423,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: pgvector/pgvector:0.8.7-pg17
+        image: pgvector/pgvector:0.8.7-pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
         env:
           POSTGRES_DB: aither_ci
           POSTGRES_USER: aither
@@ -436,18 +436,18 @@ jobs:
           --health-timeout 2s
           --health-retries 30
       qdrant:
-        image: qdrant/qdrant:v1.20.3
+        image: qdrant/qdrant:v1.20.3@sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649
         ports:
           - 6333:6333
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-native-ci
           path: build/native
 
-      - uses: leafo/gh-actions-lua@v13
+      - uses: leafo/gh-actions-lua@32909a2dea0a48c433aec79e7fcd31b4cd55800f # v13.1.0
         with:
           luaVersion: "5.5.1"
 
@@ -494,7 +494,7 @@ jobs:
           - sanitizer: "thread"
             allow_failure: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install native test dependencies
         run: |
@@ -503,7 +503,7 @@ jobs:
 
       - name: Cache Lua 5.5 runtime
         id: lua-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: native/.deps/lua-5.5.1
           key: lua-stock-5.5.1-7579fc9d7ed90240487251dfb69168f8e64e9294-linux-x64-ubuntu2204-gcc-release-${{ hashFiles('native/scripts/setup_lua_linux.sh') }}
@@ -550,7 +550,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Validate Compose configuration
         shell: bash
@@ -578,8 +578,8 @@ jobs:
       - name: Build hardened service image
         run: |
           docker buildx build --load --tag aither-service:ci \
-            --cache-from type=gha,scope=aither-service-image \
-            --cache-to type=gha,scope=aither-service-image,mode=max,ignore-error=true \
+            --cache-from type=gha,scope=aither-service-image-ci \
+            --cache-to type=gha,scope=aither-service-image-ci,mode=max,ignore-error=true \
             --file deploy/docker/Dockerfile .
 
       - name: Smoke-test read-only non-root container
@@ -634,7 +634,7 @@ jobs:
               }
           }
           LUA
-          printf '%s\n' 'docker-ci-service-token' > "$test_config/service-token"
+          printf '%s\n' 'docker-ci-service-token-0123456789' > "$test_config/service-token"
           chmod 755 "$test_config"
           chmod 644 "$test_config/provider.lua" "$test_config/service.lua" "$test_config/service-token"
 
@@ -679,7 +679,7 @@ jobs:
           curl --silent --show-error --fail \
             -H 'Host: 127.0.0.1:8080' \
             -H 'Content-Type: application/json' \
-            -H 'Authorization: Bearer docker-ci-service-token' \
+            -H 'Authorization: Bearer docker-ci-service-token-0123456789' \
             --data '{"input":"docker"}' \
             "$endpoint/v1/embeddings" > "$test_config/embedding.json"
           python3 -c 'import json,sys; result=json.load(open(sys.argv[1]))["embedding"]; assert result["model"] == "docker-test" and result["dimensions"] == 2' \
@@ -691,7 +691,7 @@ jobs:
           test "$unauthenticated_metrics_status" = "401"
           curl --silent --show-error --fail \
             -H 'Host: 127.0.0.1:8080' \
-            -H 'Authorization: Bearer docker-ci-service-token' \
+            -H 'Authorization: Bearer docker-ci-service-token-0123456789' \
             "$endpoint/metrics" > "$test_config/metrics.txt"
           grep -q 'aither_http_in_flight' "$test_config/metrics.txt"
 
@@ -700,10 +700,10 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache Windows vcpkg binaries
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/aither-vcpkg-binary-cache
           key: vcpkg-Windows-X64-0e54c56a29db185d784a3afeb864b8ca822c1866-x64-windows-tools
@@ -712,7 +712,7 @@ jobs:
       # already installed. test-all.ps1 skips clone, bootstrap, and
       # install when these are present; the key pins both revisions.
       - name: Cache Windows native dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             native/.deps/lua-5.5.1
@@ -730,12 +730,12 @@ jobs:
       # JDK only for the JNI headers of the native artifact; no Maven
       # and no Java suite here. The Java SDK matrix in ci-java.yml
       # proves the Java layer against the artifact uploaded below.
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: step-security/msvc-dev-cmd@v1
+      - uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4 # v1.13.1
 
       - name: Build native libraries and run core tests on Windows
         shell: pwsh
@@ -745,7 +745,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           ./scripts/test-all.ps1 -Scope Runtime
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-native-ci
           path: |

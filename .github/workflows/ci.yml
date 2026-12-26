@@ -58,7 +58,7 @@ jobs:
       fuzz: ${{ steps.final.outputs.fuzz }}
       packaging: ${{ steps.final.outputs.packaging }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -67,13 +67,13 @@ jobs:
 
       - name: Check lockfiles cannot install a different version
         run: |
-          python3 -m unittest scripts/test_check_lockfiles.py scripts/test_regenerate_lockfiles.py scripts/ci/test_verify_release_ref.py scripts/ci/test_release_gate.py scripts/test_check_maven_bundle.py
+          python3 -m unittest scripts/test_check_lockfiles.py scripts/test_regenerate_lockfiles.py scripts/ci/test_verify_release_ref.py scripts/ci/test_release_gate.py scripts/test_check_maven_bundle.py scripts/ci/test_cache_manifest.py
           python3 scripts/check-lockfiles.py
 
       - name: Test devkit packaging and retention scripts
         run: python3 -m unittest discover -s scripts/devkits -p 'test_*.py'
 
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:
           base: >-

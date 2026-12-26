@@ -44,6 +44,7 @@ local STATUS_REASONS = {
     [415] = "Unsupported Media Type",
     [431] = "Request Header Fields Too Large",
     [401] = "Unauthorized",
+    [429] = "Too Many Requests",
     [500] = "Internal Server Error",
     [502] = "Bad Gateway",
     [503] = "Service Unavailable"
@@ -482,7 +483,7 @@ function HTTPServer.new(handler, options)
     end
     if normalized.service_token ~= nil
         and not Validation.is_bearer_token(normalized.service_token) then
-        error("HTTP server service_token must be a non-empty bearer token of at most 1024 bytes", 2)
+        error("HTTP server service_token must be a bearer token of between 32 and 1024 bytes", 2)
     end
     if normalized.log_format ~= "json" and normalized.log_format ~= "keyvalue" then
         error("HTTP server log_format must be 'json' or 'keyvalue'", 2)

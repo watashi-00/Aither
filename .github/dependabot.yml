@@ -107,3 +107,20 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  # Third-party images are pinned by digest (Dockerfile base, the
+  # Compose proxy, and the manylinux and service images named in
+  # workflows). Dependabot tracks the Dockerfile and Compose pins
+  # here; workflow image pins move in the same pull request that
+  # bumps the digest, with the cache keys that name the image.
+  - package-ecosystem: "docker"
+    directory: "/deploy/docker"
+    schedule:
+      interval: "weekly"
+      day: "thursday"
+      time: "12:00"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci(deps)"

@@ -1865,8 +1865,9 @@ public final class AitherClient implements AutoCloseable {
          */
         public Builder bearerToken(String bearerToken) {
             Objects.requireNonNull(bearerToken, "bearerToken");
-            if (bearerToken.length() > 1024) {
-                throw new IllegalArgumentException("bearerToken must not exceed 1024 characters");
+            if (bearerToken.length() < 32 || bearerToken.length() > 1024) {
+                throw new IllegalArgumentException(
+                    "bearerToken must be between 32 and 1024 characters");
             }
             if (!bearerToken.matches("[A-Za-z0-9._~+/-]+=*")) {
                 throw new IllegalArgumentException("bearerToken must use the HTTP bearer-token format");

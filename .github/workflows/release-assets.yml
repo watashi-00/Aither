@@ -59,6 +59,9 @@ on:
 
 permissions:
   contents: write
+  # Lets cosign sign every attached asset keylessly through
+  # Sigstore; the bundles upload next to the assets they sign.
+  id-token: write
 
 concurrency:
   group: release-assets-${{ inputs.tag || github.event.release.tag_name }}
@@ -92,7 +95,7 @@ jobs:
       # Check out the dispatch ref (the release tag on a release
       # event) so this guard script exists even when re-running for
       # an older tag; the tag itself is verified below.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -199,6 +202,26 @@ jobs:
               --commit "$commit"
           fi
           cat release-assets/release-record.json
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+
+      # One keyless signature bundle per asset, SHA256SUMS.txt and
+      # the release record included, tied to this workflow identity.
+      # Consumers verify with cosign verify-blob; see
+      # CONTRIBUTING.md, "Verifying
+      # release artifacts".
+      - name: Sign release assets with cosign
+        run: |
+          set -euo pipefail
+          cd release-assets
+          for asset in *.tgz *.jar SHA256SUMS.txt release-record.json; do
+            cosign sign-blob --yes \
+              --bundle "${asset}.cosign.bundle" "$asset"
+          done
+          ls -lh
 
       - name: Dry run summary
         if: inputs.dry_run
