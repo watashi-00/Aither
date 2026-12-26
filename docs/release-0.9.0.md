@@ -197,19 +197,110 @@ exist.
   to npm, the `lockfiles-post-publish` workflow regenerates every
   lockfile by itself, clears the pending declarations, verifies in
   strict mode and opens the regeneration pull request, so no manual
-  release-day step is left to remember. Until that pull request
-  lands, installing from the JavaScript quickstart lockfile is not a
-  supported path to 0.9.0.
+  release-day step is left to remember. The four declared pending
+  mismatches are the platform packages in `sdks/aither-js`, whose
+  lockfile still resolves 0.8.0 until 0.9.0 exists on npm. The
+  JavaScript quickstart pins the published 0.8.0 release, so its
+  lockfile is consistent as cloned and moves to 0.9.0 only in the
+  post-publish follow-up below.
 
-- Chat provider contracts match what the Runtime actually does. A
-  cancelled agent run now reports the typed `cancelled` stop reason on
-  every surface (Java `AgentStopReason.CANCELLED`, the TypeScript
+- Chat provider contracts match what the Runtime actually does (#359).
+  A cancelled agent run now reports the typed `cancelled` stop reason
+  on every surface (Java `AgentStopReason.CANCELLED`, the TypeScript
   `AgentStopReason` union, and the Lua alias) instead of failing Java
   result mapping. Anthropic accepts the provider-neutral
   `max_output_tokens` option and maps it to the Messages API
   `max_tokens` field, as the provider table already promised. Audio
   content parts accept only the wav/mp3 media types a bundled provider
   can represent.
+- SDK options that used to be silently ignored now fail naming the
+  option (#355). In JavaScript, native adapter options passed to
+  `createRuntime` configure the built-in Node-API adapter, so combining
+  them with a supplied `adapter` is a type error in TypeScript and a
+  `TypeError` at runtime; pass them to `new NapiAdapter(...)` and supply
+  that adapter instead. The TypeScript `RetrieveOptions.limit` is
+  required, matching the Runtime (#353). A provider connection failure
+  in both SDKs, and a service connection failure in the Java service
+  client, names the configured host and the next step instead of a bare
+  transport error. The quickstarts pin the published 0.8.0 packages
+  until 0.9.0 ships, and CI tests the Java quickstart against the
+  packaged SDK version.
+- Runtime guards reject configuration that used to be dropped (#360).
+  Runtime configuration, host configuration, `concurrency`, `tools`,
+  and Aitheron configuration are closed sets: an unknown key fails at
+  construction or creation instead of being silently dropped, so a
+  typo cannot discard a declared limit or policy. Batch Aitheron
+  creation counts only entries actually created against
+  `max_resident_aitherons`; a batch that exactly fits the remaining
+  capacity succeeds, failed entries consume no capacity, and no entry
+  is admitted past the cap. In agent runs, `step_started` is delivered
+  to the stream consumer and to the `on_event`/`onEvent` observer
+  before the provider call it names, a throwing observer is isolated
+  and never fails the run, blocks an approval dispatch, or destroys
+  its terminal result, and the approval timeout is a wall-clock
+  deadline for the whole batch, including the synchronous Lua approval
+  handler, which runs under an instruction hook so a busy-waiting
+  handler is interrupted and denied at the deadline. `tool_events()`
+  returns the Runtime-wide log in recording order, bounded to the most
+  recent 1024 events across every turn and stream. Agent option
+  collisions are rejected in both SDKs: a `chatOptions` entry using an
+  agent policy key, and an unknown Aitheron configuration option in
+  JavaScript, fail naming the key instead of overwriting or dropping
+  the declared policy.
+- The extension processor, declaration validation, and loader now
+  enforce one contract (#346, #361). The processor validates the
+  manifest and the typed function declaration against the same contract
+  the Runtime loader enforces, so a declaration the loader would reject,
+  an unknown declaration or type option, an `array` without `items`,
+  empty table `fields`, inverted or mistyped `min` and `max` bounds, a
+  non-boolean `optional`, an invalid function or field name, fails the
+  compile with the loader reason instead of generating an interface for
+  an extension that can never load. The literal parser mirrors Lua
+  string escapes and numerals; a literal it cannot represent exactly,
+  such as a string that is not valid UTF-8, is rejected explicitly
+  instead of being read as a different value. The JavaScript type
+  generator applies the same declaration validation. The generated
+  identity is checked against the declaration document before the
+  extension is loaded, so a different build fails naming the divergent
+  field without `initialize` or `start` ever running. Registration
+  during `initialize` and `start` is transactional: when loading fails
+  at any point after `initialize` begins, the instance is shut down
+  when one was returned and every provider, tool, token counter, hook,
+  and event callback registered during the load is rolled back, so no
+  partial registration remains and the load can be retried once the
+  cause is fixed. The extension directory is on `package.path` only
+  while extension code runs, including operations, the shutdown hook,
+  and provider factory resolution at Runtime start, and is restored
+  afterwards, so one extension cannot shadow another extension or host
+  modules outside its own calls. LuaRocks tree paths are scoped the
+  same way.
+- Retrieval and service hardening from the final audit (#352, #353,
+  #354). Metadata keys starting with `aither_` are reserved for the
+  Runtime; indexing input that sets one is rejected on every surface,
+  and the standalone service returns `400` `invalid_request` for it,
+  while stored documents keep their reserved metadata and filters may
+  still match on it. `delete_documents` deletes each requested ID in
+  every form it was indexed, the plain entry and every chunk stamped
+  with that ID, and counts requested IDs that had something removed,
+  never chunks. The durable outbox queues `delete_matching` like
+  `delete`, preserving order behind queued upserts and returning zero
+  while queued. One embedding batch is one embedding space: a provider
+  that answers part of a batch with a different model or dimension
+  count fails the batch before anything is written, and a zero
+  embedding vector is rejected at the provider boundary. Chunking never
+  splits a UTF-8 character, even when the window is smaller than the
+  first character. An explicitly configured `nativeAddonPath` or
+  `AITHER_NODE_ADDON` that does not exist, or is not a file, fails
+  immediately naming the path instead of falling through to the next
+  candidate. The service splits the query string from the request
+  path, so probes such as `/healthz?probe=1` reach the public route
+  and a query string does not change routing or authentication.
+- Release mechanics, not shipped behavior (#348, #349, #351): the
+  publish workflows guard the dispatch version and commit before
+  publishing, the platform npm tarballs ship the Lua license, registry
+  dependency snippets sync from `PUBLISHED_VERSION` instead of the tree
+  version, and the README and Java guides name 0.8.0 as the latest
+  published release while this tree is prepared for 0.9.0.
 
 ## Breaking changes and removed APIs
 
@@ -280,6 +371,43 @@ exist.
   `max_output_tokens` and `max_tokens` to different values in one call
   now fails explicitly instead of one silently winning; pass one name,
   or the same value for both.
+- Configuration is a closed set (#355, #360). Unknown keys in Runtime
+  configuration, host configuration, `concurrency`, `tools`, and
+  Aitheron configuration now fail at construction or creation instead
+  of being silently dropped. In JavaScript, combining native adapter
+  options with a supplied `adapter` in `createRuntime` fails, an
+  unknown Aitheron configuration option fails, and a `chatOptions`
+  entry using an agent policy key (`max_steps`, `max_tool_calls`,
+  `max_total_tokens`, `max_duration_ms`, `approval`, `tool_retries`,
+  `on_event`) fails instead of overwriting the declared agent policy.
+  The TypeScript `RetrieveOptions.limit` is required. Migration:
+  remove or rename unknown keys to the supported names the error
+  lists, pass native options to `new NapiAdapter(...)` when supplying
+  an adapter, set agent policy on the agent run options instead of
+  `chatOptions`, and always pass `limit` to `retrieve`.
+- Extension loading is stricter and scoped (#361). A manifest or typed
+  declaration the loader would reject now also fails the Java compile
+  in the annotation processor and the JavaScript type generation, with
+  the loader reason. The generated identity is checked before
+  `initialize` or `start` run, a failed load rolls back every
+  registration made during it, and the extension directory and
+  LuaRocks tree paths are on `package.path`/`package.cpath` only while
+  extension code runs, not after loading returns. Migration: fix the
+  declaration to the loader contract, rebuild the consumer after
+  updating an extension, and require internal modules during
+  `initialize` and capture them in callbacks the Runtime invokes later
+  (hooks, tools, token counters, event callbacks), because the
+  extension directory is not on the search path when they run.
+- Reserved retrieval metadata and explicit native paths (#352, #353,
+  #354). Indexing input with a metadata key starting with `aither_`
+  is rejected on every surface, with `400` `invalid_request` from the
+  standalone service; stored documents and metadata filters are
+  unaffected. An explicitly configured `nativeAddonPath` or
+  `AITHER_NODE_ADDON` that does not exist, or is not a file, fails
+  immediately instead of loading a different addon. Migration: rename
+  caller metadata keys out of the `aither_` prefix, and point explicit
+  native paths at the addon that should actually load or remove them
+  to use candidate resolution.
 
 No public API was removed in this release. The explicit-path
 `loadExtension(String, Class)` overload and the dynamic proxy path for
