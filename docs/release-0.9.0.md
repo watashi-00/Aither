@@ -248,8 +248,9 @@ exist.
   in both SDKs, and a service connection failure in the Java service
   client, names the configured host and the next step instead of a bare
   transport error. The quickstarts pin the published 0.8.0 packages
-  until 0.9.0 ships, and CI tests the Java quickstart against the
-  packaged SDK version.
+  until 0.9.0 ships, and CI tests both quickstarts against this
+  tree (Java against the packaged SDK version, JavaScript
+  `npm run check` against the local SDK).
 - Runtime guards reject configuration that used to be dropped (#360).
   Runtime configuration, host configuration, `concurrency`, `tools`,
   and Aitheron configuration are closed sets: an unknown key fails at
@@ -327,7 +328,41 @@ exist.
   version, and the README and Java guides name 0.8.0 as the latest
   published release while this tree is prepared for 0.9.0.
 
+- Performance slices that keep the public contract (#373, deciding
+  #258 for 1.0.0). The native worker pools hold twice the scheduler
+  bound (`max_in_flight` in the Runtime, `max_concurrent_requests`
+  in the service), so a replacement execution accepted by the
+  scheduler is not rejected with transport `QUEUE_FULL` while a
+  completing task still drains; `worker_count` still bounds
+  parallelism. Blocking socket waits, including TLS, run in 100 ms
+  slices so cancellation is observed promptly instead of at the
+  operation timeout, with timeout semantics unchanged. Transported
+  arrays share one metatable per Lua state instead of allocating a
+  shape tag per array, and the Java async chat path omits an empty
+  options object instead of transporting it. Deterministic budgets
+  gate the counted quantities in CI
+  (`tests/runtime/lua/runtime/perf_budget_test.lua`): pool headroom,
+  the shared array tag, 37 string keys crossing back to the SDK for
+  one seeded turn, and at most 1,500 B of retained Lua heap per
+  seeded resident. The owner-queue decomposition and the #258
+  decision are recorded in `docs/performance.md`.
+- First success needs no key and no Ollama (#374). Both quickstarts
+  ship a `Hello` program that runs the real Runtime tool loop
+  against the scripted fake provider and prints the tool result;
+  swapping in a real provider configuration is the only change to
+  talk to a model. The README and both SDK guides lead with it.
+  The quickstart build files pin the published 0.8.0 packages until
+  0.9.0 ships, and CI tests both quickstarts against this tree: the
+  Java quickstart against the packaged SDK version, the JavaScript
+  quickstart `npm run check` against the local SDK with no
+  published platform package shadowing the local addon.
+
 ## Breaking changes and removed APIs
+
+The performance and adoption delta (#373, #374) adds no breaking
+change and no migration: pool headroom, sliced cancellation waits,
+the shared array metatable, and omitting empty options are internal
+and contract preserving, and the no-key quickstart is additive.
 
 - Service bearer tokens shorter than 32 bytes are rejected at
   startup, and the Java service client rejects them in
