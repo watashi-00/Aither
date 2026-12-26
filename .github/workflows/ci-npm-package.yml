@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: ""
+      release_commit:
+        description: Full commit SHA to publish; required for a manual publish dispatch.
+        required: false
+        type: string
+        default: ""
       artifact_retention_days:
         description: Retention for the packed tarball artifact.
         required: false
@@ -43,6 +48,8 @@ jobs:
       PLATFORMS: ${{ inputs.include_macos && 'linux-x64 linux-arm64 win32-x64 darwin-arm64' || 'linux-x64 linux-arm64 win32-x64' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v8
         with:
@@ -69,56 +76,45 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Set package versions
+      - name: Verify release version and commit, then set package versions
         id: release
-        working-directory: sdks/aither-js
         env:
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
           RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
         shell: bash
         run: |
           set -euo pipefail
 
-          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
-            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "Release tag must use vMAJOR.MINOR.PATCH."
-              exit 1
-            fi
-            version="${GITHUB_REF_NAME#v}"
-          elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_NAME" == npm-v* ]]; then
-            if [[ ! "$GITHUB_REF_NAME" =~ ^npm-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "npm-only tag must use npm-vMAJOR.MINOR.PATCH."
-              exit 1
-            fi
-            version="${GITHUB_REF_NAME#npm-v}"
-          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$PUBLISH_RELEASE" == "true" ]]; then
-            version="$RELEASE_VERSION"
-          else
-            version="$(node -p "require('./package.json').version")"
-          fi
-
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Release version must use MAJOR.MINOR.PATCH."
-            exit 1
-          fi
+          # The packed version is always the VERSION file at this
+          # commit. A dispatch or tag naming another version or
+          # commit fails here, before any tarball is packed.
+          python3 scripts/ci/verify_release_ref.py \
+            --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" \
+            --sha "$GITHUB_SHA" \
+            --publish "$PUBLISH_RELEASE" \
+            --release-version "$RELEASE_VERSION" \
+            --release-commit "$RELEASE_COMMIT"
+          version="$(cat VERSION)"
 
           VERSION="$version" node --input-type=module <<'NODE'
           import { readFileSync, writeFileSync } from "node:fs";
 
           const version = process.env.VERSION;
           const files = [
-            "package.json",
-            "platforms/linux-x64/package.json",
-            "platforms/linux-arm64/package.json",
-            "platforms/win32-x64/package.json",
-            "platforms/darwin-arm64/package.json"
+            "sdks/aither-js/package.json",
+            "sdks/aither-js/platforms/linux-x64/package.json",
+            "sdks/aither-js/platforms/linux-arm64/package.json",
+            "sdks/aither-js/platforms/win32-x64/package.json",
+            "sdks/aither-js/platforms/darwin-arm64/package.json"
           ];
 
           for (const file of files) {
             const manifest = JSON.parse(readFileSync(file, "utf8"));
             manifest.version = version;
 
-            if (file === "package.json") {
+            if (file === "sdks/aither-js/package.json") {
               manifest.optionalDependencies = {
                 ...manifest.optionalDependencies,
                 "@aither-runtime/sdk-js-linux-x64": version,
@@ -175,6 +171,26 @@ jobs:
           echo "Created npm packages:"
           ls -lh "$output_directory"
           test "$(find "$output_directory" -name '*.tgz' | wc -l)" -eq $(( $(echo $PLATFORMS | wc -w) + 1 ))
+
+          # Every tarball carries both licenses and the verified
+          # version in its filename; the platform tarballs ship the
+          # Lua binaries, so LUA-LICENSE.txt is not optional there.
+          for tarball in "$output_directory"/*.tgz; do
+            case "$tarball" in
+              *"-${{ steps.release.outputs.version }}.tgz") ;;
+              *)
+                echo "::error::Tarball $tarball is not version ${{ steps.release.outputs.version }}."
+                exit 1
+                ;;
+            esac
+            entries="$(tar -tzf "$tarball")"
+            for license in package/LICENSE package/LUA-LICENSE.txt; do
+              if ! grep -Fxq "$license" <<<"$entries"; then
+                echo "::error::Tarball $tarball is missing $license."
+                exit 1
+              fi
+            done
+          done
 
       - uses: actions/upload-artifact@v7
         with:

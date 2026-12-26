@@ -130,6 +130,7 @@ jobs:
             --js-platform win32-x64=sdks/aither-js/platforms/win32-x64 \
             --java-jar "$java_jar" \
             --license LICENSE \
+            --lua-license LUA-LICENSE.txt \
             --out "$RUNNER_TEMP/aither-devkits" \
             | tee "$RUNNER_TEMP/package-devkits.log"
           version="$(tail -n 1 "$RUNNER_TEMP/package-devkits.log")"

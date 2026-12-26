@@ -2,7 +2,10 @@ name: Publish Docker image
 
 # In a fork without Docker Hub secrets the publish steps skip with a
 # warning instead of failing; in the upstream repository missing
-# secrets still fail the release.
+# secrets still fail the release. A manual dispatch with
+# publish_release unchecked is a dry run: it verifies the release
+# version and commit and builds the image, but never logs in, pushes,
+# or updates the Docker Hub overview.
 
 on:
   push:
@@ -19,6 +22,10 @@ on:
         description: MAJOR.MINOR.PATCH version; required when publishing.
         required: false
         type: string
+      release_commit:
+        description: Full commit SHA to publish; required when publishing, must match the dispatched ref.
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -29,35 +36,36 @@ concurrency:
 
 jobs:
   publish:
-    if: github.event_name != 'workflow_dispatch' || inputs.publish_release
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Validate release version
+      - name: Verify release version and commit
         id: release
         shell: bash
         env:
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
           RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "Release tag must use vMAJOR.MINOR.PATCH."
-              exit 1
-            fi
-            version="${GITHUB_REF_NAME#v}"
-          else
-            version="$RELEASE_VERSION"
+          set -euo pipefail
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" == "push" || "$PUBLISH_RELEASE" == "true" ]]; then
+            publish=true
           fi
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Release version must use MAJOR.MINOR.PATCH."
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          python3 scripts/ci/verify_release_ref.py \
+            --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" \
+            --sha "$GITHUB_SHA" \
+            --publish "$publish" \
+            --release-version "$RELEASE_VERSION" \
+            --release-commit "$RELEASE_COMMIT"
 
       - name: Generate image tags and labels
         id: metadata
@@ -72,6 +80,7 @@ jobs:
 
       - name: Check Docker Hub secrets
         id: secrets
+        if: steps.release.outputs.publish == 'true'
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -89,29 +98,29 @@ jobs:
           fi
 
       - name: Log in to Docker Hub
-        if: steps.secrets.outputs.configured == 'true'
+        if: steps.release.outputs.publish == 'true' && steps.secrets.outputs.configured == 'true'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and publish image
-        if: steps.secrets.outputs.configured == 'true'
+      - name: Build image (publish only when verified as a release)
+        if: steps.release.outputs.publish != 'true' || steps.secrets.outputs.configured == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/docker/Dockerfile
           platforms: linux/amd64
-          push: true
+          push: ${{ steps.release.outputs.publish == 'true' }}
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
           cache-from: type=gha,scope=aither-service-image
           cache-to: type=gha,scope=aither-service-image,mode=max
-          provenance: true
-          sbom: true
+          provenance: ${{ steps.release.outputs.publish == 'true' }}
+          sbom: ${{ steps.release.outputs.publish == 'true' }}
 
       - name: Update Docker Hub overview
-        if: steps.secrets.outputs.configured == 'true'
+        if: steps.release.outputs.publish == 'true' && steps.secrets.outputs.configured == 'true'
         uses: peter-evans/dockerhub-description@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -119,3 +128,8 @@ jobs:
           repository: watashi00/aither
           short-description: "Embeddable AI agent runtime for Java and TypeScript: chat, streaming, embeddings, retrieval, and host tools behind one shared Runtime."
           readme-filepath: ./deploy/docker/README.md
+
+      - name: Dry run summary
+        if: steps.release.outputs.publish != 'true'
+        run: |
+          echo "Dry run only: image for version ${{ steps.release.outputs.version }} at ${{ steps.release.outputs.commit }} was built, not pushed." >> "$GITHUB_STEP_SUMMARY"

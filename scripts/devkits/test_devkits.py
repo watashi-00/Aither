@@ -48,7 +48,7 @@ def stage_js_platform(root: Path, platform: str) -> Path:
         "license": "Apache-2.0",
         "os": ["linux"],
         "cpu": ["x64"],
-        "files": ["prebuilds/", "README.md", "LICENSE"],
+        "files": ["prebuilds/", "README.md", "LICENSE", "LUA-LICENSE.txt"],
     }), encoding="utf-8")
     return platform_root
 
@@ -57,6 +57,8 @@ def stage_java_jar(root: Path, platforms: list[str]) -> Path:
     jar = root / f"aither-sdk-{BASE}.jar"
     with zipfile.ZipFile(jar, "w") as archive:
         archive.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+        archive.writestr("META-INF/LICENSE", "Apache License\n")
+        archive.writestr("META-INF/LUA-LICENSE.txt", "Lua License\n")
         archive.writestr("io/aither/sdk/Runtime.class", b"class")
         archive.writestr(
             "META-INF/maven/io.github.watashi-00/aither-sdk/pom.xml",
@@ -78,6 +80,8 @@ class PackagingTest(unittest.TestCase):
     def package_all(self, root: Path) -> Path:
         license_path = root / "LICENSE"
         license_path.write_text("Apache License\n", encoding="utf-8")
+        (root / "LUA-LICENSE.txt").write_text(
+            "Lua License\n", encoding="utf-8")
         out = root / "out"
         out.mkdir()
         artifacts = []
@@ -125,6 +129,9 @@ class PackagingTest(unittest.TestCase):
             with tarfile.open(out / npm_artifact["file"], "r:gz") as archive:
                 package = json.loads(
                     archive.extractfile("package/package.json").read())
+                names = archive.getnames()
+            self.assertIn("package/LICENSE", names)
+            self.assertIn("package/LUA-LICENSE.txt", names)
             self.assertEqual(package["name"],
                              "@watashi-00/aither-devkit-js-linux-x64")
             self.assertEqual(package["version"], VERSION)
@@ -160,6 +167,8 @@ class PackagingTest(unittest.TestCase):
                 "author": AUTHOR,
             })
             self.assertNotIn("platform", embedded)
+            self.assertIn("META-INF/LICENSE", names)
+            self.assertIn("META-INF/LUA-LICENSE.txt", names)
             self.assertFalse(any(
                 "aither-sdk/pom" in name for name in names))
             sidecar = (out / java_artifact["sha256_file"]).read_text(
@@ -174,6 +183,17 @@ class PackagingTest(unittest.TestCase):
             out = self.package_all(Path(temp))
             with self.assertRaises(SystemExit):
                 package_devkits.verify_dir(out, BASE, PR + 1, COMMIT, AUTHOR)
+
+    def test_js_bundle_without_lua_license_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = stage_js_platform(root, "linux-x64")
+            license_path = root / "LICENSE"
+            license_path.write_text("Apache License\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                package_devkits.package_js(
+                    "linux-x64", source, root, VERSION, BASE, PR, COMMIT,
+                    AUTHOR, license_path)
 
     def test_java_jar_without_required_platform_fails(self):
         with tempfile.TemporaryDirectory() as temp:

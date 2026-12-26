@@ -23,6 +23,11 @@ on:
         required: false
         type: string
         default: ""
+      release_commit:
+        description: Full commit SHA to publish; required for a manual publish dispatch.
+        required: false
+        type: string
+        default: ""
     outputs:
       published:
         description: True only when the publish job actually published to npm, false for validation runs and fork runs without a token.
@@ -37,21 +42,65 @@ permissions:
   contents: read
 
 jobs:
+  # Runs before any build or publish job: a version, commit, or
+  # darwin tag that diverges from the checked-out tree fails here,
+  # so nothing downstream can publish a mixed bundle. A dispatch
+  # with publish_release unchecked is a dry run and publishes
+  # nothing; it still rejects any supplied divergence.
+  verify-release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.guard.outputs.version }}
+      commit: ${{ steps.guard.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify release version and commit
+        id: guard
+        env:
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+          DARWIN_TAG: ${{ inputs.darwin_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          darwin_tag="$DARWIN_TAG"
+          if [[ -z "$darwin_tag" && "$GITHUB_REF" == refs/tags/* ]]; then
+            darwin_tag="$GITHUB_REF_NAME"
+          fi
+          if [[ -z "$darwin_tag" ]]; then
+            echo "::error::darwin_tag is required for a manual dispatch; dispatch on the release tag or pass its tag."
+            exit 1
+          fi
+          python3 scripts/ci/verify_release_ref.py \
+            --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" \
+            --sha "$GITHUB_SHA" \
+            --publish "$PUBLISH_RELEASE" \
+            --release-version "$RELEASE_VERSION" \
+            --release-commit "$RELEASE_COMMIT" \
+            --darwin-tag "$darwin_tag" \
+            --require-darwin-tag
+
   fetch-darwin:
+    needs: verify-release
     uses: ./.github/workflows/fetch-darwin-artifact.yml
     with:
       tag: ${{ inputs.darwin_tag || github.ref_name }}
-      # An explicit darwin_tag resolves its own commit in the fetch
-      # workflow; only the tag-triggered path pins github.sha. The
-      # comparison form matters: inputs.darwin_tag && '' || github.sha
-      # always yields github.sha because the empty string is falsy.
-      commit: ${{ inputs.darwin_tag == '' && github.sha || '' }}
+      # verify-release proved the darwin tag points at github.sha,
+      # so the CircleCI artifact is pinned to this exact commit.
+      commit: ${{ github.sha }}
     secrets:
       CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
     permissions:
       contents: read
 
   build:
+    needs: verify-release
     uses: ./.github/workflows/ci-js.yml
     with:
       package_prebuilds: true
@@ -63,19 +112,20 @@ jobs:
       contents: read
 
   validate:
-    needs: [build, fetch-darwin]
+    needs: [verify-release, build, fetch-darwin]
     uses: ./.github/workflows/ci-npm-package.yml
     with:
       include_macos: ${{ needs.fetch-darwin.outputs.available == 'true' }}
       publish_release: ${{ inputs.publish_release }}
       release_version: ${{ inputs.release_version }}
+      release_commit: ${{ inputs.release_commit }}
       artifact_retention_days: ${{ inputs.artifact_retention_days }}
     permissions:
       contents: read
 
   publish:
     if: github.event_name == 'release' || (github.event_name == 'push' && startsWith(github.ref_name, 'npm-v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
-    needs: validate
+    needs: [verify-release, validate]
     runs-on: ubuntu-22.04
     outputs:
       published: ${{ steps.publish.outputs.published }}
@@ -95,6 +145,7 @@ jobs:
         id: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RELEASE_VERSION: ${{ needs.verify-release.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -108,6 +159,27 @@ jobs:
             echo "Missing GitHub Actions secret NPM_TOKEN."
             exit 1
           fi
+
+          # Preflight every tarball before publishing any of them:
+          # the filename version must be the verified release
+          # version and every tarball must carry both licenses, so
+          # a mixed or incomplete artifact set publishes nothing.
+          for tarball in npm-artifact/*.tgz; do
+            case "$tarball" in
+              *"-${RELEASE_VERSION}.tgz") ;;
+              *)
+                echo "::error::Tarball $tarball is not version ${RELEASE_VERSION}; refusing to publish any package."
+                exit 1
+                ;;
+            esac
+            entries="$(tar -tzf "$tarball")"
+            for license in package/LICENSE package/LUA-LICENSE.txt; do
+              if ! grep -Fxq "$license" <<<"$entries"; then
+                echo "::error::Tarball $tarball is missing $license; refusing to publish any package."
+                exit 1
+              fi
+            done
+          done
 
           publish_package() {
             local package_name="$1"

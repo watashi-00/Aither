@@ -5,12 +5,26 @@ name: Package artifacts
 # kept as run artifacts for 90 days. Use this to share a pre-release
 # build of a release tag. Pull request builds are published as
 # devkits to GitHub Packages instead; see docs/devkits.md.
+#
+# This is a dry run by construction: nothing is published. The
+# dispatch still names the exact version and commit, and the guard
+# job fails before any build when they diverge from the dispatched
+# ref, the VERSION file, or the darwin tag, so the artifacts can
+# never mix trees. Dispatch it on the release tag.
 
 on:
   workflow_dispatch:
     inputs:
       darwin_tag:
         description: Release tag CircleCI built darwin for, for example v0.7.0. Required, darwin is never built on GitHub runners.
+        required: true
+        type: string
+      release_version:
+        description: MAJOR.MINOR.PATCH version to package; must match VERSION at the dispatched ref.
+        required: true
+        type: string
+      release_commit:
+        description: Full commit SHA to package; must match the dispatched ref and the darwin tag.
         required: true
         type: string
 
@@ -22,19 +36,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify release version and commit (dry run)
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+          DARWIN_TAG: ${{ inputs.darwin_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/verify_release_ref.py \
+            --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" \
+            --sha "$GITHUB_SHA" \
+            --publish false \
+            --release-version "$RELEASE_VERSION" \
+            --release-commit "$RELEASE_COMMIT" \
+            --darwin-tag "$DARWIN_TAG" \
+            --require-darwin-tag
+          echo "Dry run only: packages are kept as run artifacts, nothing is published." >> "$GITHUB_STEP_SUMMARY"
+
   npm-package:
+    needs: verify-release
     uses: ./.github/workflows/publish-npm-packages.yml
     with:
       publish_release: false
+      release_version: ${{ inputs.release_version }}
+      release_commit: ${{ inputs.release_commit }}
       artifact_retention_days: 90
       darwin_tag: ${{ inputs.darwin_tag }}
     secrets:
       CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
 
   java-jars:
+    needs: verify-release
     uses: ./.github/workflows/publish-java-bundle.yml
     with:
       publish_release: false
+      release_version: ${{ inputs.release_version }}
+      release_commit: ${{ inputs.release_commit }}
       artifact_retention_days: 90
       darwin_tag: ${{ inputs.darwin_tag }}
     secrets:

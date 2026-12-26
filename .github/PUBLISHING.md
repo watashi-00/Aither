@@ -27,9 +27,25 @@ a new source root or test suite needs a CI update.
 
 To validate a release bundle without publishing, run the **Publish Java SDK and
 Spring modules** or **Publish JavaScript SDK to npm** workflow with
-`workflow_dispatch`, leaving `publish_release` unchecked (the default). They
-build the Windows and Linux native bundles, package and smoke-test the
-artifacts. Native build artifacts exchanged between GitHub Actions jobs expire
+`workflow_dispatch`, leaving `publish_release` unchecked (the default). That
+is a dry run: it builds the Windows and Linux native bundles, packages and
+smoke-tests the artifacts, and publishes nothing. The Docker workflow dry-runs
+the same way (build only, no login, push, or overview update), the **Package
+artifacts** workflow only ever keeps run artifacts, and **Attach published
+packages to GitHub Release** takes a `dry_run` input that downloads and
+checksums without uploading.
+
+Every release run verifies its version and commit before anything is built
+for publication or uploaded (`scripts/ci/verify_release_ref.py`): the version
+must equal the `VERSION` file at the checked-out commit, a manual publish
+dispatch must name that version and the full commit SHA (`release_version`
+and `release_commit`), and a `darwin_tag` must name the same version and
+point at the same commit, so macOS binaries from one release can never be
+bundled into another. Any divergence fails the run explicitly and publishes
+nothing. A dry run may omit the version and commit, but any value it does
+supply is checked the same way. In practice a manual npm or Java dispatch
+runs on the release tag ref, because that is the commit CircleCI built
+darwin for. Native build artifacts exchanged between GitHub Actions jobs expire
 after one day.
 The Java validation job also compiles the published-artifact Java quickstart
 and inventories the unsigned Central bundle (five components, no aggregator,
@@ -84,8 +100,10 @@ Java publish job runs `mvn deploy`; the npm publish job uses `NPM_TOKEN`, and
 the matching `v*.*.*` tag publishes the Docker image.
 
 To publish manually from the Actions interface, select the Java, npm, or Docker
-publish workflow and set `publish_release` to `true`. Enter the package/image
-version as `MAJOR.MINOR.PATCH` without a `v` prefix. Java publication still
+publish workflow on the release tag ref and set `publish_release` to `true`.
+Enter the package/image version as `MAJOR.MINOR.PATCH` without a `v` prefix
+and the full commit SHA the tag points at as `release_commit`; the run fails
+before publishing if either diverges from the tag or the `VERSION` file. Java publication still
 requires approval in the `maven-central` environment. Select `all` to publish
 the five Java artifacts in one deployment bundle, or `spring-only` to recover
 a release where `aither-sdk` and `aither-service-client` were already
