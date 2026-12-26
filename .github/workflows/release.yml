@@ -1,0 +1,210 @@
+name: Release
+
+# Single orchestrated release entry point. Publishing a GitHub Release
+# (or dispatching with publish_release) runs the declared order and
+# nothing races: CI gate on the exact commit, npm, Maven Central,
+# Docker, GitHub Release assets with the SHA-256 release record,
+# lockfile regeneration, then the site rebuild verified by version.
+# A dispatch with publish_release unchecked is the full dry run: it
+# builds and validates npm and Java and builds the Docker image, and
+# publishes nothing. Pre-tag dry runs have no darwin artifact because
+# CircleCI builds macOS on release tags only; publishing still gates
+# on the exact CircleCI tag and commit. Re-running after a partial
+# publish completes only what is missing: npm skips identical bytes,
+# Java skips a version already serving on Central, and the manual
+# Central Portal publish sits between the Java upload and the assets
+# step, so the recovery re-run is how a release finishes.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish the release. Unchecked is the full dry run.
+        required: false
+        type: boolean
+        default: false
+      release_version:
+        description: MAJOR.MINOR.PATCH version; required when publishing.
+        required: false
+        type: string
+      release_commit:
+        description: Full commit SHA to publish; required when publishing, must match the dispatched ref.
+        required: false
+        type: string
+      central_quota_files:
+        description: Remaining Maven Central quota in files this month.
+        required: false
+        type: number
+        default: 544
+      central_quota_bytes:
+        description: Remaining Maven Central quota in bytes this month.
+        required: false
+        type: number
+        default: 37900000
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.guard.outputs.version }}
+      commit: ${{ steps.guard.outputs.commit }}
+      publish: ${{ steps.guard.outputs.publish }}
+      darwin_tag: ${{ steps.guard.outputs.darwin_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify release version and commit
+        id: guard
+        env:
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" == "release" || "$PUBLISH_RELEASE" == "true" ]]; then
+            publish=true
+          fi
+          darwin_tag=""
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            darwin_tag="$GITHUB_REF_NAME"
+          fi
+          require=()
+          if [[ "$publish" == "true" ]]; then
+            if [[ -z "$darwin_tag" ]]; then
+              echo "::error::Publishing requires dispatching on the release tag so darwin, version, and commit agree."
+              exit 1
+            fi
+            require=(--require-darwin-tag)
+          fi
+          python3 scripts/ci/verify_release_ref.py \
+            --event "$GITHUB_EVENT_NAME" \
+            --ref "$GITHUB_REF" \
+            --sha "$GITHUB_SHA" \
+            --publish "$publish" \
+            --release-version "$RELEASE_VERSION" \
+            --release-commit "$RELEASE_COMMIT" \
+            --darwin-tag "$darwin_tag" \
+            "${require[@]}"
+          echo "darwin_tag=$darwin_tag" >> "$GITHUB_OUTPUT"
+
+      - name: Require green CI on the exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
+            > "$RUNNER_TEMP/check-runs.json"
+          python3 scripts/ci/release_gate.py ci-green \
+            --commit "$GITHUB_SHA" "$RUNNER_TEMP/check-runs.json"
+
+  npm:
+    needs: gate
+    uses: ./.github/workflows/publish-npm-packages.yml
+    with:
+      publish_release: ${{ needs.gate.outputs.publish == 'true' }}
+      release_version: ${{ inputs.release_version || needs.gate.outputs.version }}
+      darwin_tag: ${{ needs.gate.outputs.darwin_tag }}
+      release_commit: ${{ inputs.release_commit || '' }}
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+      CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
+    permissions:
+      contents: read
+
+  java:
+    needs: [gate, npm]
+    uses: ./.github/workflows/publish-java-bundle.yml
+    with:
+      publish_release: ${{ needs.gate.outputs.publish == 'true' }}
+      release_version: ${{ inputs.release_version || needs.gate.outputs.version }}
+      darwin_tag: ${{ needs.gate.outputs.darwin_tag }}
+      include_darwin: ${{ needs.gate.outputs.darwin_tag != '' }}
+      release_commit: ${{ inputs.release_commit || '' }}
+      central_quota_files: ${{ inputs.central_quota_files || 544 }}
+      central_quota_bytes: ${{ inputs.central_quota_bytes || 37900000 }}
+    secrets:
+      CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+      CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+      MAVEN_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+      MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+      CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
+    permissions:
+      contents: read
+
+  docker:
+    needs: [gate, java]
+    uses: ./.github/workflows/publish-docker.yml
+    with:
+      publish_release: ${{ needs.gate.outputs.publish == 'true' }}
+      release_version: ${{ inputs.release_version || needs.gate.outputs.version }}
+      release_commit: ${{ inputs.release_commit || '' }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    permissions:
+      contents: read
+
+  hashes:
+    if: needs.gate.outputs.publish == 'true'
+    needs: [gate, npm, java]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      expected: ${{ steps.merge.outputs.expected }}
+    steps:
+      - id: merge
+        env:
+          NPM_HASHES: ${{ needs.npm.outputs.artifact_hashes }}
+          JAVA_HASHES: ${{ needs.java.outputs.artifact_hashes }}
+        run: |
+          set -euo pipefail
+          merged="$(python3 -c 'import json,os; print(json.dumps({**json.loads(os.environ.get("NPM_HASHES") or "{}"), **json.loads(os.environ.get("JAVA_HASHES") or "{}")}))')"
+          echo "expected=$merged" >> "$GITHUB_OUTPUT"
+
+  assets:
+    if: needs.gate.outputs.publish == 'true'
+    needs: [gate, docker, hashes]
+    uses: ./.github/workflows/release-assets.yml
+    with:
+      tag: v${{ needs.gate.outputs.version }}
+      expected_commit: ${{ needs.gate.outputs.commit }}
+      dry_run: false
+      expected_hashes: ${{ needs.hashes.outputs.expected }}
+    permissions:
+      contents: write
+
+  lockfiles:
+    if: needs.npm.outputs.published == 'true'
+    needs: [npm, assets]
+    uses: ./.github/workflows/lockfiles-post-publish.yml
+    with:
+      dry_run: false
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+
+  site:
+    if: ${{ !cancelled() && needs.gate.outputs.publish == 'true' && needs.assets.result == 'success' && (needs.lockfiles.result == 'success' || needs.lockfiles.result == 'skipped') }}
+    needs: [gate, assets, lockfiles]
+    uses: ./.github/workflows/site-rebuild.yml
+    with:
+      release_version: ${{ needs.gate.outputs.version }}
+    secrets:
+      PAGES_DEPLOY_HOOK: ${{ secrets.PAGES_DEPLOY_HOOK }}
+    permissions: {}

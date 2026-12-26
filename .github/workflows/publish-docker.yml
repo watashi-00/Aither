@@ -8,9 +8,25 @@ name: Publish Docker image
 # or updates the Docker Hub overview.
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
+  workflow_call:
+    inputs:
+      publish_release:
+        required: false
+        type: boolean
+        default: false
+      release_version:
+        required: false
+        type: string
+        default: ""
+      release_commit:
+        required: false
+        type: string
+        default: ""
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       publish_release:
@@ -56,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           publish=false
-          if [[ "$GITHUB_EVENT_NAME" == "push" || "$PUBLISH_RELEASE" == "true" ]]; then
+          if [[ "$PUBLISH_RELEASE" == "true" || "$GITHUB_EVENT_NAME" == "release" ]]; then
             publish=true
           fi
           python3 scripts/ci/verify_release_ref.py \

@@ -1,8 +1,8 @@
 name: Publish Java SDK and Spring modules
 
+# Manual recovery entry point. The orchestrated release
+# (.github/workflows/release.yml) is the only automatic path.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       publish_release:
@@ -42,7 +42,7 @@ jobs:
   publish:
     uses: ./.github/workflows/publish-java-bundle.yml
     with:
-      publish_release: ${{ inputs.publish_release || github.event_name == 'release' }}
+      publish_release: ${{ inputs.publish_release }}
       release_version: ${{ inputs.release_version || '' }}
       publish_scope: ${{ inputs.publish_scope || 'all' }}
       darwin_tag: ${{ inputs.darwin_tag || '' }}

@@ -43,6 +43,20 @@ on:
         required: false
         type: string
         default: ""
+      central_quota_files:
+        description: Remaining Maven Central quota in files for this month; the signed bundle is gated against it before upload.
+        required: false
+        type: number
+        default: 544
+      central_quota_bytes:
+        description: Remaining Maven Central quota in bytes for this month; the signed bundle is gated against it before upload.
+        required: false
+        type: number
+        default: 37900000
+    outputs:
+      artifact_hashes:
+        description: JSON map of jar name to SHA-256 of the signed bundle bytes.
+        value: ${{ jobs.publish.outputs.artifact_hashes }}
     secrets:
       CENTRAL_USERNAME:
         required: false
@@ -735,6 +749,8 @@ jobs:
     needs: [verify-release, validate-package, publish-secrets]
     runs-on: ubuntu-22.04
     environment: maven-central
+    outputs:
+      artifact_hashes: ${{ steps.bundle.outputs.artifact_hashes }}
     env:
       CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
       CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
@@ -802,25 +818,64 @@ jobs:
               -DgenerateBackupPoms=false
           done
 
-      - name: Publish to Maven Central
+      - name: Build, gate, and upload the exact signed bundle
+        id: bundle
         env:
           PUBLISH_SCOPE: ${{ inputs.publish_scope }}
+          QUOTA_FILES: ${{ inputs.central_quota_files }}
+          QUOTA_BYTES: ${{ inputs.central_quota_bytes }}
+          VERSION: ${{ needs.verify-release.outputs.version }}
         run: |
-          # One reactor deploy produces one deployment bundle with every
-          # selected component, instead of one operation per module.
-          case "$PUBLISH_SCOPE" in
-            all)
-              mvn -B -f sdks/aither-java/build/pom.xml -Prelease deploy
-              ;;
-            spring-only)
-              # Recovery path: the core and client of this version must
-              # already be on Maven Central; only the Spring modules are
-              # built and bundled here.
-              mvn -B -f sdks/aither-java/build/pom.xml -Prelease deploy \
-                -pl :aither-spring-boot-starter,:aither-spring-ai
-              ;;
-            *)
-              echo "Unsupported publish scope: $PUBLISH_SCOPE"
+          set -euo pipefail
+          # Recovery: a version already serving on Central is never
+          # re-uploaded. This is the re-run path after the manual
+          # Portal publish of a USER_MANAGED deployment.
+          if [[ "$PUBLISH_SCOPE" == "all" ]]; then
+            present=0
+            for artifact in aither-sdk aither-service-client \
+                aither-spring-boot-starter aither-spring-ai \
+                aither-maven-plugin; do
+              if curl -fsI "https://repo1.maven.org/maven2/io/github/watashi-00/$artifact/$VERSION/$artifact-$VERSION.jar" > /dev/null; then
+                present=$((present + 1))
+              fi
+            done
+            if [[ "$present" == "5" ]]; then
+              echo "All five $VERSION artifacts already serve on Maven Central; skipping upload."
+              echo "artifact_hashes={}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ "$present" != "0" ]]; then
+              echo "::error::Only $present of 5 artifacts serve on Central for $VERSION; a partial Central publish cannot be completed by re-uploading the same version. Inspect the Portal deployment."
               exit 1
-              ;;
+            fi
+          fi
+          case "$PUBLISH_SCOPE" in
+            all) scope_args=() ;;
+            spring-only) scope_args=(-pl :aither-spring-boot-starter,:aither-spring-ai) ;;
+            *) echo "Unsupported publish scope: $PUBLISH_SCOPE"; exit 1 ;;
           esac
+          # Stage and sign the exact deployment bundle, gate the
+          # signed bytes against the remaining Central quota, then
+          # upload that same zip. No second deploy rebuilds it.
+          mvn -B -f sdks/aither-java/build/pom.xml -Prelease deploy \
+            -DskipUpload=true "${scope_args[@]}"
+          bundle="$(find sdks/aither-java -path '*/target/central-publishing/central-bundle.zip' | head -n 1)"
+          test -n "$bundle" || { echo "Central bundle zip was not produced."; exit 1; }
+          if [[ "$PUBLISH_SCOPE" == "all" ]]; then
+            python3 scripts/check-maven-bundle.py "$bundle" \
+              --components aither-sdk,aither-service-client,aither-spring-boot-starter,aither-spring-ai,aither-maven-plugin \
+              --max-files 80 --max-bytes 16777216 \
+              --require-signed \
+              --quota-files "$QUOTA_FILES" \
+              --quota-bytes "$QUOTA_BYTES"
+          fi
+          hashes="$(python3 - "$bundle" <<'PYEOF'
+          import hashlib, json, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              print(json.dumps({n.rsplit("/", 1)[-1]: hashlib.sha256(z.read(n)).hexdigest()
+                                for n in z.namelist() if n.endswith(".jar") and "-sources" not in n and "-javadoc" not in n}))
+          PYEOF
+          )"
+          echo "artifact_hashes=$hashes" >> "$GITHUB_OUTPUT"
+          python3 scripts/ci/publish_central_bundle.py "$bundle" \
+            --name "aither-$VERSION"

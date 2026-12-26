@@ -32,6 +32,9 @@ on:
       published:
         description: True only when the publish job actually published to npm, false for validation runs and fork runs without a token.
         value: ${{ jobs.publish.outputs.published }}
+      artifact_hashes:
+        description: JSON map of tarball name to SHA-256 of the validated bytes.
+        value: ${{ jobs.publish.outputs.artifact_hashes }}
     secrets:
       NPM_TOKEN:
         required: false
@@ -53,6 +56,7 @@ jobs:
     outputs:
       version: ${{ steps.guard.outputs.version }}
       commit: ${{ steps.guard.outputs.commit }}
+      darwin_tag: ${{ steps.guard.outputs.darwin_tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -72,10 +76,15 @@ jobs:
           if [[ -z "$darwin_tag" && "$GITHUB_REF" == refs/tags/* ]]; then
             darwin_tag="$GITHUB_REF_NAME"
           fi
-          if [[ -z "$darwin_tag" ]]; then
-            echo "::error::darwin_tag is required for a manual dispatch; dispatch on the release tag or pass its tag."
+          # A pre-tag dry run has no darwin tag yet: CircleCI builds
+          # macOS on release tags only, so the dry run validates the
+          # other platforms and declares darwin ungated until publish.
+          # Publishing still requires the exact tag.
+          if [[ -z "$darwin_tag" && "$PUBLISH_RELEASE" == "true" ]]; then
+            echo "::error::darwin_tag is required to publish; dispatch on the release tag or pass its tag."
             exit 1
           fi
+          echo "darwin_tag=$darwin_tag" >> "$GITHUB_OUTPUT"
           python3 scripts/ci/verify_release_ref.py \
             --event "$GITHUB_EVENT_NAME" \
             --ref "$GITHUB_REF" \
@@ -87,10 +96,11 @@ jobs:
             --require-darwin-tag
 
   fetch-darwin:
+    if: needs.verify-release.outputs.darwin_tag != ''
     needs: verify-release
     uses: ./.github/workflows/fetch-darwin-artifact.yml
     with:
-      tag: ${{ inputs.darwin_tag || github.ref_name }}
+      tag: ${{ needs.verify-release.outputs.darwin_tag }}
       # verify-release proved the darwin tag points at github.sha,
       # so the CircleCI artifact is pinned to this exact commit.
       commit: ${{ github.sha }}
@@ -112,6 +122,7 @@ jobs:
       contents: read
 
   validate:
+    if: ${{ !cancelled() && needs.verify-release.result == 'success' && needs.build.result == 'success' && (needs.fetch-darwin.result == 'success' || needs.fetch-darwin.result == 'skipped') }}
     needs: [verify-release, build, fetch-darwin]
     uses: ./.github/workflows/ci-npm-package.yml
     with:
@@ -129,7 +140,9 @@ jobs:
     runs-on: ubuntu-22.04
     outputs:
       published: ${{ steps.publish.outputs.published }}
+      artifact_hashes: ${{ steps.publish.outputs.artifact_hashes }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -216,10 +229,26 @@ jobs:
               exit 1
             fi
 
+            npm_name="@aither-runtime/${package_name#aither-runtime-}"
+            registry_integrity="$(npm view "$npm_name@$RELEASE_VERSION" \
+              dist.integrity --registry=https://registry.npmjs.org \
+              2>/dev/null || true)"
+            decision="$(python3 scripts/ci/release_gate.py npm-decision \
+              --tarball "$tarball" \
+              --registry-integrity "$registry_integrity")"
+            if [[ "$decision" == "skip" ]]; then
+              echo "$npm_name@$RELEASE_VERSION already published with identical bytes; skipping."
+              return 0
+            fi
             echo "Publishing $package_name..."
             npm publish "$GITHUB_WORKSPACE/$tarball" \
               --access public \
               --registry=https://registry.npmjs.org
+            published_integrity="$(npm view "$npm_name@$RELEASE_VERSION" \
+              dist.integrity --registry=https://registry.npmjs.org)"
+            python3 scripts/ci/release_gate.py npm-decision \
+              --tarball "$tarball" \
+              --registry-integrity "$published_integrity" > /dev/null
           }
 
           publish_package "aither-runtime-sdk-js-linux-x64"
@@ -227,4 +256,6 @@ jobs:
           publish_package "aither-runtime-sdk-js-win32-x64"
           publish_package "aither-runtime-sdk-js-darwin-arm64"
           publish_package "aither-runtime-sdk-js"
+          hashes="$(python3 -c 'import hashlib,json,pathlib; print(json.dumps({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(pathlib.Path("npm-artifact").glob("*.tgz"))}))')"
+          echo "artifact_hashes=$hashes" >> "$GITHUB_OUTPUT"
           echo "published=true" >> "$GITHUB_OUTPUT"
