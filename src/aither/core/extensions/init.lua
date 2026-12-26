@@ -213,7 +213,7 @@ local function validate_manifest(manifest)
         functions_module
 end
 
-local function extend_package_path(extension_path)
+local function package_path_prefix(extension_path)
     local normalized = extension_path:gsub("\\", "/")
     if normalized:find("?", 1, true) or normalized:find(";", 1, true) then
         error("Extension path must not contain '?' or ';'", 3)
@@ -221,11 +221,33 @@ local function extend_package_path(extension_path)
     if normalized:sub(-1) ~= "/" then
         normalized = normalized .. "/"
     end
+    return normalized .. "?.lua;" .. normalized .. "?/init.lua;"
+end
 
-    local prefix = normalized .. "?.lua;" .. normalized .. "?/init.lua;"
-    if not package.path:find(prefix, 1, true) then
-        package.path = prefix .. package.path
+-- Runs callback with the given search path prefixes prepended and
+-- restores package.path and package.cpath afterwards, on success and
+-- on failure. Extension directories and LuaRocks trees are on the
+-- search path only while extension code runs (loading, operation
+-- invocation, shutdown, provider resolution at start), never
+-- permanently after a load, so one extension cannot shadow another
+-- extension's or the host's modules outside its own calls. Modules
+-- already required stay in package.loaded, as Lua caches them.
+local function with_search_paths(path_prefix, cpath_prefix, callback)
+    local previous_path = package.path
+    local previous_cpath = package.cpath
+    if path_prefix and path_prefix ~= "" then
+        package.path = path_prefix .. package.path
     end
+    if cpath_prefix and cpath_prefix ~= "" then
+        package.cpath = cpath_prefix .. package.cpath
+    end
+    local results = table.pack(pcall(callback))
+    package.path = previous_path
+    package.cpath = previous_cpath
+    if not results[1] then
+        error(results[2], 0)
+    end
+    return table.unpack(results, 2, results.n)
 end
 
 local function extension_directory(manifest_path)
@@ -266,6 +288,22 @@ function Extensions.new(runtime)
     }, ExtensionManager)
 end
 
+-- Runs callback with every loaded extension's search paths applied,
+-- most recently loaded first, as they were when loading left them
+-- prepended. Used for provider resolution during Runtime start.
+function ExtensionManager:with_package_paths(callback)
+    local path_prefix = ""
+    local cpath_prefix = ""
+    for _, name in ipairs(self.order) do
+        local loaded = self.extensions[name]
+        if loaded then
+            path_prefix = (loaded.package_path_prefix or "") .. path_prefix
+            cpath_prefix = (loaded.package_cpath_prefix or "") .. cpath_prefix
+        end
+    end
+    return with_search_paths(path_prefix, cpath_prefix, callback)
+end
+
 local function load_extension(
     self,
     manifest_path,
@@ -273,7 +311,8 @@ local function load_extension(
     provided_manifest,
     provided_validation,
     module_name,
-    dependencies_resolved
+    dependencies_resolved,
+    source_prefixes
 )
     if not Validation.is_non_empty_string(manifest_path) then
         error("Extension manifest path must be a non-empty string", 2)
@@ -283,174 +322,201 @@ local function load_extension(
     end
 
     local directory = extension_directory(manifest_path)
-    local previous_package_path = package.path
-    local ok, result = pcall(function()
-        extend_package_path(directory)
-
-        local manifest = provided_manifest
-        if manifest == nil then
-            manifest = load_lua_file(
-                manifest_path,
-                "extension manifest",
-                {}
-            )
-        end
-        local entrypoint, compatibility_info, functions_module
-        if provided_validation then
-            entrypoint = provided_validation.entrypoint
-            compatibility_info = provided_validation.compatibility_info
-            functions_module = provided_validation.functions_module
-        else
-            entrypoint, compatibility_info, functions_module =
-                validate_manifest(manifest)
-        end
-        local name = rawget(manifest, "name")
-        if not dependencies_resolved
-            and rawlen(rawget(manifest, "requires") or {}) > 0 then
-            error(
-                "Extensions with dependencies must be loaded through load_extensions",
-                0
-            )
-        end
-        if self.extensions[name] then
-            error("Extension is already loaded: " .. name, 0)
-        end
-
-        local functions_declaration
-        if functions_module then
-            local raw_declaration
-            if module_name then
-                local loaded, value = pcall(
-                    require,
-                    module_name .. "." .. functions_module
-                )
-                if not loaded then
-                    error(
-                        "Could not load extension function declaration: "
-                            .. tostring(value),
-                        0
-                    )
-                end
-                raw_declaration = value
-            else
-                local functions_path =
-                    functions_module:gsub("%.", "/") .. ".lua"
-                raw_declaration = load_lua_file(
-                    join_path(directory, functions_path),
-                    "extension function declaration",
+    local directory_prefix = package_path_prefix(directory)
+    local source_path_prefix = source_prefixes
+        and source_prefixes.path or ""
+    local source_cpath_prefix = source_prefixes
+        and source_prefixes.cpath or ""
+    local loaded_path_prefix = directory_prefix .. source_path_prefix
+    return with_search_paths(
+        loaded_path_prefix,
+        source_cpath_prefix,
+        function()
+            local manifest = provided_manifest
+            if manifest == nil then
+                manifest = load_lua_file(
+                    manifest_path,
+                    "extension manifest",
                     {}
                 )
             end
-            functions_declaration = Functions.validate_declaration(
-                raw_declaration,
-                name
-            )
-        end
-
-        local definition
-        if module_name then
-            local entrypoint_module = entrypoint == "init"
-                and module_name
-                or module_name .. "." .. entrypoint
-            local loaded, value = pcall(require, entrypoint_module)
-            if not loaded then
-                error("Could not load extension entrypoint: " .. tostring(value), 0)
+            local entrypoint, compatibility_info, functions_module
+            if provided_validation then
+                entrypoint = provided_validation.entrypoint
+                compatibility_info = provided_validation.compatibility_info
+                functions_module = provided_validation.functions_module
+            else
+                entrypoint, compatibility_info, functions_module =
+                    validate_manifest(manifest)
             end
-            definition = value
-        else
-            local entrypoint_path = entrypoint:gsub("%.", "/") .. ".lua"
-            definition = load_lua_file(
-                join_path(directory, entrypoint_path),
-                "extension entrypoint"
-            )
-        end
-        if type(definition) ~= "table" or type(definition.initialize) ~= "function" then
-            error("Extension entrypoint must return a table with initialize(runtime, config)", 0)
-        end
-        if definition.shutdown ~= nil and type(definition.shutdown) ~= "function" then
-            error("Extension shutdown must be a function when provided", 0)
-        end
-        if definition.start ~= nil and type(definition.start) ~= "function" then
-            error("Extension start must be a function when provided", 0)
-        end
-
-        local initialized, instance = pcall(
-            definition.initialize,
-            self.runtime,
-            config or {}
-        )
-        if not initialized then
-            error(
-                "Extension initialization failed for " .. name .. ": "
-                    .. tostring(instance),
-                0
-            )
-        end
-        if type(instance) ~= "table" then
-            error("Extension initialize must return a table of operations", 0)
-        end
-        for method, operation in pairs(instance) do
-            if type(method) ~= "string" or type(operation) ~= "function" then
-                error("Extension operations must be named functions", 0)
-            end
-        end
-        if functions_declaration then
-            for method in pairs(functions_declaration) do
-                if type(instance[method]) ~= "function" then
-                    error(
-                        "Extension " .. name .. " declares function "
-                            .. method
-                            .. " but does not provide it",
-                        0
-                    )
-                end
-            end
-        end
-        if definition.start then
-            local started, start_error = pcall(
-                definition.start,
-                instance,
-                self.runtime
-            )
-            if not started then
-                if definition.shutdown then
-                    pcall(definition.shutdown, instance, self.runtime)
-                end
+            local name = rawget(manifest, "name")
+            if not dependencies_resolved
+                and rawlen(rawget(manifest, "requires") or {}) > 0 then
                 error(
-                    "Extension start failed for " .. name .. ": "
-                        .. tostring(start_error),
+                    "Extensions with dependencies must be loaded through load_extensions",
                     0
                 )
             end
-        end
+            if self.extensions[name] then
+                error("Extension is already loaded: " .. name, 0)
+            end
 
-        local metadata = {
-            name = name,
-            version = rawget(manifest, "version"),
-            aither_version = compatibility_info.aither_version,
-            compatibility = compatibility_info.compatibility,
-            deprecated = compatibility_info.deprecated,
-            warning = compatibility_info.warning,
-            state = "STARTED",
-            functions = functions_declaration
-        }
-        self.extensions[name] = {
-            manifest = manifest,
-            definition = definition,
-            instance = instance,
-            functions = functions_declaration,
-            metadata = metadata
-        }
-        self.order[#self.order + 1] = name
-        self.records[#self.records + 1] = metadata
-        return metadata
-    end)
+            local functions_declaration
+            if functions_module then
+                local raw_declaration
+                if module_name then
+                    local loaded, value = pcall(
+                        require,
+                        module_name .. "." .. functions_module
+                    )
+                    if not loaded then
+                        error(
+                            "Could not load extension function declaration: "
+                                .. tostring(value),
+                            0
+                        )
+                    end
+                    raw_declaration = value
+                else
+                    local functions_path =
+                        functions_module:gsub("%.", "/") .. ".lua"
+                    raw_declaration = load_lua_file(
+                        join_path(directory, functions_path),
+                        "extension function declaration",
+                        {}
+                    )
+                end
+                functions_declaration = Functions.validate_declaration(
+                    raw_declaration,
+                    name
+                )
+            end
 
-    if not ok then
-        package.path = previous_package_path
-        error(result, 2)
-    end
-    return result
+            local definition
+            if module_name then
+                local entrypoint_module = entrypoint == "init"
+                    and module_name
+                    or module_name .. "." .. entrypoint
+                local loaded, value = pcall(require, entrypoint_module)
+                if not loaded then
+                    error("Could not load extension entrypoint: " .. tostring(value), 0)
+                end
+                definition = value
+            else
+                local entrypoint_path = entrypoint:gsub("%.", "/") .. ".lua"
+                definition = load_lua_file(
+                    join_path(directory, entrypoint_path),
+                    "extension entrypoint"
+                )
+            end
+            if type(definition) ~= "table" or type(definition.initialize) ~= "function" then
+                error("Extension entrypoint must return a table with initialize(runtime, config)", 0)
+            end
+            if definition.shutdown ~= nil and type(definition.shutdown) ~= "function" then
+                error("Extension shutdown must be a function when provided", 0)
+            end
+            if definition.start ~= nil and type(definition.start) ~= "function" then
+                error("Extension start must be a function when provided", 0)
+            end
+
+            -- Registration is transactional across initialize and
+            -- start: a failure at any point after initialize begins
+            -- (initialize itself, instance validation, a missing
+            -- declared function, start) shuts the instance down when
+            -- one was returned and restores the registration snapshot,
+            -- so no provider, tool, token counter, hook or event
+            -- callback the extension registered remains and the load
+            -- can be retried once the cause is fixed.
+            local snapshot = self.runtime:_snapshot_registrations()
+            local instance
+            local load_ok, load_error = pcall(function()
+                local initialized, result = pcall(
+                    definition.initialize,
+                    self.runtime,
+                    config or {}
+                )
+                if not initialized then
+                    error(
+                        "Extension initialization failed for " .. name
+                            .. ": " .. tostring(result),
+                        0
+                    )
+                end
+                instance = result
+                if type(instance) ~= "table" then
+                    error(
+                        "Extension initialize must return a table of"
+                            .. " operations",
+                        0
+                    )
+                end
+                for method, operation in pairs(instance) do
+                    if type(method) ~= "string"
+                        or type(operation) ~= "function" then
+                        error(
+                            "Extension operations must be named functions",
+                            0
+                        )
+                    end
+                end
+                if functions_declaration then
+                    for method in pairs(functions_declaration) do
+                        if type(instance[method]) ~= "function" then
+                            error(
+                                "Extension " .. name
+                                    .. " declares function " .. method
+                                    .. " but does not provide it",
+                                0
+                            )
+                        end
+                    end
+                end
+                if definition.start then
+                    local started, start_error = pcall(
+                        definition.start,
+                        instance,
+                        self.runtime
+                    )
+                    if not started then
+                        error(
+                            "Extension start failed for " .. name .. ": "
+                                .. tostring(start_error),
+                            0
+                        )
+                    end
+                end
+            end)
+            if not load_ok then
+                if type(instance) == "table" and definition.shutdown then
+                    pcall(definition.shutdown, instance, self.runtime)
+                end
+                self.runtime:_restore_registrations(snapshot)
+                error(load_error, 0)
+            end
+
+            local metadata = {
+                name = name,
+                version = rawget(manifest, "version"),
+                aither_version = compatibility_info.aither_version,
+                compatibility = compatibility_info.compatibility,
+                deprecated = compatibility_info.deprecated,
+                warning = compatibility_info.warning,
+                state = "STARTED",
+                functions = functions_declaration
+            }
+            self.extensions[name] = {
+                manifest = manifest,
+                definition = definition,
+                instance = instance,
+                functions = functions_declaration,
+                metadata = metadata,
+                package_path_prefix = loaded_path_prefix,
+                package_cpath_prefix = source_cpath_prefix
+            }
+            self.order[#self.order + 1] = name
+            self.records[#self.records + 1] = metadata
+            return metadata
+        end)
 end
 
 ---@param manifest_path string
@@ -643,6 +709,7 @@ function ExtensionManager:load_all(options)
 
     for _, source_options in ipairs(options.sources) do
         local source
+        local source_prefixes
         if source_options.type == "local" then
             source = LocalSource.new(
                 source_options.path,
@@ -653,7 +720,7 @@ function ExtensionManager:load_all(options)
                 source_options.tree,
                 source_options.namespace
             )
-            source:configure()
+            source_prefixes = source:configure()
         end
         for _, discovered in ipairs(source:discover()) do
             local manifest_ok, manifest = pcall(
@@ -704,6 +771,7 @@ function ExtensionManager:load_all(options)
                         manifest_path = discovered.manifest_path,
                         module_name = discovered.module_name,
                         source = source_options.type,
+                        source_prefixes = source_prefixes,
                         order = candidate_order,
                         requirements = rawget(manifest, "requires") or {}
                     }
@@ -1000,7 +1068,8 @@ function ExtensionManager:load_all(options)
                 candidate.manifest,
                 candidate.validation,
                 candidate.module_name,
-                true
+                true,
+                candidate.source_prefixes
             )
             if loaded_ok then
                 metadata.source = candidate.source
@@ -1074,7 +1143,15 @@ function ExtensionManager:invoke(name, method, arguments, mode)
         )
     end
 
-    local ok, result = pcall(operation, arguments or {})
+    local ok, result = pcall(function()
+        return with_search_paths(
+            loaded.package_path_prefix,
+            loaded.package_cpath_prefix,
+            function()
+                return operation(arguments or {})
+            end
+        )
+    end)
     if not ok then
         error(
             "Extension call failed for " .. name .. "." .. method .. ": " .. tostring(result),
@@ -1152,11 +1229,18 @@ function ExtensionManager:shutdown_all()
         local name = self.order[index]
         local loaded = self.extensions[name]
         if loaded.definition.shutdown then
-            local ok, err = pcall(
-                loaded.definition.shutdown,
-                loaded.instance,
-                self.runtime
-            )
+            local ok, err = pcall(function()
+                return with_search_paths(
+                    loaded.package_path_prefix,
+                    loaded.package_cpath_prefix,
+                    function()
+                        return loaded.definition.shutdown(
+                            loaded.instance,
+                            self.runtime
+                        )
+                    end
+                )
+            end)
             if not ok then
                 errors[#errors + 1] = name .. ": " .. tostring(err)
                 loaded.metadata.error = tostring(err)

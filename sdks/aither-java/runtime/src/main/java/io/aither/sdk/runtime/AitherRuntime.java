@@ -1177,12 +1177,13 @@ public final class AitherRuntime implements AutoCloseable {
      * <p>One declaration is the whole flow: the interface generated
      * from {@code @AitherExtensions("metrics")} embeds the
      * conventional manifest path resolved at build time, and this
-     * load uses it, so the load site repeats no path. The loaded
-     * extension is validated against the identity embedded in the
-     * generated interface; loading a different version or
+     * load uses it, so the load site repeats no path. The extension
+     * is validated against the identity embedded in the generated
+     * interface before it is loaded; loading a different version or
      * declaration than the application was built against fails
-     * explicitly. May be called before {@link #start()} so the
-     * extension can register startup hooks; invoking its functions
+     * explicitly without initialize or start running. May be called
+     * before {@link #start()} so the extension can register startup
+     * hooks; invoking its functions
      * still requires a started Runtime.
      *
      * @param interfaceType interface generated at build time
@@ -1258,6 +1259,30 @@ public final class AitherRuntime implements AutoCloseable {
         Class<T> interfaceType
     ) {
         Objects.requireNonNull(interfaceType, "interfaceType");
+        // Validate the generated identity against the declaration
+        // document before loading, so a stale interface fails
+        // without the extension's initialize or start ever running
+        // and without leaving a loaded extension behind that the
+        // caller was told failed to load. Reading the document
+        // evaluates only the manifest and declaration, exactly as
+        // the loader does, and registers nothing. The loaded
+        // extension is validated again below, so a package swapped
+        // between the two reads still fails explicitly.
+        ExtensionDeclarationDocument document =
+            readExtensionDeclaration(manifestPath);
+        if (document.declaration() == null) {
+            throw new IllegalStateException(
+                "Extension " + document.name()
+                    + " declares no typed functions; there is no typed"
+                    + " interface to load it through");
+        }
+        ExtensionInterfaces.validate(
+            interfaceType,
+            new ExtensionInterfaces.Identity(
+                document.name(),
+                document.version(),
+                document.compatibility(),
+                document.declaration()));
         Map<String, Object> metadata =
             loadExtension(manifestPath, configuration);
         Object name = metadata.get("name");

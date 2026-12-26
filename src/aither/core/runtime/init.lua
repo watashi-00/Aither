@@ -291,13 +291,19 @@ function Runtime:prepare()
     if self.state ~= RuntimeState.CREATED then
         error("Runtime can only be prepared from CREATED state", 2)
     end
-    for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
-        Providers.resolve(self, capability, false)
-    end
-    Providers.resolve_named_chat(self, false)
-    Providers.validate_chat(self)
-    initialize_aitherons(self)
-    return self
+    -- Provider factories registered by extensions may require the
+    -- extension's internal modules when they are resolved here, so
+    -- the loaded extensions' search paths apply for this call only
+    -- instead of staying on package.path after loading.
+    return self.extensions:with_package_paths(function()
+        for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
+            Providers.resolve(self, capability, false)
+        end
+        Providers.resolve_named_chat(self, false)
+        Providers.validate_chat(self)
+        initialize_aitherons(self)
+        return self
+    end)
 end
 
 --- Names of the declared named chat providers, sorted. An Aitheron
@@ -433,6 +439,93 @@ end
 ---@return AitherWorkerPoolStats
 function Runtime:concurrency_diagnostics()
     return Executions.concurrency_diagnostics(self)
+end
+
+-- Registration snapshot for extension loading. An extension registers
+-- providers, tools, token counters, hooks and event callbacks from
+-- initialize; when loading then fails, the loader restores this
+-- snapshot so no partial registration remains and the load can be
+-- retried after the cause is fixed. Only the documented registration
+-- surfaces are covered; arbitrary mutation of Runtime state by
+-- trusted extension code is not transactional.
+local function copy_entries(entries)
+    local copy = {}
+    for name, entry in pairs(entries) do
+        copy[name] = entry
+    end
+    return copy
+end
+
+local function copy_array(values)
+    local copy = {}
+    for index, value in ipairs(values) do
+        copy[index] = value
+    end
+    return copy
+end
+
+function Runtime:_snapshot_registrations()
+    local providers = {}
+    for capability, registry in pairs(self.provider_registries) do
+        providers[capability] = {
+            entries = copy_entries(registry.entries),
+            frozen = registry.frozen
+        }
+    end
+    local hooks = {}
+    for point, callbacks in pairs(self.hooks) do
+        hooks[point] = copy_array(callbacks)
+    end
+    return {
+        providers = providers,
+        tools = {
+            entries = copy_entries(self.tool_registry.entries),
+            frozen = self.tool_registry.frozen
+        },
+        token_counters = {
+            entries = copy_entries(self.token_counter_registry.entries),
+            frozen = self.token_counter_registry.frozen
+        },
+        hooks = hooks,
+        event_callbacks = copy_array(self.events.callbacks)
+    }
+end
+
+local function restore_registry(registry, snapshot)
+    for name in pairs(registry.entries) do
+        registry.entries[name] = nil
+    end
+    for name, entry in pairs(snapshot.entries) do
+        registry.entries[name] = entry
+    end
+    registry.frozen = snapshot.frozen
+end
+
+local function restore_array(values, snapshot)
+    for index = #values, 1, -1 do
+        values[index] = nil
+    end
+    for index, value in ipairs(snapshot) do
+        values[index] = value
+    end
+end
+
+function Runtime:_restore_registrations(snapshot)
+    for capability, registry in pairs(self.provider_registries) do
+        local saved = snapshot.providers[capability]
+        if saved then
+            restore_registry(registry, saved)
+        end
+    end
+    restore_registry(self.tool_registry, snapshot.tools)
+    restore_registry(self.token_counter_registry, snapshot.token_counters)
+    for point, callbacks in pairs(self.hooks) do
+        local saved = snapshot.hooks[point]
+        if saved then
+            restore_array(callbacks, saved)
+        end
+    end
+    restore_array(self.events.callbacks, snapshot.event_callbacks)
 end
 
 function Runtime:register_provider(name, entry, capability)

@@ -107,6 +107,16 @@ return a table whose values are functions. Each operation receives one table
 of arguments, making the same contract usable from Lua, C, and Java hosts.
 An optional `start(instance, runtime)` hook runs after initialization; an
 optional `shutdown(instance, runtime)` hook runs in reverse start order.
+Registration during `initialize` and `start` is transactional: when
+loading fails at any point after `initialize` begins, including
+`initialize` itself, instance validation, a declared function the
+instance does not provide, or `start`, the instance is shut down when
+one was returned and every provider, tool, token counter, hook and
+event callback registered during the load is rolled back, so no
+partial registration remains and the load can be retried once the
+cause is fixed. Arbitrary mutation of Runtime state outside those
+registration surfaces is not transactional; extension code is
+trusted.
 
 ## Typed function declarations
 
@@ -286,11 +296,13 @@ embedded convention, and
 loads from the explicit path, for an extension installed outside the
 conventional location or when the call site prefers stating it.
 `loadExtension` returns the typed handle ready and validates the
-loaded extension against the identity embedded in the generated
-interface, name, version, compatibility level and declaration
-fingerprint; loading a different build than the application was
-compiled against fails at load naming the divergent field. An IDE
-without annotation processing enabled for the project may mark the
+extension against the identity embedded in the generated interface,
+name, version, compatibility level and declaration fingerprint,
+before the extension is loaded: the identity is checked against the
+declaration document first, so loading a different build than the
+application was compiled against fails naming the divergent field
+without `initialize` or `start` ever running and without leaving a
+loaded extension behind. An IDE without annotation processing enabled for the project may mark the
 generated type unresolved until a build or a project synchronization
 runs the processor; no IDE plugin is required for the build.
 Generated sources land in the build tool's standard visible
@@ -315,13 +327,24 @@ javac on JDK 23 or later needs `-proc:full`, because those releases do
 not run classpath annotation processors by default; Maven and Gradle
 pass it when processors are present.
 
-The processor validates the manifest against the same contract the
-Runtime loader enforces, so a manifest the loader would reject, a
-missing `aither_version`, the removed `aither_api` field, a fractional
-or future `compatibility`, an invalid name, entrypoint, `requires` or
-`provides`, fails the compile with the loader's reason instead of
-generating an interface for an extension that can never load. When two
-extensions would generate the same interface type in one package, for
+The processor validates the manifest and the typed function
+declaration against the same contract the Runtime loader enforces,
+so a manifest the loader would reject, a missing `aither_version`,
+the removed `aither_api` field, a fractional or future
+`compatibility`, an invalid name, entrypoint, `requires` or
+`provides`, and a declaration the loader would reject, an unknown
+declaration or type option, an `array` without `items`, empty table
+`fields`, inverted or mistyped `min` and `max` bounds, a non-boolean
+`optional`, an invalid function or field name, fails the compile
+with the loader's reason instead of generating an interface for an
+extension that can never load. The literal parser mirrors Lua string
+escapes and numerals, so a declaration written with `\x41`, a long
+bracket string or a hexadecimal bound is read as the loader reads
+it; a literal it cannot represent exactly, such as a string that is
+not valid UTF-8, is rejected explicitly instead of being read as a
+different value. The JavaScript type generator applies the same
+declaration validation to a declaration it is handed directly.
+When two extensions would generate the same interface type in one package, for
 example `dev.aither.metrics` and `com.acme.metrics` both generating
 `MetricsExtension`, or the generated name collides with a hand-written
 type, compilation fails naming both sides; annotate the extensions
@@ -394,11 +417,20 @@ keeps `runtime:invoke_extension` for Lua hosts and for an extension
 calling another extension, where values stay native Lua tables.
 
 An extension may be split across several files: the loader puts the
-extension directory on `package.path`, so the entrypoint can `require`
-internal modules, and declared functions may be implemented in those
-modules. Namespace internal module names, because Lua caches modules by
-name across extensions. An extension may also use another extension from
-inside its own operations through `runtime:invoke_extension`, declaring
+extension directory on `package.path` while extension code runs, so
+the entrypoint can `require` internal modules, and declared
+functions may be implemented in those modules. The directory is not
+left on `package.path` after loading; it is applied again while an
+operation or the shutdown hook runs and while provider factories are
+resolved at Runtime start, so a lazy `require` of an internal module
+works in those places without one extension shadowing another
+extension's or the host's modules outside its own calls. Callbacks
+the Runtime invokes later, hooks, tools, token counters and event
+callbacks, should require their internal modules during
+`initialize` and capture them, because the extension directory is
+not on the search path when they run. Namespace internal module
+names, because Lua caches modules by name across extensions. An
+extension may also use another extension from inside its own operations through `runtime:invoke_extension`, declaring
 the dependency in the manifest `requires` list so loading order and
 version checks apply; a missing or incompatible dependency fails loading
 explicitly instead of failing at call time.
@@ -413,8 +445,9 @@ lifecycle methods. Operations do not need a Runtime argument on every call.
 The [echo extension](../examples/runtime/extensions/echo/init.lua) demonstrates this
 by reading the Runtime status from an operation.
 
-The loader also adds the extension directory to Lua's `package.path` and
-preserves the host's existing search paths. This lets extensions use
+The loader also adds the extension directory to Lua's `package.path`
+while extension code runs and preserves the host's existing search
+paths, restoring them afterwards. This lets extensions use
 `require` for their own files and Lua modules available in the Aither Runtime.
 The Java SDK and the C host configure the bundled Runtime paths automatically.
 Although internal Aither Lua modules may be importable, only APIs documented
@@ -714,9 +747,10 @@ local result = runtime:invoke_extension(
 ```
 
 The manifest and its entrypoint must be readable by the host process. Aither
-adds the manifest's directory to Lua's package search path so the extension can
-`require` its own Lua files. Use unique package names for extension-internal
-dependencies. Use `load_extensions` for any manifest with `requires`; the
+adds the manifest's directory to Lua's package search path while
+extension code runs so the extension can `require` its own Lua
+files, and restores the host search paths afterwards. Use unique
+package names for extension-internal dependencies. Use `load_extensions` for any manifest with `requires`; the
 single-extension operation intentionally rejects dependency-bearing manifests
 because it cannot resolve or order their dependency graph.
 
@@ -939,6 +973,10 @@ No Aither repository checkout or per-extension native build is needed.
 Applications that store extension files inside a JAR or another archive must
 extract them to a real directory first; automatic archive extraction is not
 part of this version.
+
+A LuaRocks tree's Lua and C module paths are applied the same way,
+only while code from that source runs, and are not left on
+`package.path` or `package.cpath` after `load_extensions` returns.
 
 The loader evaluates each `manifest.lua` chunk in an environment with no global
 libraries, then validates the returned table. This restricts what the manifest

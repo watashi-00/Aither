@@ -406,15 +406,38 @@ public final class ExtensionCodegen {
     }
 
     private static String stringLiteral(String text) {
-        return "\"" + text
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\n", "\\n")
-            .replace("\r", "\\r") + "\"";
+        StringBuilder literal = new StringBuilder("\"");
+        for (char character : text.toCharArray()) {
+            switch (character) {
+                case '\\' -> literal.append("\\\\");
+                case '"' -> literal.append("\\\"");
+                case '\n' -> literal.append("\\n");
+                case '\r' -> literal.append("\\r");
+                case '\t' -> literal.append("\\t");
+                default -> {
+                    if (character < 0x20 || character == 0x7F) {
+                        literal.append(String.format(
+                            "\\u%04x", (int) character));
+                    } else {
+                        literal.append(character);
+                    }
+                }
+            }
+        }
+        return literal.append('"').toString();
     }
 
     private static String escapeJavadoc(String text) {
-        return text.replace("*/", "* /").replace("\n", " ");
+        StringBuilder escaped = new StringBuilder();
+        for (char character : text.toCharArray()) {
+            if (character == '\n' || character == '\r'
+                    || character < 0x20 || character == 0x7F) {
+                escaped.append(' ');
+            } else {
+                escaped.append(character);
+            }
+        }
+        return escaped.toString().replace("*/", "* /");
     }
 
     /** Field order used by generated records: alphabetical. */
