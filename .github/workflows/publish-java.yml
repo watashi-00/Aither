@@ -26,6 +26,10 @@ on:
         description: Release tag CircleCI built darwin for; required for manual dispatch.
         required: false
         type: string
+      release_commit:
+        description: Full commit SHA to publish; required when publishing, must match the dispatched ref.
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -38,10 +42,11 @@ jobs:
   publish:
     uses: ./.github/workflows/publish-java-bundle.yml
     with:
-      publish_release: ${{ inputs.publish_release || false }}
+      publish_release: ${{ inputs.publish_release || github.event_name == 'release' }}
       release_version: ${{ inputs.release_version || '' }}
       publish_scope: ${{ inputs.publish_scope || 'all' }}
       darwin_tag: ${{ inputs.darwin_tag || '' }}
+      release_commit: ${{ inputs.release_commit || '' }}
     secrets:
       CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
       CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}

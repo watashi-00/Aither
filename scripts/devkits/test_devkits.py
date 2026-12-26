@@ -57,6 +57,8 @@ def stage_java_jar(root: Path, platforms: list[str]) -> Path:
     jar = root / f"aither-sdk-{BASE}.jar"
     with zipfile.ZipFile(jar, "w") as archive:
         archive.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+        archive.writestr("META-INF/LICENSE", "Apache License\n")
+        archive.writestr("META-INF/LUA-LICENSE.txt", "Lua License\n")
         archive.writestr("io/aither/sdk/Runtime.class", b"class")
         archive.writestr(
             "META-INF/maven/io.github.watashi-00/aither-sdk/pom.xml",
@@ -165,6 +167,8 @@ class PackagingTest(unittest.TestCase):
                 "author": AUTHOR,
             })
             self.assertNotIn("platform", embedded)
+            self.assertIn("META-INF/LICENSE", names)
+            self.assertIn("META-INF/LUA-LICENSE.txt", names)
             self.assertFalse(any(
                 "aither-sdk/pom" in name for name in names))
             sidecar = (out / java_artifact["sha256_file"]).read_text(

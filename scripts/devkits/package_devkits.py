@@ -475,6 +475,11 @@ def verify_dir(out_dir: Path, base_version: str, pr_number: int,
                 raise fail(f"{artifact['file']} aither-devkit.json "
                            f"{embedded!r} does not match {want!r}")
             jar_platforms(names)
+            for license_name in ("META-INF/LICENSE",
+                                 "META-INF/LUA-LICENSE.txt"):
+                if license_name not in names:
+                    raise fail(f"{artifact['file']} is missing "
+                               f"{license_name}")
             sidecar = (out_dir / artifact["sha256_file"]).read_text(
                 encoding="utf-8").split()
             if not sidecar or sidecar[0].lower() != artifact["sha256"]:

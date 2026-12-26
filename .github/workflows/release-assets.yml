@@ -11,6 +11,11 @@ name: Attach published packages to GitHub Release
 # Maven Central deployment is still being published manually), the job fails
 # naming the missing artifacts and uploads nothing. Re-run it through
 # workflow_dispatch with the same tag once publishing has finished.
+#
+# A manual dispatch names the exact commit the tag must point at and
+# can dry-run: download and checksum everything, upload nothing. The
+# tag, the VERSION file at the tag, and the expected commit are
+# verified before any download.
 
 on:
   release:
@@ -21,6 +26,15 @@ on:
         description: Release tag to attach assets to, for example v0.6.0.
         required: true
         type: string
+      expected_commit:
+        description: Full commit SHA the tag must point at; required for manual dispatch.
+        required: false
+        type: string
+      dry_run:
+        description: Download and checksum the assets without uploading them.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -53,6 +67,43 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "Attaching published packages for $tag (version ${tag#v})."
+
+      # Check out the dispatch ref (the release tag on a release
+      # event) so this guard script exists even when re-running for
+      # an older tag; the tag itself is verified below.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag version and commit
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          publish=true
+          if [[ "$DRY_RUN" == "true" ]]; then
+            publish=false
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && -z "$EXPECTED_COMMIT" ]]; then
+            echo "::error::expected_commit is required for a manual dispatch; pass the full SHA the tag must point at."
+            exit 1
+          fi
+          tag_commit="$(git rev-list -n 1 "refs/tags/$TAG")"
+          git show "$TAG:VERSION" > "$RUNNER_TEMP/VERSION.tag"
+          python3 scripts/ci/verify_release_ref.py \
+            --event "$GITHUB_EVENT_NAME" \
+            --ref "refs/tags/$TAG" \
+            --sha "$tag_commit" \
+            --head "$tag_commit" \
+            --publish "$publish" \
+            --release-version "$VERSION" \
+            --release-commit "$EXPECTED_COMMIT" \
+            --version-file "$RUNNER_TEMP/VERSION.tag"
 
       - name: Download published packages from npm and Maven Central
         env:
@@ -107,7 +158,14 @@ jobs:
           cat SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
 
+      - name: Dry run summary
+        if: inputs.dry_run
+        run: |
+          echo "Dry run only: assets for ${{ steps.resolve.outputs.tag }} were downloaded and checksummed, not uploaded." >> "$GITHUB_STEP_SUMMARY"
+          ls -lh release-assets
+
       - name: Upload assets to the GitHub Release
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

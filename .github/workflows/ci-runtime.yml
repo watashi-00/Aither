@@ -651,6 +651,8 @@ jobs:
           test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$container_id")" = "true"
           test "$(docker inspect --format '{{json .HostConfig.CapDrop}}' "$container_id")" = '["ALL"]'
           test "$(docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$container_id")" = '["no-new-privileges:true"]'
+          docker exec "$container_id" test -f /app/LICENSE
+          docker exec "$container_id" test -f /app/LUA-LICENSE.txt
           host_port="$(docker port "$container_id" 8080/tcp | sed 's/.*://')"
           endpoint="http://127.0.0.1:$host_port"
 
