@@ -1,7 +1,7 @@
 {
   "name": "@aither-runtime/sdk-js",
   "version": "0.9.0",
-  "description": "Self-contained JavaScript SDK for the embeddable Aither Runtime.",
+  "description": "Embeddable LLM runtime for Node.js and TypeScript: chat, streaming, tools, embeddings and RAG, no Python.",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -9,7 +9,7 @@
     "url": "https://github.com/watashi-00/Aither.git",
     "directory": "sdks/aither-js"
   },
-  "homepage": "https://github.com/watashi-00/Aither/tree/main/sdks/aither-js",
+  "homepage": "https://aither-site.pages.dev/docs/js-sdk/",
   "publishConfig": {
     "access": "public"
   },
@@ -59,10 +59,19 @@
   "keywords": [
     "aither",
     "ai",
-    "runtime",
     "llm",
+    "llm-runtime",
+    "embeddable",
+    "ai-agents",
     "agents",
+    "rag",
     "embeddings",
-    "retrieval"
+    "retrieval",
+    "vector-search",
+    "ollama",
+    "openai",
+    "anthropic",
+    "typescript",
+    "nodejs"
   ]
 }
