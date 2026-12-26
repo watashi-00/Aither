@@ -726,7 +726,11 @@ export interface AgentRunOptions {
   };
   /** Per-tool retry budget for execution failures (default 0; idempotent tools only). */
   toolRetries?: Record<string, number>;
-  /** Observe step events, including approval requests before the handler runs. */
+  /**
+   * Observe step events, including approval requests before the handler
+   * runs. A throwing observer never fails the run or destroys its
+   * terminal result.
+   */
   onEvent?: (event: AgentStreamEvent) => void;
   /** Provider generation options, in the same shape as chat options. */
   chatOptions?: Record<string, JsonValue>;
