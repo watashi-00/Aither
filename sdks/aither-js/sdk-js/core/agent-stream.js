@@ -40,6 +40,20 @@ export class AgentStream {
     return this;
   }
 
+  // onEvent is an observer, matching observability handlers: a
+  // throwing observer never fails the run, blocks an approval or host
+  // dispatch, or destroys a terminal event that already exists.
+  #notify(event) {
+    if (!this.#onEvent) {
+      return;
+    }
+    try {
+      this.#onEvent(event);
+    } catch {
+      // Observer failures are isolated from the run.
+    }
+  }
+
   async next() {
     if (this.#closed) {
       return { done: true, value: undefined };
@@ -54,8 +68,8 @@ export class AgentStream {
       while (event
           && (event.type === "tool_calls_requested"
             || event.type === "approval_requested")) {
-        if (event.type === "approval_requested" && this.#onEvent) {
-          this.#onEvent(this.#runtime._normalizeAgentEvent(event));
+        if (event.type === "approval_requested") {
+          this.#notify(this.#runtime._normalizeAgentEvent(event));
         }
         await this.#runtime._dispatchAgentStreamEvent(
           this.#streamId,
@@ -73,9 +87,7 @@ export class AgentStream {
         return { done: true, value: undefined };
       }
       const normalized = this.#runtime._normalizeAgentEvent(event);
-      if (this.#onEvent) {
-        this.#onEvent(normalized);
-      }
+      this.#notify(normalized);
       if (event.type === "completed" || event.type === "stopped") {
         await this.return();
       }

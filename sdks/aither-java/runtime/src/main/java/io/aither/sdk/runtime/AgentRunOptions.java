@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -20,6 +21,16 @@ import java.util.function.Consumer;
  * tools.</p>
  */
 public final class AgentRunOptions {
+    private static final Set<String> AGENT_RUNTIME_OPTION_KEYS =
+        Set.of(
+            "max_steps",
+            "max_tool_calls",
+            "max_total_tokens",
+            "max_duration_ms",
+            "approval",
+            "tool_retries",
+            "on_event");
+
     private final Integer maxSteps;
     private final Integer maxToolCalls;
     private final Long maxTotalTokens;
@@ -62,8 +73,21 @@ public final class AgentRunOptions {
         return approvalHandler;
     }
 
-    Consumer<AgentEvent> onEvent() {
-        return onEvent;
+    /**
+     * Delivers one event to the observer. The observer is isolated,
+     * matching observability listeners: a throwing observer never
+     * fails the run, blocks an approval dispatch, or destroys a
+     * terminal event that already exists.
+     */
+    void notifyEvent(AgentEvent event) {
+        if (onEvent == null) {
+            return;
+        }
+        try {
+            onEvent.accept(event);
+        } catch (RuntimeException | Error ignored) {
+            // Observer failures are isolated from the run.
+        }
     }
 
     /** Runtime policy map; host callbacks never cross the boundary. */
@@ -193,7 +217,11 @@ public final class AgentRunOptions {
             return this;
         }
 
-        /** Observer for step events, including approval requests. */
+        /**
+         * Observer for step events, including approval requests. A
+         * throwing observer never fails the run or destroys its
+         * terminal result.
+         */
         public Builder onEvent(Consumer<AgentEvent> onEvent) {
             this.onEvent = Objects.requireNonNull(onEvent, "onEvent");
             return this;
@@ -203,6 +231,17 @@ public final class AgentRunOptions {
         public Builder chatOptions(Map<String, ?> chatOptions) {
             Objects.requireNonNull(chatOptions, "chatOptions");
             ProviderConfiguration.rejectInternalOptions(chatOptions);
+            // Agent policy keys merge into the same Runtime options
+            // table as chat options; a chat entry using one would
+            // silently replace or bypass the declared agent policy.
+            for (String name : chatOptions.keySet()) {
+                if (AGENT_RUNTIME_OPTION_KEYS.contains(name)) {
+                    throw new IllegalArgumentException(
+                        "Chat option " + name
+                            + " is an agent run option; set it on the"
+                            + " agent run options, not in chatOptions");
+                }
+            }
             Map<String, Object> values = new LinkedHashMap<>();
             chatOptions.forEach((name, value) -> values.put(
                 Objects.requireNonNull(name, "chat option name"),

@@ -1713,9 +1713,30 @@ function normalizeMemory(memory) {
   return normalized;
 }
 
+const aitheronConfigurationKeys = new Set([
+  "name",
+  "instructions",
+  "sessionId",
+  "provider",
+  "providerOptions",
+  "tools",
+  "contextBudget",
+  "tokenCounter",
+  "compaction",
+  "memory"
+]);
+
 function normalizeAitheronConfiguration(configuration) {
   if (!isRecord(configuration)) {
     throw new TypeError("Aitheron configuration must be an object");
+  }
+  for (const key of Object.keys(configuration)) {
+    if (!aitheronConfigurationKeys.has(key)) {
+      throw new TypeError(
+        `Unknown Aitheron configuration option: ${key}. `
+          + "Supported options: "
+          + [...aitheronConfigurationKeys].join(", "));
+    }
   }
   if (typeof configuration.name !== "string" || !configuration.name.trim()) {
     throw new TypeError("Aitheron name must be a non-empty string");
@@ -1935,6 +1956,19 @@ const agentOptionKeys = new Set([
   "signal"
 ]);
 
+// Runtime names of the agent policy keys. A chatOptions entry using one
+// would silently overwrite the declared agent policy when both merge
+// into the Runtime options table, so it is rejected instead.
+const agentRuntimeOptionKeys = new Set([
+  "max_steps",
+  "max_tool_calls",
+  "max_total_tokens",
+  "max_duration_ms",
+  "approval",
+  "tool_retries",
+  "on_event"
+]);
+
 /**
  * Validate agent-loop options and split host callbacks from the policy
  * that crosses into the Runtime. Unknown keys fail fast so a typo in a
@@ -2037,6 +2071,11 @@ function normalizeAgentOptions(options) {
     for (const [key, value] of Object.entries(options.chatOptions)) {
       if (key.startsWith("_aither_")) {
         throw new TypeError(`Chat option ${key} is reserved for the Runtime`);
+      }
+      if (agentRuntimeOptionKeys.has(key)) {
+        throw new TypeError(
+          `Chat option ${key} is an agent run option; `
+            + "set it on the agent run options, not in chatOptions");
       }
       runtimeOptions[key] = value;
     }

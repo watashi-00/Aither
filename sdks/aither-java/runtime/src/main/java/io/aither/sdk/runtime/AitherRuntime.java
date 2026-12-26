@@ -1717,9 +1717,7 @@ public final class AitherRuntime implements AutoCloseable {
         if ("approval_requested".equals(event.get("type"))) {
             AgentEvent approvalEvent =
                 RuntimeValueMapper.readAgentStreamEvent(value);
-            if (options.onEvent() != null) {
-                options.onEvent().accept(approvalEvent);
-            }
+            options.notifyEvent(approvalEvent);
             for (AgentApprovalRequest request : approvalEvent.approvals()) {
                 Map<String, Object> decision =
                     decideApproval(options.approvalHandler(), request);

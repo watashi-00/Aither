@@ -1366,6 +1366,73 @@ test("runAgent rejects invalid options before opening a stream", async () => {
   await runtime.close();
 });
 
+test("runAgent throwing onEvent observer keeps the terminal result", async () => {
+  const events = [
+    { type: "step_started", step: 1 },
+    {
+      type: "completed",
+      step: 1,
+      response: { model: "fake", message: { role: "assistant", content: "done" } },
+      result: {
+        stop_reason: "completed",
+        steps: 1,
+        tool_calls: 0,
+        response: { model: "fake", message: { role: "assistant", content: "done" } },
+        last_response: { model: "fake", message: { role: "assistant", content: "done" } },
+        tool_messages: [],
+        messages: [],
+        usage: null,
+        error: null
+      }
+    }
+  ];
+  const { adapter } = createAdapter({
+    invoke: async (_handle, method) => {
+      if (method === "open_agent_stream") return 41;
+      if (method === "next_chat_stream") return events.shift() ?? null;
+      return null;
+    },
+    createCancellationToken: () => ({ id: 41 }),
+    registerCancellationToken: async () => {},
+    unregisterCancellationToken: async () => {},
+    cancelCancellationToken: () => {},
+    destroyCancellationToken: () => {}
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+  const result = await runtime.runAgent(
+    [{ role: "user", content: "go" }],
+    {
+      onEvent: () => {
+        throw new Error("observer boom");
+      }
+    }
+  );
+  assert.equal(result.stopReason, "completed");
+  assert.equal(result.response.message.content, "done");
+  await runtime.close();
+});
+
+test("unknown Aitheron configuration and chatOptions agent keys reject", async () => {
+  const { adapter, calls } = createAdapter({
+    createCancellationToken: () => ({ id: 1 }),
+    registerCancellationToken: async () => {},
+    unregisterCancellationToken: async () => {},
+    cancelCancellationToken: () => {},
+    destroyCancellationToken: () => {}
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", instruction: "be nice" }),
+    /Unknown Aitheron configuration option: instruction/);
+  await assert.rejects(
+    runtime.runAgent([], { chatOptions: { max_steps: 99 } }),
+    /agent run option/);
+  assert.ok(!calls.some(({ method }) => method === "open_agent_stream"));
+  await runtime.close();
+});
+
 test("observability configuration, handler drain, poll and snapshot", async () => {
   const calls = [];
   let pendingEvents = [

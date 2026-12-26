@@ -598,8 +598,11 @@ sandbox or a security boundary.
 Tool arguments and results are not added to debug logs or events unless the
 host opted in to bounded observability payloads. The Runtime exposes
 `tool_call_started` and `tool_call_finished` through `runtime:tool_events()`,
-chat streams, and scheduled Aitheron stream events. These events include only
-the tool-call ID, name, success flag, and duration. Structured observability
+chat streams, and scheduled Aitheron stream events. `tool_events()` returns
+the Runtime-wide log in recording order, bounded to the most recent 1024
+events across every turn and stream, so interleaved streams keep each
+other's events. These events include only the
+tool-call ID, name, success flag, and duration. Structured observability
 events (provider, tool, retrieval, embedding, agent step and run, retry, and
 hook failure spans with usage and host-priced cost) are available to an
 extension that registers `runtime:use_event` before start or polls

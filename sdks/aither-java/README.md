@@ -290,8 +290,10 @@ handlers run in parallel on daemon worker threads, and tool results reach
 the model in the original call order. A denied or timed-out approval, or a
 batch that does not fit `maxToolCalls`, executes nothing. `toolRetries`
 retries execution failures per tool; enable it only for idempotent tools.
-`runtime.agentStream(...)` exposes the same run as a pull-based stream of
-step events, and `aitheron.run(message, options)` /
+`step_started` is delivered before the provider call it names, and a
+throwing `onEvent` observer never fails the run or destroys its terminal
+result. `runtime.agentStream(...)` exposes the same run as a pull-based
+stream of step events, and `aitheron.run(message, options)` /
 `aitheron.agentStream(...)` run the loop for a resident Aitheron, committing
 history only when the run completes.
 

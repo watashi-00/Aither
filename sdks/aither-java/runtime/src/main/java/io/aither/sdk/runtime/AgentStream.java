@@ -81,8 +81,8 @@ public final class AgentStream
                 value = runtime.nextChatStream(streamId);
             }
             event = value == null ? null : AitherRuntime.readAgentStreamEvent(value);
-            if (event != null && options.onEvent() != null) {
-                options.onEvent().accept(event);
+            if (event != null) {
+                options.notifyEvent(event);
             }
         } catch (RuntimeException error) {
             synchronized (stateLock) {

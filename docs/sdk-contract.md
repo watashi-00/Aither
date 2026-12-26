@@ -255,10 +255,18 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   expose the same policy, stop reasons, batch ordering, approval, and
   retry semantics; host handlers execute in parallel within a batch and
   approval handlers are bounded by the approval timeout, with
-  exceptions and timeouts denying the tool. The standalone HTTP
-  service and scheduled executions do not expose agent runs. See the
-  [concurrency guide](concurrency.md) for batch, deadline,
-  cancellation, and overhead semantics.
+  exceptions and timeouts denying the tool. The bound is a wall-clock
+  deadline for the whole approval batch on every surface, including
+  the synchronous Lua `approval.handler`: a handler that busy-waits
+  past it is interrupted and denied, while a handler blocked inside a
+  C call stops at the next Lua instruction, matching Lua tool
+  handlers. `step_started` is delivered before the provider call it
+  names. The `on_event`/`onEvent` step observer is isolated like an
+  observability listener: a throwing observer never fails the run,
+  blocks an approval dispatch, or destroys a terminal result. The
+  standalone HTTP service and scheduled executions do not expose agent
+  runs. See the [concurrency guide](concurrency.md) for batch,
+  deadline, cancellation, and overhead semantics.
 - **Extensions:** manifests declare the extension `version`, the targeted
   `aither_version`, and an integer `compatibility` level. The Runtime can
   load one or more trusted Lua extensions, report declared capabilities, and
