@@ -1066,8 +1066,11 @@ support fails explicitly rather than being silently ignored:
 | `seed` | Yes | No | No |
 | `stop` | Yes | No | No |
 
-Provider-specific options continue to live under the `options` key, e.g.
-`{ options = { num_ctx = 4096 } }` for Ollama generation options.
+On Anthropic, `max_output_tokens` and the provider-specific `max_tokens`
+name the same field: pass one, or the same value for both; differing
+values fail explicitly. Provider-specific options continue to live under
+the `options` key, e.g. `{ options = { num_ctx = 4096 } }` for Ollama
+generation options.
 
 ### Provider resilience
 

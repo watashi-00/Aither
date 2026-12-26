@@ -107,7 +107,12 @@ public record ContentPart(
             Objects.requireNonNull(url, "url"), null, null);
     }
 
-    /** Creates an inline base64 audio part. */
+    /**
+     * Creates an inline base64 audio part. Supported media types are
+     * {@code audio/wav}, {@code audio/x-wav}, {@code audio/mpeg}, and
+     * {@code audio/mp3}; other formats fail Runtime validation with
+     * {@code invalid_content}.
+     */
     public static ContentPart audioData(String mediaType, String data) {
         return new ContentPart(
             Type.AUDIO.wireName(), null,

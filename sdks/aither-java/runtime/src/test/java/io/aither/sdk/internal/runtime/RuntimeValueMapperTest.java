@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.runtime.AgentRunResult;
+import io.aither.sdk.runtime.AgentStopReason;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -131,6 +133,25 @@ final class RuntimeValueMapperTest {
 
         assertEquals("completed", streamEvent.type());
         assertEquals(parsed, streamEvent.response().parsed());
+    }
+
+    @Test
+    void mapsCancelledAgentRunResult() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("stop_reason", "cancelled");
+        result.put("steps", 1);
+        result.put("tool_calls", 0);
+        result.put("error", Map.of(
+            "code", "cancelled",
+            "message", "Agent run was cancelled"
+        ));
+
+        AgentRunResult mapped = RuntimeValueMapper.readAgentRunResult(result);
+
+        assertEquals(AgentStopReason.CANCELLED, mapped.stopReason());
+        assertEquals("cancelled", mapped.stopReason().wireName());
+        assertEquals("cancelled", mapped.error().code());
+        assertNull(mapped.response());
     }
 
     @Test

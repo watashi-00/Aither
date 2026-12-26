@@ -593,7 +593,8 @@ export interface AitherTool {
  * Provider-neutral typed content parts. Plain string content remains the
  * text-only form; an array of parts carries media or reasoning. Image
  * and audio parts are user-only, reasoning parts assistant-only.
- * Inline `data` is base64, at most 5 MiB decoded per part. Reasoning
+ * Inline `data` is base64, at most 5 MiB decoded per part. Audio parts
+ * carry wav or mp3 media types only. Reasoning
  * `provider_state` is opaque state issued by `provider` and replays
  * only to that provider; unsupported parts fail with a structured
  * `unsupported_content` error instead of being dropped.
@@ -612,9 +613,7 @@ export type ContentPart =
         | "audio/wav"
         | "audio/x-wav"
         | "audio/mpeg"
-        | "audio/mp3"
-        | "audio/ogg"
-        | "audio/flac";
+        | "audio/mp3";
       data: string;
     }
   | {
@@ -691,6 +690,7 @@ export type AgentStopReason =
   | "tool_budget_exhausted"
   | "token_budget_exhausted"
   | "deadline_exceeded"
+  | "cancelled"
   | "provider_error";
 
 export interface AgentApprovalRequest {

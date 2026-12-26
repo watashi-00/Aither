@@ -158,6 +158,50 @@ assert(sent.tools[1]["function"].name == "get_weather")
 assert(sent.response_format.type == "json_schema")
 assert(sent.response_format.json_schema.name == "aither_response")
 assert(sent.max_tokens == 64)
+assert(sent.max_output_tokens == nil)
+
+-- The nested service form of max_output_tokens maps to max_tokens too,
+-- both names with the same value agree, and differing values conflict
+-- explicitly instead of one silently winning.
+provider, state = make_provider({
+    http_response(200, JSON.encode({
+        model = "compat-model",
+        choices = { {
+            message = { role = "assistant", content = "nested" },
+            finish_reason = "stop"
+        } }
+    })),
+    http_response(200, JSON.encode({
+        model = "compat-model",
+        choices = { {
+            message = { role = "assistant", content = "agreed" },
+            finish_reason = "stop"
+        } }
+    }))
+})
+provider:chat(
+    { { role = "user", content = "hi" } },
+    { options = { max_output_tokens = 65 } }
+)
+assert(state.requests[1].payload.max_tokens == 65)
+assert(state.requests[1].payload.max_output_tokens == nil)
+provider:chat(
+    { { role = "user", content = "hi" } },
+    { max_output_tokens = 66, max_tokens = 66 }
+)
+assert(state.requests[2].payload.max_tokens == 66)
+assert_error(function()
+    provider:chat(
+        { { role = "user", content = "hi" } },
+        { max_output_tokens = 66, max_tokens = 67 }
+    )
+end, "max_output_tokens and max_tokens conflict")
+assert_error(function()
+    provider:chat(
+        { { role = "user", content = "hi" } },
+        { options = { max_output_tokens = 66, max_tokens = 67 } }
+    )
+end, "max_output_tokens and max_tokens conflict")
 
 -- Tool result and assistant tool-call history round-trip into messages.
 provider, state = make_provider({
