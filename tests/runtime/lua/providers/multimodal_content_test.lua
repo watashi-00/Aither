@@ -123,6 +123,38 @@ assert_error_kind(function()
         }
     })
 end, "content_too_large")
+
+-- Audio media types are exactly the wav/mp3 family a bundled provider
+-- can represent; ogg and flac fail central validation instead of being
+-- accepted and then rejected by every real provider.
+for _, media_type in ipairs({
+    "audio/wav", "audio/x-wav", "audio/mpeg", "audio/mp3"
+}) do
+    Contract.validate_messages({
+        {
+            role = "user",
+            content = {
+                { type = "audio", media_type = media_type, data = IMAGE_DATA }
+            }
+        }
+    })
+end
+for _, media_type in ipairs({ "audio/ogg", "audio/flac" }) do
+    assert_error_kind(function()
+        Contract.validate_messages({
+            {
+                role = "user",
+                content = {
+                    {
+                        type = "audio",
+                        media_type = media_type,
+                        data = IMAGE_DATA
+                    }
+                }
+            }
+        })
+    end, "invalid_content", media_type)
+end
 assert(Content.text_of({
     { type = "reasoning", text = "secret", provider = "fake" },
     { type = "text", text = "visible" }

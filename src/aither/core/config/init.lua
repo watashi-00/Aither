@@ -815,7 +815,7 @@ end
 ---@field tool_retries table<string, integer>? Per-tool retry budget for execution failures; defaults to 0.
 ---@field on_event fun(event: AitherChatStreamEvent)? Lua run_agent step event observer.
 
----@alias AitherAgentStopReason "completed"|"max_steps"|"approval_denied"|"tool_budget_exhausted"|"token_budget_exhausted"|"deadline_exceeded"|"provider_error"
+---@alias AitherAgentStopReason "completed"|"max_steps"|"approval_denied"|"tool_budget_exhausted"|"token_budget_exhausted"|"deadline_exceeded"|"cancelled"|"provider_error"
 
 ---@class AitherAgentRunError
 ---@field code string

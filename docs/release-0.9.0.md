@@ -201,6 +201,16 @@ exist.
   lands, installing from the JavaScript quickstart lockfile is not a
   supported path to 0.9.0.
 
+- Chat provider contracts match what the Runtime actually does. A
+  cancelled agent run now reports the typed `cancelled` stop reason on
+  every surface (Java `AgentStopReason.CANCELLED`, the TypeScript
+  `AgentStopReason` union, and the Lua alias) instead of failing Java
+  result mapping. Anthropic accepts the provider-neutral
+  `max_output_tokens` option and maps it to the Messages API
+  `max_tokens` field, as the provider table already promised. Audio
+  content parts accept only the wav/mp3 media types a bundled provider
+  can represent.
+
 ## Breaking changes and removed APIs
 
 - Extension declarations no longer accept `optional` on array `items`
@@ -259,6 +269,17 @@ exist.
   new threshold must declare `supports_min_score = true` and honor
   `options.min_score` inclusively in their own score scale; without the
   declaration, `min_score` calls fail explicitly.
+
+- Audio parts with `audio/ogg` or `audio/flac` media types now fail
+  central validation with `invalid_content`, and the TypeScript
+  `ContentPart` union no longer lists them. No bundled provider could
+  represent those formats, so they were accepted centrally and then
+  rejected per provider. Migration: transcode to wav or mp3, or send
+  the audio through a custom provider outside the typed content
+  contract. On Anthropic and OpenAI-compatible, setting
+  `max_output_tokens` and `max_tokens` to different values in one call
+  now fails explicitly instead of one silently winning; pass one name,
+  or the same value for both.
 
 No public API was removed in this release. The explicit-path
 `loadExtension(String, Class)` overload and the dynamic proxy path for

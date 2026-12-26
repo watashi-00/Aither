@@ -100,7 +100,10 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   for Runtime internals and rejected by the typed Java option APIs.
 - **Chat:** messages use `system`, `user`, `assistant`, or `tool` roles.
   Content is a plain string or an array of provider-neutral typed parts
-  (`text`, `image`, `audio`, `reasoning`); structured JSON content is
+  (`text`, `image`, `audio`, `reasoning`); audio parts carry wav or mp3
+  media types only (`audio/wav`, `audio/x-wav`, `audio/mpeg`,
+  `audio/mp3`), and other audio formats fail central validation with
+  `invalid_content`. Structured JSON content is
   only valid for tool results. Inline media is bounded at 5 MiB decoded
   per part. Malformed, oversize, and provider-unsupported parts fail
   with the structured codes `invalid_content`, `content_too_large`, and
@@ -126,7 +129,10 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   (`temperature`, `top_p`, `max_output_tokens`, `seed`, `stop`) is validated
   against each provider's declared support (`supported_chat_options`).
   Unsupported neutral options fail explicitly rather than being silently
-  ignored. Provider-specific generation options live under the `options`
+  ignored. Where a provider maps `max_output_tokens` onto its own
+  `max_tokens` field (Anthropic, OpenAI-compatible), setting both names
+  to different values fails explicitly; the same value for both is
+  accepted. Provider-specific generation options live under the `options`
   sub-table; options a provider declares in `top_level_options` (`think`,
   `thinking`, `reasoning`, ...) stay at the top level of the call, in plain
   chat and in the tool loop alike.
@@ -222,10 +228,11 @@ its `/metrics` endpoint keeps only fixed HTTP counters.
   provider does not report usage. Every run ends in a typed stop
   reason (`completed`, `max_steps`, `approval_denied`,
   `tool_budget_exhausted`, `token_budget_exhausted`,
-  `deadline_exceeded`, or `provider_error`) with a structured result
-  carrying step and tool counts, the transcript, summed usage, and an
-  error code and message when the run did not complete; invalid policy
-  still raises before the first provider call. All tool calls in one
+  `deadline_exceeded`, `cancelled`, or `provider_error`) with a
+  structured result carrying step and tool counts, the transcript,
+  summed usage, and an error code and message when the run did not
+  complete; invalid policy still raises before the first provider
+  call. All tool calls in one
   assistant message form one batch: approval (`approval.tools`, with
   `approval.timeout_ms`) is decided for the whole batch before
   anything executes, a denied or late approval executes nothing in

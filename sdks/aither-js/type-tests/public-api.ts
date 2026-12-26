@@ -4,6 +4,7 @@ import {
   fakeProvider,
   generateExtensionTypes,
   replayProvider,
+  type AgentStopReason,
   type ChatMessage,
   type ExtensionDeclarationDocument,
   type ExtensionFunctionDeclaration,
@@ -17,6 +18,9 @@ const adapter: RuntimeAdapter<{ id: number }> = {
   invoke: async (_handle, method, args) => ({ method, args }),
   close: async () => {}
 };
+
+const cancelledStopReason: AgentStopReason = "cancelled";
+void cancelledStopReason;
 
 const messages: ChatMessage[] = [
   { role: "user", content: "Hello" },

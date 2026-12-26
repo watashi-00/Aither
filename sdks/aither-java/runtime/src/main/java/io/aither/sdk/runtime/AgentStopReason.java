@@ -8,6 +8,7 @@ public enum AgentStopReason {
     TOOL_BUDGET_EXHAUSTED("tool_budget_exhausted"),
     TOKEN_BUDGET_EXHAUSTED("token_budget_exhausted"),
     DEADLINE_EXCEEDED("deadline_exceeded"),
+    CANCELLED("cancelled"),
     PROVIDER_ERROR("provider_error");
 
     private final String wireName;

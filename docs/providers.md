@@ -35,7 +35,10 @@ across the bundled chat providers:
 Each provider declares which neutral options it supports via
 `supported_chat_options`. Requesting a neutral option the provider does not
 support fails explicitly with `Unsupported chat option: <name>` rather than
-being silently ignored.
+being silently ignored. On Anthropic and OpenAI-compatible,
+`max_output_tokens` and the provider-specific `max_tokens` name the same
+payload field: pass one of them, or the same value for both. Differing
+values fail explicitly instead of one silently winning.
 
 Provider-specific generation options live under the `options` sub-table (each
 provider's `GENERATION_OPTIONS`). For example, Ollama generation options such as
@@ -67,7 +70,7 @@ form, unchanged) or an array of provider-neutral typed parts:
 | --- | --- | --- |
 | `text` | `text` | any |
 | `image` | `media_type` + base64 `data`, or https `url` | user |
-| `audio` | `media_type` + base64 `data` | user |
+| `audio` | `media_type` (`audio/wav`, `audio/x-wav`, `audio/mpeg`, or `audio/mp3`) + base64 `data` | user |
 | `reasoning` | `text?`, `provider?`, `provider_state?` | assistant |
 
 Inline media is at most 5 MiB decoded per part and 32 parts per
@@ -416,7 +419,9 @@ servers.
 The Anthropic adapter uses the versioned Messages API for text and image
 chat, thinking blocks, streaming, Runtime function tools, and JSON Schema
 output on supported models. It defaults
-to `max_tokens = 1024`; pass a larger value when needed. This API version does
+to `max_tokens = 1024`; pass a larger value when needed, either as the
+provider-neutral `max_output_tokens` or as Anthropic `max_tokens` (the
+same value for both when both are set). This API version does
 not accept `temperature`, `top_p`, or `top_k`. Anthropic embeddings are not
 supported.
 

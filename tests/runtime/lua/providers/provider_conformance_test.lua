@@ -817,6 +817,34 @@ assert(anthropic_request.payload.system == "Be concise.")
 assert(#anthropic_request.payload.messages == 1)
 assert(anthropic_request.payload.messages[1].role == "user")
 assert(anthropic_request.payload.max_tokens == 96)
+assert(anthropic_provider.supported_chat_options.max_output_tokens)
+assert(anthropic_provider.service_option_allowlist.max_output_tokens)
+-- The provider-neutral max_output_tokens maps onto the Messages API
+-- max_tokens field, at the top level and in the nested service form.
+anthropic_runtime:chat({
+    { role = "user", content = "hello" }
+}, { max_output_tokens = 42 })
+assert(anthropic_state.last_request.payload.max_tokens == 42)
+anthropic_runtime:chat({
+    { role = "user", content = "hello" }
+}, { options = { max_output_tokens = 43 } })
+assert(anthropic_state.last_request.payload.max_tokens == 43)
+-- Both names with the same value agree; differing values conflict
+-- explicitly instead of one silently winning.
+anthropic_runtime:chat({
+    { role = "user", content = "hello" }
+}, { max_output_tokens = 44, max_tokens = 44 })
+assert(anthropic_state.last_request.payload.max_tokens == 44)
+assert_error(function()
+    anthropic_runtime:chat({
+        { role = "user", content = "hello" }
+    }, { max_output_tokens = 44, max_tokens = 45 })
+end, "max_output_tokens and max_tokens conflict")
+assert_error(function()
+    anthropic_provider:chat({
+        { role = "user", content = "hello" }
+    }, { options = { max_output_tokens = 44, max_tokens = 45 } })
+end, "max_output_tokens and max_tokens conflict")
 assert(anthropic_request.api_key == "test-anthropic-key")
 assert(anthropic_request.anthropic_version == "2026-10-21")
 
