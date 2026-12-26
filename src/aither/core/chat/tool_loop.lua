@@ -334,7 +334,6 @@ local function start_state(
         timeout = provider_options.timeout or runtime.config.timeout
     }
     state_ref.state = state
-    runtime.tool_call_events = state.tool_events
     return state
 end
 
@@ -566,8 +565,25 @@ local function invoke_handler(state, tool, arguments)
     return true, result
 end
 
+-- Runtime-level tool event inspection log. Each turn also keeps its own
+-- list on its state; the Runtime log appends every recorded event in
+-- recording order so interleaved streams cannot clobber each other's
+-- events by merely opening. The log is bounded: once it holds this many
+-- events, recording a new one drops the oldest.
+local TOOL_EVENT_LOG_LIMIT = 1024
+
 local function record_event(state, event)
     state.tool_events[#state.tool_events + 1] = event
+    local runtime = state.runtime
+    local log = runtime.tool_call_events
+    if not log then
+        log = {}
+        runtime.tool_call_events = log
+    end
+    log[#log + 1] = event
+    if #log > TOOL_EVENT_LOG_LIMIT then
+        table.remove(log, 1)
+    end
 end
 
 local function reserve_tool_step(state)
@@ -1417,8 +1433,19 @@ function ToolLoop.open_stream(
     return stream
 end
 
+--- Tool events recorded on this Runtime, oldest first, across every
+--- turn and stream. Returns a copy of the bounded log so caller
+--- mutation cannot corrupt later reads.
 function ToolLoop.events(runtime)
-    return runtime.tool_call_events or {}
+    local log = runtime.tool_call_events
+    if not log then
+        return {}
+    end
+    local events = {}
+    for index, event in ipairs(log) do
+        events[index] = event
+    end
+    return events
 end
 
 -- First-class agent loop.
@@ -1857,7 +1884,11 @@ function AgentStream:_cancelled_failure()
     return nil
 end
 
-function AgentStream:_step()
+-- Begin one step and queue step_started without calling the provider.
+-- next() returns the queued event before the provider phase runs, so
+-- consumers observe the step start before the provider call it names,
+-- not after the response already came back.
+function AgentStream:_begin_step()
     local state = self.state
     local agent = state.agent
     local cancelled = self:_cancelled_failure()
@@ -1888,6 +1919,24 @@ function AgentStream:_step()
     state.step_span_id = self.step_span_id
     state.agent_step = self.steps
     self:_queue({ type = "step_started", step = self.steps })
+    self.phase = "provider"
+end
+
+function AgentStream:_provider_step()
+    local state = self.state
+    local agent = state.agent
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self:_finish_error(cancelled)
+        return
+    end
+    if monotonic_ms(state.runtime) >= state.deadline_ms then
+        self:_finish("deadline_exceeded", {
+            code = "deadline_exceeded",
+            message = "Agent run exceeded its deadline"
+        })
+        return
+    end
     local ok, response = pcall(request_chat, state)
     if not ok then
         self:_finish_error(response)
@@ -2482,7 +2531,9 @@ function AgentStream:next()
     end
     while self.queue_head > #self.queue and not self.completed do
         if self.phase == "step" then
-            self:_step()
+            self:_begin_step()
+        elseif self.phase == "provider" then
+            self:_provider_step()
         elseif self.phase == "execute" then
             self:_execute_round()
         elseif self.phase == "execute_lua" then
@@ -2585,6 +2636,90 @@ function ToolLoop.open_agent_stream(
     return stream
 end
 
+-- on_event is an observer, matching observability listeners: a
+-- throwing observer never fails the run or destroys a terminal result
+-- that already exists.
+local function notify_agent_event(agent, event)
+    if agent.on_event then
+        pcall(agent.on_event, copy_value(event))
+    end
+end
+
+local APPROVAL_HANDLER_TIMEOUT = {}
+
+-- Call the synchronous approval handler under the approval deadline.
+-- The handler runs in a coroutine with the same instruction hook model
+-- as Lua tool handlers, so a handler that busy-waits past the deadline
+-- is interrupted and denied instead of holding the run past its wall
+-- bound. A handler blocked inside a C call cannot be preempted and
+-- stops at the next Lua instruction, matching tool handlers.
+-- Returns the handler decision, or nil plus a denial table.
+local function call_approval_handler(state, handler, request, deadline_ms)
+    local runtime = state.runtime
+    if monotonic_ms(runtime) >= deadline_ms then
+        return nil, {
+            approved = false,
+            code = "approval_timeout",
+            reason = "Approval for tool " .. request.name .. " timed out"
+        }
+    end
+    if type(debug) ~= "table" or type(debug.sethook) ~= "function" then
+        error("Approval handlers require debug.sethook for deadlines", 3)
+    end
+    local timed_out = false
+    local cancelled = false
+    local thread = coroutine.create(function()
+        return handler(request)
+    end)
+    local hook = function()
+        if Cancellation.is_cancelled(state.provider_options) then
+            cancelled = true
+            error(Cancellation.error(request.name), 0)
+        end
+        if monotonic_ms(runtime) >= deadline_ms then
+            timed_out = true
+            error(APPROVAL_HANDLER_TIMEOUT, 0)
+        end
+    end
+    debug.sethook(thread, hook, "", HOOK_INTERVAL)
+    local ok, decision = coroutine.resume(thread)
+    debug.sethook(thread)
+    if cancelled then
+        -- submit_tool_approval observes the cancellation and finishes
+        -- the run as cancelled; the denial itself never executes.
+        return nil, {
+            approved = false,
+            code = "cancelled",
+            reason = "Approval for tool " .. request.name
+                .. " was cancelled"
+        }
+    end
+    if timed_out or decision == APPROVAL_HANDLER_TIMEOUT then
+        return nil, {
+            approved = false,
+            code = "approval_timeout",
+            reason = "Approval for tool " .. request.name .. " timed out"
+        }
+    end
+    if not ok then
+        return nil, {
+            approved = false,
+            code = "approval_handler_error",
+            reason = "Approval handler failed for tool "
+                .. request.name .. ": " .. tostring(decision)
+        }
+    end
+    if coroutine.status(thread) ~= "dead" then
+        return nil, {
+            approved = false,
+            code = "approval_handler_error",
+            reason = "Approval handler for tool " .. request.name
+                .. " yielded instead of returning a decision"
+        }
+    end
+    return decision
+end
+
 --- Run an agent loop to its stop reason with Lua tools. Host tools
 --- require the stream form, matching chat: the host SDK drives
 --- open_agent_stream and dispatches handlers itself.
@@ -2615,11 +2750,15 @@ function ToolLoop.run_agent(
                 error("Agent stream ended before completion", 2)
             end
             if event.type == "approval_requested" then
-                if agent.on_event then
-                    agent.on_event(copy_value(event))
-                end
+                notify_agent_event(agent, event)
+                -- One deadline covers the whole batch: each handler
+                -- gets only the wall time left in it, so sequential
+                -- handlers cannot stretch the batch past its timeout.
+                local batch_deadline_ms = monotonic_ms(runtime)
+                    + event.approvals[1].timeout_ms
                 for _, approval in ipairs(event.approvals) do
-                    local handler_ok, decision = pcall(
+                    local decision, denial = call_approval_handler(
+                        stream.state,
                         agent.approval_handler,
                         {
                             id = approval.id,
@@ -2627,18 +2766,11 @@ function ToolLoop.run_agent(
                             arguments = copy_value(approval.arguments),
                             step = event.step,
                             timeout_ms = approval.timeout_ms
-                        }
+                        },
+                        batch_deadline_ms
                     )
-                    if not handler_ok then
-                        decision = {
-                            approved = false,
-                            code = "approval_handler_error",
-                            reason = "Approval handler failed for tool "
-                                .. approval.name .. ": "
-                                .. tostring(decision)
-                        }
-                    end
-                    stream:submit_tool_approval(approval.id, decision)
+                    stream:submit_tool_approval(
+                        approval.id, denial or decision)
                 end
             elseif event.type == "tool_calls_requested" then
                 error(
@@ -2647,9 +2779,7 @@ function ToolLoop.run_agent(
                     2
                 )
             else
-                if agent.on_event then
-                    agent.on_event(copy_value(event))
-                end
+                notify_agent_event(agent, event)
                 if event.type == "completed" or event.type == "stopped" then
                     return event.result
                 end

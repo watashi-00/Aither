@@ -624,7 +624,25 @@ local concurrent_stream_b = concurrent_runtime:chat_stream({
 assert(concurrent_stream_a:next().id == "call-a")
 assert(concurrent_stream_b:next().id == "call-b")
 assert(concurrent_stream_a:next().id == "call-a")
+-- tool_events() is the Runtime-wide log in recording order:
+-- interleaved streams keep each other's events instead of the most
+-- recently opened stream clobbering the view.
+local function recorded_tool_events(runtime)
+    local seen = {}
+    for _, event in ipairs(runtime:tool_events()) do
+        seen[event.id .. ":" .. event.type] = true
+    end
+    return seen
+end
+local interleaved_events = recorded_tool_events(concurrent_runtime)
+assert(interleaved_events["call-a:tool_call_started"])
+assert(interleaved_events["call-a:tool_call_finished"])
+assert(interleaved_events["call-b:tool_call_started"])
+assert(not interleaved_events["call-b:tool_call_finished"])
 assert(concurrent_stream_b:next().id == "call-b")
+interleaved_events = recorded_tool_events(concurrent_runtime)
+assert(interleaved_events["call-a:tool_call_finished"])
+assert(interleaved_events["call-b:tool_call_finished"])
 concurrent_stream_a:close()
 concurrent_stream_b:close()
 concurrent_runtime:stop()

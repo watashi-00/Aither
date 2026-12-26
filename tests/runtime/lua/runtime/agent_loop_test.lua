@@ -692,4 +692,98 @@ do
     runtime:stop()
 end
 
+-- step_started is delivered before the provider call it names, on both
+-- the stream and the synchronous form.
+do
+    local provider = scripted_provider({ text_step("one"), text_step("two") })
+    local runtime = make_runtime(provider, {})
+    runtime:start()
+    local stream = runtime:agent_stream({ { role = "user", content = "hi" } })
+    local first = stream:next()
+    assert(first.type == "step_started")
+    assert(provider.calls == 0,
+        "provider called before step_started was delivered")
+    stream:close()
+
+    local calls_at_step_started = nil
+    local result = runtime:run_agent(
+        { { role = "user", content = "hi" } },
+        { on_event = function(event)
+            if event.type == "step_started" then
+                calls_at_step_started = provider.calls
+            end
+        end }
+    )
+    assert(result.stop_reason == "completed")
+    assert(calls_at_step_started == 0,
+        "on_event saw step_started after the provider call")
+    runtime:stop()
+end
+
+-- A throwing on_event observer never fails the run or destroys a
+-- terminal result that already exists.
+do
+    local provider = scripted_provider({ text_step("one"), text_step("two") })
+    local runtime = make_runtime(provider, {})
+    runtime:start()
+    local result = runtime:run_agent(
+        { { role = "user", content = "hi" } },
+        { on_event = function(event)
+            if event.type == "completed" then
+                error("observer boom")
+            end
+        end }
+    )
+    assert(result.stop_reason == "completed")
+    assert(result.response.message.content == "one")
+    local result2 = runtime:run_agent(
+        { { role = "user", content = "hi" } },
+        { on_event = function()
+            error("observer boom")
+        end }
+    )
+    assert(result2.stop_reason == "completed")
+    assert(result2.response.message.content == "two")
+    runtime:stop()
+end
+
+-- The synchronous approval handler is bounded by the approval
+-- timeout: a handler that busy-waits past it is interrupted, denied
+-- as approval_timeout, and the tool never executes.
+do
+    local native = require("aither.transport.native")
+    local provider = scripted_provider({
+        tool_step({ tool_call("c1", "echo") }),
+        text_step("never")
+    })
+    local runtime = make_runtime(provider, { "echo" })
+    local executed = false
+    register_echo(runtime, "echo", function()
+        executed = true
+        return "done"
+    end)
+    runtime:start()
+    local started = native.monotonic_ms()
+    local result = runtime:run_agent(
+        { { role = "user", content = "go" } },
+        { approval = {
+            tools = { "echo" },
+            timeout_ms = 50,
+            handler = function()
+                local until_ms = native.monotonic_ms() + 5000
+                while native.monotonic_ms() < until_ms do
+                end
+                return true
+            end
+        } }
+    )
+    local elapsed = native.monotonic_ms() - started
+    assert(elapsed < 2000,
+        "approval handler held the run for " .. elapsed .. "ms")
+    assert(result.stop_reason == "approval_denied", result.stop_reason)
+    assert(result.error.code == "approval_timeout", result.error.code)
+    assert(not executed)
+    runtime:stop()
+end
+
 print("Agent loop tests passed")

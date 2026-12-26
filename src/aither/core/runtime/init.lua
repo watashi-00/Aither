@@ -24,7 +24,7 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field state AitherRuntimeState
 ---@field aitherons AitheronManager?
 ---@field extensions AitherExtensionManager
----@field tool_call_events table[]? Tool events of the most recent tool-loop turn.
+---@field tool_call_events table[]? Bounded Runtime-wide tool event log, oldest first.
 ---@field transport_monotonic_ms (fun(): integer)? Clock override for deterministic tests.
 ---@field status fun(self: AitherRuntime): AitherRuntimeState
 ---@field retry_persistence fun(self: AitherRuntime, options?: table): table
