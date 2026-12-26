@@ -107,6 +107,13 @@ for (const platform of requestedPlatforms) {
     path.join(repositoryRoot, "LICENSE"),
     path.join(platformRoot, "LICENSE"),
   );
+
+  // The platform tarball ships the Lua binaries, so it carries the
+  // Lua license itself instead of relying on the main package.
+  copyFileSync(
+    path.join(repositoryRoot, "LUA-LICENSE.txt"),
+    path.join(platformRoot, "LUA-LICENSE.txt"),
+  );
 }
 
 // Stage Lua runtime sources in the main SDK package.

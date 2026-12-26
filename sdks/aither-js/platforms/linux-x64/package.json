@@ -17,6 +17,7 @@
   "files": [
     "prebuilds/",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "LUA-LICENSE.txt"
   ]
 }

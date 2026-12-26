@@ -186,7 +186,8 @@ def check_js_platform_dir(platform: str, root: Path) -> None:
 
 def package_js(platform: str, source: Path, out_dir: Path, version: str,
                base_version: str, pr_number: int, commit: str, author: str,
-               license_path: Path | None) -> dict:
+               license_path: Path | None,
+               lua_license_path: Path | None = None) -> dict:
     check_js_platform_dir(platform, source)
     devkit_id = f"js-{platform}"
     package_name = f"@{OWNER}/aither-devkit-{devkit_id}"
@@ -211,7 +212,7 @@ def package_js(platform: str, source: Path, out_dir: Path, version: str,
             "url": f"https://github.com/{OWNER}/{REPOSITORY}.git",
         },
         "homepage": f"https://github.com/{OWNER}/{REPOSITORY}/pull/{pr_number}",
-        "files": ["prebuilds/", "README.md", "LICENSE"],
+        "files": ["prebuilds/", "README.md", "LICENSE", "LUA-LICENSE.txt"],
         "publishConfig": {"registry": NPM_REGISTRY},
         "aitherDevkit": metadata(devkit_id, "js", platform, base_version,
                                  pr_number, commit, author),
@@ -242,6 +243,20 @@ def package_js(platform: str, source: Path, out_dir: Path, version: str,
     else:
         raise fail("no LICENSE found for the JavaScript devkit; "
                    "pass --license")
+    # The devkit tarball ships the Lua binaries, so it carries the
+    # Lua license itself, like the release platform tarballs.
+    lua_source = lua_license_path
+    if lua_source is None and (source / "LUA-LICENSE.txt").is_file():
+        lua_source = source / "LUA-LICENSE.txt"
+    if lua_source is None and license_source is not None:
+        sibling = license_source.parent / "LUA-LICENSE.txt"
+        if sibling.is_file():
+            lua_source = sibling
+    if lua_source is not None and lua_source.is_file():
+        shutil.copyfile(lua_source, stage / "LUA-LICENSE.txt")
+    else:
+        raise fail("no LUA-LICENSE.txt found for the JavaScript devkit; "
+                   "pass --lua-license")
 
     npm = shutil.which("npm")
     if npm is None:
@@ -444,6 +459,10 @@ def verify_dir(out_dir: Path, base_version: str, pr_number: int,
                 if f"package/prebuilds/{relative}" not in names:
                     raise fail(f"{artifact['file']} is missing "
                                f"package/prebuilds/{relative}")
+            for license_name in ("LICENSE", "LUA-LICENSE.txt"):
+                if f"package/{license_name}" not in names:
+                    raise fail(f"{artifact['file']} is missing "
+                               f"package/{license_name}")
         elif artifact["package_type"] == "maven":
             with zipfile.ZipFile(path) as archive:
                 names = archive.namelist()
@@ -498,6 +517,8 @@ def main() -> int:
                         help="aither-sdk jar from the Java bundle build")
     parser.add_argument("--license", type=Path,
                         help="LICENSE file staged into npm devkits")
+    parser.add_argument("--lua-license", type=Path,
+                        help="LUA-LICENSE.txt staged into npm devkits")
     parser.add_argument("--out", type=Path, required=True,
                         help="output directory for packaged devkits")
     parser.add_argument("--verify-dir", type=Path,
@@ -529,7 +550,8 @@ def main() -> int:
         packaged_platforms.append(platform)
         artifacts.append(package_js(
             platform, source, out_dir, version, args.base_version,
-            args.pr_number, args.commit, args.author, args.license))
+            args.pr_number, args.commit, args.author, args.license,
+            args.lua_license))
 
     java_platforms: list[str] = []
     if args.java_jar is not None:
