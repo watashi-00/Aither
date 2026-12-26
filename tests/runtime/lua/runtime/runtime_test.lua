@@ -1561,5 +1561,82 @@ assert_error(function()
     JSON.decode("01")
 end, "leading zero")
 
+-- Unknown configuration and option keys fail fast instead of being
+-- silently dropped, so a typo cannot discard a declared limit or
+-- policy.
+assert_error(function()
+    Aither.new({ timeout = 1, timout = 9 })
+end, "timout is not a supported")
+assert_error(function()
+    HostBootstrap({ timeout = 1, timout = 9 })
+end, "timout is not a supported")
+assert_error(function()
+    Aither.new({
+        timeout = 1,
+        concurrency = { max_in_flight = 1, max_queued = 0, worker_cout = 1 }
+    })
+end, "concurrency contains an unsupported option: worker_cout")
+assert_error(function()
+    Aither.new({ timeout = 1, tools = { alloww = { "echo" } } })
+end, "tools contains an unsupported option: alloww")
+
+-- Batch creation respects resident capacity in both directions: a
+-- batch that exactly fits succeeds, failed entries do not consume
+-- capacity, and no entry is admitted past the cap.
+do
+    local provider = {
+        supports_tools = true,
+        chat = function()
+            return {
+                model = "fake-model",
+                finish_reason = "stop",
+                message = { role = "assistant", content = "ok" }
+            }
+        end
+    }
+    local batch_runtime = Aither.new({
+        timeout = 5,
+        chat_provider = provider,
+        aitherons_enabled = true,
+        max_resident_aitherons = 3
+    })
+    batch_runtime:start()
+    assert_error(function()
+        batch_runtime:create_aitheron({ name = "typo", instruction = "be nice" })
+    end, "unsupported option: instruction")
+    local results = batch_runtime:create_aitherons_batch({
+        { name = "" },
+        { name = "a" },
+        { name = "b", instruction = "be nice" },
+        { name = "c" },
+        { name = "d" },
+        { name = "e" }
+    })
+    assert(results[1].error ~= nil)
+    assert(results[2].id ~= nil, tostring(results[2].error))
+    assert(results[3].error:find("unsupported option: instruction", 1, true),
+        tostring(results[3].error))
+    assert(results[4].id ~= nil, tostring(results[4].error))
+    assert(results[5].id ~= nil, tostring(results[5].error))
+    assert(results[6].id == nil)
+    assert(results[6].error:find("Maximum number of resident", 1, true),
+        tostring(results[6].error))
+    batch_runtime:stop()
+
+    local full_runtime = Aither.new({
+        timeout = 5,
+        chat_provider = provider,
+        aitherons_enabled = true,
+        max_resident_aitherons = 1
+    })
+    full_runtime:start()
+    full_runtime:create_aitheron({ name = "first" })
+    local over = full_runtime:create_aitherons_batch({ { name = "second" } })
+    assert(over[1].id == nil)
+    assert(over[1].error:find("Maximum number of resident", 1, true),
+        tostring(over[1].error))
+    full_runtime:stop()
+end
+
 print("runtime tests passed")
 

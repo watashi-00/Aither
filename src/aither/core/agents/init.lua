@@ -363,6 +363,32 @@ local function resolve_aitheron_counter(self, config)
     return self.resolve_token_counter(spec)
 end
 
+local AITHERON_CONFIG_KEYS = {
+    name = true,
+    instructions = true,
+    session_id = true,
+    provider = true,
+    provider_options = true,
+    tools = true,
+    context_budget = true,
+    token_counter = true,
+    compaction = true,
+    memory = true
+}
+
+-- Unknown keys fail at creation instead of being silently dropped, so a
+-- typo such as `instruction` cannot quietly discard the declared policy.
+-- Returns an error message, or nil when every key is supported.
+local function validate_aitheron_config_keys(config)
+    for key in pairs(config) do
+        if not AITHERON_CONFIG_KEYS[key] then
+            return "Aitheron configuration contains an unsupported option: "
+                .. tostring(key)
+        end
+    end
+    return nil
+end
+
 --- Validates and normalizes the optional compaction config. Returns the
 -- normalized table (nil when compaction was not declared), or nil plus an
 -- error message. Declaring the table enables compaction unless enabled is
@@ -618,6 +644,10 @@ function AgentManager:create(config)
         or not Validation.is_non_empty_string(config.name) then
         error("Aitheron requires a non-empty name", 2)
     end
+    local config_keys_error = validate_aitheron_config_keys(config)
+    if config_keys_error then
+        error(config_keys_error, 2)
+    end
     if config.instructions ~= nil and type(config.instructions) ~= "string" then
         error("Agent instructions must be a string", 2)
     end
@@ -737,8 +767,9 @@ end
 ---@param configs AitheronConfig[]
 ---@return AitheronBatchResult[]
 function AgentManager:create_batch(configs)
-    if type(configs) ~= "table" then
-        error("create_batch requires a table of configs", 2)
+    if type(configs) ~= "table"
+        or not Validation.is_dense_array(configs) then
+        error("create_batch requires a dense array of configs", 2)
     end
 
     local results = {}
@@ -752,6 +783,12 @@ function AgentManager:create_batch(configs)
         if type(config) ~= "table"
             or not Validation.is_non_empty_string(config.name) then
             result.error = "Aitheron requires a non-empty name"
+            results[index] = result
+            goto continue
+        end
+        local config_keys_error = validate_aitheron_config_keys(config)
+        if config_keys_error then
+            result.error = config_keys_error
             results[index] = result
             goto continue
         end
@@ -875,7 +912,12 @@ function AgentManager:create_batch(configs)
             results[index] = result
             goto continue
         end
-        if self.active_count + index - 1 > self.max_resident_aitherons then
+        -- active_count already counts every Aitheron created earlier in
+        -- this batch, and failed entries never incremented it, so the
+        -- capacity check is the same one create() makes. Adding the
+        -- batch index would double-count successes, reject batches that
+        -- fit, and still admit one resident past the cap.
+        if self.active_count >= self.max_resident_aitherons then
             result.error = "Maximum number of resident Aitherons reached"
             results[index] = result
             goto continue
