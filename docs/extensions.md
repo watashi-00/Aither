@@ -307,6 +307,21 @@ javac on JDK 23 or later needs `-proc:full`, because those releases do
 not run classpath annotation processors by default; Maven and Gradle
 pass it when processors are present.
 
+The processor validates the manifest against the same contract the
+Runtime loader enforces, so a manifest the loader would reject, a
+missing `aither_version`, the removed `aither_api` field, a fractional
+or future `compatibility`, an invalid name, entrypoint, `requires` or
+`provides`, fails the compile with the loader's reason instead of
+generating an interface for an extension that can never load. When two
+extensions would generate the same interface type in one package, for
+example `dev.aither.metrics` and `com.acme.metrics` both generating
+`MetricsExtension`, or the generated name collides with a hand-written
+type, compilation fails naming both sides; annotate the extensions
+from types in different packages, or rename the existing type. The
+Maven plugin fails the same way when two configured extensions
+generate one interface type, and its `interfaceName` or `packageName`
+configuration separates them.
+
 The Maven plugin is the explicit alternative for builds that prefer
 generation as a build step, or for an extension whose declaration is
 computed rather than literal: declare `aither-maven-plugin` with the
