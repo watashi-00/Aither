@@ -41,6 +41,16 @@ typedef int aither_socket;
 #define AITHER_POLL_WRITE POLLOUT
 #endif
 
+/*
+ * Blocking socket waits run in slices of this length so a cancel
+ * request is observed promptly instead of only at the operation
+ * timeout. A completed stream closes its channel, which cancels the
+ * native task; without slicing, the worker stays parked in recv
+ * until EOF or the full timeout and the pool slot it holds delays
+ * replacement work. The connect path already slices the same way.
+ */
+#define AITHER_CANCEL_POLL_SLICE_MS 100U
+
 #include <openssl/evp.h>
 #include <openssl/objects.h>
 #include <openssl/ssl.h>
@@ -68,6 +78,11 @@ struct aither_transport_listener {
 };
 
 static SSL_CTX *aither_shared_tls_context;
+
+static aither_transport_status aither_set_socket_timeouts(
+    aither_socket socket_handle,
+    uint32_t timeout_ms
+);
 
 /*
  * Creates a client TLS context. With a NULL ca_file the default trust
@@ -444,8 +459,8 @@ static aither_transport_status aither_tls_wait(
         if (operation_remaining > total_remaining) {
             operation_remaining = total_remaining;
         }
-        uint32_t wait_ms = operation_remaining > UINT32_MAX
-            ? UINT32_MAX
+        uint32_t wait_ms = operation_remaining > AITHER_CANCEL_POLL_SLICE_MS
+            ? AITHER_CANCEL_POLL_SLICE_MS
             : (uint32_t)operation_remaining;
         int result = aither_poll_socket(channel->socket, events, wait_ms);
         if (result > 0) {
@@ -492,6 +507,23 @@ static aither_transport_status aither_tls_operation(
             || now >= operation_deadline_ms
             || aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
             return AITHER_TRANSPORT_TIMEOUT;
+        }
+        /* Slice the blocking SSL call the same way as plain recv so
+           cancellation is observed within the slice; the loop above
+           re-checks the real deadlines after every slice. */
+        uint64_t slice_ms = operation_deadline_ms - now;
+        uint32_t total_remaining_ms =
+            aither_remaining_timeout_ms(channel->deadline_ms);
+        if (slice_ms > total_remaining_ms) {
+            slice_ms = total_remaining_ms;
+        }
+        if (slice_ms > AITHER_CANCEL_POLL_SLICE_MS) {
+            slice_ms = AITHER_CANCEL_POLL_SLICE_MS;
+        }
+        if (aither_set_socket_timeouts(
+                channel->socket, (uint32_t)slice_ms)
+            != AITHER_TRANSPORT_OK) {
+            return AITHER_TRANSPORT_IO_ERROR;
         }
 
         int result = 0;
@@ -566,6 +598,20 @@ static aither_transport_status aither_tls_handshake(
             || now >= operation_deadline_ms
             || aither_remaining_timeout_ms(channel->deadline_ms) == 0) {
             return AITHER_TRANSPORT_TIMEOUT;
+        }
+        uint64_t slice_ms = operation_deadline_ms - now;
+        uint32_t total_remaining_ms =
+            aither_remaining_timeout_ms(channel->deadline_ms);
+        if (slice_ms > total_remaining_ms) {
+            slice_ms = total_remaining_ms;
+        }
+        if (slice_ms > AITHER_CANCEL_POLL_SLICE_MS) {
+            slice_ms = AITHER_CANCEL_POLL_SLICE_MS;
+        }
+        if (aither_set_socket_timeouts(
+                channel->socket, (uint32_t)slice_ms)
+            != AITHER_TRANSPORT_OK) {
+            return AITHER_TRANSPORT_IO_ERROR;
         }
         int result = 0;
         int ssl_error = SSL_ERROR_NONE;
@@ -1569,6 +1615,13 @@ aither_transport_status aither_transport_channel_receive(
         uint32_t operation_timeout_ms = operation_remaining < total_remaining
             ? operation_remaining
             : total_remaining;
+        /* Slice the blocking wait so cancellation is observed within
+           AITHER_CANCEL_POLL_SLICE_MS; the loop re-checks the real
+           operation deadline above, so timeout semantics are kept. */
+        uint32_t slice_timeout_ms =
+            operation_timeout_ms > AITHER_CANCEL_POLL_SLICE_MS
+                ? AITHER_CANCEL_POLL_SLICE_MS
+                : operation_timeout_ms;
         if (channel->tls_session != NULL) {
             aither_transport_status status = aither_tls_operation(
                 channel,
@@ -1589,7 +1642,7 @@ aither_transport_status aither_transport_channel_receive(
             break;
         }
 #ifdef _WIN32
-        DWORD timeout = (DWORD)operation_timeout_ms;
+        DWORD timeout = (DWORD)slice_timeout_ms;
         if (setsockopt(channel->socket, SOL_SOCKET, SO_RCVTIMEO,
                 (const char *)&timeout, sizeof(timeout)) != 0) {
             return AITHER_TRANSPORT_IO_ERROR;
@@ -1610,8 +1663,8 @@ aither_transport_status aither_transport_channel_receive(
         }
 #else
         struct timeval timeout;
-        timeout.tv_sec = (long)(operation_timeout_ms / 1000);
-        timeout.tv_usec = (long)((operation_timeout_ms % 1000) * 1000);
+        timeout.tv_sec = (long)(slice_timeout_ms / 1000);
+        timeout.tv_usec = (long)((slice_timeout_ms % 1000) * 1000);
         if (setsockopt(channel->socket, SOL_SOCKET, SO_RCVTIMEO,
                 &timeout, sizeof(timeout)) != 0) {
             return AITHER_TRANSPORT_IO_ERROR;

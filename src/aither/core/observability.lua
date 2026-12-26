@@ -20,6 +20,7 @@
 
 local Errors = require("aither.errors")
 local Validation = require("aither.utils.validation")
+local Array = require("aither.utils.array")
 
 local Observability = {}
 Observability.__index = Observability
@@ -451,7 +452,7 @@ function Observability:snapshot()
         end
         return left.model < right.model
     end)
-    setmetatable(by_provider_model, { __aither_array = true })
+    Array.mark(by_provider_model)
 
     local by_aitheron = {}
     for _, entry in pairs(self.by_aitheron) do
@@ -462,7 +463,7 @@ function Observability:snapshot()
         return (left.aitheron_id or math.huge)
             < (right.aitheron_id or math.huge)
     end)
-    setmetatable(by_aitheron, { __aither_array = true })
+    Array.mark(by_aitheron)
 
     return {
         enabled = self.enabled,

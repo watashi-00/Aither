@@ -542,10 +542,17 @@ spending the grace period deliberately, not retrying blindly.
 Work between the 0.9.0 release and 2027-01-01, when the Maven Central
 quota resets:
 
-- [ ] Decide issue #258, enum codes, bitfields, and present-fields-only
-      transports: implement before the freeze while breaking is cheap,
-      or defer explicitly past 1.0.0 with compatibility living only in
-      the SDKs.
+- [x] Decide issue #258, enum codes, bitfields, and present-fields-only
+      transports: deferred explicitly past 1.0.0 with compatibility
+      living only in the SDKs. The counted per-turn baseline, the
+      owner-thread queue decomposition, the resident memory sum
+      across Java, Lua, and native, and the revisit criterion are
+      recorded in `docs/performance.md`; the internal transport work
+      can land in 1.x behind the frozen public API, and only
+      removing public string-typed surface would need a major
+      version. Contract-preserving slices (shared array metatables,
+      empty options not transported, native pool headroom, sliced
+      cancellation waits) landed with deterministic CI budgets.
 - [ ] Freeze the public API surface per SDK: Java, JavaScript and
       TypeScript, Lua runtime, C ABI, HTTP service, and the extension
       manifest contract, each with its compatibility boundary written

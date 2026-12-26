@@ -616,10 +616,15 @@ function HTTPServer.new(handler, options)
         normalized.port,
         normalized.backlog
     )
+    -- Twice the request bound, for the same completing-task overlap
+    -- the Runtime execution pool documents: a handler slot frees
+    -- before its native provider task observes EOF or cancellation,
+    -- and the replacement request must queue in the pool instead of
+    -- failing with transport QUEUE_FULL.
     local pool_ok, worker_pool = pcall(
         NativeTransport.new_worker_pool,
         normalized.worker_count,
-        normalized.max_concurrent_requests,
+        normalized.max_concurrent_requests * 2,
         normalized.max_concurrent_requests * 2
     )
     if not pool_ok then

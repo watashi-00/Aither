@@ -482,3 +482,149 @@ histories. Reproduce with one command from the repository root:
 ```bash
 python3 benchmarks/differential/run.py
 ```
+
+## Owner-thread queue, counted transport keys, and resident memory decomposition
+
+Recorded 2026-12-26 for the #258 decision gate in #358. The
+differential table above is unchanged: it remains the 2026-12-21
+measurement, and no number in this section replaces it. A clean
+rerun still requires an idle machine with the same harness,
+competitor configurations, and protocol; measurements taken on a
+shared or busy machine are labelled as such where they appear and
+are not published as the differential table.
+
+### Counted baseline for one seeded turn (issue #258)
+
+String keys transported per seeded turn in the differential shape
+(unique 256-character instructions, one seed message, streaming
+reply with usage), counted in the code paths and, for the wait
+result, asserted by `tests/runtime/lua/runtime/perf_budget_test.lua`:
+
+| Boundary | String keys | Shape |
+| --- | ---: | --- |
+| Java SDK to shim (`submit_aitheron_chat_stream`) | 2 | message `role`, `content`; empty options object no longer transported |
+| Shim to Lua | 2 | same message table; arguments array shares one metatable |
+| Lua to provider JSON | 9 | `model`, `messages`, `stream`, `stream_options.include_usage`, two messages with `role` and `content` |
+| Provider response JSON to Lua | 20 | two streaming chunks, including `usage` with three token fields |
+| Lua to Java SDK (`wait_executions` result) | 37 | `requests`, `cancellations`, `completions`, `stream_events`, one completion, delta and completed stream events |
+
+Of the 37 keys crossing back to the SDK, the response subtree
+(9 keys: `message`, `model`, `finish_reason`, `usage`, message
+`role` and `content`, three token fields) crosses twice, once in
+the completion result and once in the completed stream event. The
+Java coordinator reads only the completion and checks whether
+`stream_events` is non-empty. The completed stream event is part
+of the Lua `poll_executions` contract and is covered by tests, so
+removing the duplication is a contract decision, not a local
+optimization. Each empty wait additionally returns the four
+top-level keys with empty arrays.
+
+### Where the owner-thread queue binds
+
+Seeding is owner-bound. In the 2026-12-21 run, creating and
+seeding 10,000 residents took 4,643 ms and creation alone about
+170 ms, so seeded turns completed at roughly 2,200 per second.
+The provider ceiling at concurrency 64 and 5 ms seed delay is
+12,800 per second, so neither the provider nor the worker count
+binds seeding; the owner thread does, at about 0.42 to 0.45 ms of
+owner CPU per seeded turn for submit conversion, history body
+copies, payload build and JSON encode, stream parsing and JSON
+decode, history commit, and completion conversion. Phase proxies
+measured on a shared Linux VM (4 vCPUs, load average 1.9 to 3.5,
+Lua 5.5.1, not comparable to the differential machine): JSON
+encode of the seeded payload 43 to 45 us, JSON decode of the two
+response chunks 90 to 104 us, synchronous seeded turn against an
+in-process fake provider 58 to 69 us, asynchronous submit call
+about 35 to 41 us. The remainder is scheduler, transport, SSE
+parsing, observability, and boundary conversion work on the same
+thread.
+
+Concurrent turns at concurrency 64 and 50 ms provider delay are
+not explained by either ceiling: the provider ceiling is
+1,280 req/s and the owner ceiling at 0.45 ms per turn is about
+2,200 req/s, against 418 req/s measured. One mechanism in that
+gap was reproduced and fixed: a scheduler slot frees when the
+stream completes on the owner thread, but the native transport
+task stays active until the worker observes EOF or the stream
+close cancellation, and blocking socket waits observed
+cancellation only at the operation timeout. The native pool was
+sized at exactly `max_in_flight` tasks, so sustained replacement
+executions could fail with transport `QUEUE_FULL` even though the
+scheduler accepted them within its bounds (reproduced from Lua at
+concurrency 32 and 64 with the differential shape). The pool now
+holds twice `max_in_flight` tasks, bounding started plus
+completing overlap while `worker_count` still bounds parallelism,
+and blocking receive and TLS waits run in 100 ms slices so
+cancellation is observed promptly. On the differential machine
+itself (2026-12-26, desktop in use, load average about 0.5, so
+labelled measurements only), the same Lua probe at concurrency 64
+failed before the fix with `QUEUE_FULL` after 144 submitted and
+80 completed turns once the fake provider could accept fast
+enough, and completed 640 seed plus 640 concurrent turns after it.
+
+The rest of the concurrent gap is mostly the fake provider, not
+the Runtime. Aither opens one connection per turn and sends
+`Connection: close`, while the differential fake provider is a
+Python `ThreadingHTTPServer` with the default listen backlog of
+5. At concurrency 64 the accept queue overflows and connection
+attempts wait on TCP retransmission, which shows up as a latency
+tail near one second. In the labelled probe above, raising only
+the scratch fake provider backlog to 512 moved the seed wave from
+190 to 3,879 turns per second and the 50 ms wave from 278 to
+1,131 req/s with p95 latency from 1,064 ms to 77 ms, close to the
+1,280 req/s provider ceiling. The differential harness is
+unchanged, so its concurrent row still measures this interaction
+for every contender; contenders with connection pooling open far
+fewer connections and see less of it. A clean differential rerun
+on an idle machine is still required before replacing the table,
+and connection reuse in the transport is the Runtime-side change
+that would remove the interaction entirely.
+
+### Resident memory, summed across Java, Lua, and native
+
+Per seeded resident in the differential shape:
+
+| Layer | Bytes per resident | Source |
+| --- | ---: | --- |
+| Java heap delta | 418 | Differential run, 2026-12-21 |
+| Lua retained heap delta | 1,352 | Lua probe at 10,000 residents, identical across three runs; instructions plus one history turn after full collection |
+| Retained managed total | 1,770 | Sum of the two rows above |
+| RSS delta in the differential run | 14,388 | Differential run, 2026-12-21 |
+| Residual RSS delta | about 12,600 | RSS delta minus retained managed total: JVM heap expansion, allocator retention, and native churn during seeding, not retained state |
+
+The Lua-only process agrees with that reading: RSS delta per
+seeded resident measured 2,339 to 2,374 B on the shared VM above,
+against 1,352 B of retained Lua heap, so roughly 1,000 B per
+resident is allocator retention and native state in the Lua
+process. Instructions are retained twice, once in the Java
+`AitheronConfig` and once in the Lua resident, which is part of
+both heap rows. Budget resident memory from RSS with residents
+loaded, and treat the RSS delta as a seeding-churn figure, not a
+retained-state figure.
+
+### Decision on #258 for 1.0.0
+
+The full enum-code and bitfield transport rewrite in #258 is
+deferred past 1.0.0. The counted baseline above is the cost being
+carried: 2 keys in, 9 keys to the provider, 20 keys back from the
+provider, and 37 keys to the SDK per seeded turn, with the
+response subtree duplicated. The slices that do not change any
+contract landed instead: shared array metatables in the shim, the
+filesystem module, and Lua; empty options no longer transported
+from the Java SDK; native pool headroom and sliced cancellation
+waits. Deterministic budgets gate the counted quantities in CI
+(`perf_budget_test.lua`: wait-result keys, retained Lua heap per
+seeded resident at most 1,500 B, pool headroom), because timing
+thresholds on shared runners flake.
+
+Deferral does not force a 2.0.0 for the internal work: the shim
+transport and the Lua records are internal, versioned and deployed
+with the SDKs, so enum codes and present-fields-only records can
+land in 1.x behind the frozen public API, with any transition
+shim living only at the SDK edge. Only removing public
+string-typed surface would need a major version. Revisit the full
+rewrite when a clean idle-machine differential rerun shows
+sequential overhead above 2 ms, concurrent throughput below the
+JVM contenders, or the counted key budget in CI has to grow; any
+of those means the transport shape, not queueing around it, is
+the binding cost.

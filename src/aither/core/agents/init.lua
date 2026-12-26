@@ -1980,9 +1980,9 @@ function AgentManager:context_usage(id)
     -- Mark the array fields so an empty history or event list crosses
     -- the native boundary as an array, not an empty object.
     local history = copy_value(aitheron.context_usage_history or {})
-    setmetatable(history, { __aither_array = true })
+    JSON.array(history)
     local events = copy_value(aitheron.context_events or {})
-    setmetatable(events, { __aither_array = true })
+    JSON.array(events)
     -- Expand the flattened internal policy state back into the
     -- normalized public tables, and synthesize zeroed stats for
     -- residents that never allocated them.

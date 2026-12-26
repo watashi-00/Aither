@@ -574,6 +574,29 @@ static int prepend_package_path(lua_State *state, const char *field, const char 
     return 1;
 }
 
+/*
+ * One shared array metatable per Lua state, kept in the registry.
+ * Allocating a fresh metatable table for every transported array
+ * made each boundary crossing pay a table allocation plus a hash
+ * slot for the marker; the marker is a shape tag, not per-array
+ * state, so every array can share the same metatable.
+ */
+static const char array_metatable_registry_key;
+
+static void push_array_metatable(lua_State *state)
+{
+    lua_rawgetp(state, LUA_REGISTRYINDEX, &array_metatable_registry_key);
+    if (lua_istable(state, -1)) {
+        return;
+    }
+    lua_pop(state, 1);
+    lua_createtable(state, 0, 1);
+    lua_pushboolean(state, 1);
+    lua_setfield(state, -2, "__aither_array");
+    lua_pushvalue(state, -1);
+    lua_rawsetp(state, LUA_REGISTRYINDEX, &array_metatable_registry_key);
+}
+
 static aither_shim_status push_value(
     lua_State *state,
     const aither_shim_value *value,
@@ -655,9 +678,7 @@ static aither_shim_status push_value(
             );
         }
         lua_createtable(state, (int)value->as.array.count, 0);
-        lua_createtable(state, 0, 1);
-        lua_pushboolean(state, 1);
-        lua_setfield(state, -2, "__aither_array");
+        push_array_metatable(state);
         lua_setmetatable(state, -2);
         for (size_t index = 0; index < value->as.array.count; index++) {
             aither_shim_status status = push_value(
