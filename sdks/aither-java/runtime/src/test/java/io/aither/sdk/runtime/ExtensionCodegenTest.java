@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.aither.sdk.error.AitherException;
 import java.io.File;
 import java.lang.reflect.Method;
 import java.net.URL;
@@ -516,8 +517,8 @@ final class ExtensionCodegenTest {
             new ExtensionInterfaces.Identity(
                 "dev.aither.metrics", "0.2.2", 1, declaration);
 
-        IllegalStateException divergence = assertThrows(
-            IllegalStateException.class,
+        AitherException divergence = assertThrows(
+            AitherException.class,
             () -> ExtensionInterfaces.validate(GeneratedLike.class, identity));
         assertTrue(divergence.getMessage().contains(
             "declaration fingerprint"));
@@ -534,8 +535,8 @@ final class ExtensionCodegenTest {
             int EXTENSION_COMPATIBILITY = 1;
             Object config();
         }
-        IllegalStateException versionDivergence = assertThrows(
-            IllegalStateException.class,
+        AitherException versionDivergence = assertThrows(
+            AitherException.class,
             () -> ExtensionInterfaces.validate(
                 MatchingFingerprint.class, newerVersion));
         assertTrue(versionDivergence.getMessage().contains(
@@ -1111,8 +1112,8 @@ final class ExtensionCodegenTest {
             String EXTENSION_NAME = "com.acme.other";
             Object config();
         }
-        IllegalStateException wrongName = assertThrows(
-            IllegalStateException.class,
+        AitherException wrongName = assertThrows(
+            AitherException.class,
             () -> ExtensionInterfaces.createWithInvoker(
                 (name, operation, arguments) -> null,
                 "dev.aither.metrics",

@@ -3,6 +3,7 @@ package io.aither.sdk.retrieval;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * A document indexed by the Runtime's configured VectorStore.
@@ -11,7 +12,7 @@ import java.util.Objects;
  * @param text non-empty document content
  * @param metadata optional immutable metadata
  */
-public record Document(String id, String text, Map<String, Object> metadata) {
+public record Document(String id, String text, @Nullable Map<String, Object> metadata) {
     public Document {
         if (id == null || id.isBlank()) {
             throw new IllegalArgumentException("Document id must not be blank");

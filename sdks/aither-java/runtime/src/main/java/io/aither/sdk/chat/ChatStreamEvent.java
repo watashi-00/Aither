@@ -1,21 +1,26 @@
 package io.aither.sdk.chat;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * A streamed content delta or the final normalized chat response.
  *
- * @param type event type: {@code delta}, {@code reasoning_delta}, or
- *     {@code completed}
+ * @param type event kind
  * @param content incremental text for {@code delta} events, reasoning
  *     text for {@code reasoning_delta} events (never user-visible text)
  * @param response final response for {@code completed} events
  */
-public record ChatStreamEvent(String type, String content, ChatResponse response) {
+public record ChatStreamEvent(Type type, @Nullable String content, @Nullable ChatResponse response) {
     /** Kind of a streamed chat event. */
     public enum Type {
         /** Incremental user-visible text. */
         DELTA("delta"),
         /** Incremental reasoning text. */
         REASONING_DELTA("reasoning_delta"),
+        /** A host tool call started; carries no delta content. */
+        TOOL_CALL_STARTED("tool_call_started"),
+        /** A host tool call finished; carries no delta content. */
+        TOOL_CALL_FINISHED("tool_call_finished"),
         /** Final normalized response. */
         COMPLETED("completed");
 
@@ -42,12 +47,4 @@ public record ChatStreamEvent(String type, String content, ChatResponse response
         }
     }
 
-    /**
-     * The typed kind of this value. Throws
-     * {@link IllegalArgumentException} for a value outside the closed
-     * set, which {@link #type()} still returns verbatim.
-     */
-    public Type typedType() {
-        return Type.fromWireName(type);
-    }
 }

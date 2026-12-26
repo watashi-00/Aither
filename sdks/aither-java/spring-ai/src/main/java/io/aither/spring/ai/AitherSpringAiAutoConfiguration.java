@@ -1,6 +1,8 @@
 package io.aither.spring.ai;
 
 import io.aither.sdk.client.AitherClient;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.spring.boot.autoconfigure.AitherClientAutoConfiguration;
 import io.aither.spring.boot.autoconfigure.AitherProperties;
@@ -66,13 +68,13 @@ public class AitherSpringAiAutoConfiguration {
             "aither.chat"
         );
         if (client.transport() != AitherClient.Transport.EMBEDDED) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "The Aither Spring AI ChatModel requires embedded transport; "
                     + "remote chat is not available yet"
             );
         }
         AitherRuntime runtime = runtimeAccess.runtime().orElseThrow(() ->
-            new IllegalStateException(
+            new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "The embedded Aither Runtime is not available to the ChatModel"
             )
         );
@@ -89,7 +91,7 @@ public class AitherSpringAiAutoConfiguration {
     ) {
         if (provider.getProvider() == null || provider.getProvider().isBlank()
             || provider.getModel() == null || provider.getModel().isBlank()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 property + ".provider and " + property + ".model are required"
             );
         }
@@ -102,20 +104,21 @@ public class AitherSpringAiAutoConfiguration {
     ) {
         Map<String, Object> options = springAiOptions.getOptions();
         if (options == null) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "spring.ai.aither.embedding.options must not be null"
             );
         }
         for (String key : options.keySet()) {
             if (!key.equals("model") && !key.equals("dimensions")) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_CONFIGURATION, 
                     "spring.ai.aither.embedding.options supports only model and dimensions"
                 );
             }
         }
         Object requestedModel = options.get("model");
         if (requestedModel != null && !provider.getModel().equals(requestedModel)) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "spring.ai.aither.embedding.options.model cannot change the configured model"
             );
         }
@@ -133,7 +136,7 @@ public class AitherSpringAiAutoConfiguration {
             "spring.ai.aither.embedding.options.dimensions"
         );
         if (configured != null && requested != null && !configured.equals(requested)) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "Spring AI embedding dimensions must match aither.embedding.options.dimensions"
             );
         }
@@ -147,11 +150,13 @@ public class AitherSpringAiAutoConfiguration {
         try {
             int dimensions = new BigDecimal(value.toString()).intValueExact();
             if (dimensions <= 0) {
-                throw new IllegalStateException(property + " must be positive");
+                throw new AitherException(
+                    AitherErrorCode.INVALID_CONFIGURATION, property + " must be positive");
             }
             return dimensions;
         } catch (NumberFormatException | ArithmeticException invalid) {
-            throw new IllegalStateException(property + " must be a positive integer", invalid);
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, property + " must be a positive integer", invalid);
         }
     }
 }

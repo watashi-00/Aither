@@ -1,5 +1,7 @@
 package io.aither.sdk.runtime;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -185,14 +187,15 @@ public final class ExtensionLoadOptions {
         /** Validates and creates immutable extension loading options. */
         public ExtensionLoadOptions build() {
             if (sources.isEmpty()) {
-                throw new IllegalStateException("At least one extension source is required");
+                throw new AitherException(
+                    AitherErrorCode.EXTENSION_ERROR, "At least one extension source is required");
             }
             boolean requiresExplicitSelection = sources.stream().anyMatch(
                 source -> source.type() == ExtensionSource.Type.LUAROCKS
                     && !source.loadsAll()
             );
             if (requiresExplicitSelection && !selectionSpecified) {
-                throw new IllegalStateException(
+                throw new AitherException(AitherErrorCode.EXTENSION_ERROR, 
                     "LuaRocks sources require enabled extensions or allLuaRocksExtensions"
                 );
             }

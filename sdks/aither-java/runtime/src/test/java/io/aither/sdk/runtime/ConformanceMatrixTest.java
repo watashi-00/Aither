@@ -14,6 +14,7 @@ import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.retrieval.VectorStoreConfig;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -149,18 +150,19 @@ final class ConformanceMatrixTest {
         }
         try (AitherRuntime runtime = builder.build().start()) {
             if (expect.get("error_contains") != null) {
-                RuntimeException error = assertThrows(RuntimeException.class,
+                AitherException error = assertThrows(AitherException.class,
                     () -> runtime.chat(messages(scenario), options(scenario)));
                 assertTrue(String.valueOf(error.getMessage())
-                    .contains((String) expect.get("error_contains")),
-                    () -> "unexpected error: " + error.getMessage());
+                        .contains((String) expect.get("error_contains"))
+                    || error.rawCode().equals(expect.get("error_contains")),
+                    () -> "unexpected error: " + error.rawCode()
+                        + ": " + error.getMessage());
                 assertTrue(!String.valueOf(error.getMessage())
                     .contains(".lua:"),
                     () -> "error leaks Lua path: " + error.getMessage());
                 assertNoDuplicatedErrorPrefix(error.getMessage());
                 if (expect.get("error_code") != null) {
-                    assertTrue(String.valueOf(error.getMessage())
-                        .contains((String) expect.get("error_code") + ":"),
+                    assertEquals(expect.get("error_code"), error.rawCode(),
                         () -> "error lacks stable code: "
                             + error.getMessage());
                 }
@@ -182,9 +184,9 @@ final class ConformanceMatrixTest {
                     try (ChatStream stream = runtime.chatStream(messages(scenario))) {
                         while (stream.hasNext()) {
                             ChatStreamEvent event = stream.next();
-                            if (event.type().equals("delta")) {
+                            if (event.type() == ChatStreamEvent.Type.DELTA) {
                                 deltas.add(event.content());
-                            } else if (event.type().equals("reasoning_delta")) {
+                            } else if (event.type() == ChatStreamEvent.Type.REASONING_DELTA) {
                                 reasoningDeltas.add(event.content());
                             } else {
                                 completed = event.response();
@@ -212,7 +214,7 @@ final class ConformanceMatrixTest {
                     try (ChatStream stream = runtime.chatStream(messages(scenario))) {
                         while (stream.hasNext()) {
                             ChatStreamEvent event = stream.next();
-                            if (event.type().equals("delta")) {
+                            if (event.type() == ChatStreamEvent.Type.DELTA) {
                                 seen++;
                                 if (seen >= ((Number) scenario
                                         .get("cancel_after_deltas")).intValue()) {
@@ -269,7 +271,7 @@ final class ConformanceMatrixTest {
                                         turnMessage)) {
                                     while (stream.hasNext()) {
                                         ChatStreamEvent event = stream.next();
-                                        if (event.type().equals("completed")) {
+                                        if (event.type() == ChatStreamEvent.Type.COMPLETED) {
                                             response = event.response();
                                         }
                                     }
@@ -355,7 +357,7 @@ final class ConformanceMatrixTest {
         List<String> finishedTools = new CopyOnWriteArrayList<>();
         AgentRunOptions.Builder options = AgentRunOptions.builder()
             .onEvent(event -> {
-                if (event.type().equals("tool_call_finished")) {
+                if (event.type() == AgentEvent.Type.TOOL_CALL_FINISHED) {
                     finishedTools.add(event.name());
                 }
             });
@@ -456,7 +458,7 @@ final class ConformanceMatrixTest {
                 result.toolCalls());
         }
         if (expect.get("error_code") != null) {
-            assertEquals(expect.get("error_code"), result.error().code());
+            assertEquals(expect.get("error_code"), result.error().rawCode());
         }
         if (expect.get("finished_tools") != null) {
             assertEquals(expect.get("finished_tools"), finishedTools);
@@ -810,7 +812,8 @@ final class ConformanceMatrixTest {
         }
         Map<String, Object> message = map(turn);
         return new ChatMessage(
-            (String) message.get("role"), message.get("content"));
+            ChatMessage.Role.fromWireName((String) message.get("role")),
+            message.get("content"));
     }
 
     private List<ChatMessage> messages(Map<String, Object> scenario) {
@@ -818,7 +821,8 @@ final class ConformanceMatrixTest {
         for (Object entry : list(scenario.get("messages"))) {
             Map<String, Object> message = map(entry);
             messages.add(new ChatMessage(
-                (String) message.get("role"), message.get("content")));
+                ChatMessage.Role.fromWireName((String) message.get("role")),
+            message.get("content")));
         }
         return messages;
     }

@@ -1,6 +1,7 @@
 package io.aither.spring.ai;
 
 import io.aither.sdk.client.AitherClient;
+import io.aither.sdk.error.AitherException;
 import org.springframework.ai.retry.NonTransientAiException;
 import org.springframework.ai.retry.TransientAiException;
 
@@ -15,11 +16,13 @@ final class AitherModelErrors {
         if (failure instanceof AitherClient.ServiceException serviceFailure) {
             return mapServiceStatus(serviceFailure.statusCode(), failure);
         }
-        // Embedded failures carry no structured status/code across the
-        // native boundary yet (the Lua error table with status/retryable is
-        // stringified by the shim), so a provider HTTP 429 here is
-        // classified non-transient rather than parsed from the message.
-        // Only service-path failures expose a status code to classify.
+        // Embedded failures carry the structured code and retryable
+        // flag across the native boundary, so classification branches
+        // on the code instead of parsing the message.
+        if (failure instanceof AitherException typed && typed.retryable()) {
+            return new TransientAiException(
+                "Aither model request failed", failure);
+        }
         return new NonTransientAiException("Aither model request failed", failure);
     }
 

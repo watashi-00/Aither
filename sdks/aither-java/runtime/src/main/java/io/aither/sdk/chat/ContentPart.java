@@ -3,6 +3,7 @@ package io.aither.sdk.chat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * One provider-neutral typed content part in a chat message.
@@ -16,8 +17,7 @@ import java.util.Objects;
  * fail with a structured {@code unsupported_content} error instead of
  * being dropped.</p>
  *
- * @param type part type: {@code text}, {@code image}, {@code audio}, or
- *     {@code reasoning}
+ * @param type part kind
  * @param text visible text, or reasoning text for reasoning parts
  * @param mediaType media type for inline image or audio data
  * @param data base64 inline media data
@@ -26,13 +26,13 @@ import java.util.Objects;
  * @param providerState opaque provider state for reasoning parts
  */
 public record ContentPart(
-    String type,
-    String text,
-    String mediaType,
-    String data,
-    String url,
-    String provider,
-    Map<String, Object> providerState
+    Type type,
+    @Nullable String text,
+    @Nullable String mediaType,
+    @Nullable String data,
+    @Nullable String url,
+    @Nullable String provider,
+    @Nullable Map<String, Object> providerState
 ) {
     public ContentPart {
         Objects.requireNonNull(type, "type");
@@ -75,26 +75,17 @@ public record ContentPart(
         }
     }
 
-    /**
-     * The typed kind of this value. Throws
-     * {@link IllegalArgumentException} for a value outside the closed
-     * set, which {@link #type()} still returns verbatim.
-     */
-    public Type typedType() {
-        return Type.fromWireName(type);
-    }
-
     /** Creates a text part. */
     public static ContentPart text(String text) {
         return new ContentPart(
-            Type.TEXT.wireName(), Objects.requireNonNull(text, "text"),
+            Type.TEXT, Objects.requireNonNull(text, "text"),
             null, null, null, null, null);
     }
 
     /** Creates an inline base64 image part. */
     public static ContentPart imageData(String mediaType, String data) {
         return new ContentPart(
-            Type.IMAGE.wireName(), null,
+            Type.IMAGE, null,
             Objects.requireNonNull(mediaType, "mediaType"),
             Objects.requireNonNull(data, "data"),
             null, null, null);
@@ -103,7 +94,7 @@ public record ContentPart(
     /** Creates an https image URL part. */
     public static ContentPart imageUrl(String url) {
         return new ContentPart(
-            Type.IMAGE.wireName(), null, null, null,
+            Type.IMAGE, null, null, null,
             Objects.requireNonNull(url, "url"), null, null);
     }
 
@@ -115,7 +106,7 @@ public record ContentPart(
      */
     public static ContentPart audioData(String mediaType, String data) {
         return new ContentPart(
-            Type.AUDIO.wireName(), null,
+            Type.AUDIO, null,
             Objects.requireNonNull(mediaType, "mediaType"),
             Objects.requireNonNull(data, "data"),
             null, null, null);
@@ -125,13 +116,13 @@ public record ContentPart(
     public static ContentPart reasoning(
             String text, String provider, Map<String, Object> providerState) {
         return new ContentPart(
-            Type.REASONING.wireName(), text, null, null, null, provider, providerState);
+            Type.REASONING, text, null, null, null, provider, providerState);
     }
 
     /** Converts this part to its Runtime wire map. */
     public Map<String, Object> toMap() {
         Map<String, Object> map = new LinkedHashMap<>();
-        map.put("type", type);
+        map.put("type", type.wireName());
         if (text != null) {
             map.put("text", text);
         }
@@ -166,7 +157,7 @@ public record ContentPart(
             }
         }
         return new ContentPart(
-            stringOrNull(map.get("type")),
+            Type.fromWireName(stringOrNull(map.get("type"))),
             stringOrNull(map.get("text")),
             stringOrNull(map.get("media_type")),
             stringOrNull(map.get("data")),

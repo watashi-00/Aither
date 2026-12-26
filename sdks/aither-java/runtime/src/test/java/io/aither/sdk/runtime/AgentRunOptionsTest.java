@@ -17,7 +17,7 @@ final class AgentRunOptionsTest {
             })
             .build();
         AgentEvent terminal = new AgentEvent(
-            "completed", 1, null, null, 0, null, null, null, null, null,
+            AgentEvent.Type.COMPLETED, 1, null, null, 0, null, null, null, null, null,
             List.of(), null, null);
         assertDoesNotThrow(() -> options.notifyEvent(terminal));
     }

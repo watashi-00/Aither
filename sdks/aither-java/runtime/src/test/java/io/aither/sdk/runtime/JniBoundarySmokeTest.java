@@ -8,13 +8,14 @@ import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.internal.runtime.NativeRuntimeLoader;
 import io.aither.sdk.retrieval.ChunkingOptions;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.IndexDocumentsOptions;
 import io.aither.sdk.retrieval.PruneTombstonesOptions;
 import io.aither.sdk.retrieval.PruneTombstonesResult;
-import io.aither.sdk.retrieval.IndexDocumentsOptions;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
@@ -154,7 +155,7 @@ public final class JniBoundarySmokeTest {
                         "example.java-declared", "config");
                     throw new AssertionError(
                         "Declared function ran through the generic path");
-                } catch (IllegalStateException error) {
+                } catch (AitherException error) {
                     if (!error.getMessage().contains("declared function")
                         || !error.getMessage().contains("extensionInterface")) {
                         throw error;
@@ -322,9 +323,9 @@ public final class JniBoundarySmokeTest {
                 ChatMessage.user("streamed turn")
             )) {
                 for (ChatStreamEvent event : stream) {
-                    if (event.type().equals("delta")) {
+                    if (event.type() == ChatStreamEvent.Type.DELTA) {
                         streamedContent.append(event.content());
-                    } else if (event.type().equals("completed")) {
+                    } else if (event.type() == ChatStreamEvent.Type.COMPLETED) {
                         streamedResponse = event.response();
                     } else {
                         throw new AssertionError("Unexpected chat stream event");
@@ -358,7 +359,7 @@ public final class JniBoundarySmokeTest {
                 ChatMessage.user("direct stream")
             ))) {
                 for (ChatStreamEvent event : stream) {
-                    if (event.type().equals("delta")) {
+                    if (event.type() == ChatStreamEvent.Type.DELTA) {
                         directStreamContent.append(event.content());
                     }
                 }
@@ -469,25 +470,23 @@ public final class JniBoundarySmokeTest {
             .enableAitherons()
             .build()
             .start()) {
-            // The Shim already prefixes Lua errors with the internal
-            // method name. The Java surface must name it once, in the
-            // same shape the JavaScript SDK exposes.
+            // The Shim prefixes Lua errors with the internal method
+            // name. The Java surface drops internal prefixes and
+            // carries the structured code instead.
             assertInvokeError(
                 () -> runtime.createAitheron(AitheronConfig.builder()
                     .name("memory-without-store")
                     .sessionId("memory-without-store")
                     .memory(AitheronMemoryConfig.builder().build())
                     .build()),
-                "Aither invoke failed: create_aitheron: "
-                    + "Aitheron memory requires a configured vector_store"
+                "Aitheron memory requires a configured vector_store"
             );
             Aitheron plain = runtime.createAitheron(AitheronConfig.builder()
                 .name("plain")
                 .build());
             assertInvokeError(
                 () -> plain.remember("a fact"),
-                "Aither invoke failed: aitheron_remember: "
-                    + "Aitheron long-term memory is not enabled for this Aitheron"
+                "Aitheron long-term memory is not enabled for this Aitheron"
             );
         }
     }
@@ -495,14 +494,14 @@ public final class JniBoundarySmokeTest {
     private static void assertInvokeError(Runnable operation, String expectedMessage) {
         try {
             operation.run();
-        } catch (IllegalStateException error) {
+        } catch (AitherException error) {
             if (expectedMessage.equals(error.getMessage())) {
                 return;
             }
             throw new AssertionError(
                 "Unexpected invoke error message: " + error.getMessage(), error);
         }
-        throw new AssertionError("Expected IllegalStateException: " + expectedMessage);
+        throw new AssertionError("Expected AitherException: " + expectedMessage);
     }
 
     private static void verifyCustomProviderModulePath() throws IOException {
@@ -1521,7 +1520,7 @@ public final class JniBoundarySmokeTest {
                     manifest, config, StaleIdentityExtension.class);
                 throw new AssertionError(
                     "Stale interface load should have failed");
-            } catch (IllegalStateException divergence) {
+            } catch (AitherException divergence) {
                 if (!divergence.getMessage().contains("extension version")) {
                     throw divergence;
                 }
@@ -1839,13 +1838,13 @@ public final class JniBoundarySmokeTest {
     private static void assertIllegalState(Runnable operation, String expectedMessage) {
         try {
             operation.run();
-        } catch (IllegalStateException error) {
+        } catch (AitherException error) {
             if (error.getMessage().contains(expectedMessage)) {
                 return;
             }
             throw new AssertionError("Unexpected error message: " + error.getMessage(), error);
         }
-        throw new AssertionError("Expected IllegalStateException containing: " + expectedMessage);
+        throw new AssertionError("Expected AitherException containing: " + expectedMessage);
     }
 
     private static void assertIllegalArgument(Runnable operation, String expectedMessage) {

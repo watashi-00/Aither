@@ -32,6 +32,12 @@ void aither_jni_throw_exception(
     const char *class_name,
     const char *message
 );
+/* Throws io.aither.sdk.error.AitherException with a structured code. */
+void aither_jni_throw_aither_error(
+    JNIEnv *env,
+    const char *raw_code,
+    const char *message
+);
 void aither_jni_throw_conversion_error(
     JNIEnv *env,
     const jni_arena *arena,

@@ -1,32 +1,31 @@
 package io.aither.sdk.runtime;
 
 import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.error.AitherErrorCode;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * One agent-loop step event.
  *
- * <p>{@code type} is {@code step_started}, {@code step_completed},
- * {@code tool_call_started}, {@code tool_call_finished},
- * {@code approval_requested}, or the terminal {@code completed} /
- * {@code stopped}. Fields that do not apply to a type are null or
+ * <p>Fields that do not apply to a type are null or
  * zero. Terminal events carry the run {@code result}; {@code completed}
  * also carries the final {@code response}.</p>
  */
 public record AgentEvent(
-    String type,
+    Type type,
     int step,
-    String id,
-    String name,
+    @Nullable String id,
+    @Nullable String name,
     int attempt,
-    Boolean ok,
-    Long durationMillis,
-    String errorCode,
-    Integer toolCalls,
-    String finishReason,
-    List<AgentApprovalRequest> approvals,
-    ChatResponse response,
-    AgentRunResult result
+    @Nullable Boolean ok,
+    @Nullable Long durationMillis,
+    @Nullable AitherErrorCode errorCode,
+    @Nullable Integer toolCalls,
+    @Nullable String finishReason,
+    @Nullable List<AgentApprovalRequest> approvals,
+    @Nullable ChatResponse response,
+    @Nullable AgentRunResult result
 ) {
     /** Kind of an agent-loop step event. */
     public enum Type {
@@ -68,12 +67,4 @@ public record AgentEvent(
         }
     }
 
-    /**
-     * The typed kind of this value. Throws
-     * {@link IllegalArgumentException} for a value outside the closed
-     * set, which {@link #type()} still returns verbatim.
-     */
-    public Type typedType() {
-        return Type.fromWireName(type);
-    }
 }

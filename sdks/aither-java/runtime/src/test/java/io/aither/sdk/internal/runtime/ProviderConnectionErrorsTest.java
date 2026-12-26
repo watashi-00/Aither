@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -20,8 +22,8 @@ final class ProviderConnectionErrorsTest {
         );
         assertEquals(List.of("ollama at 127.0.0.1:11434"), endpoints);
 
-        RuntimeException failure = new IllegalStateException(
-            "chat: transport: connection failed");
+        RuntimeException failure = AitherException.fromRuntimeMessage(
+            "Aither invoke failed: chat: transport: connection failed");
         RuntimeException enriched =
             ProviderConnectionErrors.enrich(failure, endpoints);
 
@@ -31,6 +33,10 @@ final class ProviderConnectionErrorsTest {
             "Check that the provider is running"));
         assertTrue(enriched.getMessage().contains("base_url"));
         assertSame(failure, enriched.getCause());
+        assertEquals(
+            AitherErrorCode.PROVIDER_CONNECTION_FAILED,
+            ((AitherException) enriched).code());
+        assertTrue(((AitherException) enriched).retryable());
     }
 
     @Test
@@ -53,7 +59,7 @@ final class ProviderConnectionErrorsTest {
 
     @Test
     void nonConnectionFailuresPassThroughUnchanged() {
-        RuntimeException failure = new IllegalStateException(
+        RuntimeException failure = AitherException.fromRuntimeMessage(
             "chat: provider: model not found");
 
         assertSame(

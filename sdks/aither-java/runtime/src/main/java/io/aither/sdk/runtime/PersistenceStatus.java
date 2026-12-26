@@ -1,5 +1,7 @@
 package io.aither.sdk.runtime;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Immutable status for one configured persistent store.
  *
@@ -13,10 +15,10 @@ package io.aither.sdk.runtime;
 public record PersistenceStatus(
     long pending,
     long failed,
-    Long oldestPendingSequence,
-    String lastError,
+    @Nullable Long oldestPendingSequence,
+    @Nullable String lastError,
     long bytes,
-    Long maxBytes
+    @Nullable Long maxBytes
 ) {
     /** Validates the values returned by a persistence provider. */
     public PersistenceStatus {

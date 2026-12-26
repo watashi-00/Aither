@@ -2,6 +2,7 @@ package io.aither.sdk.runtime;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Long-term memory policy for one resident Aitheron.
@@ -22,9 +23,9 @@ import java.util.Map;
  *                      defaults to 5
  */
 public record AitheronMemoryConfig(
-    Boolean enabled,
-    WritePolicy writePolicy,
-    Integer retrieveLimit
+    @Nullable Boolean enabled,
+    @Nullable WritePolicy writePolicy,
+    @Nullable Integer retrieveLimit
 ) {
     /** Whether explicit memory writes are accepted. */
     public enum WritePolicy {

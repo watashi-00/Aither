@@ -206,6 +206,34 @@ next step, for example `Could not connect to provider ollama at
 that base_url in the host configuration points at it, then retry.` The
 service client does the same for its service host.
 
+Runtime failures are typed. Every failure from the Runtime, a
+provider, a store, an extension, or the standalone service throws
+`io.aither.sdk.error.AitherException` carrying a structured
+`AitherErrorCode` with its category and retryable flag, so hosts
+branch on the code instead of matching message text:
+
+```java
+import io.aither.sdk.error.AitherErrorCategory;
+import io.aither.sdk.error.AitherException;
+
+try {
+    runtime.chat(List.of(ChatMessage.user("What is Aither?")));
+} catch (AitherException error) {
+    if (error.retryable()) {
+        // Connection failure, rate limit, provider unavailable:
+        // retrying unchanged can plausibly succeed.
+    }
+    if (error.category() == AitherErrorCategory.PROVIDER_AUTH) {
+        // Fix the configured credentials; retrying will not help.
+    }
+    System.err.println(error.code().wireName() + ": " + error.getMessage());
+}
+```
+
+Argument validation still throws `IllegalArgumentException`. The
+full code registry and the frozen 1.0.0 surface are in
+[docs/java-api-freeze.md](../../docs/java-api-freeze.md).
+
 Application-owned tools can be registered before `start()`:
 
 ```java
@@ -404,12 +432,14 @@ stopping an already-stopped Runtime is a no-op.
 
 ```java
 import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.RuntimeStopMode;
+import java.time.Duration;
 
 // Drain: let active work finish, cancel queued work
-runtime.stop(Map.of("mode", "drain", "timeout", 30.0));
+runtime.stop(RuntimeStopMode.DRAIN, Duration.ofSeconds(30));
 
 // Cancel: stop immediately, canceling everything
-runtime.stop(Map.of("mode", "cancel"));
+runtime.stop(RuntimeStopMode.CANCEL);
 ```
 
 Storage adapters use the same path:
@@ -978,9 +1008,9 @@ try (AitherRuntime runtime = AitherRuntime.builder()
         List.of(ChatMessage.user("What is Aither?"))
     )) {
         for (ChatStreamEvent event : stream) {
-            if (event.type().equals("delta")) {
+            if (event.type() == ChatStreamEvent.Type.DELTA) {
                 System.out.print(event.content());
-            } else if (event.type().equals("completed")) {
+            } else if (event.type() == ChatStreamEvent.Type.COMPLETED) {
                 System.out.println("\nModel: " + event.response().model());
             }
         }
@@ -1114,7 +1144,7 @@ Load multiple Lua extensions through the typed SDK API. Source configuration,
 selection, and extension-specific settings use a fluent builder rather than
 nested maps:
 
-```java
+```java no-compile
 import java.nio.file.Path;
 import java.util.List;
 import io.aither.sdk.runtime.ExtensionArguments;

@@ -11,12 +11,14 @@ import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
-import io.aither.sdk.retrieval.PruneTombstonesOptions;
-import io.aither.sdk.retrieval.PruneTombstonesResult;
 import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
 import io.aither.sdk.retrieval.IndexDocumentsOptions;
+import io.aither.sdk.retrieval.PruneTombstonesOptions;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
@@ -32,17 +34,17 @@ import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
-import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
@@ -50,6 +52,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Synchronous client for the local Aither Runtime, using the embedded Shim or standalone
@@ -70,10 +73,14 @@ public final class AitherClient implements AutoCloseable {
         EMBEDDED
     }
 
-    /** HTTP error returned by the standalone service. */
-    public static final class ServiceException extends RuntimeException {
+    /**
+     * HTTP error returned by the standalone service. It is an
+     * {@link AitherException}: {@link #code()} is the structured
+     * error code and {@link #rawCode()} the wire code the service
+     * sent, preserved verbatim when this SDK does not know it yet.
+     */
+    public static final class ServiceException extends AitherException {
         private final int statusCode;
-        private final String errorCode;
         private final String requestId;
 
         private ServiceException(
@@ -82,9 +89,8 @@ public final class AitherClient implements AutoCloseable {
             String message,
             String requestId
         ) {
-            super(message);
+            super(errorCode, message);
             this.statusCode = statusCode;
-            this.errorCode = errorCode;
             this.requestId = requestId;
         }
 
@@ -92,8 +98,14 @@ public final class AitherClient implements AutoCloseable {
             return statusCode;
         }
 
-        public String errorCode() {
-            return errorCode;
+        /** Returns the structured error code. */
+        public AitherErrorCode errorCode() {
+            return code();
+        }
+
+        /** Returns the wire error code exactly as the service sent it. */
+        public String rawErrorCode() {
+            return rawCode();
         }
 
         /**
@@ -101,7 +113,7 @@ public final class AitherClient implements AutoCloseable {
          *
          * @return response request ID, or {@code null} when the header was absent
          */
-        public String requestId() {
+        public @Nullable String requestId() {
             return requestId;
         }
     }
@@ -149,7 +161,8 @@ public final class AitherClient implements AutoCloseable {
                 embeddedRuntime = createStartedRuntime(builder.embeddedRuntimeFactory);
                 ownsEmbeddedRuntime = true;
             } else {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_CONFIGURATION, 
                     "EMBEDDED_ONLY requires an embedded Runtime or Runtime factory"
                 );
             }
@@ -360,7 +373,7 @@ public final class AitherClient implements AutoCloseable {
             "embeddings"
         );
         if (values.size() != request.size()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an embedding count that does not match the request"
             );
         }
@@ -435,7 +448,7 @@ public final class AitherClient implements AutoCloseable {
             || (chunking
                 ? indexed.intValue() < request.size()
                 : indexed.intValue() != request.size())) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid indexed document count"
             );
         }
@@ -493,7 +506,7 @@ public final class AitherClient implements AutoCloseable {
             || !deleted.canConvertToInt()
             || deleted.intValue() < 0
             || deleted.intValue() > request.size()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid deleted document count"
             );
         }
@@ -560,7 +573,8 @@ public final class AitherClient implements AutoCloseable {
             Document document = readDocument(documentNode);
             JsonNode score = value.get("score");
             if (score == null || !score.isNumber() || !Double.isFinite(score.doubleValue())) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither service returned an invalid VectorStore score"
                 );
             }
@@ -723,7 +737,7 @@ public final class AitherClient implements AutoCloseable {
         }
         JsonNode accepts = response.get("target_accepts_dimensions");
         if (accepts == null || !accepts.isBoolean()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid "
                     + "target_accepts_dimensions field"
             );
@@ -758,7 +772,7 @@ public final class AitherClient implements AutoCloseable {
     private static String requireTextField(JsonNode object, String field) {
         JsonNode value = object.get(field);
         if (value == null || !value.isTextual() || value.textValue().isBlank()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid field '" + field + "'"
             );
         }
@@ -769,7 +783,7 @@ public final class AitherClient implements AutoCloseable {
         JsonNode value = object.get(field);
         if (value == null || !value.isIntegralNumber()
             || !value.canConvertToInt() || value.intValue() <= 0) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid field '" + field + "'"
             );
         }
@@ -812,8 +826,9 @@ public final class AitherClient implements AutoCloseable {
                 }
             }
             if (!failures.isEmpty()) {
-                IllegalStateException failure =
-                    new IllegalStateException("Aither client shutdown failed");
+                AitherException failure =
+                    new AitherException(
+                        AitherErrorCode.INTERNAL_ERROR, "Aither client shutdown failed");
                 failures.forEach(failure::addSuppressed);
                 throw failure;
             }
@@ -827,7 +842,8 @@ public final class AitherClient implements AutoCloseable {
         try {
             requestBody = objectMapper.writeValueAsBytes(payload);
         } catch (JsonProcessingException error) {
-            throw new IllegalStateException("Could not encode Aither service request", error);
+            throw new AitherException(
+                AitherErrorCode.SERVICE_ERROR, "Could not encode Aither service request", error);
         }
         HttpRequest request = requestBuilder("/v1/chat/stream")
             .header("Accept", "text/event-stream")
@@ -843,7 +859,8 @@ public final class AitherClient implements AutoCloseable {
             );
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while calling the Aither service", error);
+            throw new AitherException(
+                AitherErrorCode.CANCELLED, "Interrupted while calling the Aither service", error);
         } catch (IOException error) {
             throw serviceConnectionFailure(error);
         }
@@ -858,7 +875,7 @@ public final class AitherClient implements AutoCloseable {
                     bytes
                 );
             } catch (IOException error) {
-                throw new IllegalStateException(
+                throw new AitherException(AitherErrorCode.SERVICE_ERROR, 
                     "Could not read Aither service error response",
                     error
                 );
@@ -869,12 +886,13 @@ public final class AitherClient implements AutoCloseable {
             try {
                 body.close();
             } catch (IOException error) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither service returned an invalid chat stream response",
                     error
                 );
             }
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid chat stream content type"
             );
         }
@@ -913,7 +931,7 @@ public final class AitherClient implements AutoCloseable {
             }
             long messageBytes = 0;
             for (ChatMessage message : messageCopy) {
-                if (!List.of("system", "user", "assistant").contains(message.role())) {
+                if (message.role() == ChatMessage.Role.TOOL) {
                     throw new IllegalArgumentException(
                         "Service chat supports only system, user, and assistant roles"
                     );
@@ -937,7 +955,7 @@ public final class AitherClient implements AutoCloseable {
     private Map<String, Object> chatPayload(ChatRequest request) {
         List<Map<String, Object>> messages = new ArrayList<>(request.messages().size());
         for (ChatMessage message : request.messages()) {
-            messages.add(Map.of("role", message.role(), "content", message.content()));
+            messages.add(Map.of("role", message.role().wireName(), "content", message.content()));
         }
         return Map.of("messages", messages, "options", request.options());
     }
@@ -948,23 +966,25 @@ public final class AitherClient implements AutoCloseable {
         JsonNode content = message.get("content");
         JsonNode model = response.get("model");
         if (role == null || !role.isTextual() || !role.textValue().equals("assistant")) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned a chat response without an assistant message"
             );
         }
         if (content == null || !content.isTextual()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned a chat response with invalid content"
             );
         }
         if (model == null || !model.isTextual() || model.textValue().isBlank()) {
-            throw new IllegalStateException("Aither service chat response is missing its model");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither service chat response is missing its model");
         }
         String finishReason = null;
         JsonNode finishReasonNode = response.get("finish_reason");
         if (finishReasonNode != null && !finishReasonNode.isNull()) {
             if (!finishReasonNode.isTextual()) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither service returned an invalid chat finish reason"
                 );
             }
@@ -974,7 +994,8 @@ public final class AitherClient implements AutoCloseable {
         JsonNode usageNode = response.get("usage");
         if (usageNode != null && !usageNode.isNull()) {
             if (!usageNode.isObject()) {
-                throw new IllegalStateException("Aither service returned invalid chat usage");
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither service returned invalid chat usage");
             }
             usage = new ChatUsage(
                 optionalNonNegativeLong(usageNode, "prompt_tokens"),
@@ -985,7 +1006,9 @@ public final class AitherClient implements AutoCloseable {
         // The standalone service rejects response_format and max_repairs, so
         // its responses never carry a schema-validated parsed value.
         return new ChatResponse(
-            new ChatMessage(role.textValue(), content.textValue()),
+            new ChatMessage(
+                ChatMessage.Role.fromWireName(role.textValue()),
+                content.textValue()),
             model.textValue(),
             finishReason,
             usage,
@@ -1001,7 +1024,7 @@ public final class AitherClient implements AutoCloseable {
         if (!value.isIntegralNumber()
             || !value.canConvertToLong()
             || value.longValue() < 0) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid chat usage field '" + field + "'"
             );
         }
@@ -1081,7 +1104,7 @@ public final class AitherClient implements AutoCloseable {
             }
             try {
                 ChatStreamEvent event = delegate.next();
-                if ("completed".equals(event.type())) {
+                if (event.type() == ChatStreamEvent.Type.COMPLETED) {
                     close();
                 }
                 return event;
@@ -1151,7 +1174,8 @@ public final class AitherClient implements AutoCloseable {
                                 return true;
                             }
                         }
-                        throw new IllegalStateException(
+                        throw new AitherException(
+                            AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                             "Aither service chat stream ended without a completed event"
                         );
                     }
@@ -1173,7 +1197,7 @@ public final class AitherClient implements AutoCloseable {
                 }
             } catch (IOException error) {
                 throw closeAfterFailure(
-                    new IllegalStateException(
+                    new AitherException(AitherErrorCode.SERVICE_ERROR, 
                         "Could not read Aither service chat stream",
                         error
                     )
@@ -1196,30 +1220,35 @@ public final class AitherClient implements AutoCloseable {
             try {
                 value = objectMapper.readTree(payload);
             } catch (IOException error) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither service returned invalid chat stream JSON",
                     error
                 );
             }
             if (value == null || !value.isObject()) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither service returned an invalid chat stream event"
                 );
             }
             if (type.equals("delta")) {
                 JsonNode content = value.get("content");
                 if (content == null || !content.isTextual()) {
-                    throw new IllegalStateException(
+                    throw new AitherException(
+                        AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                         "Aither service returned a delta without text content"
                     );
                 }
-                return new ChatStreamEvent("delta", content.textValue(), null);
+                return new ChatStreamEvent(
+                    ChatStreamEvent.Type.DELTA, content.textValue(), null);
             }
             if (type.equals("completed")) {
                 ChatResponse response = readChatResponse(value);
                 terminal = true;
                 closeBody();
-                return new ChatStreamEvent("completed", null, response);
+                return new ChatStreamEvent(
+                    ChatStreamEvent.Type.COMPLETED, null, response);
             }
             if (type.equals("error")) {
                 JsonNode error = value.path("error");
@@ -1234,7 +1263,7 @@ public final class AitherClient implements AutoCloseable {
                     responseRequestId
                 );
             }
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an unsupported chat stream event"
             );
         }
@@ -1257,7 +1286,7 @@ public final class AitherClient implements AutoCloseable {
                 // can be interrupted without waiting for BufferedReader's monitor.
                 body.close();
             } catch (IOException error) {
-                throw new IllegalStateException(
+                throw new AitherException(AitherErrorCode.SERVICE_ERROR, 
                     "Could not close Aither service chat stream",
                     error
                 );
@@ -1288,7 +1317,8 @@ public final class AitherClient implements AutoCloseable {
         try {
             requestBody = objectMapper.writeValueAsBytes(payload);
         } catch (JsonProcessingException error) {
-            throw new IllegalStateException("Could not encode Aither service request", error);
+            throw new AitherException(
+                AitherErrorCode.SERVICE_ERROR, "Could not encode Aither service request", error);
         }
 
         HttpRequest request = requestBuilder(path)
@@ -1315,12 +1345,12 @@ public final class AitherClient implements AutoCloseable {
         return requestBuilder;
     }
 
-    private IllegalStateException serviceConnectionFailure(IOException error) {
+    private AitherException serviceConnectionFailure(IOException error) {
         String host = serviceUri.getHost();
         String target = serviceUri.getPort() >= 0
             ? host + ":" + serviceUri.getPort()
             : host;
-        return new IllegalStateException(
+        return new AitherException(AitherErrorCode.SERVICE_UNAVAILABLE, 
             "Could not connect to the Aither service at " + target
                 + ". Check that the service is running and reachable, "
                 + "and that serviceUri points at it, then retry.",
@@ -1334,7 +1364,8 @@ public final class AitherClient implements AutoCloseable {
             response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while calling the Aither service", error);
+            throw new AitherException(
+                AitherErrorCode.CANCELLED, "Interrupted while calling the Aither service", error);
         } catch (IOException error) {
             throw serviceConnectionFailure(error);
         }
@@ -1351,7 +1382,8 @@ public final class AitherClient implements AutoCloseable {
                     response.headers().firstValue("X-Request-ID").orElse(null)
                 );
             }
-            throw new IllegalStateException("Aither service returned invalid JSON", error);
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither service returned invalid JSON", error);
         }
 
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -1372,14 +1404,15 @@ public final class AitherClient implements AutoCloseable {
             );
         }
         if (responseBody == null || !responseBody.isObject()) {
-            throw new IllegalStateException("Aither service response must be a JSON object");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither service response must be a JSON object");
         }
         return responseBody;
     }
 
     private boolean serviceStatus(String path, String expectedStatus) {
         if (transport != Transport.SERVICE) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "Health checks are only available for the service transport"
             );
         }
@@ -1387,7 +1420,7 @@ public final class AitherClient implements AutoCloseable {
         JsonNode status = response.get("status");
         if (status == null || !status.isTextual()
             || !expectedStatus.equals(status.textValue())) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid status from " + path
             );
         }
@@ -1401,20 +1434,23 @@ public final class AitherClient implements AutoCloseable {
         while (entries.hasNext()) {
             Map.Entry<String, JsonNode> entry = entries.next();
             if (entry.getKey().isBlank()) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither service returned a blank persistence capability"
                 );
             }
             JsonNode status = entry.getValue();
             if (!status.isObject()) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither service returned an invalid persistence status"
                 );
             }
             long pending = requireNonNegativeLong(status, "pending");
             long failed = requireNonNegativeLong(status, "failed");
             if (failed > pending) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither service returned inconsistent persistence counts"
                 );
             }
@@ -1437,7 +1473,7 @@ public final class AitherClient implements AutoCloseable {
         JsonNode value = object.get(field);
         if (value == null || !value.isIntegralNumber()
             || !value.canConvertToLong() || value.longValue() < 0) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid field '" + field + "'"
             );
         }
@@ -1450,7 +1486,7 @@ public final class AitherClient implements AutoCloseable {
             return null;
         }
         if (!value.isTextual()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid persistence field '" + field + "'"
             );
         }
@@ -1464,7 +1500,7 @@ public final class AitherClient implements AutoCloseable {
         }
         if (!value.isIntegralNumber() || !value.canConvertToLong()
             || value.longValue() <= 0) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service returned an invalid persistence field '" + field + "'"
             );
         }
@@ -1476,23 +1512,27 @@ public final class AitherClient implements AutoCloseable {
         JsonNode dimensions = value.get("dimensions");
         JsonNode vectorNode = value.get("vector");
         if (model == null || !model.isTextual() || model.textValue().isBlank()) {
-            throw new IllegalStateException("Aither service embedding is missing its model");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither service embedding is missing its model");
         }
         if (dimensions == null
             || !dimensions.isIntegralNumber()
             || !dimensions.canConvertToInt()
             || dimensions.intValue() <= 0) {
-            throw new IllegalStateException("Aither service embedding has invalid dimensions");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither service embedding has invalid dimensions");
         }
         if (vectorNode == null || !vectorNode.isArray()
             || vectorNode.size() != dimensions.intValue()) {
-            throw new IllegalStateException("Aither service embedding has an invalid vector");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither service embedding has an invalid vector");
         }
 
         List<Double> vector = new ArrayList<>(vectorNode.size());
         for (JsonNode component : vectorNode) {
             if (!component.isNumber() || !Double.isFinite(component.doubleValue())) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither service embedding vector contains a non-finite value"
                 );
             }
@@ -1505,16 +1545,19 @@ public final class AitherClient implements AutoCloseable {
         JsonNode id = value.get("id");
         JsonNode text = value.get("text");
         if (id == null || !id.isTextual() || id.textValue().isBlank()) {
-            throw new IllegalStateException("Aither service document is missing its id");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither service document is missing its id");
         }
         if (text == null || !text.isTextual() || text.textValue().isBlank()) {
-            throw new IllegalStateException("Aither service document is missing its text");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither service document is missing its text");
         }
         JsonNode metadataNode = value.get("metadata");
         Map<String, Object> metadata = null;
         if (metadataNode != null && !metadataNode.isNull()) {
             if (!metadataNode.isObject()) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither service document metadata must be a JSON object"
                 );
             }
@@ -1526,7 +1569,7 @@ public final class AitherClient implements AutoCloseable {
     private static JsonNode requireObjectField(JsonNode value, String field) {
         JsonNode result = value.get(field);
         if (result == null || !result.isObject()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service response is missing object field '" + field + "'"
             );
         }
@@ -1536,7 +1579,7 @@ public final class AitherClient implements AutoCloseable {
     private static JsonNode requireArrayField(JsonNode value, String field) {
         JsonNode result = value.get(field);
         if (result == null || !result.isArray()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither service response is missing array field '" + field + "'"
             );
         }
@@ -1545,7 +1588,8 @@ public final class AitherClient implements AutoCloseable {
 
     private void ensureOpen() {
         if (closed) {
-            throw new IllegalStateException("Aither client has been closed");
+            throw new AitherException(
+                AitherErrorCode.RUNTIME_CLOSED, "Aither client has been closed");
         }
     }
 
@@ -1632,7 +1676,7 @@ public final class AitherClient implements AutoCloseable {
     private static AitherRuntime requireStartedRuntime(AitherRuntime runtime) {
         Objects.requireNonNull(runtime, "runtime");
         if (!runtime.isStarted() || runtime.isClosed()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "A supplied embedded Runtime must already be started and open"
             );
         }
@@ -1702,7 +1746,8 @@ public final class AitherClient implements AutoCloseable {
 
     private static void requireServiceUri(URI uri) {
         if (uri == null) {
-            throw new IllegalStateException("Aither service URI is required for this mode");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "Aither service URI is required for this mode");
         }
     }
 

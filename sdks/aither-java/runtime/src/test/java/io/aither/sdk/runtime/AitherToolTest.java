@@ -9,6 +9,7 @@ import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatProviderConfig;
 import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.error.AitherException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -37,7 +38,7 @@ final class AitherToolTest {
 
     @Test
     void rejectsMissingHandlerAndInvalidSchemaShape() {
-        assertThrows(IllegalStateException.class, () ->
+        assertThrows(AitherException.class, () ->
             AitherTool.builder("missing_handler").build()
         );
         assertThrows(IllegalArgumentException.class, () ->
@@ -96,10 +97,10 @@ final class AitherToolTest {
                 while (stream.hasNext()) {
                     ChatStreamEvent event = stream.next();
                     assertTrue(
-                        event.type().equals("delta") || event.type().equals("completed"),
+                        event.type() == ChatStreamEvent.Type.DELTA || event.type() == ChatStreamEvent.Type.COMPLETED,
                         "internal host tool requests must not escape as public stream events"
                     );
-                    if (event.type().equals("completed")) {
+                    if (event.type() == ChatStreamEvent.Type.COMPLETED) {
                         streamedResponse = event.response();
                     }
                 }

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Structured observability configuration for one Runtime.
@@ -24,11 +25,11 @@ import java.util.Set;
  * @param prices host-supplied model prices, at most 128 entries
  */
 public record ObservabilityConfig(
-    Boolean enabled,
-    Boolean includePayloads,
-    Integer maxEvents,
-    String currency,
-    List<ModelPrice> prices
+    @Nullable Boolean enabled,
+    @Nullable Boolean includePayloads,
+    @Nullable Integer maxEvents,
+    @Nullable String currency,
+    @Nullable List<ModelPrice> prices
 ) {
     /**
      * Host-supplied price for one model, per million tokens.
@@ -40,7 +41,7 @@ public record ObservabilityConfig(
      * @param completionPerMillion price per million completion tokens
      */
     public record ModelPrice(
-        String provider,
+        @Nullable String provider,
         String model,
         double promptPerMillion,
         double completionPerMillion

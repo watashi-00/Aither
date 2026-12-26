@@ -1,5 +1,7 @@
 package io.aither.sdk.retrieval;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Options for pruning VectorStore tombstones older than the retention
  * window. Built-in stores also prune opportunistically on writes past
@@ -13,8 +15,8 @@ package io.aither.sdk.retrieval;
  *     backfill runs, or {@code null} for the current time
  */
 public record PruneTombstonesOptions(
-    Double retentionSeconds,
-    Double nowEpochSeconds
+    @Nullable Double retentionSeconds,
+    @Nullable Double nowEpochSeconds
 ) {
     /** Validates the prune options. */
     public PruneTombstonesOptions {

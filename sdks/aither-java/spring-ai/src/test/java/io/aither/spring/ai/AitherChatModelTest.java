@@ -90,8 +90,8 @@ final class AitherChatModelTest {
     @Test
     void streamsDeltasAndFinalMetadataAndClosesTheEventStream() {
         FakeEventStream stream = new FakeEventStream(List.of(
-            new ChatStreamEvent("delta", "part", null),
-            new ChatStreamEvent("completed", null, response())
+            new ChatStreamEvent(ChatStreamEvent.Type.DELTA, "part", null),
+            new ChatStreamEvent(ChatStreamEvent.Type.COMPLETED, null, response())
         ));
         FakeBackend backend = new FakeBackend();
         backend.stream = stream;
@@ -112,8 +112,8 @@ final class AitherChatModelTest {
     @Test
     void cancellationClosesTheEventStreamAndBackendErrorsAreNonTransient() {
         FakeEventStream stream = new FakeEventStream(List.of(
-            new ChatStreamEvent("delta", "first", null),
-            new ChatStreamEvent("delta", "second", null)
+            new ChatStreamEvent(ChatStreamEvent.Type.DELTA, "first", null),
+            new ChatStreamEvent(ChatStreamEvent.Type.DELTA, "second", null)
         ));
         FakeBackend backend = new FakeBackend();
         backend.stream = stream;
