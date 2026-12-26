@@ -169,10 +169,18 @@ public final class AsyncAgentChatCoordinator {
             return;
         }
         try {
+            // Present fields only: an empty options map is not
+            // transported at all. The Runtime treats a nil options
+            // argument as no options, so the common no-options turn
+            // crosses the boundary without an empty object.
             Object result = runtime.invoke(
                 handle,
                 "submit_aitheron_chat_stream",
-                new Object[] { pending.agentId, message, options },
+                new Object[] {
+                    pending.agentId,
+                    message,
+                    options.isEmpty() ? null : options
+                },
                 true
             );
             if (result == null) {

@@ -12,6 +12,7 @@ local ProviderFactory = require("aither.providers.factory")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local Hooks = require("aither.core.chat.hooks")
 local Validation = require("aither.utils.validation")
+local Array = require("aither.utils.array")
 local AsyncTools = require("aither.core.runtime.async_tools")
 local Events = require("aither.core.events")
 local Observability = require("aither.core.observability")
@@ -620,7 +621,7 @@ end
 ---@return table batch { events = table[], dropped = integer }
 function Runtime:poll_observability_events()
     local events, dropped = self.events:poll()
-    setmetatable(events, { __aither_array = true })
+    Array.mark(events)
     return { events = events, dropped = dropped }
 end
 
