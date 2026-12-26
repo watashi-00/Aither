@@ -16,7 +16,8 @@ application-level agent tools.
 
 ## Requirements
 
-- Windows or Linux on x86_64.
+- Windows x86_64, Linux x86_64 or ARM64, or macOS arm64 (Apple
+  Silicon, macOS 11 or newer); macOS Intel is not built.
 - Ollama running locally.
 - Node.js 22 or newer and npm.
 - JDK 17 or newer and Maven for the Java version.
@@ -39,13 +40,20 @@ npm run build
 Choose a backend:
 
 - [Java with Maven Central](java/README.md), using
-  `io.github.watashi-00:aither-sdk:0.9.0`.
+  `io.github.watashi-00:aither-sdk`.
 - [JavaScript with npm](javascript/README.md), using
-  `@aither-runtime/sdk-js@0.9.0`.
+  `@aither-runtime/sdk-js`.
 
-The Java and JavaScript SDK releases include native runtime binaries for
-Windows and Linux x86_64. Other operating systems and architectures are not
-included in these releases.
+The quickstart build files in this source tree pin version `0.9.0`,
+which has not been published yet; the latest published release is
+`0.8.0`. Until 0.9.0 ships, either install the SDK artifacts from this
+checkout as the Java quickstart describes, or set the quickstart
+dependency version to `0.8.0` to resolve the published packages from
+Maven Central and npm.
+
+The published Java and JavaScript SDK packages include native runtime
+binaries for Windows x86_64, Linux x86_64 and ARM64, and macOS arm64
+(Apple Silicon, macOS 11 or newer); macOS Intel is not built.
 
 ## Local data and configuration
 
