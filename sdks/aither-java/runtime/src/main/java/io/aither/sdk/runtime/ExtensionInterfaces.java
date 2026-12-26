@@ -1,5 +1,7 @@
 package io.aither.sdk.runtime;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -21,7 +23,7 @@ import java.util.Objects;
  * at the boundary, so a contract violation fails naming the extension,
  * the function and the field.
  */
-public final class ExtensionInterfaces {
+final class ExtensionInterfaces {
 
     private ExtensionInterfaces() {}
 
@@ -30,7 +32,7 @@ public final class ExtensionInterfaces {
      * the values a build-time generated interface is validated
      * against when the handle is created.
      */
-    public record Identity(
+    record Identity(
         String name,
         String version,
         int compatibility,
@@ -102,7 +104,8 @@ public final class ExtensionInterfaces {
     ) {
         String generatedName = stringConstant(interfaceType, "EXTENSION_NAME");
         if (generatedName != null && !generatedName.equals(extensionName)) {
-            throw new IllegalStateException(
+            throw new AitherException(
+                AitherErrorCode.EXTENSION_DECLARATION_MISMATCH, 
                 "Generated interface " + interfaceType.getName()
                     + " was generated for extension " + generatedName
                     + " but the handle was requested for extension "
@@ -131,14 +134,15 @@ public final class ExtensionInterfaces {
         }
     }
 
-    private static IllegalStateException divergence(
+    private static AitherException divergence(
         Class<?> interfaceType,
         Identity identity,
         String field,
         String generated,
         String loaded
     ) {
-        return new IllegalStateException(
+        return new AitherException(
+            AitherErrorCode.EXTENSION_DECLARATION_MISMATCH, 
             "Generated interface " + interfaceType.getName()
                 + " was generated from a different extension declaration"
                 + " than the loaded extension " + identity.name()
@@ -163,7 +167,8 @@ public final class ExtensionInterfaces {
         } catch (NoSuchFieldException absent) {
             return null;
         } catch (IllegalAccessException failure) {
-            throw new IllegalStateException(
+            throw new AitherException(
+                AitherErrorCode.EXTENSION_DECLARATION_MISMATCH, 
                 "Could not read generated interface constant " + field
                     + " of " + type.getName(), failure);
         }
@@ -176,7 +181,8 @@ public final class ExtensionInterfaces {
         } catch (NoSuchFieldException absent) {
             return null;
         } catch (IllegalAccessException failure) {
-            throw new IllegalStateException(
+            throw new AitherException(
+                AitherErrorCode.EXTENSION_DECLARATION_MISMATCH, 
                 "Could not read generated interface constant " + field
                     + " of " + type.getName(), failure);
         }
@@ -311,7 +317,8 @@ public final class ExtensionInterfaces {
             try {
                 value = component.getAccessor().invoke(record);
             } catch (ReflectiveOperationException failure) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.EXTENSION_DECLARATION_MISMATCH, 
                     "Could not read extension params component "
                         + component.getName(),
                     failure);
@@ -463,7 +470,8 @@ public final class ExtensionInterfaces {
             constructor.setAccessible(true);
             return constructor.newInstance(constructorArgs);
         } catch (ReflectiveOperationException failure) {
-            throw new IllegalStateException(
+            throw new AitherException(
+                AitherErrorCode.EXTENSION_DECLARATION_MISMATCH, 
                 "Could not create generated extension record "
                     + recordType.getName(),
                 failure);

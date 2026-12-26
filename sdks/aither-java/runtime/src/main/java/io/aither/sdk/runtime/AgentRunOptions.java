@@ -1,5 +1,7 @@
 package io.aither.sdk.runtime;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.internal.configuration.ProviderConfiguration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,7 +56,7 @@ public final class AgentRunOptions {
         this.onEvent = builder.onEvent;
         this.chatOptions = Map.copyOf(builder.chatOptions);
         if (!approvalTools.isEmpty() && approvalHandler == null) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "approvalTools requires an approvalHandler");
         }
     }

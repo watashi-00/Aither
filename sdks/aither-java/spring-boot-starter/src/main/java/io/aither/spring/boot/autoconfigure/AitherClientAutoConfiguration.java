@@ -1,6 +1,8 @@
 package io.aither.spring.boot.autoconfigure;
 
 import io.aither.sdk.client.AitherClient;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.runtime.AitherRuntime;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -67,7 +69,8 @@ public class AitherClientAutoConfiguration {
         if (client.transport() == AitherClient.Transport.EMBEDDED) {
             AitherRuntime selected = runtime != null ? runtime : candidate.get();
             if (selected == null) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_CONFIGURATION, 
                     "Embedded transport selected without an AitherRuntime"
                 );
             }
@@ -127,7 +130,8 @@ public class AitherClientAutoConfiguration {
                     return builder.mode(AitherClient.Mode.SERVICE_ONLY).build();
                 case EMBEDDED:
                     if (runtime == null) {
-                        throw new IllegalStateException(
+                        throw new AitherException(
+                            AitherErrorCode.INVALID_CONFIGURATION, 
                             "No AitherRuntime bean is available for embedded transport"
                         );
                     }
@@ -144,7 +148,8 @@ public class AitherClientAutoConfiguration {
                         .embeddedRuntime(() -> createForAuto(properties, runtimeFactory))
                         .build();
                 default:
-                    throw new IllegalStateException(
+                    throw new AitherException(
+                        AitherErrorCode.INVALID_CONFIGURATION, 
                         "Unsupported Aither transport: " + properties.getTransport()
                     );
             }
@@ -225,11 +230,12 @@ public class AitherClientAutoConfiguration {
                 StandardCharsets.UTF_8
             ).strip();
             if (token.isEmpty()) {
-                throw new IllegalStateException("aither.service.bearer-token-file is empty");
+                throw new AitherException(
+                    AitherErrorCode.INVALID_CONFIGURATION, "aither.service.bearer-token-file is empty");
             }
             return token;
         } catch (IOException | InvalidPathException error) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "Could not read aither.service.bearer-token-file",
                 error
             );

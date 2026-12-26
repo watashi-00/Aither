@@ -1,5 +1,7 @@
 package io.aither.sdk.runtime;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -541,7 +543,7 @@ public record ExtensionDeclaration(Map<String, Function> functions) {
                 canonical.toString().getBytes(StandardCharsets.UTF_8));
             return "sha256:" + HexFormat.of().formatHex(digest);
         } catch (NoSuchAlgorithmException failure) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INTERNAL_ERROR, 
                 "SHA-256 is required by the Java platform", failure);
         }
     }

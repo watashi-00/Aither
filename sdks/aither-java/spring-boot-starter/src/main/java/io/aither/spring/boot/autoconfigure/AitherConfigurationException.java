@@ -1,6 +1,9 @@
 package io.aither.spring.boot.autoconfigure;
 
-final class AitherConfigurationException extends IllegalStateException {
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
+
+final class AitherConfigurationException extends AitherException {
     enum Reason {
         NATIVE_RUNTIME_UNAVAILABLE,
         PROVIDER_OR_MODEL_MISSING,
@@ -17,7 +20,7 @@ final class AitherConfigurationException extends IllegalStateException {
         String message,
         Throwable cause
     ) {
-        super(message, cause);
+        super(AitherErrorCode.INVALID_CONFIGURATION, message, cause);
         this.reason = reason;
     }
 

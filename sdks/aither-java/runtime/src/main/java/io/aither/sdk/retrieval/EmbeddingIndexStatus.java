@@ -2,6 +2,7 @@ package io.aither.sdk.retrieval;
 
 import java.util.List;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * How stored entries line up with the current embedding model. Search
@@ -28,7 +29,7 @@ public record EmbeddingIndexStatus(
     long stale,
     long tombstones,
     List<StaleModel> staleModels,
-    Integer storeDimensions,
+    @Nullable Integer storeDimensions,
     boolean targetAcceptsDimensions
 ) {
     /** Validates the values returned by the Runtime. */

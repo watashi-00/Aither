@@ -48,7 +48,7 @@ final class ObservabilityTest {
             assertEquals("chat", event.operation());
             assertEquals("fake", event.provider());
             assertEquals("fake-model", event.model());
-            assertEquals("success", event.outcome());
+            assertEquals(ObservabilityEvent.Outcome.SUCCESS, event.outcome());
             assertNotNull(event.traceId());
             assertNotNull(event.usage());
             assertEquals(1500L, event.usage().totalTokens().longValue());

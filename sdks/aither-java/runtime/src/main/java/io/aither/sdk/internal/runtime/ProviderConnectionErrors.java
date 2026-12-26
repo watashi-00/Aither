@@ -1,5 +1,7 @@
 package io.aither.sdk.internal.runtime;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -63,7 +65,10 @@ public final class ProviderConnectionErrors {
         List<String> endpoints
     ) {
         String message = error.getMessage();
-        if (message == null || !isConnectionFailure(message)) {
+        boolean connectionFailure = error instanceof AitherException typed
+            ? typed.code() == AitherErrorCode.PROVIDER_CONNECTION_FAILED
+            : message != null && isConnectionFailure(message);
+        if (!connectionFailure) {
             return error;
         }
         String target;
@@ -75,7 +80,8 @@ public final class ProviderConnectionErrors {
         } else {
             target = " to the configured provider";
         }
-        return new IllegalStateException(
+        return new AitherException(
+            AitherErrorCode.PROVIDER_CONNECTION_FAILED,
             message + ". Could not connect" + target
                 + ". Check that the provider is running and reachable, "
                 + "and that base_url in the host configuration points "

@@ -1,5 +1,7 @@
 package io.aither.sdk.runtime;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.util.Map;
 import java.util.Objects;
 
@@ -50,7 +52,7 @@ public record ExtensionDeclarationDocument(
     static ExtensionDeclarationDocument fromDocument(Object document) {
         if (!(document instanceof Map<?, ?> map)
             || !(map.get("name") instanceof String name)) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.EXTENSION_ERROR, 
                 "Extension declaration reader did not return a document");
         }
         return new ExtensionDeclarationDocument(

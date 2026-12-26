@@ -36,6 +36,14 @@
         <tag>HEAD</tag>
     </scm>
     <dependencies>
+        <!-- Nullability annotations only (CLASS retention): the public
+             API is @NullMarked with @Nullable where null is part of
+             the contract. No runtime behavior depends on it. -->
+        <dependency>
+            <groupId>org.jspecify</groupId>
+            <artifactId>jspecify</artifactId>
+            <version>1.0.0</version>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

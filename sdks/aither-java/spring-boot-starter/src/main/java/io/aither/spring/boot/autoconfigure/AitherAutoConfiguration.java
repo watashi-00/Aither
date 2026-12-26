@@ -1,5 +1,6 @@
 package io.aither.spring.boot.autoconfigure;
 
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.runtime.AitherRuntime;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
@@ -37,7 +38,7 @@ public class AitherAutoConfiguration {
                     ((AitherProperties) target).validate();
                 } catch (AitherConfigurationException invalid) {
                     throw invalid;
-                } catch (IllegalStateException invalid) {
+                } catch (AitherException invalid) {
                     errors.reject("aither.properties.invalid", invalid.getMessage());
                 }
             }

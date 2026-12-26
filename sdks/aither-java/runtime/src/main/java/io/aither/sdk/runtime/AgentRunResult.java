@@ -4,6 +4,7 @@ import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatUsage;
 import java.util.List;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Terminal outcome of a bounded agent run.
@@ -22,12 +23,12 @@ public record AgentRunResult(
     AgentStopReason stopReason,
     int steps,
     int toolCalls,
-    ChatResponse response,
-    ChatResponse lastResponse,
+    @Nullable ChatResponse response,
+    @Nullable ChatResponse lastResponse,
     List<Map<String, Object>> toolMessages,
     List<Map<String, Object>> messages,
-    ChatUsage usage,
-    AgentRunError error
+    @Nullable ChatUsage usage,
+    @Nullable AgentRunError error
 ) {
 
     /** Returns whether the run completed with a final response. */

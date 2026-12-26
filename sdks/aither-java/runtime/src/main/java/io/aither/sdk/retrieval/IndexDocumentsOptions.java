@@ -1,5 +1,7 @@
 package io.aither.sdk.retrieval;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Options for indexing documents.
  *
@@ -17,8 +19,8 @@ package io.aither.sdk.retrieval;
  *     {@code null} for the Runtime default of 32
  */
 public record IndexDocumentsOptions(
-    ChunkingOptions chunking,
-    Integer embeddingBatchSize
+    @Nullable ChunkingOptions chunking,
+    @Nullable Integer embeddingBatchSize
 ) {
     /** Validates the indexing options. */
     public IndexDocumentsOptions {

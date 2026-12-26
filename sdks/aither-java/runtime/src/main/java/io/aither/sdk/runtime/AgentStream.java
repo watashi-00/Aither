@@ -1,5 +1,7 @@
 package io.aither.sdk.runtime;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 
@@ -55,7 +57,7 @@ public final class AgentStream
                     stateLock.wait();
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
-                    throw new IllegalStateException(
+                    throw new AitherException(AitherErrorCode.CANCELLED, 
                         "Interrupted while waiting for the next agent stream event",
                         error
                     );
@@ -112,8 +114,8 @@ public final class AgentStream
                 hasNext = false;
             } else {
                 next = event;
-                completed = next.type().equals("completed")
-                    || next.type().equals("stopped");
+                completed = next.type() == AgentEvent.Type.COMPLETED
+                    || next.type() == AgentEvent.Type.STOPPED;
                 fetched = true;
                 releaseToken = completed;
                 hasNext = true;

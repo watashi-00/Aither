@@ -2,6 +2,7 @@ package io.aither.sdk.runtime;
 
 import java.util.Map;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Token counter for Aitheron context budgets.
@@ -16,7 +17,7 @@ import java.util.Objects;
  * @param bytesPerToken fixed bytes-per-token ratio, or {@code null} for a
  *                      registered counter
  */
-public record TokenCounter(String name, Double bytesPerToken) {
+public record TokenCounter(String name, @Nullable Double bytesPerToken) {
 
     /** Validates that exactly one counter form is set. */
     public TokenCounter {

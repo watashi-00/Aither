@@ -2,6 +2,7 @@ package io.aither.sdk.runtime;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * History compaction policy for one resident Aitheron.
@@ -20,9 +21,9 @@ import java.util.Map;
  *                        runs; defaults to 4
  */
 public record AitheronCompactionConfig(
-    Boolean enabled,
-    Summarization summarization,
-    Integer keepRecentTurns
+    @Nullable Boolean enabled,
+    @Nullable Summarization summarization,
+    @Nullable Integer keepRecentTurns
 ) {
     /** How compacted turns are summarized. */
     public enum Summarization {

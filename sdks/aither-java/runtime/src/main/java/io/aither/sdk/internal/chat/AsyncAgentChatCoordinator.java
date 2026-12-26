@@ -1,6 +1,8 @@
 package io.aither.sdk.internal.chat;
 
 import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -117,7 +119,8 @@ public final class AsyncAgentChatCoordinator {
             if (!accepted) {
                 completeExceptionally(
                     future,
-                    new IllegalStateException("Runtime is closing")
+                    new AitherException(
+                        AitherErrorCode.RUNTIME_CLOSED, "Runtime is closing")
                 );
             }
         } catch (RuntimeException | Error error) {
@@ -229,7 +232,8 @@ public final class AsyncAgentChatCoordinator {
         } else if (rawCompletions instanceof Map<?, ?> empty && empty.isEmpty()) {
             completions = List.of();
         } else {
-            throw new IllegalStateException("Execution wait result is missing completions");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Execution wait result is missing completions");
         }
         for (Object rawCompletion : completions) {
             Map<?, ?> completion = requireMap(rawCompletion, "execution completion");
@@ -271,7 +275,9 @@ public final class AsyncAgentChatCoordinator {
                 String message = rawError instanceof String error && !error.isBlank()
                     ? error
                     : "Agent chat execution failed with state " + state;
-                completeExceptionally(pending.future, new IllegalStateException(message));
+                completeExceptionally(
+                    pending.future,
+                    AitherException.fromRuntimeMessage(message));
             }
         }
     }
@@ -368,14 +374,16 @@ public final class AsyncAgentChatCoordinator {
         if (value instanceof Map<?, ?> map) {
             return map;
         }
-        throw new IllegalStateException("Expected a map for " + description);
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a map for " + description);
     }
 
     private static String requireString(Object value, String description) {
         if (value instanceof String string && !string.isBlank()) {
             return string;
         }
-        throw new IllegalStateException("Expected a non-empty string for " + description);
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a non-empty string for " + description);
     }
 
     private static final class PendingChat {

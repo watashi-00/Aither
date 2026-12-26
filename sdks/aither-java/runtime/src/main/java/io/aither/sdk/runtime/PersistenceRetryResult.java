@@ -1,5 +1,7 @@
 package io.aither.sdk.runtime;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Immutable result of one persistence retry pass for a configured store.
  *
@@ -12,7 +14,7 @@ public record PersistenceRetryResult(
     long attempted,
     long delivered,
     long remaining,
-    String lastError
+    @Nullable String lastError
 ) {
     /** Validates the values returned by a persistence provider. */
     public PersistenceRetryResult {

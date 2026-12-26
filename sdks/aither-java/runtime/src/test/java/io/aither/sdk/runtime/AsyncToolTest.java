@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.aither.sdk.chat.ChatProviderConfig;
+import io.aither.sdk.error.AitherException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -118,7 +119,7 @@ final class AsyncToolTest {
             .start()) {
 
             assertThrows(
-                IllegalStateException.class,
+                AitherException.class,
                 () -> runtime.submitAsyncTool(Map.of(
                     "name", "test",
                     "arguments", Map.of(),

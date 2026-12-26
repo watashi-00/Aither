@@ -8,17 +8,19 @@ import com.sun.net.httpserver.HttpsServer;
 import io.aither.sdk.chat.ChatEventStream;
 import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatOptions;
-import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import io.aither.sdk.retrieval.ChunkingOptions;
 import io.aither.sdk.retrieval.Document;
 import io.aither.sdk.retrieval.EmbeddingIndexStatus;
-import io.aither.sdk.retrieval.PruneTombstonesOptions;
-import io.aither.sdk.retrieval.PruneTombstonesResult;
 import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
 import io.aither.sdk.retrieval.IndexDocumentsOptions;
+import io.aither.sdk.retrieval.PruneTombstonesOptions;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
 import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
@@ -287,7 +289,7 @@ public final class AitherClientSmokeTest {
                 "target_accepts_dimensions", true
             ));
             throw new AssertionError("Expected dimension range failure");
-        } catch (IllegalStateException expected) {
+        } catch (AitherException expected) {
             check(expected.getMessage().contains("no greater than"),
                 "dimension range message");
         }
@@ -462,11 +464,11 @@ public final class AitherClientSmokeTest {
                 List.of(ChatMessage.user("hello"))
             )) {
                 ChatStreamEvent first = stream.next();
-                check(first.type().equals("delta"), "first service stream event");
+                check(first.type() == ChatStreamEvent.Type.DELTA, "first service stream event");
                 check(first.content().equals("service "), "service stream delta");
                 check(stream.next().content().equals("stream"), "second service stream delta");
                 ChatStreamEvent completed = stream.next();
-                check(completed.type().equals("completed"), "service stream completion event");
+                check(completed.type() == ChatStreamEvent.Type.COMPLETED, "service stream completion event");
                 check(
                     completed.response().message().content().equals("service stream"),
                     "service stream completion response"
@@ -481,7 +483,7 @@ public final class AitherClientSmokeTest {
                     stream.hasNext();
                     throw new AssertionError("Expected service chat stream error");
                 } catch (AitherClient.ServiceException error) {
-                    check(error.errorCode().equals("provider_unavailable"),
+                    check(error.errorCode() == AitherErrorCode.PROVIDER_UNAVAILABLE,
                         "service stream error code");
                 }
             }
@@ -503,7 +505,10 @@ public final class AitherClientSmokeTest {
                 throw new AssertionError("Expected service operation failure");
             } catch (AitherClient.ServiceException error) {
                 check(error.statusCode() == 500, "service error status");
-                check(error.errorCode().equals("runtime_error"), "service error code");
+                check(error.errorCode() == AitherErrorCode.INTERNAL_ERROR,
+                    "service error code");
+                check(error.rawErrorCode().equals("runtime_error"),
+                    "service raw error code");
                 check(
                     error.requestId().equals("service-generated-request-id"),
                     "service error request ID"
@@ -528,7 +533,7 @@ public final class AitherClientSmokeTest {
             try {
                 client.embed("unavailable");
                 throw new AssertionError("Expected unavailable service failure");
-            } catch (IllegalStateException error) {
+            } catch (AitherException error) {
                 check(error.getMessage().contains(
                         "Could not connect to the Aither service at 127.0.0.1:"
                             + unusedPort),
@@ -907,7 +912,7 @@ public final class AitherClientSmokeTest {
             try {
                 client.embed("after-close");
                 throw new AssertionError("Closed client accepted a new operation");
-            } catch (IllegalStateException expected) {
+            } catch (AitherException expected) {
                 check(expected.getMessage().equals("Aither client has been closed"),
                     "closed client error");
             }
@@ -992,14 +997,14 @@ public final class AitherClientSmokeTest {
     private static void expectIllegalState(Runnable action, String message) {
         try {
             action.run();
-        } catch (IllegalStateException error) {
+        } catch (AitherException error) {
             check(
                 error.getMessage().contains(message),
                 "expected state message containing '" + message + "', got: " + error.getMessage()
             );
             return;
         }
-        throw new AssertionError("Expected IllegalStateException");
+        throw new AssertionError("Expected AitherException");
     }
 
     private static void expectTlsFailure(Runnable action, String description) {

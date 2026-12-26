@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Options for retrieving documents.
@@ -29,8 +30,8 @@ import java.util.regex.Pattern;
  */
 public record RetrieveOptions(
     int limit,
-    Map<String, Object> filter,
-    Double minScore
+    @Nullable Map<String, Object> filter,
+    @Nullable Double minScore
 ) {
     private static final Pattern FILTER_KEY = Pattern.compile("[A-Za-z0-9_-]+");
 

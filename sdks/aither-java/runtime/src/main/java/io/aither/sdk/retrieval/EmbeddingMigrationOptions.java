@@ -1,5 +1,7 @@
 package io.aither.sdk.retrieval;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Options for inspecting or migrating the embedding index after an
  * embedding model change.
@@ -18,10 +20,10 @@ package io.aither.sdk.retrieval;
  *     still on the old model in the source after success
  */
 public record EmbeddingMigrationOptions(
-    VectorStoreConfig source,
-    Integer batchSize,
-    String model,
-    Integer dimensions,
+    @Nullable VectorStoreConfig source,
+    @Nullable Integer batchSize,
+    @Nullable String model,
+    @Nullable Integer dimensions,
     boolean deleteStale
 ) {
     /** Validates the migration options. */
