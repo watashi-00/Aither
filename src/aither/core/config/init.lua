@@ -36,12 +36,26 @@ local function validate_limits(limits)
     return true
 end
 
+local CONCURRENCY_KEYS = {
+    max_in_flight = true,
+    max_queued = true,
+    max_pending_events = true,
+    worker_count = true,
+    provider_limits = true
+}
+
 local function validate_concurrency(config)
     if config == nil then
         return true
     end
     if type(config) ~= "table" then
         return false, "concurrency must be a table"
+    end
+    for key in pairs(config) do
+        if not CONCURRENCY_KEYS[key] then
+            return false, "concurrency contains an unsupported option: "
+                .. tostring(key)
+        end
     end
     if not Validation.is_positive_integer(config.max_in_flight) then
         return false, "concurrency.max_in_flight must be a positive integer"
@@ -295,11 +309,48 @@ local function validate_chat_providers(chat_providers)
     return true
 end
 
+-- Every top-level Runtime configuration key. Unknown keys are rejected
+-- instead of silently dropped, so a typo cannot quietly discard the
+-- declared limit, provider, or policy.
+local CONFIG_KEYS = {
+    max_resident_aitherons = true,
+    max_aitheron_history_turns = true,
+    aitherons_enabled = true,
+    timeout = true,
+    total_timeout = true,
+    embedding_provider = true,
+    vector_store = true,
+    session_store = true,
+    chat_provider = true,
+    chat_providers = true,
+    chat = true,
+    provider_configs = true,
+    tools = true,
+    concurrency = true,
+    limits = true,
+    max_tool_steps = true,
+    max_tool_result_bytes = true,
+    observability = true,
+    token_counter = true
+}
+
 ---@param config AitherConfig
+---@param internal boolean? True when revalidating a constructed Config
+--- instance, whose keys were already checked at construction and which
+--- carries internal fields (such as the observability tracker) that a
+--- host configuration must not declare.
 ---@return boolean, string?
-function Config.validate(config)
+function Config.validate(config, internal)
     if type(config) ~= "table" then
         return false, "config must be a table"
+    end
+    if not internal then
+        for key in pairs(config) do
+            if not CONFIG_KEYS[key] then
+                return false, tostring(key)
+                    .. " is not a supported configuration option"
+            end
+        end
     end
     if config.provider_configs ~= nil then
         if type(config.provider_configs) ~= "table" then
@@ -324,11 +375,6 @@ function Config.validate(config)
 
     if config.aitherons_enabled ~= nil and type(config.aitherons_enabled) ~= "boolean" then
         return false, "aitherons_enabled must be a boolean"
-    end
-    for _, key in ipairs({ "agentic", "max_resident_agents", "max_agents", "debug", "events" }) do
-        if config[key] ~= nil then
-            return false, key .. " is not a supported configuration option"
-        end
     end
     local max_resident_aitherons = config.max_resident_aitherons
     if max_resident_aitherons ~= nil
@@ -386,6 +432,12 @@ function Config.validate(config)
     if config.tools ~= nil then
         if type(config.tools) ~= "table" then
             return false, "tools must be a table"
+        end
+        for key in pairs(config.tools) do
+            if key ~= "allow" and key ~= "host" then
+                return false, "tools contains an unsupported option: "
+                    .. tostring(key)
+            end
         end
         if config.tools.allow ~= nil then
             if type(config.tools.allow) ~= "table" then

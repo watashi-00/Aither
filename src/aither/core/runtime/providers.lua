@@ -96,7 +96,7 @@ function Providers.resolve(self, capability, defer_unknown)
         capability
     )
     self.config[field] = provider
-    local config_valid, config_error = Config.validate(self.config)
+    local config_valid, config_error = Config.validate(self.config, true)
     if not config_valid then
         self.config[field] = nil
         Providers.close_storage(provider, {})
