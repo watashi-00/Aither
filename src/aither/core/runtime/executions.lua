@@ -58,9 +58,18 @@ local function ensure_worker_pool(self)
         or math.min(16, concurrency.max_in_flight)
     local max_pending_events = concurrency.max_pending_events
         or concurrency.max_in_flight + concurrency.max_queued
+    -- A scheduler slot frees when the stream completes on the owner
+    -- thread, but the native task behind it stays active until the
+    -- worker observes EOF or the close cancellation. Sizing the pool
+    -- at exactly max_in_flight therefore rejects replacement
+    -- executions with transport QUEUE_FULL while completing tasks
+    -- drain, even though the scheduler accepted them within its
+    -- bounds. Twice max_in_flight bounds the overlap: at most
+    -- max_in_flight started executions plus at most max_in_flight
+    -- completing ones, with worker_count still bounding parallelism.
     self.worker_pool = transport.new_worker_pool(
         worker_count,
-        concurrency.max_in_flight,
+        concurrency.max_in_flight * 2,
         max_pending_events
     )
 end
