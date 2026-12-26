@@ -832,6 +832,10 @@ deno test --no-check --allow-ffi --allow-read --allow-env tests
    local `platforms/<platform>/prebuilds/` directory during development.
 4. `build/native/aither_napi.node` in the repository, for development.
 
+An explicitly configured `nativeAddonPath` or `AITHER_NODE_ADDON` that does
+not exist, or is not a file, fails immediately naming the path instead of
+falling through to the next candidate.
+
 Its other path options are `bootstrapPath`, `runtimeSourcePath`, `luaPath`,
 `luaCPath`, and `luaNativePath`. In an installed package, the adapter uses the
 bundled `runtime/src/` Lua sources and the platform package's native Lua

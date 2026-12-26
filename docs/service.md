@@ -62,6 +62,8 @@ The VM deployment accepts an optional bearer token configured through
 Docker deployment requires one unless `AITHER_SERVICE_ALLOW_NO_AUTH=1` is
 explicitly set. `/healthz` and `/readyz` remain public for health checks; all
 other routes require `Authorization: Bearer <token>` when a token is configured.
+A query string does not change routing or authentication, so probes such as
+`/healthz?probe=1` reach the same public route.
 The Java service client sends a bearer token only over HTTPS or loopback HTTP.
 It supports HTTPS with the JVM's standard certificate and hostname
 verification. Supply an `SSLContext` to trust private certificate roots and
