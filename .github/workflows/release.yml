@@ -62,7 +62,7 @@ jobs:
       publish: ${{ steps.guard.outputs.publish }}
       darwin_tag: ${{ steps.guard.outputs.darwin_tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -125,6 +125,9 @@ jobs:
       CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
     permissions:
       contents: read
+      # Ceiling for the reusable publish job, which mints the OIDC
+      # token npm provenance signing needs.
+      id-token: write
 
   java:
     needs: [gate, npm]
@@ -158,6 +161,9 @@ jobs:
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     permissions:
       contents: read
+      # Ceiling for the reusable publish job, which signs the pushed
+      # image digest with cosign through Sigstore.
+      id-token: write
 
   hashes:
     if: needs.gate.outputs.publish == 'true'
@@ -187,6 +193,9 @@ jobs:
       expected_hashes: ${{ needs.hashes.outputs.expected }}
     permissions:
       contents: write
+      # Ceiling for the reusable assets job, which signs every asset
+      # with cosign through Sigstore.
+      id-token: write
 
   lockfiles:
     if: needs.npm.outputs.published == 'true'

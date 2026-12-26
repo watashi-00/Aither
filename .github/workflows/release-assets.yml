@@ -202,14 +202,16 @@ jobs:
               --commit "$commit"
           fi
           cat release-assets/release-record.json
+
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.5
 
       # One keyless signature bundle per asset, SHA256SUMS.txt and
-      # the release record included, tied to this workflow identity. Consumers verify
-      # with cosign verify-blob; see CONTRIBUTING.md, "Verifying
+      # the release record included, tied to this workflow identity.
+      # Consumers verify with cosign verify-blob; see
+      # CONTRIBUTING.md, "Verifying
       # release artifacts".
       - name: Sign release assets with cosign
         run: |
