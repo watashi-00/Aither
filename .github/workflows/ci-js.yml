@@ -471,6 +471,22 @@ jobs:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
         run: npm test
 
+      # The quickstart package.json pins the published release;
+      # install the SDK from this tree instead so this proves the
+      # quickstart against the candidate, like the Java quickstart
+      # step in ci-java.yml. One leg proves it; the quickstart is
+      # the same on every leg. Optional platform packages are
+      # omitted so no published prebuild shadows the local addon
+      # in build/native.
+      - name: Check JavaScript quickstart against local SDK
+        if: matrix.os == 'ubuntu-22.04' && matrix.runtime == 'node' && matrix.node-version == '22'
+        working-directory: examples/quickstart/javascript
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
+        run: |
+          npm install --no-save --omit=optional --no-audit --no-fund ../../../sdks/aither-js
+          npm run check
+
       - name: Test with Bun
         if: matrix.runtime == 'bun'
         working-directory: sdks/aither-js
