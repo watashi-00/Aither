@@ -300,7 +300,9 @@ request.
 ### `POST /v1/documents/index`
 
 Accepts up to 64 documents. Each document has a non-empty `id`, non-empty
-`text`, and optional object-valued `metadata`.
+`text`, and optional object-valued `metadata`. Metadata keys starting with
+`aither_` are reserved for the Runtime; sending one fails with `400`
+`invalid_request`.
 
 ```json
 {"documents":[

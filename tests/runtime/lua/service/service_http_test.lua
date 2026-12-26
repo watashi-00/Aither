@@ -138,6 +138,40 @@ local chunking_status, chunking_body = unchunked_routes({
 }, {})
 assert(chunking_status == 400)
 assert(chunking_body.error.code == "chunking_unsupported")
+
+-- Reserved aither_ metadata is caller input the Runtime rejects
+-- during indexing validation; over HTTP that is a 400
+-- invalid_request naming the key, never the generic provider
+-- error, chunked or not.
+local reserved_status, reserved_body = unchunked_routes({
+    method = "POST",
+    path = "/v1/documents/index",
+    body = JSON.encode({
+        documents = JSON.array({
+            { id = "spoof", text = "spoofed chunk",
+              metadata = { aither_source_id = "victim" } }
+        })
+    })
+}, {})
+assert(reserved_status == 400)
+assert(reserved_body.error.code == "invalid_request")
+assert(reserved_body.error.message:find("aither_source_id", 1, true))
+assert(reserved_body.error.message:find("reserved for the Runtime", 1, true))
+local reserved_chunked_status, reserved_chunked_body = unchunked_routes({
+    method = "POST",
+    path = "/v1/documents/index",
+    body = JSON.encode({
+        documents = JSON.array({
+            { id = "spoof", text = "spoofed chunk",
+              metadata = { aither_chunk_index = 1 } }
+        }),
+        options = { chunking = { max_chars = 10 } }
+    })
+}, {})
+assert(reserved_chunked_status == 400)
+assert(reserved_chunked_body.error.code == "invalid_request")
+assert(reserved_chunked_body.error.message:find(
+    "aither_chunk_index", 1, true))
 unchunked_runtime:stop()
 
 -- Reindexing into a fixed-dimension store with a model that returns
