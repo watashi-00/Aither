@@ -46,13 +46,13 @@ on:
       central_quota_files:
         description: Remaining Maven Central quota in files for this month; the signed bundle is gated against it before upload.
         required: false
-        type: number
-        default: 544
+        type: string
+        default: "544"
       central_quota_bytes:
         description: Remaining Maven Central quota in bytes for this month; the signed bundle is gated against it before upload.
         required: false
-        type: number
-        default: 37900000
+        type: string
+        default: "37900000"
     outputs:
       artifact_hashes:
         description: JSON map of jar name to SHA-256 of the signed bundle bytes.
