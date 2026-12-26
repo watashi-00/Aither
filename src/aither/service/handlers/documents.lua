@@ -128,6 +128,21 @@ function Documents.new(runtime, max_batch_size)
                     "Configured VectorStore does not support chunked indexing"
                 )
             end
+            -- Reserved aither_ metadata keys are rejected by the
+            -- Runtime's indexing validation, which owns the rule;
+            -- the handler only maps that caller input error to a
+            -- 400 instead of letting it fall through to the generic
+            -- provider error. The validation message is reused
+            -- without its source location prefix.
+            local reserved_start = type(indexed) == "string"
+                and indexed:find("Document", 1, true)
+                or nil
+            if reserved_start
+                and indexed:find(
+                    "is reserved for the Runtime", reserved_start, true) then
+                return Utils.error_response(
+                    400, "invalid_request", indexed:sub(reserved_start))
+            end
             error(indexed, 0)
         end
         return 200, { indexed = indexed }
