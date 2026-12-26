@@ -1,5 +1,24 @@
 # JavaScript quickstart
 
+## First success: no key and no Ollama
+
+From the repository root:
+
+```sh
+npm ci --prefix examples/quickstart/javascript
+npm run hello --prefix examples/quickstart/javascript
+```
+
+`hello.js` runs the real Runtime tool loop against the scripted fake
+provider and prints `It is 18°C in Springfield.` No API key or model
+download is needed; Node.js 22 or newer is the only
+requirement besides a supported platform (Windows x86_64, Linux x86_64
+or ARM64, or macOS arm64; macOS Intel is not built). To talk to a real
+model, swap the provider configuration as the comment in `hello.js`
+describes.
+
+## Then: the workspace application
+
 Run the complete Aither workspace application with the npm package
 `@aither-runtime/sdk-js` and the shared React interface.
 

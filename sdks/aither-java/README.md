@@ -92,6 +92,67 @@ below use the published version so they resolve from Maven Central
 today, and behavior described from this tree may differ from the
 published packages until 0.9.0 ships.
 
+## Quickstart
+
+Prerequisites: JDK 17 or newer, Maven, and Windows x86_64, Linux x86_64
+or ARM64, or macOS arm64 (Apple Silicon, macOS 11 or newer); macOS
+Intel is not built. No API key, no Ollama, and no provider account are
+needed for the first run: the scripted fake provider drives the same
+Runtime tool loop a real provider would. With the Maven dependency
+above on the classpath:
+
+```java
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.AitherTool;
+import io.aither.sdk.testing.FakeProvider;
+import java.util.List;
+import java.util.Map;
+
+public class Hello {
+    public static void main(String[] args) {
+        AitherTool getWeather = AitherTool.builder("get_weather")
+            .description("Get the current temperature for a city")
+            .inputSchema(Map.of(
+                "type", "object",
+                "properties", Map.of("city", Map.of("type", "string")),
+                "required", List.of("city")))
+            .handler(arguments -> "18°C")
+            .build();
+
+        try (AitherRuntime runtime = AitherRuntime.builder()
+                .chatProvider(FakeProvider.chat(List.of(
+                    FakeProvider.toolCall(
+                        "get_weather", Map.of("city", "Springfield")),
+                    FakeProvider.respond("It is 18°C in Springfield."))))
+                .tool(getWeather)
+                .build()
+                .start()) {
+            var response = runtime.chat(List.of(
+                ChatMessage.user("What is the weather in Springfield?")));
+            System.out.println(response.message().content());
+        }
+    }
+}
+```
+
+This prints `It is 18°C in Springfield.` The same program runs as
+cloned from the repository with
+`mvn -f examples/quickstart/java/pom.xml compile exec:java -Dexec.mainClass=io.aither.quickstart.Hello`.
+The fake provider is also the testing surface; see
+[Testing with the fake provider](#testing-with-the-fake-provider) below
+and the [testing guide](../../docs/testing.md).
+
+### Then connect a real provider
+
+Swap only the provider configuration; tools, lifecycle, and chat calls
+stay as above. For a fully local model, install
+[Ollama](https://ollama.com), run `ollama pull llama3.2`, and replace
+the `chatProvider(...)` call with
+`.chatProvider("ollama", "llama3.2:latest")`. Hosted and
+OpenAI-compatible providers work through the same builder with your own
+key; see the provider configuration examples below.
+
 ## Installing CI-built artifacts (pre-release)
 
 Maven Central remains the official channel when a version is published
@@ -1224,16 +1285,18 @@ Because the JVM keeps native libraries loaded for the process lifetime, the
 SDK removes extraction directories from exited processes on the next startup;
 it leaves active or unmarked directories untouched.
 
-The SDK bundles **Windows x86_64** and **Linux x86_64 (glibc 2.17+)** native
-libraries. Linux builds use a Lua 5.5 shared library built against the same
-glibc baseline. Consumers need a supported JDK and operating system, but do
-not need to install Lua, OpenSSL, a C compiler, or separate Aither native
-libraries. The first-party PostgreSQL store works from this clean install:
-it speaks the PostgreSQL wire protocol itself in Lua over the bundled
-native transport, with TLS verification on by default when `ssl = true`
-(`ssl_verify = false` opts out) and SCRAM-SHA-256 and MD5 password
-authentication supported; see the
-[persistence guide](../../docs/persistence.md). Examples are not packaged.
+The SDK bundles native libraries for **Windows x86_64**, **Linux x86_64
+and ARM64 (glibc 2.17+)**, and **macOS arm64** (Apple Silicon, macOS 11
+or newer); macOS Intel is not built. Linux builds use a Lua 5.5 shared
+library built against the same glibc baseline. Consumers need a
+supported JDK and operating system, but do not need to install Lua,
+OpenSSL, a C compiler, or separate Aither native libraries. The
+first-party PostgreSQL store works from this clean install: it speaks
+the PostgreSQL wire protocol itself in Lua over the bundled native
+transport, with TLS verification on by default when `ssl = true`
+(`ssl_verify = false` opts out), SCRAM-SHA-256 supported either way,
+and cleartext or MD5 password authentication refused without TLS;
+see the [persistence guide](../../docs/persistence.md). Examples are not packaged.
 The optional service client and Spring
 integration modules use the embedded bundle transitively through `aither-sdk`;
 service-only client mode does not initialize the native Runtime.
