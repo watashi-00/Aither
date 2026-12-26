@@ -8,11 +8,17 @@ Applications remain in control of their Spring dependency versions.
 
 ## Dependency versions
 
+The latest published release is `0.8.0`; this source tree is prepared
+for `0.9.0`, which has not been published yet. The dependency snippets
+below use the published version so they resolve from Maven Central
+today, and behavior described from this tree may differ from the
+published packages until 0.9.0 ships.
+
 | Dependency | Version | Scope |
 | --- | --- | --- |
 | Java | 17 or newer | Required |
-| `aither-sdk` | 0.9.0 | Required |
-| `aither-service-client` | 0.9.0 | Optional; required for `AitherClient` |
+| `aither-sdk` | 0.8.0 | Required |
+| `aither-service-client` | 0.8.0 | Optional; required for `AitherClient` |
 | Spring Boot | 4.2.0 | Optional |
 
 ## Dependencies
@@ -24,12 +30,12 @@ Add the starter and the optional service client when the application needs an
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-spring-boot-starter</artifactId>
-    <version>0.9.0</version>
+    <version>0.8.0</version>
 </dependency>
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.9.0</version>
+    <version>0.8.0</version>
 </dependency>
 ```
 

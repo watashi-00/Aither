@@ -7,11 +7,17 @@ versions on applications.
 
 ## Dependency versions
 
+The latest published release is `0.8.0`; this source tree is prepared
+for `0.9.0`, which has not been published yet. The dependency snippets
+below use the published version so they resolve from Maven Central
+today, and behavior described from this tree may differ from the
+published packages until 0.9.0 ships.
+
 | Dependency | Version | Scope |
 | --- | --- | --- |
 | Java | 17 or newer | Required |
-| `aither-spring-boot-starter` | 0.9.0 | Required |
-| `aither-service-client` | 0.9.0 | Required by the module |
+| `aither-spring-boot-starter` | 0.8.0 | Required |
+| `aither-service-client` | 0.8.0 | Required by the module |
 | Spring Boot | 4.2.0 | Optional |
 | Spring AI | 2.1.0 | Optional |
 
@@ -24,7 +30,7 @@ API and retry artifacts alongside this module:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-spring-ai</artifactId>
-    <version>0.9.0</version>
+    <version>0.8.0</version>
 </dependency>
 <dependency>
     <groupId>org.springframework.ai</groupId>

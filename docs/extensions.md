@@ -250,11 +250,19 @@ contract future SDKs consume; the declaration format is versioned by
 the manifest compatibility level, not by each SDK.
 
 Java has three paths, and the annotation processor is the main one.
+The annotation processor and the `aither-maven-plugin` in this section
+are part of the upcoming 0.9.0 release: they are not in the published
+0.8.0 packages, so the `0.9.0` dependency snippets below resolve only
+from a CI-built artifact or a local install until 0.9.0 is published.
 A static extension is declared in the consumer code itself:
 
 ```java
+import io.aither.sdk.runtime.AitherExtensions;
+import io.aither.sdk.runtime.AitherRuntime;
+
 @AitherExtensions("metrics")
 public class Main {
+    AitherRuntime runtime;
     MetricsExtension metrics =
         runtime.loadExtension(MetricsExtension.class);
 }

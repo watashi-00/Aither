@@ -43,6 +43,21 @@ const runtime = await createRuntime({
 ```
 
 ```java
+import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.AitherTool;
+import io.aither.sdk.testing.FakeProvider;
+import java.util.List;
+import java.util.Map;
+
+AitherTool getTimeTool = AitherTool.builder("get_time")
+    .description("Return the current time in a zone")
+    .inputSchema(Map.of(
+        "type", "object",
+        "properties", Map.of("zone", Map.of("type", "string")),
+        "required", List.of("zone")))
+    .handler(arguments -> Map.of("time", "12:00 UTC"))
+    .build();
+
 AitherRuntime runtime = AitherRuntime.builder()
     .chatProvider(FakeProvider.chat(List.of(
         FakeProvider.toolCall("get_time", Map.of("zone", "UTC")),
@@ -155,8 +170,15 @@ chat: replayProvider("tests/fixtures/recorded/support-chat.json")
 ```
 
 ```java
-.chatProvider(FakeProvider.replay(
-    Path.of("tests/fixtures/recorded/support-chat.json")))
+import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.testing.FakeProvider;
+import java.nio.file.Path;
+
+AitherRuntime runtime = AitherRuntime.builder()
+    .chatProvider(FakeProvider.replay(
+        Path.of("tests/fixtures/recorded/support-chat.json")))
+    .build()
+    .start();
 ```
 
 Replay consumes exchanges in order and returns deep copies of the

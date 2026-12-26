@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Propagate the release version from ./VERSION to every manifest and doc.
+"""Propagate the release versions to every manifest and doc.
 
-VERSION is the single source of truth. npm and Maven require the literal
-version inside published manifests, so the files below carry a copy; this
-script rewrites those copies and CI runs it with --check to fail on drift.
+VERSION is the version this source tree is prepared for; npm and Maven
+require the literal version inside published manifests, so the files
+below carry a copy. PUBLISHED_VERSION is the latest version actually
+served by the registries: dependency snippets a reader copies to
+install from Maven Central or npm must name that version, never the
+unpublished tree version. This script rewrites both kinds of copies
+and CI runs it with --check to fail on drift. After a release is
+published, set PUBLISHED_VERSION to it and rerun this script.
 
 Usage:
     python3 scripts/sync-version.py           # rewrite files in place
@@ -76,11 +81,12 @@ TARGETS["sdks/aither-java/maven-plugin/src/main/resources/META-INF/maven/plugin.
     rf"(<artifactId>aither-sdk</artifactId>\s*<type>jar</type>\s*<version>)({SEMVER})(</version>)",
 ]
 
-DOC_PATTERNS = [
+# Patterns anchored to the tree version: release preparation, upcoming
+# API, and CI-built or locally installed pre-release artifacts.
+TREE_DOC_PATTERNS = [
     rf"(Version )({SEMVER})( is prepared)",
     rf"(prepared for version `)({SEMVER})(`)",
     rf"(source tree is being prepared for version `)({SEMVER})(`)",
-    rf"(@aither-runtime/sdk-js@)({SEMVER})()",
     rf"(aither-sdk:)({SEMVER})()",
     rf"(aither/)({SEMVER})(/)",
     rf"((?:^|[\s\"'=])aither-[a-z-]+-)({SEMVER})(\.jar)",
@@ -91,10 +97,27 @@ DOC_PATTERNS = [
     rf"(JARs at version `)({SEMVER})(`)",
     rf"(upcoming )({SEMVER})( builder)",
     rf"(Java )({SEMVER})( artifacts)",
-    rf"(<version>)({SEMVER})(</version>)",
-    rf"(Version `)({SEMVER})(` of the core SDK is published)",
     rf"(The )({SEMVER})( release includes)",
+    rf"(aither-maven-plugin</artifactId>\s*<version>)({SEMVER})(</version>)",
+]
+# Patterns anchored to the published version: install snippets and
+# statements about the latest release the registries serve. Applied
+# only to the guides whose snippets install from a registry; the
+# extensions guide keeps tree-version snippets because the annotation
+# processor it documents ships in the upcoming release.
+PUBLISHED_DOC_PATTERNS = [
+    rf"(Version `)({SEMVER})(` of the core SDK is the latest published)",
+    rf"(latest published release is `)({SEMVER})(`)",
+    rf"(latest published release on (?:Maven Central|npm) is\s*`)({SEMVER})(`)",
+    rf"(<version>)({SEMVER})(</version>)",
     rf"(\| `aither-[a-z-]+` \| )({SEMVER})( \|)",
+]
+PUBLISHED_DOC_FILES = [
+    "sdks/aither-java/README.md",
+    "sdks/aither-java/spring-ai/README.md",
+    "sdks/aither-java/spring-boot-starter/README.md",
+    "examples/quickstart/java/README.md",
+    "examples/quickstart/javascript/README.md",
 ]
 DOC_FILES = [
     "README.md",
@@ -110,15 +133,23 @@ DOC_FILES = [
     "sdks/aither-java/spring-boot-starter/README.md",
 ]
 for doc in DOC_FILES:
-    TARGETS[doc] = DOC_PATTERNS
+    TARGETS[doc] = [(pattern, "tree") for pattern in TREE_DOC_PATTERNS]
+    if doc in PUBLISHED_DOC_FILES:
+        TARGETS[doc] += [
+            (pattern, "published") for pattern in PUBLISHED_DOC_PATTERNS
+        ]
 
 
 def main() -> int:
     check = "--check" in sys.argv[1:]
-    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    if not re.fullmatch(SEMVER, version):
-        print(f"VERSION does not contain a semver: {version!r}", file=sys.stderr)
-        return 2
+    versions = {}
+    for name, key in [("VERSION", "tree"), ("PUBLISHED_VERSION", "published")]:
+        value = (ROOT / name).read_text(encoding="utf-8").strip()
+        if not re.fullmatch(SEMVER, value):
+            print(f"{name} does not contain a semver: {value!r}", file=sys.stderr)
+            return 2
+        versions[key] = value
+    version = versions["tree"]
 
     drifted = []
     for relative, patterns in TARGETS.items():
@@ -128,10 +159,11 @@ def main() -> int:
             return 2
         text = path.read_text(encoding="utf-8")
         updated = text
-        for pattern in patterns:
+        for entry in patterns:
+            pattern, kind = entry if isinstance(entry, tuple) else (entry, "tree")
             updated = re.sub(
                 pattern,
-                lambda m: m.group(1) + version + m.group(3),
+                lambda m, kind=kind: m.group(1) + versions[kind] + m.group(3),
                 updated,
                 count=1 if relative in POM_FILES else 0,
             )
@@ -141,7 +173,14 @@ def main() -> int:
                 path.write_text(updated, encoding="utf-8")
 
     if drifted and check:
-        print("version drift from VERSION " + version + ":", file=sys.stderr)
+        print(
+            "version drift from VERSION "
+            + version
+            + " / PUBLISHED_VERSION "
+            + versions["published"]
+            + ":",
+            file=sys.stderr,
+        )
         for relative in drifted:
             print("  " + relative, file=sys.stderr)
         print("run: python3 scripts/sync-version.py", file=sys.stderr)
