@@ -528,9 +528,12 @@ jobs:
     uses: ./.github/workflows/fetch-darwin-artifact.yml
     with:
       tag: ${{ inputs.darwin_tag || github.ref_name }}
-      # verify-release proved the darwin tag points at github.sha,
-      # so the CircleCI artifact is pinned to this exact commit.
-      commit: ${{ github.sha }}
+      # verify-release proved the darwin tag points at the commit
+      # being published: github.sha on a tag run, or checkout_ref
+      # on a recovery dispatch from the default branch. Pinning
+      # github.sha there would wait for a CircleCI build of a
+      # commit the tag never pointed at.
+      commit: ${{ inputs.checkout_ref || github.sha }}
     secrets:
       CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
     permissions:
