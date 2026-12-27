@@ -2,6 +2,12 @@ name: Publish Java SDK and Spring modules
 
 # Manual recovery entry point. The orchestrated release
 # (.github/workflows/release.yml) is the only automatic path.
+# Recovery dispatches this workflow from the default branch, so the
+# workflow and release tooling come from there, while the artifact
+# tree is checked out at release_commit (the release tag commit).
+# That completes a release whose tag workflow cannot be re-run with
+# a tooling fix, without moving the tag or rebuilding artifacts
+# from a different tree.
 on:
   workflow_dispatch:
     inputs:
@@ -27,7 +33,7 @@ on:
         required: false
         type: string
       release_commit:
-        description: Full commit SHA to publish; required when publishing, must match the dispatched ref.
+        description: Full commit SHA to publish; required when publishing. The artifact tree is checked out at this commit.
         required: false
         type: string
 
@@ -46,6 +52,7 @@ jobs:
       release_version: ${{ inputs.release_version || '' }}
       publish_scope: ${{ inputs.publish_scope || 'all' }}
       darwin_tag: ${{ inputs.darwin_tag || '' }}
+      checkout_ref: ${{ inputs.release_commit || '' }}
       release_commit: ${{ inputs.release_commit || '' }}
     secrets:
       CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}

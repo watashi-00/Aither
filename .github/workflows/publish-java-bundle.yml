@@ -843,18 +843,35 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.release_version }}
           RELEASE_COMMIT: ${{ inputs.release_commit }}
+          CHECKOUT_REF: ${{ inputs.checkout_ref }}
         shell: bash
         run: |
           set -euo pipefail
           # Re-verify in the job that uploads: this tree, the
-          # dispatch inputs, and the tag must still agree.
+          # dispatch inputs, and the tag must still agree. A
+          # recovery dispatch runs the workflow from the default
+          # branch but checks out the release commit, so the
+          # commit being published is the checkout, not the
+          # dispatched ref.
+          sha="$GITHUB_SHA"
+          if [[ "$CHECKOUT_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            sha="$CHECKOUT_REF"
+          fi
           python3 scripts/ci/verify_release_ref.py \
             --event "$GITHUB_EVENT_NAME" \
             --ref "$GITHUB_REF" \
-            --sha "$GITHUB_SHA" \
+            --sha "$sha" \
             --publish true \
             --release-version "$RELEASE_VERSION" \
             --release-commit "$RELEASE_COMMIT"
+          # The bundle gate is release tooling, not artifact
+          # content: on a recovery dispatch it comes from the
+          # dispatched ref, so a gate fix on the default branch
+          # applies to the release tree without moving its tag.
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            git show "$GITHUB_SHA:scripts/check-maven-bundle.py" \
+              > scripts/check-maven-bundle.py
+          fi
           version="$(cat VERSION)"
           for pom in build runtime service-client spring-boot-starter spring-ai maven-plugin; do
             mvn -B -f "sdks/aither-java/$pom/pom.xml" \
