@@ -7,6 +7,8 @@ Subcommands:
                 (``gh api repos/<owner>/<repo>/commits/<sha>/check-runs``).
   npm-decision  Decide publish / skip / fail for one npm tarball by
                 comparing its sha512 integrity with the registry copy.
+  npm-wait      Wait for a just-published npm version to become
+                readable and print its registry integrity.
   manifest      Write or verify a SHA-256 manifest (release record)
                 over a directory of artifacts.
 """
@@ -17,7 +19,10 @@ import argparse
 import base64
 import hashlib
 import json
+import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -53,6 +58,67 @@ def npm_decision(local_integrity: str, registry_integrity: str | None) -> str:
     if registry_integrity == local_integrity:
         return "skip"
     return "fail"
+
+
+def wait_for_npm_integrity(
+    fetch: Callable[[], str],
+    *,
+    attempts: int = 30,
+    delay_seconds: float = 10,
+    sleep: Callable[[float], None] = time.sleep,
+    on_retry: Callable[[int, int, str], None] | None = None,
+) -> str:
+    """Return registry integrity, retrying while npm propagation lags.
+
+    ``npm publish`` can succeed before ``npm view`` can read the new
+    version; the read returns 404 for a short propagation window.
+    Retry that read instead of treating a successful publish as a
+    failed release. The caller still compares the returned integrity
+    with the local tarball, so a divergent registry copy fails.
+    """
+    if attempts < 1:
+        raise ValueError("attempts must be at least 1")
+    if delay_seconds < 0:
+        raise ValueError("delay_seconds must not be negative")
+
+    last_error = "registry returned no integrity"
+    for attempt in range(1, attempts + 1):
+        try:
+            integrity = fetch().strip()
+        except Exception as error:  # npm view exits nonzero on a 404.
+            last_error = str(error).strip() or error.__class__.__name__
+        else:
+            if integrity:
+                return integrity
+            last_error = "registry returned no integrity"
+
+        if attempt < attempts:
+            if on_retry is not None:
+                on_retry(attempt, attempts, last_error)
+            sleep(delay_seconds)
+
+    raise TimeoutError(
+        f"npm version was not readable after {attempts} attempts: {last_error}"
+    )
+
+
+def fetch_npm_integrity(package: str, registry: str) -> str:
+    completed = subprocess.run(
+        [
+            "npm",
+            "view",
+            package,
+            "dist.integrity",
+            f"--registry={registry}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise RuntimeError(detail or f"npm view exited {completed.returncode}")
+    return completed.stdout
 
 
 def sha256_of(path: Path) -> str:
@@ -92,6 +158,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tarball", required=True, type=Path)
     p.add_argument("--registry-integrity", default="")
 
+    p = sub.add_parser("npm-wait")
+    p.add_argument("--package", required=True, help="name@version to read")
+    p.add_argument("--registry", default="https://registry.npmjs.org")
+    p.add_argument("--attempts", type=int, default=30)
+    p.add_argument("--delay-seconds", type=float, default=10)
+
     p = sub.add_parser("manifest")
     p.add_argument("--directory", required=True, type=Path)
     p.add_argument("--version", required=True)
@@ -119,6 +191,27 @@ def main(argv: list[str] | None = None) -> int:
                 f"registry copy {args.registry_integrity}; refusing to "
                 "overwrite or skip a divergent published artifact"
             )
+        return 0
+
+    if args.command == "npm-wait":
+        def report_retry(attempt: int, attempts: int, error: str) -> None:
+            first_line = error.splitlines()[0] if error else "not readable yet"
+            print(
+                f"Waiting for {args.package} to propagate on npm "
+                f"(attempt {attempt}/{attempts}): {first_line}",
+                file=sys.stderr,
+            )
+
+        try:
+            integrity = wait_for_npm_integrity(
+                lambda: fetch_npm_integrity(args.package, args.registry),
+                attempts=args.attempts,
+                delay_seconds=args.delay_seconds,
+                on_retry=report_retry,
+            )
+        except (TimeoutError, ValueError) as error:
+            return fail(str(error))
+        print(integrity)
         return 0
 
     if args.command == "manifest":
