@@ -22,7 +22,7 @@ mvn -f examples/quickstart/java/pom.xml compile exec:java -Dexec.mainClass=io.ai
 
 The build files pin the published release, so both commands resolve
 from npm and Maven Central as cloned; the latest published release is
-`0.8.0`. To talk to a real model afterwards, swap only the provider
+`0.9.0`. To talk to a real model afterwards, swap only the provider
 configuration in `hello.js` or `Hello.java` as their comments describe,
 or continue to the workspace applications below. The fake provider is
 also the testing surface; see the
@@ -76,13 +76,9 @@ Choose a backend:
 
 The quickstart build files pin the published release, so they
 resolve from Maven Central and npm as cloned. The latest published
-release is `0.8.0`. This source tree is prepared for `0.9.0`, which
-has not been published yet; to run the quickstarts against this
-checkout instead, install
-the SDK artifacts from it as the Java quickstart describes. After
-0.9.0 is published, the follow-up that moves `PUBLISHED_VERSION` to
-0.9.0 and reruns `scripts/sync-version.py` moves these pins to 0.9.0
-with it.
+release is `0.9.0`. To run the quickstarts against this checkout
+instead, install the SDK artifacts from it as the Java quickstart
+describes.
 
 The published Java and JavaScript SDK packages include native runtime
 binaries for Windows x86_64, Linux x86_64 and ARM64, and macOS arm64

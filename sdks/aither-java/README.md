@@ -62,14 +62,14 @@ as `hasNext()` may block while waiting for provider output. `isStarted()` and
 
 ## Maven dependency
 
-Version `0.8.0` of the core SDK is the latest published on Maven
+Version `0.9.0` of the core SDK is the latest published on Maven
 Central. Add this dependency to a Maven project:
 
 ```xml
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
 
@@ -82,15 +82,13 @@ standalone HTTP client, also add:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
 
-The latest published release is `0.8.0`; this source tree is prepared
-for `0.9.0`, which has not been published yet. The dependency snippets
+The latest published release is `0.9.0`. The dependency snippets
 below use the published version so they resolve from Maven Central
-today, and behavior described from this tree may differ from the
-published packages until 0.9.0 ships.
+today.
 
 ## Quickstart
 
@@ -196,12 +194,12 @@ use Spring Boot:
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-spring-boot-starter</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 <dependency>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-service-client</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
 
