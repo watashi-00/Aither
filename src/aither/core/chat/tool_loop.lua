@@ -7,6 +7,7 @@ local Schema = require("aither.schema")
 local Validation = require("aither.utils.validation")
 local Errors = require("aither.errors")
 local Observability = require("aither.core.observability")
+local Cancellation = require("aither.transport.cancellation")
 
 local ToolLoop = {}
 local ToolStream = {}
@@ -269,6 +270,8 @@ local function start_state(
     -- chat options must not silently shrink the loop deadline.
     provider_options.timeout = runtime.config.timeout
     provider_options.total_timeout = runtime.config.total_timeout
+    Cancellation.with_predicate(provider_options)
+    provider_options._aither_streaming_provider = nil
     provider_options.max_repairs = nil
     provider_options.response_format = copy_value(response_format)
     if #tools > 0 then
@@ -323,6 +326,7 @@ local function start_state(
         tool_messages = {},
         tool_events = {},
         response_format = copy_value(response_format),
+        streaming_provider = options._aither_streaming_provider == true,
         max_repairs = max_repairs or 0,
         repairs = 0,
         steps = 0,
@@ -332,11 +336,17 @@ local function start_state(
         timeout = provider_options.timeout or runtime.config.timeout
     }
     state_ref.state = state
-    runtime.tool_call_events = state.tool_events
     return state
 end
 
+local function check_cancelled(state)
+    Cancellation.check(
+        state.provider_options,
+        state.provider.provider_name or state.provider.model or "chat")
+end
+
 local function remaining_seconds(state)
+    check_cancelled(state)
     local remaining_ms = state.deadline_ms - monotonic_ms(state.runtime)
     if remaining_ms <= 0 then
         raise_coded("deadline_exceeded", "total_timeout exceeded")
@@ -399,9 +409,15 @@ local function request_chat(state)
     local messages
     local ok, response_or_err = pcall(function()
         messages = provider_messages(state)
-        return Contract.validate_response(
-            state.provider:chat(messages, provider_options(state))
-        )
+        check_cancelled(state)
+        local response = state.provider:chat(
+            messages, provider_options(state))
+        -- A custom provider ignoring its options stops here: a result
+        -- produced after cancellation or the loop deadline is
+        -- discarded with an explicit error instead of driving tools
+        -- or completing the turn.
+        remaining_seconds(state)
+        return Contract.validate_response(response)
     end)
     local duration_ms = math.max(0, monotonic_ms(runtime) - started)
     state.current_provider_span_id = nil
@@ -505,6 +521,10 @@ local function invoke_handler(state, tool, arguments)
 
     local hook = function()
         instructions = instructions + HOOK_INTERVAL
+        if Cancellation.is_cancelled(state.provider_options) then
+            expiration = "cancelled"
+            error(Cancellation.error(tool.name), 0)
+        end
         if instructions > runtime.config.limits.max_instructions_per_call then
             expiration = "instructions"
             error("limit_exceeded: instructions", 0)
@@ -527,12 +547,17 @@ local function invoke_handler(state, tool, arguments)
     local ok, result = coroutine.resume(thread)
     debug.sethook(thread)
 
+    if expiration == "cancelled" then
+        error(Cancellation.error(tool.name), 0)
+    end
     if expiration == "total_timeout" then
         raise_coded("deadline_exceeded", "total_timeout exceeded")
     end
     if not ok or coroutine.status(thread) ~= "dead" then
+        check_cancelled(state)
         return false, nil
     end
+    check_cancelled(state)
     if monotonic_ms(runtime) >= state.deadline_ms then
         raise_coded("deadline_exceeded", "total_timeout exceeded")
     end
@@ -542,8 +567,25 @@ local function invoke_handler(state, tool, arguments)
     return true, result
 end
 
+-- Runtime-level tool event inspection log. Each turn also keeps its own
+-- list on its state; the Runtime log appends every recorded event in
+-- recording order so interleaved streams cannot clobber each other's
+-- events by merely opening. The log is bounded: once it holds this many
+-- events, recording a new one drops the oldest.
+local TOOL_EVENT_LOG_LIMIT = 1024
+
 local function record_event(state, event)
     state.tool_events[#state.tool_events + 1] = event
+    local runtime = state.runtime
+    local log = runtime.tool_call_events
+    if not log then
+        log = {}
+        runtime.tool_call_events = log
+    end
+    log[#log + 1] = event
+    if #log > TOOL_EVENT_LOG_LIMIT then
+        table.remove(log, 1)
+    end
 end
 
 local function reserve_tool_step(state)
@@ -602,12 +644,16 @@ local function execute_tool(
         if not arguments_valid then
             tool_error = "invalid_arguments"
         else
+            check_cancelled(state)
             local invoke_ok, ok, value = pcall(
                 invoke_handler,
                 state,
                 tool,
                 arguments
             )
+            if not invoke_ok and Errors.is(ok, "cancelled") then
+                error(ok, 0)
+            end
             if not invoke_ok then
                 tool_error = "tool_failed"
                 total_timeout = tostring(ok):find("total_timeout exceeded", 1, true) ~= nil
@@ -665,6 +711,7 @@ end
 
 local function host_tool_request(self, call)
     local state = self.state
+    check_cancelled(state)
     local tool = state.runtime.tool_registry:find(call.name)
     if not tool_permitted(state, tool) or not tool.host then
         return nil
@@ -921,7 +968,8 @@ end
 -- loop state, but it is still a provider call: wrap it so usage and
 -- duration are observed exactly like a tool-loop call.
 local function plain_chat_options(runtime, context, provider, options, operation)
-    local copied = Contract.provider_call_options(provider, options)
+    local copied = Cancellation.with_predicate(
+        Contract.provider_call_options(provider, options))
     local host_on_retry = copied.on_retry
     copied.on_retry = function(attempt, delay_ms, last_error)
         local provider_name, model = Observability.provider_identity(
@@ -1131,9 +1179,10 @@ function ToolLoop.complete_turn(
     return complete_with_state(state)
 end
 
-function ToolLoop.complete(runtime, messages, options, context)
+function ToolLoop.complete(
+    runtime, messages, options, context, allowed_tool_names)
     local response = ToolLoop.complete_turn(
-        runtime, messages, options, nil, nil, context)
+        runtime, messages, options, allowed_tool_names, nil, context)
     return response
 end
 
@@ -1387,8 +1436,19 @@ function ToolLoop.open_stream(
     return stream
 end
 
+--- Tool events recorded on this Runtime, oldest first, across every
+--- turn and stream. Returns a copy of the bounded log so caller
+--- mutation cannot corrupt later reads.
 function ToolLoop.events(runtime)
-    return runtime.tool_call_events or {}
+    local log = runtime.tool_call_events
+    if not log then
+        return {}
+    end
+    local events = {}
+    for index, event in ipairs(log) do
+        events[index] = event
+    end
+    return events
 end
 
 -- First-class agent loop.
@@ -1728,7 +1788,12 @@ end
 
 function AgentStream:_finish_error(err)
     local code, message = classify_agent_error(err)
-    if code == "deadline_exceeded" then
+    if code == "cancelled" then
+        self:_finish("cancelled", {
+            code = code,
+            message = message
+        })
+    elseif code == "deadline_exceeded" then
         self:_finish("deadline_exceeded", {
             code = code,
             message = "Agent run exceeded its deadline"
@@ -1769,6 +1834,13 @@ function AgentStream:close()
     end
     self.pending_approvals = nil
     self.pending_host = nil
+    if self.provider_stream then
+        local provider_stream = self.provider_stream
+        self.provider_stream = nil
+        pcall(function()
+            provider_stream:close()
+        end)
+    end
 end
 
 local function agent_entry_outcome(entry, ok, content, error_code, retryable)
@@ -1813,9 +1885,27 @@ function AgentStream:_build_batch(calls)
     return entries
 end
 
-function AgentStream:_step()
+function AgentStream:_cancelled_failure()
+    if Cancellation.is_cancelled(self.state.provider_options) then
+        return Cancellation.error(
+            self.state.provider.provider_name
+                or self.state.provider.model or "chat")
+    end
+    return nil
+end
+
+-- Begin one step and queue step_started without calling the provider.
+-- next() returns the queued event before the provider phase runs, so
+-- consumers observe the step start before the provider call it names,
+-- not after the response already came back.
+function AgentStream:_begin_step()
     local state = self.state
     local agent = state.agent
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self:_finish_error(cancelled)
+        return
+    end
     if self.steps >= agent.max_steps then
         self:_finish("max_steps", {
             code = "max_steps_exceeded",
@@ -1839,7 +1929,97 @@ function AgentStream:_step()
     state.step_span_id = self.step_span_id
     state.agent_step = self.steps
     self:_queue({ type = "step_started", step = self.steps })
-    local ok, response = pcall(request_chat, state)
+    self.phase = "provider"
+end
+
+-- Provider step over the streaming transport, for hosts whose event
+-- loop must not block on a synchronous provider call (the standalone
+-- HTTP service). Semantics match request_chat: one provider call, the
+-- same deadline and cancellation boundaries, and the completed
+-- response drives tools or structured-output repair. Deltas are
+-- queued as agent events; reasoning deltas are dropped here because
+-- they are not user-visible text.
+local function request_chat_stream(agent_stream, state)
+    local stream = open_provider_stream(state)
+    agent_stream.provider_stream = stream
+    local function close_stream()
+        if agent_stream.provider_stream == stream then
+            agent_stream.provider_stream = nil
+        end
+        pcall(function()
+            stream:close()
+        end)
+    end
+    while true do
+        local stream_ok, event = pcall(function()
+            return stream:next()
+        end)
+        if not stream_ok then
+            local code = Observability.error_code(event, "provider_error")
+            emit_stream_segment(state, outcome_for_code(code), code)
+            close_stream()
+            error(event, 0)
+        end
+        if not event then
+            emit_stream_segment(state, "error", "stream_ended")
+            close_stream()
+            error("Chat provider stream ended before completion", 2)
+        end
+        if event.type == "delta" then
+            if type(event.content) ~= "string" then
+                emit_stream_segment(state, "error", "provider_error")
+                close_stream()
+                error("Chat provider returned an invalid stream event", 2)
+            end
+            agent_stream:_queue({
+                type = "delta",
+                step = agent_stream.steps,
+                content = event.content
+            })
+        elseif event.type == "reasoning_delta" then
+            -- Not user-visible; see the header comment.
+        elseif event.type == "completed" then
+            local valid_response, response = pcall(
+                Contract.validate_response, event.response)
+            if not valid_response then
+                emit_stream_segment(state, "error", "provider_error")
+                close_stream()
+                error(response, 0)
+            end
+            emit_stream_segment(state, "success", nil, response)
+            close_stream()
+            observe_provider_response(state, response)
+            remaining_seconds(state)
+            return response
+        else
+            emit_stream_segment(state, "error", "provider_error")
+            close_stream()
+            error("Chat provider returned an invalid stream event", 2)
+        end
+    end
+end
+
+function AgentStream:_provider_step()
+    local state = self.state
+    local agent = state.agent
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self:_finish_error(cancelled)
+        return
+    end
+    if monotonic_ms(state.runtime) >= state.deadline_ms then
+        self:_finish("deadline_exceeded", {
+            code = "deadline_exceeded",
+            message = "Agent run exceeded its deadline"
+        })
+        return
+    end
+    local ok, response
+    if state.streaming_provider then
+        ok, response = pcall(request_chat_stream, self, state)
+    else
+        ok, response = pcall(request_chat, state)
+    end
     if not ok then
         self:_finish_error(response)
         return
@@ -2015,6 +2195,12 @@ function AgentStream:submit_tool_approval(call_id, decision)
             2
         )
     end
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self.pending_approvals = nil
+        self:_finish_error(cancelled)
+        return true
+    end
     local approved
     local reason
     local code
@@ -2125,6 +2311,12 @@ function AgentStream:submit_tool_result(call_id, envelope)
             2
         )
     end
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self.pending_host = nil
+        self:_finish_error(cancelled)
+        return true
+    end
     local now = monotonic_ms(self.state.runtime)
     if now >= entry.deadline_ms then
         envelope = {
@@ -2169,6 +2361,18 @@ function AgentStream:_run_lua_entry(entry)
         invoke_handler, state, entry.tool, entry.arguments
     )
     entry.duration_ms = math.max(0, monotonic_ms(state.runtime) - started)
+    if not invoke_ok and Errors.is(ok, "cancelled") then
+        agent_entry_outcome(entry, false, "cancelled", "cancelled", false)
+        Hooks.after(state.runtime, "after_tool", {
+            name = entry.tool.name,
+            arguments = entry.arguments,
+            result = nil,
+            error = "cancelled",
+            ok = false
+        })
+        self.cancelled_failure = ok
+        return
+    end
     local result
     local tool_error
     if not invoke_ok then
@@ -2214,6 +2418,11 @@ end
 
 function AgentStream:_execute_round()
     local state = self.state
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self:_finish_error(cancelled)
+        return
+    end
     if monotonic_ms(state.runtime) >= state.deadline_ms then
         self:_finish("deadline_exceeded", {
             code = "deadline_exceeded",
@@ -2281,8 +2490,19 @@ end
 
 function AgentStream:_execute_lua_round()
     for _, entry in ipairs(self.round) do
+        if self.cancelled_failure then
+            break
+        end
         if entry.executable and entry.ok == nil and not entry.tool.host then
             self:_run_lua_entry(entry)
+        end
+    end
+    if self.cancelled_failure then
+        for _, entry in ipairs(self.round) do
+            if entry.executable and entry.ok == nil then
+                agent_entry_outcome(
+                    entry, false, "cancelled", "cancelled", false)
+            end
         end
     end
     for _, entry in ipairs(self.round) do
@@ -2316,10 +2536,21 @@ function AgentStream:_execute_lua_round()
             result = entry.ok and entry.content or nil
         })
     end
+    if self.cancelled_failure then
+        local failure = self.cancelled_failure
+        self.cancelled_failure = nil
+        self:_finish_error(failure)
+        return
+    end
     self.phase = "after_round"
 end
 
 function AgentStream:_after_round()
+    local cancelled = self:_cancelled_failure()
+    if cancelled then
+        self:_finish_error(cancelled)
+        return
+    end
     local agent = self.state.agent
     local retries = {}
     for _, entry in ipairs(self.batch) do
@@ -2382,7 +2613,9 @@ function AgentStream:next()
     end
     while self.queue_head > #self.queue and not self.completed do
         if self.phase == "step" then
-            self:_step()
+            self:_begin_step()
+        elseif self.phase == "provider" then
+            self:_provider_step()
         elseif self.phase == "execute" then
             self:_execute_round()
         elseif self.phase == "execute_lua" then
@@ -2485,6 +2718,90 @@ function ToolLoop.open_agent_stream(
     return stream
 end
 
+-- on_event is an observer, matching observability listeners: a
+-- throwing observer never fails the run or destroys a terminal result
+-- that already exists.
+local function notify_agent_event(agent, event)
+    if agent.on_event then
+        pcall(agent.on_event, copy_value(event))
+    end
+end
+
+local APPROVAL_HANDLER_TIMEOUT = {}
+
+-- Call the synchronous approval handler under the approval deadline.
+-- The handler runs in a coroutine with the same instruction hook model
+-- as Lua tool handlers, so a handler that busy-waits past the deadline
+-- is interrupted and denied instead of holding the run past its wall
+-- bound. A handler blocked inside a C call cannot be preempted and
+-- stops at the next Lua instruction, matching tool handlers.
+-- Returns the handler decision, or nil plus a denial table.
+local function call_approval_handler(state, handler, request, deadline_ms)
+    local runtime = state.runtime
+    if monotonic_ms(runtime) >= deadline_ms then
+        return nil, {
+            approved = false,
+            code = "approval_timeout",
+            reason = "Approval for tool " .. request.name .. " timed out"
+        }
+    end
+    if type(debug) ~= "table" or type(debug.sethook) ~= "function" then
+        error("Approval handlers require debug.sethook for deadlines", 3)
+    end
+    local timed_out = false
+    local cancelled = false
+    local thread = coroutine.create(function()
+        return handler(request)
+    end)
+    local hook = function()
+        if Cancellation.is_cancelled(state.provider_options) then
+            cancelled = true
+            error(Cancellation.error(request.name), 0)
+        end
+        if monotonic_ms(runtime) >= deadline_ms then
+            timed_out = true
+            error(APPROVAL_HANDLER_TIMEOUT, 0)
+        end
+    end
+    debug.sethook(thread, hook, "", HOOK_INTERVAL)
+    local ok, decision = coroutine.resume(thread)
+    debug.sethook(thread)
+    if cancelled then
+        -- submit_tool_approval observes the cancellation and finishes
+        -- the run as cancelled; the denial itself never executes.
+        return nil, {
+            approved = false,
+            code = "cancelled",
+            reason = "Approval for tool " .. request.name
+                .. " was cancelled"
+        }
+    end
+    if timed_out or decision == APPROVAL_HANDLER_TIMEOUT then
+        return nil, {
+            approved = false,
+            code = "approval_timeout",
+            reason = "Approval for tool " .. request.name .. " timed out"
+        }
+    end
+    if not ok then
+        return nil, {
+            approved = false,
+            code = "approval_handler_error",
+            reason = "Approval handler failed for tool "
+                .. request.name .. ": " .. tostring(decision)
+        }
+    end
+    if coroutine.status(thread) ~= "dead" then
+        return nil, {
+            approved = false,
+            code = "approval_handler_error",
+            reason = "Approval handler for tool " .. request.name
+                .. " yielded instead of returning a decision"
+        }
+    end
+    return decision
+end
+
 --- Run an agent loop to its stop reason with Lua tools. Host tools
 --- require the stream form, matching chat: the host SDK drives
 --- open_agent_stream and dispatches handlers itself.
@@ -2515,11 +2832,15 @@ function ToolLoop.run_agent(
                 error("Agent stream ended before completion", 2)
             end
             if event.type == "approval_requested" then
-                if agent.on_event then
-                    agent.on_event(copy_value(event))
-                end
+                notify_agent_event(agent, event)
+                -- One deadline covers the whole batch: each handler
+                -- gets only the wall time left in it, so sequential
+                -- handlers cannot stretch the batch past its timeout.
+                local batch_deadline_ms = monotonic_ms(runtime)
+                    + event.approvals[1].timeout_ms
                 for _, approval in ipairs(event.approvals) do
-                    local handler_ok, decision = pcall(
+                    local decision, denial = call_approval_handler(
+                        stream.state,
                         agent.approval_handler,
                         {
                             id = approval.id,
@@ -2527,18 +2848,11 @@ function ToolLoop.run_agent(
                             arguments = copy_value(approval.arguments),
                             step = event.step,
                             timeout_ms = approval.timeout_ms
-                        }
+                        },
+                        batch_deadline_ms
                     )
-                    if not handler_ok then
-                        decision = {
-                            approved = false,
-                            code = "approval_handler_error",
-                            reason = "Approval handler failed for tool "
-                                .. approval.name .. ": "
-                                .. tostring(decision)
-                        }
-                    end
-                    stream:submit_tool_approval(approval.id, decision)
+                    stream:submit_tool_approval(
+                        approval.id, denial or decision)
                 end
             elseif event.type == "tool_calls_requested" then
                 error(
@@ -2547,9 +2861,7 @@ function ToolLoop.run_agent(
                     2
                 )
             else
-                if agent.on_event then
-                    agent.on_event(copy_value(event))
-                end
+                notify_agent_event(agent, event)
                 if event.type == "completed" or event.type == "stopped" then
                     return event.result
                 end

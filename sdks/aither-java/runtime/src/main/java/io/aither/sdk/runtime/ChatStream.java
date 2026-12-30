@@ -2,6 +2,8 @@ package io.aither.sdk.runtime;
 
 import io.aither.sdk.chat.ChatEventStream;
 import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 
@@ -39,7 +41,7 @@ public final class ChatStream implements ChatEventStream {
                     stateLock.wait();
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
-                    throw new IllegalStateException(
+                    throw new AitherException(AitherErrorCode.CANCELLED, 
                         "Interrupted while waiting for the next chat stream event",
                         error
                     );
@@ -93,7 +95,7 @@ public final class ChatStream implements ChatEventStream {
                 hasNext = false;
             } else {
                 next = event;
-                completed = next.type().equals("completed");
+                completed = next.type() == ChatStreamEvent.Type.COMPLETED;
                 fetched = true;
                 releaseToken = completed;
                 hasNext = true;

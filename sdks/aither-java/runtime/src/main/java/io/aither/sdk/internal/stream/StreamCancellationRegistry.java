@@ -1,5 +1,7 @@
 package io.aither.sdk.internal.stream;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.runtime.Aitheron;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -54,12 +56,13 @@ public final class StreamCancellationRegistry {
             if (nativeToken != 0) {
                 destroyToken.accept(nativeToken);
             }
-            throw new IllegalStateException("Could not allocate a stream cancellation handle");
+            throw new AitherException(
+                AitherErrorCode.INTERNAL_ERROR, "Could not allocate a stream cancellation handle");
         }
         synchronized (lock) {
             if (closing || (agentId != 0 && closingAgents.contains(agentId))) {
                 destroyToken.accept(nativeToken);
-                throw new IllegalStateException(
+                throw new AitherException(AitherErrorCode.RUNTIME_CLOSED, 
                     closing ? "Runtime is closing" : "Agent is closing"
                 );
             }
@@ -78,7 +81,8 @@ public final class StreamCancellationRegistry {
         synchronized (lock) {
             TokenEntry entry = tokensByAgent.get(tokenId);
             if (entry == null) {
-                throw new IllegalStateException("Stream cancellation handle is no longer active");
+                throw new AitherException(
+                    AitherErrorCode.RUNTIME_CLOSED, "Stream cancellation handle is no longer active");
             }
             return entry.nativeHandle();
         }

@@ -28,6 +28,7 @@ import io
 import json
 import os
 import platform
+import shutil
 import signal
 import statistics
 import subprocess
@@ -59,6 +60,13 @@ def percentile(values: list[float], percentage: float) -> float:
 
 
 def powershell_metadata() -> dict:
+    if sys.platform != "win32":
+        return {
+            "os": platform.platform(),
+            "machine": platform.machine(),
+            "processor": platform.processor(),
+            "logical_processors": os.cpu_count(),
+        }
     script = r"""
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $os = Get-CimInstance Win32_OperatingSystem
@@ -309,19 +317,32 @@ class BenchmarkRunner:
         self.stopped_at: Optional[dict] = None
 
         self._lua_exe = self._find_executable("lua")
-        self._host_exe = ROOT / "build" / "embedding-benchmark" / "aither_resident_capacity_host.exe"
+        suffix = ".exe" if sys.platform == "win32" else ""
+        self._host_exe = (
+            ROOT / "build" / "embedding-benchmark"
+            / f"aither_resident_capacity_host{suffix}"
+        )
         if not self._host_exe.exists():
             # Try common multi-config layout.
-            candidate = ROOT / "build" / "embedding-benchmark" / "Release" / "aither_resident_capacity_host.exe"
+            candidate = (
+                ROOT / "build" / "embedding-benchmark" / "Release"
+                / f"aither_resident_capacity_host{suffix}"
+            )
             if candidate.exists():
                 self._host_exe = candidate
 
     @staticmethod
     def _find_executable(name: str) -> str:
-        for candidate in (name, name + ".exe"):
-            if subprocess.run(["where", candidate], capture_output=True).returncode == 0:
-                return candidate
-        return name
+        # Prefer the prepared Lua 5.5.1 interpreter when it exists:
+        # the native modules are compiled against it, and a system
+        # lua of another version fails to load them.
+        prepared = ROOT / "native" / ".deps" / "lua-5.5.1" / name
+        if sys.platform == "win32":
+            prepared = prepared.with_suffix(".exe")
+        if prepared.exists():
+            return str(prepared)
+        found = shutil.which(name)
+        return found if found else name
 
     def _env(self) -> dict[str, str]:
         env = os.environ.copy()
@@ -335,9 +356,22 @@ class BenchmarkRunner:
             + str(ROOT / "benchmarks" / "aither" / "?" / "init.lua")
             + ";;"
         )
-        env["LUA_CPATH"] = (
-            str(ROOT / "build" / "native" / "lua" / "?.dll") + ";;"
+        native_suffix = (
+            ".dll" if sys.platform == "win32"
+            else ".dylib" if sys.platform == "darwin"
+            else ".so"
         )
+        env["LUA_CPATH"] = (
+            str(ROOT / "build" / "native" / "lua" / f"?{native_suffix}")
+            + ";;"
+        )
+        lua_deps = ROOT / "native" / ".deps" / "lua-5.5.1"
+        if lua_deps.exists():
+            env["LD_LIBRARY_PATH"] = (
+                str(lua_deps)
+                + os.pathsep
+                + env.get("LD_LIBRARY_PATH", "")
+            )
         env["PATH"] = str(ROOT / "build" / "native") + os.pathsep + env.get("PATH", "")
         if self.lua_path:
             env["LUA_PATH"] = self.lua_path + ";" + env["LUA_PATH"]
@@ -638,16 +672,32 @@ class BenchmarkRunner:
                         break
 
 
+def _package_version(name: str) -> str:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return "not installed"
+
+
+def _lua_version() -> str:
+    lua = BenchmarkRunner._find_executable("lua")
+    try:
+        completed = subprocess.run(
+            [lua, "-v"], capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+        )
+    except OSError:
+        return "lua not found"
+    return (completed.stdout or completed.stderr).strip() or "lua not found"
+
+
 def build_metadata(config: dict) -> dict:
     machine = powershell_metadata()
     software = {
         "os": platform.platform(),
         "python": sys.version,
-        "psutil": importlib.metadata.version("psutil"),
-        "lua": subprocess.run(
-            ["lua", "-v"], capture_output=True, text=True, encoding="utf-8", errors="replace"
-        ).stdout.strip()
-        or "lua not found",
+        "psutil": _package_version("psutil"),
+        "lua": _lua_version(),
         "git": collect_git_metadata(),
     }
     return {

@@ -273,9 +273,29 @@ local function check_case(case, result)
     return failures
 end
 
+local function read_tool_events(runtime)
+    if type(runtime.tool_events) ~= "function" then
+        return {}
+    end
+    local events_ok, events = pcall(function()
+        return runtime:tool_events()
+    end)
+    if events_ok and type(events) == "table" then
+        return events
+    end
+    return {}
+end
+
 local function run_case(runtime, case)
     local messages = case.messages
         or { { role = "user", content = case.input } }
+    -- tool_events() is the Runtime-wide log, so a reused Runtime
+    -- carries earlier cases' events. Remember the last event seen
+    -- before this case and keep only what was recorded after it; the
+    -- marker is matched by identity because the bounded log drops its
+    -- oldest entries and indexes shift.
+    local before = read_tool_events(runtime)
+    local marker = before[#before]
     local ok, response = pcall(function()
         return runtime:chat(messages, case.options)
     end)
@@ -283,13 +303,18 @@ local function run_case(runtime, case)
         name = case.name,
         tool_events = {}
     }
-    if type(runtime.tool_events) == "function" then
-        local events_ok, events = pcall(function()
-            return runtime:tool_events()
-        end)
-        if events_ok and type(events) == "table" then
-            result.tool_events = events
+    local after = read_tool_events(runtime)
+    local first_new = 1
+    if marker ~= nil then
+        for index = #after, 1, -1 do
+            if after[index] == marker then
+                first_new = index + 1
+                break
+            end
         end
+    end
+    for index = first_new, #after do
+        result.tool_events[#result.tool_events + 1] = after[index]
     end
     if ok then
         result.response = response

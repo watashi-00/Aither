@@ -28,13 +28,17 @@ local client_options = JSON.encode({
         response_format = response_format
     }
 })
-local service_messages, service_options, service_error =
+local service_spec, service_code, service_error =
     ChatCommon.validate_request({ body = client_options }, {
-        response_format = true,
-        max_repairs = true
-    })
-assert(service_messages == nil)
-assert(service_options == nil)
+        service_option_allowlist = {
+            response_format = true,
+            max_repairs = true
+        }
+    }, {
+        list_tools = function() return {} end
+    }, "chat")
+assert(service_spec == nil)
+assert(service_code == "invalid_request")
 assert(service_error:find("unsupported key", 1, true))
 
 local original_cpath = package.cpath

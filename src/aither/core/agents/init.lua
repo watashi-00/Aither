@@ -7,6 +7,7 @@ local TokenCounter = require("aither.core.agents.token_counter")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
 local Observability = require("aither.core.observability")
+local Cancellation = require("aither.transport.cancellation")
 
 local Agents = {}
 local AgentManager = {}
@@ -362,6 +363,32 @@ local function resolve_aitheron_counter(self, config)
     return self.resolve_token_counter(spec)
 end
 
+local AITHERON_CONFIG_KEYS = {
+    name = true,
+    instructions = true,
+    session_id = true,
+    provider = true,
+    provider_options = true,
+    tools = true,
+    context_budget = true,
+    token_counter = true,
+    compaction = true,
+    memory = true
+}
+
+-- Unknown keys fail at creation instead of being silently dropped, so a
+-- typo such as `instruction` cannot quietly discard the declared policy.
+-- Returns an error message, or nil when every key is supported.
+local function validate_aitheron_config_keys(config)
+    for key in pairs(config) do
+        if not AITHERON_CONFIG_KEYS[key] then
+            return "Aitheron configuration contains an unsupported option: "
+                .. tostring(key)
+        end
+    end
+    return nil
+end
+
 --- Validates and normalizes the optional compaction config. Returns the
 -- normalized table (nil when compaction was not declared), or nil plus an
 -- error message. Declaring the table enables compaction unless enabled is
@@ -617,6 +644,10 @@ function AgentManager:create(config)
         or not Validation.is_non_empty_string(config.name) then
         error("Aitheron requires a non-empty name", 2)
     end
+    local config_keys_error = validate_aitheron_config_keys(config)
+    if config_keys_error then
+        error(config_keys_error, 2)
+    end
     if config.instructions ~= nil and type(config.instructions) ~= "string" then
         error("Agent instructions must be a string", 2)
     end
@@ -736,8 +767,9 @@ end
 ---@param configs AitheronConfig[]
 ---@return AitheronBatchResult[]
 function AgentManager:create_batch(configs)
-    if type(configs) ~= "table" then
-        error("create_batch requires a table of configs", 2)
+    if type(configs) ~= "table"
+        or not Validation.is_dense_array(configs) then
+        error("create_batch requires a dense array of configs", 2)
     end
 
     local results = {}
@@ -751,6 +783,12 @@ function AgentManager:create_batch(configs)
         if type(config) ~= "table"
             or not Validation.is_non_empty_string(config.name) then
             result.error = "Aitheron requires a non-empty name"
+            results[index] = result
+            goto continue
+        end
+        local config_keys_error = validate_aitheron_config_keys(config)
+        if config_keys_error then
+            result.error = config_keys_error
             results[index] = result
             goto continue
         end
@@ -874,7 +912,12 @@ function AgentManager:create_batch(configs)
             results[index] = result
             goto continue
         end
-        if self.active_count + index - 1 > self.max_resident_aitherons then
+        -- active_count already counts every Aitheron created earlier in
+        -- this batch, and failed entries never incremented it, so the
+        -- capacity check is the same one create() makes. Adding the
+        -- batch index would double-count successes, reject batches that
+        -- fit, and still admit one resident past the cap.
+        if self.active_count >= self.max_resident_aitherons then
             result.error = "Maximum number of resident Aitherons reached"
             results[index] = result
             goto continue
@@ -1290,6 +1333,12 @@ local function retrieve_memory_block(
             aither_memory = true
         }
     }, context)
+    if not ok and type(results) == "table"
+        and results.kind == "cancelled" then
+        -- The caller cancelled the turn; degrading to a memory-less
+        -- turn would keep spending on a chat nobody is waiting for.
+        error(results, 0)
+    end
     if not ok then
         stats.retrieval_failures = stats.retrieval_failures + 1
         stats.last_retrieved = 0
@@ -1587,6 +1636,26 @@ local function prepare_turn(self, id, message, options)
         for key, value in pairs(aitheron.provider_options) do
             merged_options[key] = value
         end
+        -- Reserved cancellation keys belong to this call, never to the
+        -- resident provider options.
+        merged_options._aither_cancel_token =
+            options and options._aither_cancel_token or nil
+        merged_options._aither_is_cancelled =
+            options and options._aither_is_cancelled or nil
+        merged_options._aither_transport =
+            options and options._aither_transport or nil
+    end
+    if type(merged_options) == "table"
+        and merged_options._aither_is_cancelled == nil
+        and Cancellation.predicate(merged_options) ~= nil then
+        if merged_options == options then
+            local copied = {}
+            for key, value in pairs(options) do
+                copied[key] = value
+            end
+            merged_options = copied
+        end
+        Cancellation.with_predicate(merged_options)
     end
 
     local allowed_tool_names
@@ -1602,7 +1671,12 @@ local function prepare_turn(self, id, message, options)
     -- provider calls, tool calls, and agent steps all correlate here.
     local context = {
         aitheron_id = id,
-        provider_name = aitheron.provider
+        provider_name = aitheron.provider,
+        -- Memory retrieval and compaction run inside this turn, so they
+        -- share the chat call cancellation instead of running to
+        -- completion after the caller cancelled.
+        cancel_token = options and options._aither_cancel_token or nil,
+        is_cancelled = Cancellation.predicate(options)
     }
     if self.tool_runtime and self.tool_runtime.observability then
         context.trace_id = self.tool_runtime.observability
@@ -1740,7 +1814,12 @@ function AgentManager:chat(id, message, options)
     end
     record_context_usage(self, id, usage, fallback_tokens)
 
+    Cancellation.check(turn.options, turn.context.provider_name or "chat")
     self:append_history_turn(id, turn.user_message, response.message, tool_messages)
+    Cancellation.check(turn.options, turn.context.provider_name or "chat", {
+        operation = "append_history",
+        history_committed = true
+    })
     return response
 end
 
@@ -1768,12 +1847,19 @@ function AgentManager:run_agent(id, message, options)
     end
     record_context_usage(self, id, result.usage, fallback_tokens)
     if result.stop_reason == "completed" then
+        Cancellation.check(
+            turn.options, turn.context.provider_name or "chat")
         self:append_history_turn(
             id,
             turn.user_message,
             result.response.message,
             result.tool_messages
         )
+        Cancellation.check(
+            turn.options, turn.context.provider_name or "chat", {
+                operation = "append_history",
+                history_committed = true
+            })
     end
     return result
 end
@@ -1894,9 +1980,9 @@ function AgentManager:context_usage(id)
     -- Mark the array fields so an empty history or event list crosses
     -- the native boundary as an array, not an empty object.
     local history = copy_value(aitheron.context_usage_history or {})
-    setmetatable(history, { __aither_array = true })
+    JSON.array(history)
     local events = copy_value(aitheron.context_events or {})
-    setmetatable(events, { __aither_array = true })
+    JSON.array(events)
     -- Expand the flattened internal policy state back into the
     -- normalized public tables, and synthesize zeroed stats for
     -- residents that never allocated them.
@@ -1980,7 +2066,7 @@ end
 ---@param id integer
 ---@param text string
 ---@return string document_id
-function AgentManager:remember(id, text)
+function AgentManager:remember(id, text, cancellation)
     local aitheron = self.aitherons[id]
     if not aitheron then
         error("Aitheron is not active", 2)
@@ -1996,7 +2082,14 @@ function AgentManager:remember(id, text)
         error("Aitheron memory text must be a non-empty string", 2)
     end
     local document_id = memory_document_id(aitheron.session_id, text)
-    local context = { aitheron_id = id }
+    local context = {
+        aitheron_id = id,
+        -- Memory facts carry reserved aither_memory metadata that
+        -- caller indexing input may not set.
+        allow_reserved_metadata = true,
+        cancel_token = cancellation and cancellation.cancel_token or nil,
+        is_cancelled = cancellation and cancellation.is_cancelled or nil
+    }
     if self.tool_runtime and self.tool_runtime.observability then
         context.trace_id = self.tool_runtime.observability
             :new_trace(id).trace_id

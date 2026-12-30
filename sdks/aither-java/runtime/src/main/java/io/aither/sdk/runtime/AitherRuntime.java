@@ -1,17 +1,28 @@
 package io.aither.sdk.runtime;
 
 import io.aither.sdk.chat.ChatMessage;
-import io.aither.sdk.chat.ContentPart;
 import io.aither.sdk.chat.ChatOptions;
 import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.chat.ContentPart;
 import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.internal.chat.AsyncAgentChatCoordinator;
 import io.aither.sdk.internal.configuration.ProviderConfiguration;
+import io.aither.sdk.internal.runtime.ProviderConnectionErrors;
 import io.aither.sdk.internal.runtime.RuntimeValueMapper;
 import io.aither.sdk.internal.stream.StreamCancellationRegistry;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
+import io.aither.sdk.retrieval.IndexDocumentsOptions;
+import io.aither.sdk.retrieval.PruneTombstonesOptions;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
+import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
+import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -22,6 +33,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
@@ -31,12 +43,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Synchronous handle for an embedded Aither Runtime and its native resources.
@@ -57,6 +69,7 @@ public final class AitherRuntime implements AutoCloseable {
     private final boolean aitheronsEnabled;
     private final boolean sessionStoreConfigured;
     private final Map<String, AitherTool> hostTools;
+    private final List<String> providerEndpoints;
     private final List<Consumer<ObservabilityEvent>> eventListeners =
         new CopyOnWriteArrayList<>();
     private final AtomicBoolean drainingEvents = new AtomicBoolean();
@@ -81,7 +94,8 @@ public final class AitherRuntime implements AutoCloseable {
         AtomicReference<Thread> ownerThread,
         boolean aitheronsEnabled,
         boolean sessionStoreConfigured,
-        Map<String, AitherTool> hostTools
+        Map<String, AitherTool> hostTools,
+        List<String> providerEndpoints
     ) {
         this.handle = handle;
         this.ownerExecutor = ownerExecutor;
@@ -89,6 +103,7 @@ public final class AitherRuntime implements AutoCloseable {
         this.aitheronsEnabled = aitheronsEnabled;
         this.sessionStoreConfigured = sessionStoreConfigured;
         this.hostTools = Map.copyOf(hostTools);
+        this.providerEndpoints = List.copyOf(providerEndpoints);
         this.streamCancellation = new StreamCancellationRegistry(
             AitherRuntime::nativeCreateStreamCancelToken,
             AitherRuntime::nativeCancelStream,
@@ -184,7 +199,8 @@ public final class AitherRuntime implements AutoCloseable {
         synchronized (lifecycleLock) {
             ensureOpen();
             if (started || starting) {
-                throw new IllegalStateException("Runtime has already been started");
+                throw new AitherException(
+                    AitherErrorCode.RUNTIME_ALREADY_STARTED, "Runtime has already been started");
             }
             starting = true;
             currentHandle = handle;
@@ -194,7 +210,14 @@ public final class AitherRuntime implements AutoCloseable {
         }
         try {
             awaitOperation(operation, "Could not start the Aither Runtime");
-        } catch (RuntimeException | Error error) {
+        } catch (RuntimeException error) {
+            synchronized (lifecycleLock) {
+                if (operation.isDone()) {
+                    starting = false;
+                }
+            }
+            throw ProviderConnectionErrors.enrich(error, providerEndpoints);
+        } catch (Error error) {
             synchronized (lifecycleLock) {
                 if (operation.isDone()) {
                     starting = false;
@@ -205,7 +228,8 @@ public final class AitherRuntime implements AutoCloseable {
         synchronized (lifecycleLock) {
             starting = false;
             if (handle != currentHandle || closeRequested) {
-                throw new IllegalStateException("Runtime was closed while starting");
+                throw new AitherException(
+                    AitherErrorCode.RUNTIME_CLOSED, "Runtime was closed while starting");
             }
             started = true;
         }
@@ -315,11 +339,12 @@ public final class AitherRuntime implements AutoCloseable {
             try (ChatStream stream = chatStreamInternal(messages, options)) {
                 while (stream.hasNext()) {
                     ChatStreamEvent event = stream.next();
-                    if ("completed".equals(event.type())) {
+                    if (event.type() == ChatStreamEvent.Type.COMPLETED) {
                         return event.response();
                     }
                 }
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither chat stream ended without a completion event"
                 );
             }
@@ -330,7 +355,7 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         return RuntimeValueMapper.readChatResponse(
-            invokeCancellableChat(
+            invokeCancellable(
                 "chat", new Object[] { request, options }, 1, 0)
         );
     }
@@ -416,12 +441,12 @@ public final class AitherRuntime implements AutoCloseable {
         try (AgentStream stream = agentStream(messages, options)) {
             while (stream.hasNext()) {
                 AgentEvent event = stream.next();
-                if (event.type().equals("completed")
-                    || event.type().equals("stopped")) {
+                if (event.type() == AgentEvent.Type.COMPLETED
+                    || event.type() == AgentEvent.Type.STOPPED) {
                     return event.result();
                 }
             }
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither agent stream ended without a terminal event");
         }
     }
@@ -471,12 +496,16 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
-    /** Generates one embedding for the given text. */
+    /**
+     * Generates one embedding for the given text. Closing the Runtime
+     * from another thread cancels the in-flight provider call.
+     */
     public Embedding embed(String input) {
         ensureStarted();
         Objects.requireNonNull(input, "input");
         return RuntimeValueMapper.readEmbedding(
-            invokeInternal("embed", new Object[] { input }, true)
+            invokeCancellable(
+                "embed", new Object[] { input, Map.of() }, 1, 0)
         );
     }
 
@@ -494,7 +523,8 @@ public final class AitherRuntime implements AutoCloseable {
             return List.of();
         }
         return RuntimeValueMapper.readEmbeddings(
-            invokeInternal("embed_many", new Object[] { request }, true)
+            invokeCancellable(
+                "embed_many", new Object[] { request, Map.of() }, 1, 0)
         );
     }
 
@@ -505,8 +535,29 @@ public final class AitherRuntime implements AutoCloseable {
      * @return number of indexed documents
      */
     public int indexDocuments(List<Document> documents) {
+        return indexDocuments(documents, IndexDocumentsOptions.defaults());
+    }
+
+    /**
+     * Embeds and indexes documents using the configured VectorStore,
+     * optionally splitting each document into chunks first.
+     *
+     * <p>With chunking enabled, the returned count is the number of
+     * indexed chunks, which is at least the number of documents. See
+     * {@link IndexDocumentsOptions} for batching and failure semantics.</p>
+     *
+     * @param documents documents to index
+     * @param options chunking and embedding batch options
+     * @return number of indexed documents, or indexed chunks when
+     *     chunking is enabled
+     */
+    public int indexDocuments(
+        List<Document> documents,
+        IndexDocumentsOptions options
+    ) {
         ensureStarted();
         Objects.requireNonNull(documents, "documents");
+        Objects.requireNonNull(options, "options");
         List<Document> request = List.copyOf(documents);
         List<Map<String, Object>> values = new ArrayList<>(request.size());
         for (Document document : request) {
@@ -514,13 +565,35 @@ public final class AitherRuntime implements AutoCloseable {
         }
 
         long count = RuntimeValueMapper.requireNonNegativeLong(
-            invokeInternal("index_documents", new Object[] { values }, true),
+            invokeCancellable(
+                "index_documents",
+                new Object[] { values, indexDocumentsOptionsMap(options) },
+                1,
+                0
+            ),
             "indexed document count"
         );
         if (count > Integer.MAX_VALUE) {
-            throw new IllegalStateException("Indexed document count exceeds Java list limits");
+            throw new AitherException(
+                AitherErrorCode.INTERNAL_ERROR, "Indexed document count exceeds Java list limits");
         }
         return (int)count;
+    }
+
+    private static Map<String, Object> indexDocumentsOptionsMap(
+        IndexDocumentsOptions options
+    ) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        if (options.chunking() != null) {
+            Map<String, Object> chunking = new LinkedHashMap<>();
+            chunking.put("max_chars", options.chunking().maxChars());
+            chunking.put("overlap_chars", options.chunking().overlapChars());
+            value.put("chunking", chunking);
+        }
+        if (options.embeddingBatchSize() != null) {
+            value.put("embedding_batch_size", options.embeddingBatchSize());
+        }
+        return value;
     }
 
     /**
@@ -537,11 +610,16 @@ public final class AitherRuntime implements AutoCloseable {
         Objects.requireNonNull(documentIds, "documentIds");
         List<String> request = List.copyOf(documentIds);
         long count = RuntimeValueMapper.requireNonNegativeLong(
-            invokeInternal("delete_documents", new Object[] { request }, true),
+            invokeCancellable(
+                "delete_documents",
+                new Object[] { request, Map.of() },
+                1,
+                0
+            ),
             "deleted document count"
         );
         if (count > request.size()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INTERNAL_ERROR, 
                 "Deleted document count exceeds the number of requested IDs"
             );
         }
@@ -556,17 +634,184 @@ public final class AitherRuntime implements AutoCloseable {
      * @return immutable search results in relevance order
      */
     public List<VectorSearchResult> retrieve(String query, int limit) {
+        return retrieve(query, RetrieveOptions.of(limit));
+    }
+
+    /**
+     * Embeds a query and retrieves VectorStore results in adapter ranking
+     * order, optionally restricted by a metadata equality filter and an
+     * inclusive {@code minScore} threshold in the store's own score
+     * scale. A store without declared support for either fails
+     * explicitly.
+     *
+     * @param query non-empty query text
+     * @param options result limit, optional metadata filter, and
+     *     optional minimum score
+     * @return immutable search results in relevance order
+     */
+    public List<VectorSearchResult> retrieve(
+        String query,
+        RetrieveOptions options
+    ) {
         ensureStarted();
         Objects.requireNonNull(query, "query");
+        Objects.requireNonNull(options, "options");
         if (query.isBlank()) {
             throw new IllegalArgumentException("query must not be blank");
         }
-        if (limit <= 0) {
-            throw new IllegalArgumentException("limit must be positive");
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("limit", options.limit());
+        if (options.filter() != null) {
+            value.put("filter", options.filter());
+        }
+        if (options.minScore() != null) {
+            value.put("min_score", options.minScore());
         }
         return RuntimeValueMapper.readVectorSearchResults(
-            invokeInternal("retrieve", new Object[] { query, Map.of("limit", limit) }, true)
+            invokeCancellable(
+                "retrieve",
+                new Object[] { query, value },
+                1,
+                0
+            )
         );
+    }
+
+    /**
+     * Reports how stored entries line up with the current embedding
+     * model. Search filters by model and dimensions, so stale entries
+     * are orphaned until {@link #reindexEmbeddings} migrates them.
+     *
+     * @return embedding index status for the configured store
+     */
+    public EmbeddingIndexStatus embeddingIndexStatus() {
+        return embeddingIndexStatus(EmbeddingMigrationOptions.defaults());
+    }
+
+    /**
+     * Reports how stored entries line up with the current embedding
+     * model, optionally inspecting an old store given as the source.
+     *
+     * @param options migration options
+     * @return embedding index status
+     */
+    public EmbeddingIndexStatus embeddingIndexStatus(
+        EmbeddingMigrationOptions options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(options, "options");
+        return RuntimeValueMapper.readEmbeddingIndexStatus(
+            invokeCancellable(
+                "embedding_index_status",
+                new Object[] { embeddingMigrationOptionsMap(options, false) },
+                0,
+                0
+            )
+        );
+    }
+
+    /**
+     * Reindexes stale entries in place from their stored text and
+     * metadata using the current embedding model.
+     *
+     * @return reindex outcome
+     */
+    public ReindexEmbeddingsResult reindexEmbeddings() {
+        return reindexEmbeddings(EmbeddingMigrationOptions.defaults());
+    }
+
+    /**
+     * Reindexes entries from their stored text and metadata using the
+     * current embedding model. With a source store, every source entry
+     * is migrated into the configured store, which is how a dimension
+     * change moves to a new table or collection.
+     *
+     * @param options migration options
+     * @return reindex outcome
+     */
+    public ReindexEmbeddingsResult reindexEmbeddings(
+        EmbeddingMigrationOptions options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(options, "options");
+        return RuntimeValueMapper.readReindexEmbeddingsResult(
+            invokeCancellable(
+                "reindex_embeddings",
+                new Object[] { embeddingMigrationOptionsMap(options, true) },
+                0,
+                0
+            )
+        );
+    }
+
+    /**
+     * Prunes tombstones older than the configured retention window
+     * (30 days by default) and backfills a deletion time onto
+     * tombstones recorded before timestamps existed. Built-in stores
+     * also prune opportunistically on writes.
+     *
+     * @return prune outcome
+     */
+    public PruneTombstonesResult pruneTombstones() {
+        return pruneTombstones(PruneTombstonesOptions.defaults());
+    }
+
+    /**
+     * Prunes tombstones with an optional retention override.
+     *
+     * @param options prune options
+     * @return prune outcome
+     */
+    public PruneTombstonesResult pruneTombstones(
+        PruneTombstonesOptions options
+    ) {
+        ensureStarted();
+        Objects.requireNonNull(options, "options");
+        Map<String, Object> value = new LinkedHashMap<>();
+        if (options.retentionSeconds() != null) {
+            value.put("retention_seconds", options.retentionSeconds());
+        }
+        if (options.nowEpochSeconds() != null) {
+            value.put("now_epoch_seconds", options.nowEpochSeconds());
+        }
+        return RuntimeValueMapper.readPruneTombstonesResult(
+            invokeCancellable(
+                "prune_tombstones",
+                new Object[] { value },
+                0,
+                0
+            )
+        );
+    }
+
+    private static Map<String, Object> embeddingMigrationOptionsMap(
+        EmbeddingMigrationOptions options,
+        boolean allowDeleteStale
+    ) {
+        if (options.deleteStale() && !allowDeleteStale) {
+            throw new IllegalArgumentException(
+                "deleteStale is only valid for reindexEmbeddings"
+            );
+        }
+        Map<String, Object> value = new LinkedHashMap<>();
+        if (options.source() != null) {
+            Map<String, Object> source = new LinkedHashMap<>(
+                options.source().options()
+            );
+            source.put("provider", options.source().provider());
+            value.put("source", source);
+        }
+        if (options.batchSize() != null) {
+            value.put("batch_size", options.batchSize());
+        }
+        if (options.model() != null) {
+            value.put("model", options.model());
+            value.put("dimensions", options.dimensions());
+        }
+        if (allowDeleteStale && options.deleteStale()) {
+            value.put("delete_stale", true);
+        }
+        return value;
     }
 
     /**
@@ -588,14 +833,30 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     /**
-     * Attempts to deliver pending writes for configured persistent stores.
+     * Attempts to deliver pending writes for configured persistent stores,
+     * honoring each operation's scheduled retry time.
      *
      * @return immutable retry results keyed by capability name
      */
-    public Map<String, Map<String, Object>> retryPersistence() {
+    public Map<String, PersistenceRetryResult> retryPersistence() {
+        return retryPersistence(false);
+    }
+
+    /**
+     * Attempts to deliver pending writes for configured persistent stores.
+     *
+     * @param force attempt delivery even before an operation's scheduled
+     *     retry time
+     * @return immutable retry results keyed by capability name
+     */
+    public Map<String, PersistenceRetryResult> retryPersistence(boolean force) {
         ensureStarted();
         return RuntimeValueMapper.readPersistenceRetryResults(
-            invokeInternal("retry_persistence", new Object[0], true)
+            invokeInternal(
+                "retry_persistence",
+                new Object[] { Map.of("force", force) },
+                true
+            )
         );
     }
 
@@ -713,7 +974,7 @@ public final class AitherRuntime implements AutoCloseable {
     public Runnable onEvent(Consumer<ObservabilityEvent> listener) {
         Objects.requireNonNull(listener, "listener");
         if (eventListeners.size() >= 64) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INTERNAL_ERROR, 
                 "observability listener limit exceeded: at most 64");
         }
         eventListeners.add(listener);
@@ -748,7 +1009,7 @@ public final class AitherRuntime implements AutoCloseable {
         if (raw instanceof Map<?, ?> map) {
             return (Map<String, Object>) map;
         }
-        throw new IllegalStateException(
+        throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
             "Runtime returned an invalid usage snapshot");
     }
 
@@ -803,7 +1064,8 @@ public final class AitherRuntime implements AutoCloseable {
             extensions.forEach(this::rememberExtensionDeclaration);
             return List.copyOf(extensions);
         }
-        throw new IllegalStateException("Extension loader did not return a list");
+        throw new AitherException(
+            AitherErrorCode.EXTENSION_ERROR, "Extension loader did not return a list");
     }
 
     /**
@@ -817,7 +1079,7 @@ public final class AitherRuntime implements AutoCloseable {
      */
     public Map<String, Object> loadExtension(
         String manifestPath,
-        Map<String, ?> configuration
+        @Nullable Map<String, ?> configuration
     ) {
         Objects.requireNonNull(manifestPath, "manifestPath");
         ensureCanLoadExtensions();
@@ -834,7 +1096,7 @@ public final class AitherRuntime implements AutoCloseable {
             Map<String, Object> typed = (Map<String, Object>) metadata;
             return typed;
         }
-        throw new IllegalStateException(
+        throw new AitherException(AitherErrorCode.EXTENSION_ERROR, 
             "Extension loader did not return metadata");
     }
 
@@ -873,7 +1135,7 @@ public final class AitherRuntime implements AutoCloseable {
      * was loaded, or null when it declares none or was not loaded
      * through this Runtime.
      */
-    public ExtensionDeclaration extensionDeclaration(String extensionName) {
+    public @Nullable ExtensionDeclaration extensionDeclaration(String extensionName) {
         ExtensionInterfaces.Identity identity = extensionIdentities.get(
             Objects.requireNonNull(extensionName, "extensionName"));
         return identity == null ? null : identity.declaration();
@@ -909,7 +1171,7 @@ public final class AitherRuntime implements AutoCloseable {
             extensionIdentities.get(
                 Objects.requireNonNull(extensionName, "extensionName"));
         if (identity == null) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.EXTENSION_ERROR, 
                 "Extension " + extensionName
                     + " has no typed function declaration captured at load");
         }
@@ -924,12 +1186,13 @@ public final class AitherRuntime implements AutoCloseable {
      * <p>One declaration is the whole flow: the interface generated
      * from {@code @AitherExtensions("metrics")} embeds the
      * conventional manifest path resolved at build time, and this
-     * load uses it, so the load site repeats no path. The loaded
-     * extension is validated against the identity embedded in the
-     * generated interface; loading a different version or
+     * load uses it, so the load site repeats no path. The extension
+     * is validated against the identity embedded in the generated
+     * interface before it is loaded; loading a different version or
      * declaration than the application was built against fails
-     * explicitly. May be called before {@link #start()} so the
-     * extension can register startup hooks; invoking its functions
+     * explicitly without initialize or start running. May be called
+     * before {@link #start()} so the extension can register startup
+     * hooks; invoking its functions
      * still requires a started Runtime.
      *
      * @param interfaceType interface generated at build time
@@ -1005,11 +1268,35 @@ public final class AitherRuntime implements AutoCloseable {
         Class<T> interfaceType
     ) {
         Objects.requireNonNull(interfaceType, "interfaceType");
+        // Validate the generated identity against the declaration
+        // document before loading, so a stale interface fails
+        // without the extension's initialize or start ever running
+        // and without leaving a loaded extension behind that the
+        // caller was told failed to load. Reading the document
+        // evaluates only the manifest and declaration, exactly as
+        // the loader does, and registers nothing. The loaded
+        // extension is validated again below, so a package swapped
+        // between the two reads still fails explicitly.
+        ExtensionDeclarationDocument document =
+            readExtensionDeclaration(manifestPath);
+        if (document.declaration() == null) {
+            throw new AitherException(AitherErrorCode.EXTENSION_ERROR, 
+                "Extension " + document.name()
+                    + " declares no typed functions; there is no typed"
+                    + " interface to load it through");
+        }
+        ExtensionInterfaces.validate(
+            interfaceType,
+            new ExtensionInterfaces.Identity(
+                document.name(),
+                document.version(),
+                document.compatibility(),
+                document.declaration()));
         Map<String, Object> metadata =
             loadExtension(manifestPath, configuration);
         Object name = metadata.get("name");
         if (!(name instanceof String extensionName)) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.EXTENSION_ERROR, 
                 "Extension loader did not return a name for "
                     + manifestPath);
         }
@@ -1140,7 +1427,7 @@ public final class AitherRuntime implements AutoCloseable {
             identity == null ? null : identity.declaration();
         if (declaration != null
             && declaration.functions().containsKey(operation)) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.EXTENSION_ERROR, 
                 "Extension operation " + extensionName + "." + operation
                     + " is a declared function; call it through"
                     + " extensionInterface instead of the undeclared"
@@ -1149,46 +1436,23 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     /**
-     * Stop the Runtime with a bounded drain/cancel contract.
+     * Stops the Runtime with a bounded drain/cancel contract.
      *
-     * Modes:
-     *   * "drain" (default): let in-flight executions run to completion, reject
-     *     new submissions, cancel queued executions. Stops once the scheduler is
-     *     idle or the deadline expires.
-     *   * "cancel": cancel every queued and in-flight execution immediately, then
-     *     stop.
-     *
-     * @param options {@code mode} ("drain" or "cancel", default "drain") and
-     *     {@code timeout} in seconds (optional; when the deadline expires the
-     *     Runtime stops anyway, cancelling any remaining in-flight work).
+     * @param mode drain in-flight work or cancel it immediately
+     * @param timeout stop deadline, or null for no deadline; when it
+     *     expires the Runtime stops anyway, cancelling any remaining
+     *     in-flight work
      */
-    public void stop(Map<String, ?> options) {
-        if (options == null) {
-            options = Map.of();
-        }
-        final String mode;
-        if (options.containsKey("mode")) {
-            Object m = options.get("mode");
-            if (!(m instanceof String)) {
-                throw new IllegalArgumentException("stop mode must be a string");
-            }
-            mode = (String) m;
-            if (!mode.equals("drain") && !mode.equals("cancel")) {
-                throw new IllegalArgumentException("stop mode must be 'drain' or 'cancel'");
-            }
-        } else {
-            mode = "drain";
-        }
+    public void stop(RuntimeStopMode mode, @Nullable Duration timeout) {
+        Objects.requireNonNull(mode, "mode");
+        final String modeName = mode.wireName();
         final Double timeoutSec;
-        if (options.containsKey("timeout")) {
-            Object t = options.get("timeout");
-            if (!(t instanceof Number)) {
-                throw new IllegalArgumentException("stop timeout must be a number");
+        if (timeout != null) {
+            if (timeout.isZero() || timeout.isNegative()) {
+                throw new IllegalArgumentException(
+                    "stop timeout must be positive");
             }
-            timeoutSec = ((Number) t).doubleValue();
-            if (timeoutSec <= 0 || Double.isInfinite(timeoutSec) || Double.isNaN(timeoutSec)) {
-                throw new IllegalArgumentException("stop timeout must be a finite positive number");
-            }
+            timeoutSec = timeout.toMillis() / 1000.0;
         } else {
             timeoutSec = null;
         }
@@ -1214,7 +1478,7 @@ public final class AitherRuntime implements AutoCloseable {
                         asyncAgentChats.cancelAllOnOwner(currentHandle);
                         if (stopRuntime) {
                             Map<String, Object> shimOptions = new java.util.HashMap<>();
-                            shimOptions.put("mode", mode);
+                            shimOptions.put("mode", modeName);
                             if (timeoutSec != null) {
                                 shimOptions.put("timeout", timeoutSec);
                             }
@@ -1256,9 +1520,19 @@ public final class AitherRuntime implements AutoCloseable {
         }
     }
 
+    /** Stops the Runtime with no stop deadline. */
+    public void stop(RuntimeStopMode mode) {
+        stop(mode, null);
+    }
+
+    /** Stops the Runtime draining in-flight work, with no deadline. */
+    public void stop() {
+        stop(RuntimeStopMode.DRAIN, null);
+    }
+
     @Override
     public void close() {
-        stop(Map.of("mode", "cancel"));
+        stop(RuntimeStopMode.CANCEL, null);
     }
 
     ChatResponse chatAitheron(
@@ -1284,17 +1558,18 @@ public final class AitherRuntime implements AutoCloseable {
                     openAitheronChatStream(id, message, options, cancelToken)) {
                 while (stream.hasNext()) {
                     ChatStreamEvent event = stream.next();
-                    if ("completed".equals(event.type())) {
+                    if (event.type() == ChatStreamEvent.Type.COMPLETED) {
                         return event.response();
                     }
                 }
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aitheron chat stream ended without a completion event"
                 );
             }
         }
         return RuntimeValueMapper.readChatResponse(
-            invokeCancellableChat(
+            invokeCancellable(
                 "aitheron_chat",
                 new Object[] { id, chatMessageMap(message), options },
                 2,
@@ -1455,7 +1730,7 @@ public final class AitherRuntime implements AutoCloseable {
         }
         if ("tool_calls_requested".equals(event.get("type"))) {
             if (!(event.get("calls") instanceof List<?> calls)) {
-                throw new IllegalStateException(
+                throw new AitherException(AitherErrorCode.INVALID_TOOL_RESULT, 
                     "Host tool batch request has invalid calls");
             }
             dispatchHostToolBatch(streamId, calls);
@@ -1464,9 +1739,7 @@ public final class AitherRuntime implements AutoCloseable {
         if ("approval_requested".equals(event.get("type"))) {
             AgentEvent approvalEvent =
                 RuntimeValueMapper.readAgentStreamEvent(value);
-            if (options.onEvent() != null) {
-                options.onEvent().accept(approvalEvent);
-            }
+            options.notifyEvent(approvalEvent);
             for (AgentApprovalRequest request : approvalEvent.approvals()) {
                 Map<String, Object> decision =
                     decideApproval(options.approvalHandler(), request);
@@ -1493,7 +1766,8 @@ public final class AitherRuntime implements AutoCloseable {
                 completion = new ExecutorCompletionService<>(executor);
             for (Object item : calls) {
                 if (!(item instanceof Map<?, ?> call)) {
-                    throw new IllegalStateException(
+                    throw new AitherException(
+                        AitherErrorCode.INVALID_TOOL_RESULT, 
                         "Host tool batch request has invalid calls");
                 }
                 completion.submit(() -> Map.entry(
@@ -1506,14 +1780,15 @@ public final class AitherRuntime implements AutoCloseable {
                     completed = completion.take().get();
                 } catch (InterruptedException error) {
                     Thread.currentThread().interrupt();
-                    throw new IllegalStateException(
+                    throw new AitherException(AitherErrorCode.CANCELLED, 
                         "Interrupted while waiting for host tool results", error);
                 } catch (ExecutionException error) {
                     Throwable cause = error.getCause();
                     if (cause instanceof RuntimeException runtimeError) {
                         throw runtimeError;
                     }
-                    throw new IllegalStateException(
+                    throw new AitherException(
+                        AitherErrorCode.INVALID_TOOL_RESULT, 
                         "Host tool dispatch failed", cause);
                 }
                 invokeInternal(
@@ -1606,21 +1881,25 @@ public final class AitherRuntime implements AutoCloseable {
         Object rawCallId = event.get("id");
         if (!(rawCallId instanceof String callId)
             || callId.isBlank()) {
-            throw new IllegalStateException("Host tool request has an invalid call identifier");
+            throw new AitherException(
+                AitherErrorCode.INVALID_TOOL_RESULT, "Host tool request has an invalid call identifier");
         }
         Object rawToolName = event.get("name");
         if (!(rawToolName instanceof String toolName)
             || toolName.isBlank()) {
-            throw new IllegalStateException("Host tool request has an invalid tool name");
+            throw new AitherException(
+                AitherErrorCode.INVALID_TOOL_RESULT, "Host tool request has an invalid tool name");
         }
         Object rawArguments = event.get("arguments");
         if (!(rawArguments instanceof Map<?, ?> rawMap)) {
-            throw new IllegalStateException("Host tool request has invalid arguments");
+            throw new AitherException(
+                AitherErrorCode.INVALID_TOOL_RESULT, "Host tool request has invalid arguments");
         }
         Map<String, Object> arguments = new LinkedHashMap<>();
         for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
             if (!(entry.getKey() instanceof String key)) {
-                throw new IllegalStateException("Host tool arguments must use string keys");
+                throw new AitherException(
+                    AitherErrorCode.INVALID_TOOL_RESULT, "Host tool arguments must use string keys");
             }
             arguments.put(key, entry.getValue());
         }
@@ -1762,12 +2041,13 @@ public final class AitherRuntime implements AutoCloseable {
             }
             content = List.copyOf(converted);
         }
-        return Map.of("role", message.role(), "content", content);
+        return Map.of("role", message.role().wireName(), "content", content);
     }
 
     private static void rejectInternalOptionsForInvoke(String method, Object[] arguments) {
         int optionsIndex = switch (method) {
-            case "retry_persistence" -> 0;
+            case "retry_persistence", "embedding_index_status",
+                "reindex_embeddings", "prune_tombstones" -> 0;
             case "retrieve", "retrieve_async", "chat", "open_chat_stream",
                 "chat_stream", "run_agent", "open_agent_stream",
                 "agent_stream" -> 1;
@@ -1799,10 +2079,14 @@ public final class AitherRuntime implements AutoCloseable {
 
     String rememberAitheron(long id, String text) {
         ensureStarted();
-        Object result = invokeInternal(
-            "aitheron_remember", new Object[] { id, text }, true);
+        Object result = invokeCancellable(
+            "aitheron_remember",
+            new Object[] { id, text, Map.of() },
+            2,
+            id
+        );
         if (!(result instanceof String documentId) || documentId.isBlank()) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Runtime returned an invalid memory document identifier");
         }
         return documentId;
@@ -1834,7 +2118,8 @@ public final class AitherRuntime implements AutoCloseable {
         ensureStarted();
         Object result = invokeInternal("aitheron_context_usage", new Object[] { id }, true);
         if (!(result instanceof Map<?, ?> map)) {
-            throw new IllegalStateException("Runtime returned an invalid Aitheron context usage");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Runtime returned an invalid Aitheron context usage");
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> usage = (Map<String, Object>) map;
@@ -1976,7 +2261,8 @@ public final class AitherRuntime implements AutoCloseable {
         boolean captureResult
     ) {
         if (Thread.currentThread() != ownerThread.get()) {
-            throw new IllegalStateException("Runtime invocation must run on its owner thread");
+            throw new AitherException(
+                AitherErrorCode.INTERNAL_ERROR, "Runtime invocation must run on its owner thread");
         }
         return nativeInvoke(currentHandle, method, arguments, captureResult);
     }
@@ -2006,7 +2292,8 @@ public final class AitherRuntime implements AutoCloseable {
             drainObservabilityEvents();
         }
         if (failure instanceof RuntimeException runtimeError) {
-            throw runtimeError;
+            throw ProviderConnectionErrors.enrich(
+                runtimeError, providerEndpoints);
         }
         if (failure instanceof Error fatalError) {
             throw fatalError;
@@ -2015,16 +2302,17 @@ public final class AitherRuntime implements AutoCloseable {
     }
 
     /**
-     * Invoke one non-streaming chat under a native cancellation token,
-     * registered and unregistered in the same owner-thread operation as
-     * the invocation. Runtime close (and Aitheron close, through the
-     * agent association) cancels the token, which shuts down the
-     * provider socket instead of waiting for the provider to answer.
-     * A synchronous chat has no other cancellation handle; cancelling
-     * work the caller still controls goes through
-     * {@link Aitheron#chatAsync} or a stream.
+     * Invoke one synchronous operation under a native cancellation
+     * token, registered and unregistered in the same owner-thread
+     * operation as the invocation. Runtime close (and Aitheron close,
+     * through the agent association) cancels the token, which shuts
+     * down the provider or VectorStore socket instead of waiting for
+     * the answer, and the Runtime checks the token between embedding
+     * batches and VectorStore stages. A synchronous call has no other
+     * cancellation handle; cancelling chat work the caller still
+     * controls goes through {@link Aitheron#chatAsync} or a stream.
      */
-    private Object invokeCancellableChat(
+    private Object invokeCancellable(
         String method,
         Object[] arguments,
         int optionsIndex,
@@ -2069,7 +2357,8 @@ public final class AitherRuntime implements AutoCloseable {
                 } catch (RuntimeException | Error error) {
                     failure = error;
                 } catch (Exception error) {
-                    failure = new IllegalStateException(
+                    failure = new AitherException(
+                        AitherErrorCode.INTERNAL_ERROR, 
                         "Could not invoke Runtime method " + method, error);
                 }
             } else {
@@ -2091,7 +2380,8 @@ public final class AitherRuntime implements AutoCloseable {
         }
         drainObservabilityEvents();
         if (failure instanceof RuntimeException runtimeError) {
-            throw runtimeError;
+            throw ProviderConnectionErrors.enrich(
+                runtimeError, providerEndpoints);
         }
         if (failure instanceof Error fatalError) {
             throw fatalError;
@@ -2139,7 +2429,8 @@ public final class AitherRuntime implements AutoCloseable {
 
     private void ensureOpen() {
         if (handle == 0 || closeRequested) {
-            throw new IllegalStateException("Runtime has been closed");
+            throw new AitherException(
+                AitherErrorCode.RUNTIME_CLOSED, "Runtime has been closed");
         }
     }
 
@@ -2147,7 +2438,7 @@ public final class AitherRuntime implements AutoCloseable {
         synchronized (lifecycleLock) {
             ensureOpen();
             if (starting) {
-                throw new IllegalStateException(
+                throw new AitherException(AitherErrorCode.EXTENSION_ERROR, 
                     "Extensions cannot be loaded while the Runtime is starting");
             }
         }
@@ -2156,7 +2447,8 @@ public final class AitherRuntime implements AutoCloseable {
     private void ensureStarted() {
         ensureOpen();
         if (!started) {
-            throw new IllegalStateException("Runtime has not been started");
+            throw new AitherException(
+                AitherErrorCode.RUNTIME_NOT_STARTED, "Runtime has not been started");
         }
     }
 
@@ -2171,7 +2463,8 @@ public final class AitherRuntime implements AutoCloseable {
             } catch (RuntimeException | Error error) {
                 throw error;
             } catch (Exception error) {
-                throw new IllegalStateException("Could not run on the Lua owner thread", error);
+                throw new AitherException(
+                    AitherErrorCode.INTERNAL_ERROR, "Could not run on the Lua owner thread", error);
             }
         }
         return awaitOperation(
@@ -2185,7 +2478,8 @@ public final class AitherRuntime implements AutoCloseable {
             return operation.get();
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException(message, error);
+            throw new AitherException(
+                AitherErrorCode.INTERNAL_ERROR, message, error);
         } catch (ExecutionException error) {
             Throwable cause = error.getCause();
             if (cause instanceof RuntimeException runtimeError) {
@@ -2194,7 +2488,8 @@ public final class AitherRuntime implements AutoCloseable {
             if (cause instanceof Error fatalError) {
                 throw fatalError;
             }
-            throw new IllegalStateException(message, cause);
+            throw new AitherException(
+                AitherErrorCode.INTERNAL_ERROR, message, cause);
         }
     }
 

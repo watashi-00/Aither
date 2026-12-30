@@ -28,7 +28,7 @@ final class ChatContentTest {
             "text", "looking",
             "provider", "anthropic",
             "provider_state", Map.of("signature", "sig")));
-        assertEquals("reasoning", part.type());
+        assertEquals(ContentPart.Type.REASONING, part.type());
         assertEquals("looking", part.text());
         assertEquals("anthropic", part.provider());
         assertEquals(Map.of("signature", "sig"), part.providerState());
@@ -54,13 +54,13 @@ final class ChatContentTest {
 
     @Test
     void responsePartsFromWireMaps() {
-        ChatMessage message = new ChatMessage("assistant", List.of(
+        ChatMessage message = new ChatMessage(ChatMessage.Role.ASSISTANT, List.of(
             Map.of(
                 "type", "reasoning",
                 "text", "looking",
                 "provider", "fake"),
             Map.of("type", "text", "text", "a cat")));
         assertEquals("a cat", message.textContent());
-        assertEquals("reasoning", message.parts().get(0).type());
+        assertEquals(ContentPart.Type.REASONING, message.parts().get(0).type());
     }
 }

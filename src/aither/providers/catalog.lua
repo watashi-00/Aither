@@ -11,7 +11,8 @@ return {
         chat = "aither.providers.anthropic.chat"
     },
     openai_compatible = {
-        chat = "aither.providers.openai_compatible.chat"
+        chat = "aither.providers.openai_compatible.chat",
+        embedding = "aither.providers.openai_compatible.embeddings"
     },
     fake = {
         chat = "aither.providers.fake.chat",

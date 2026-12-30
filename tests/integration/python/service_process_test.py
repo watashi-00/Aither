@@ -412,7 +412,7 @@ return {
 
             environment = service_test_environment()
             environment["AITHER_SERVICE_CONFIG"] = str(config_path)
-            environment["AITHER_SERVICE_TOKEN"] = "e2e-service-token"
+            environment["AITHER_SERVICE_TOKEN"] = "e2e-service-token-0123456789abcdef"
             process = subprocess.Popen(
                 ["lua", "scripts/aither-service.lua"],
                 cwd=ROOT,
@@ -423,7 +423,7 @@ return {
             )
             endpoint = f"http://127.0.0.1:{port}"
             headers = {
-                "Authorization": "Bearer e2e-service-token",
+                "Authorization": "Bearer e2e-service-token-0123456789abcdef",
                 "Content-Type": "application/json",
             }
 
@@ -562,7 +562,7 @@ return {
 
                 request = urllib.request.Request(
                     endpoint + "/metrics",
-                    headers={"Authorization": "Bearer e2e-service-token"},
+                    headers={"Authorization": "Bearer e2e-service-token-0123456789abcdef"},
                 )
                 with urllib.request.urlopen(request, timeout=3) as response:
                     metrics = response.read().decode("utf-8")
@@ -809,7 +809,7 @@ return {
                 f"POST /v1/embeddings HTTP/1.1\r\n"
                 f"Host: 127.0.0.1:{port}\r\n"
                 "Content-Type: application/json\r\n"
-                "Authorization: Bearer process-service-token\r\n"
+                "Authorization: Bearer process-service-token-0123456789a\r\n"
                 "Content-Length: 100\r\n\r\n"
             ).encode("ascii")
             + b'{"input":'
@@ -823,7 +823,7 @@ return {
                 data=json.dumps({"input": f"load-{index}"}).encode("utf-8"),
                 headers={
                     "Content-Type": "application/json",
-                    "Authorization": "Bearer process-service-token",
+                    "Authorization": "Bearer process-service-token-0123456789a",
                 },
                 method="POST",
             )
@@ -868,13 +868,13 @@ return {
         environment = service_test_environment()
         environment["AITHER_EMBEDDING_MODEL"] = "token-policy-test-model"
         environment["AITHER_LOG_FORMAT"] = "keyvalue"
-        environment["AITHER_SERVICE_TOKEN"] = "direct-service-token"
+        environment["AITHER_SERVICE_TOKEN"] = "direct-service-token-0123456789ab"
         result = subprocess.run(
             [
                 "lua",
                 "-e",
                 'local config = require("aither.service.main").load_config(); '
-                'assert(config.service_token == "direct-service-token"); '
+                'assert(config.service_token == "direct-service-token-0123456789ab"); '
                 'assert(config.log_format == "keyvalue")',
             ],
             cwd=ROOT,
@@ -911,7 +911,7 @@ return {
             check=False,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("AITHER_SERVICE_TOKEN must be a non-empty bearer token", result.stderr)
+        self.assertIn("AITHER_SERVICE_TOKEN must be a bearer token of between 32 and 1024 bytes", result.stderr)
         self.assertNotIn("invalid token", result.stderr)
 
         environment.pop("AITHER_SERVICE_TOKEN")
@@ -948,7 +948,7 @@ return {
             provider_path = temp_root / "provider.lua"
             config_path = temp_root / "service-config.lua"
             token_path = temp_root / "service-token"
-            token_path.write_text("process-service-token\n", encoding="utf-8")
+            token_path.write_text("process-service-token-0123456789a\n", encoding="utf-8")
             provider_path.write_text(
                 """
 return {
@@ -1061,7 +1061,7 @@ return {
 
                 metrics_request = urllib.request.Request(
                     endpoint + "/metrics",
-                    headers={"Authorization": "Bearer process-service-token"},
+                    headers={"Authorization": "Bearer process-service-token-0123456789a"},
                 )
                 with urllib.request.urlopen(metrics_request, timeout=2) as response:
                     metrics_body = response.read().decode("utf-8")
@@ -1105,7 +1105,7 @@ return {
                     data=json.dumps({"input": "hello"}).encode("utf-8"),
                     headers={
                         "Content-Type": "application/json",
-                        "Authorization": "Bearer process-service-token",
+                        "Authorization": "Bearer process-service-token-0123456789a",
                     },
                     method="POST",
                 )
@@ -1153,7 +1153,7 @@ return {
                         data=json.dumps({"input": "after-timeout"}).encode("utf-8"),
                         headers={
                             "Content-Type": "application/json",
-                            "Authorization": "Bearer process-service-token",
+                            "Authorization": "Bearer process-service-token-0123456789a",
                         },
                         method="POST",
                     )

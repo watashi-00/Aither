@@ -1,5 +1,7 @@
 package io.aither.sdk.runtime;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -112,7 +114,8 @@ public final class AitherTool {
 
         public AitherTool build() {
             if (handler == null) {
-                throw new IllegalStateException("AitherTool handler must be configured");
+                throw new AitherException(
+                    AitherErrorCode.INVALID_CONFIGURATION, "AitherTool handler must be configured");
             }
             if (!inputSchema.containsKey("type")
                 || !"object".equals(inputSchema.get("type"))) {

@@ -3,6 +3,8 @@ package io.aither.spring.ai;
 import io.aither.sdk.chat.ChatEventStream;
 import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.runtime.AitherRuntime;
 import java.util.ArrayList;
 import java.util.List;
@@ -121,25 +123,27 @@ public final class AitherChatModel implements ChatModel {
             }
             ChatStreamEvent event = stream.next();
             if (event == null || event.type() == null) {
-                throw new IllegalStateException("Aither stream returned an invalid event");
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither stream returned an invalid event");
             }
-            if (event.type().equals("reasoning_delta")) {
+            if (event.type() == ChatStreamEvent.Type.REASONING_DELTA) {
                 // Reasoning is not user-visible text; Spring AI has no
                 // distinct channel for it here, so it is not emitted.
                 return false;
             }
-            if (event.type().equals("delta")) {
+            if (event.type() == ChatStreamEvent.Type.DELTA) {
                 if (event.content() == null) {
-                    throw new IllegalStateException("Aither stream returned an empty delta");
+                    throw new AitherException(
+                        AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither stream returned an empty delta");
                 }
                 sink.next(deltaResponse(event.content()));
                 return false;
             }
-            if (event.type().equals("completed")) {
+            if (event.type() == ChatStreamEvent.Type.COMPLETED) {
                 sink.next(completionResponse(event.response()));
                 return true;
             }
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither stream returned an unsupported event type: " + event.type()
             );
         } catch (RuntimeException failure) {
@@ -178,7 +182,8 @@ public final class AitherChatModel implements ChatModel {
     private ChatResponse toSpringResponse(io.aither.sdk.chat.ChatResponse response) {
         Objects.requireNonNull(response, "Aither returned no chat response");
         if (response.message() == null) {
-            throw new IllegalStateException("Aither returned a non-text assistant message");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither returned a non-text assistant message");
         }
         String content = response.message().textContent();
         ChatGenerationMetadata generationMetadata =
@@ -291,7 +296,8 @@ public final class AitherChatModel implements ChatModel {
     private static AitherRuntime requireStarted(AitherRuntime runtime) {
         Objects.requireNonNull(runtime, "runtime");
         if (!runtime.isStarted() || runtime.isClosed()) {
-            throw new IllegalStateException("AitherChatModel requires a started Runtime");
+            throw new AitherException(
+                AitherErrorCode.RUNTIME_NOT_STARTED, "AitherChatModel requires a started Runtime");
         }
         return runtime;
     }

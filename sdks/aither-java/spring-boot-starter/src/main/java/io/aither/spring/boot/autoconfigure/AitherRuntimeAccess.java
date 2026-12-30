@@ -1,5 +1,7 @@
 package io.aither.spring.boot.autoconfigure;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.runtime.AitherRuntime;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -24,7 +26,8 @@ public final class AitherRuntimeAccess {
 
     void setRuntime(AitherRuntime selectedRuntime) {
         if (!selectedRuntime.isStarted() || selectedRuntime.isClosed()) {
-            throw new IllegalStateException("Only a started AitherRuntime can be exposed");
+            throw new AitherException(
+                AitherErrorCode.RUNTIME_NOT_STARTED, "Only a started AitherRuntime can be exposed");
         }
         runtime.set(selectedRuntime);
     }

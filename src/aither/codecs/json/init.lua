@@ -1,8 +1,7 @@
 local JSON = {}
 local Validation = require("aither.utils.validation")
-local ARRAY_METATABLE = {
-    __aither_array = true
-}
+local Array = require("aither.utils.array")
+local ARRAY_METATABLE = Array.metatable
 local NULL = setmetatable({}, {
     __tostring = function()
         return "null"

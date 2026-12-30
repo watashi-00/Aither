@@ -1,6 +1,7 @@
 local NativeTransport = require("aither.transport.native")
 local Validation = require("aither.utils.validation")
 local Wire = require("aither.providers.postgres.wire")
+local Cancellation = require("aither.transport.cancellation")
 
 -- The wire client runs over the native transport. Tests may substitute a
 -- transport double with the same surface; this is internal and not a
@@ -109,13 +110,20 @@ function PostgresCommon._set_transport_for_tests(replacement)
 end
 
 function PostgresCommon.with_connection(options, call_options, callback)
+    -- The native token is attached to the socket, so cancelling shuts
+    -- it down mid-query; the predicate form only checks at entry,
+    -- because this adapter cannot run on the worker transport (the
+    -- wire protocol needs several request rounds on one channel).
+    Cancellation.check(call_options, "PostgreSQL store")
     local connection_options = PostgresCommon.validate_connection_options(options)
     local timeout_ms, total_timeout_ms =
         PostgresCommon.operation_timeouts(call_options, options)
 
     local client, connect_error = Wire.connect(
-        transport, connection_options, timeout_ms, total_timeout_ms)
+        transport, connection_options, timeout_ms, total_timeout_ms,
+        call_options and call_options._aither_cancel_token or nil)
     if not client then
+        Cancellation.check(call_options, "PostgreSQL store")
         error("PostgreSQL connection failed: " .. tostring(connect_error), 2)
     end
 
@@ -123,6 +131,9 @@ function PostgresCommon.with_connection(options, call_options, callback)
     local close_ok, close_error = client:close()
 
     if not operation_ok then
+        if Cancellation.is_cancelled(call_options) then
+            error(Cancellation.error("PostgreSQL store"), 0)
+        end
         local failure = tostring(result)
         if not close_ok then
             failure = failure .. "; PostgreSQL connection close failed: "

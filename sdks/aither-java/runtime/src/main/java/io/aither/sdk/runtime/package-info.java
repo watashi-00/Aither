@@ -5,4 +5,5 @@
  * {@link io.aither.sdk.chat.ChatEventStream} is pull-based and may block while
  * waiting for provider output.</p>
  */
+@org.jspecify.annotations.NullMarked
 package io.aither.sdk.runtime;

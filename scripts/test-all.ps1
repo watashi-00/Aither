@@ -293,8 +293,12 @@ try {
             "-B", "-f", "sdks/aither-java/build/pom.xml", "clean", "install"
         )
         Write-Host "Testing the Java consumer quickstart..."
+        # The quickstart pom pins the published release; override it so
+        # this proves the packaged SDK from this tree.
+        $treeVersion = (Get-Content VERSION -Raw).Trim()
         Invoke-External $maven.Source @(
-            "-B", "-f", "examples/quickstart/java/pom.xml", "test"
+            "-B", "-f", "examples/quickstart/java/pom.xml",
+            "-Daither.version=$treeVersion", "test"
         )
         $javaClasspath = "sdks\aither-java\runtime\target\classes;sdks\aither-java\runtime\target\test-classes"
         Invoke-External $java.Source @(

@@ -3,6 +3,7 @@ package io.aither.sdk.runtime;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Configuration for one resident Aitheron.
@@ -27,15 +28,15 @@ import java.util.Objects;
  */
 public record AitheronConfig(
     String name,
-    String instructions,
-    String sessionId,
-    String provider,
-    Map<String, Object> providerOptions,
-    List<String> tools,
-    Integer contextBudget,
-    TokenCounter tokenCounter,
-    AitheronCompactionConfig compaction,
-    AitheronMemoryConfig memory
+    @Nullable String instructions,
+    @Nullable String sessionId,
+    @Nullable String provider,
+    @Nullable Map<String, Object> providerOptions,
+    @Nullable List<String> tools,
+    @Nullable Integer contextBudget,
+    @Nullable TokenCounter tokenCounter,
+    @Nullable AitheronCompactionConfig compaction,
+    @Nullable AitheronMemoryConfig memory
 ) {
     /** Retains the original constructor for Aitherons without a SessionStore. */
     public AitheronConfig(String name, String instructions) {

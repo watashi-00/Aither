@@ -8,8 +8,16 @@ import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
 import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.internal.runtime.NativeRuntimeLoader;
+import io.aither.sdk.retrieval.ChunkingOptions;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.IndexDocumentsOptions;
+import io.aither.sdk.retrieval.PruneTombstonesOptions;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
+import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
+import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.retrieval.VectorStoreConfig;
 import java.io.IOException;
@@ -73,6 +81,7 @@ public final class JniBoundarySmokeTest {
         }
 
         verifyCustomProviderModulePath();
+        verifyStaleInterfaceFailsBeforeInitialize();
         verifyPersistenceAndDeleteApis();
 
         Path extensionRoot = Files.createTempDirectory("aither-test-extension-root-");
@@ -146,7 +155,7 @@ public final class JniBoundarySmokeTest {
                         "example.java-declared", "config");
                     throw new AssertionError(
                         "Declared function ran through the generic path");
-                } catch (IllegalStateException error) {
+                } catch (AitherException error) {
                     if (!error.getMessage().contains("declared function")
                         || !error.getMessage().contains("extensionInterface")) {
                         throw error;
@@ -314,9 +323,9 @@ public final class JniBoundarySmokeTest {
                 ChatMessage.user("streamed turn")
             )) {
                 for (ChatStreamEvent event : stream) {
-                    if (event.type().equals("delta")) {
+                    if (event.type() == ChatStreamEvent.Type.DELTA) {
                         streamedContent.append(event.content());
-                    } else if (event.type().equals("completed")) {
+                    } else if (event.type() == ChatStreamEvent.Type.COMPLETED) {
                         streamedResponse = event.response();
                     } else {
                         throw new AssertionError("Unexpected chat stream event");
@@ -350,7 +359,7 @@ public final class JniBoundarySmokeTest {
                 ChatMessage.user("direct stream")
             ))) {
                 for (ChatStreamEvent event : stream) {
-                    if (event.type().equals("delta")) {
+                    if (event.type() == ChatStreamEvent.Type.DELTA) {
                         directStreamContent.append(event.content());
                     }
                 }
@@ -401,6 +410,7 @@ public final class JniBoundarySmokeTest {
         verifyAsyncChatConcurrency();
         verifyAsyncChatCancellation();
         verifySyncChatInterruptedByRuntimeClose();
+        verifySyncEmbeddingInterruptedByRuntimeClose();
         verifyAsyncChatWithHostToolsCancellation();
         verifyNativeLifecycleStress();
 
@@ -460,25 +470,23 @@ public final class JniBoundarySmokeTest {
             .enableAitherons()
             .build()
             .start()) {
-            // The Shim already prefixes Lua errors with the internal
-            // method name. The Java surface must name it once, in the
-            // same shape the JavaScript SDK exposes.
+            // The Shim prefixes Lua errors with the internal method
+            // name. The Java surface drops internal prefixes and
+            // carries the structured code instead.
             assertInvokeError(
                 () -> runtime.createAitheron(AitheronConfig.builder()
                     .name("memory-without-store")
                     .sessionId("memory-without-store")
                     .memory(AitheronMemoryConfig.builder().build())
                     .build()),
-                "Aither invoke failed: create_aitheron: "
-                    + "Aitheron memory requires a configured vector_store"
+                "Aitheron memory requires a configured vector_store"
             );
             Aitheron plain = runtime.createAitheron(AitheronConfig.builder()
                 .name("plain")
                 .build());
             assertInvokeError(
                 () -> plain.remember("a fact"),
-                "Aither invoke failed: aitheron_remember: "
-                    + "Aitheron long-term memory is not enabled for this Aitheron"
+                "Aitheron long-term memory is not enabled for this Aitheron"
             );
         }
     }
@@ -486,14 +494,14 @@ public final class JniBoundarySmokeTest {
     private static void assertInvokeError(Runnable operation, String expectedMessage) {
         try {
             operation.run();
-        } catch (IllegalStateException error) {
+        } catch (AitherException error) {
             if (expectedMessage.equals(error.getMessage())) {
                 return;
             }
             throw new AssertionError(
                 "Unexpected invoke error message: " + error.getMessage(), error);
         }
-        throw new AssertionError("Expected IllegalStateException: " + expectedMessage);
+        throw new AssertionError("Expected AitherException: " + expectedMessage);
     }
 
     private static void verifyCustomProviderModulePath() throws IOException {
@@ -564,6 +572,73 @@ public final class JniBoundarySmokeTest {
                 || results.get(0).score() != 30) {
                 throw new AssertionError(
                     "Java retrieval did not preserve the store ranking and metadata"
+                );
+            }
+
+            IndexDocumentsOptions chunking = IndexDocumentsOptions.builder()
+                .chunking(ChunkingOptions.of(12))
+                .embeddingBatchSize(1)
+                .build();
+            Document chunked = Document.builder()
+                .id("chunked")
+                .text("alpha beta gamma delta epsilon zeta")
+                .metadata("tenant", "acme")
+                .build();
+            if (runtime.indexDocuments(List.of(chunked), chunking) != 3) {
+                throw new AssertionError(
+                    "Java chunked indexing did not return the chunk count"
+                );
+            }
+            List<VectorSearchResult> chunks = runtime.retrieve(
+                "query",
+                RetrieveOptions.builder()
+                    .limit(10)
+                    .filter("tenant", "acme")
+                    .build()
+            );
+            if (chunks.size() != 3
+                || chunks.stream().anyMatch(result ->
+                    !"chunked".equals(
+                        result.document().metadata().get("aither_source_id"))
+                    || !(result.document().metadata()
+                        .get("aither_chunk_count") instanceof Number count)
+                    || count.intValue() != 3
+                    || !result.document().id().startsWith("chunked#chunk-"))) {
+                throw new AssertionError(
+                    "Java metadata filter did not return only the chunks: "
+                        + chunks
+                );
+            }
+            List<VectorSearchResult> filtered = runtime.retrieve(
+                "query",
+                RetrieveOptions.of(10, Map.of("source", "one"))
+            );
+            if (filtered.size() != 1
+                || !"first".equals(filtered.get(0).document().id())) {
+                throw new AssertionError(
+                    "Java metadata filter did not restrict retrieval"
+                );
+            }
+            if (!runtime.retrieve(
+                "query",
+                RetrieveOptions.of(10, Map.of("tenant", "other"))
+            ).isEmpty()) {
+                throw new AssertionError(
+                    "Java metadata filter matched a different tenant"
+                );
+            }
+            Document shortened = Document.builder()
+                .id("chunked")
+                .text("alpha beta")
+                .metadata("tenant", "acme")
+                .build();
+            if (runtime.indexDocuments(List.of(shortened), chunking) != 1
+                || runtime.retrieve(
+                    "query",
+                    RetrieveOptions.of(10, Map.of("tenant", "acme"))
+                ).size() != 1) {
+                throw new AssertionError(
+                    "Java chunked reindex did not remove stale chunks"
                 );
             }
             assertIllegalArgument(
@@ -672,17 +747,21 @@ public final class JniBoundarySmokeTest {
                     || status.pending() != 0
                     || status.failed() != 0
                     || status.oldestPendingSequence() != null
+                    || status.lastError() != null
                     || status.bytes() < 0
                     || status.maxBytes() == null
                     || status.maxBytes() <= 0) {
                     throw new AssertionError("Persistence status was not mapped correctly");
                 }
 
-                Map<String, Map<String, Object>> retryResults = runtime.retryPersistence();
-                Map<String, Object> retryResult = retryResults.get("session_store");
+                Map<String, PersistenceRetryResult> retryResults =
+                    runtime.retryPersistence(true);
+                PersistenceRetryResult retryResult = retryResults.get("session_store");
                 if (retryResult == null
-                    || !(retryResult.get("remaining") instanceof Number remaining)
-                    || remaining.longValue() != 0) {
+                    || retryResult.attempted() != 0
+                    || retryResult.delivered() != 0
+                    || retryResult.remaining() != 0
+                    || retryResult.lastError() != null) {
                     throw new AssertionError("Persistence retry results were not mapped");
                 }
 
@@ -691,6 +770,46 @@ public final class JniBoundarySmokeTest {
                     || runtime.deleteDocuments(List.of("missing")) != 0
                     || runtime.deleteDocuments(List.of()) != 0) {
                     throw new AssertionError("Typed document deletion returned a wrong count");
+                }
+
+                if (runtime.indexDocuments(List.of(new Document("keep-me", "content"))) != 1) {
+                    throw new AssertionError("Indexing for embedding status failed");
+                }
+                EmbeddingIndexStatus embeddingStatus =
+                    runtime.embeddingIndexStatus();
+                if (embeddingStatus.total() != 1
+                    || embeddingStatus.matching() != 1
+                    || embeddingStatus.stale() != 0
+                    || embeddingStatus.tombstones() != 2
+                    || !embeddingStatus.staleModels().isEmpty()
+                    || embeddingStatus.storeDimensions() != null
+                    || !embeddingStatus.targetAcceptsDimensions()) {
+                    throw new AssertionError(
+                        "Embedding index status was not mapped correctly: "
+                            + embeddingStatus
+                    );
+                }
+                ReindexEmbeddingsResult reindex =
+                    runtime.reindexEmbeddings();
+                if (reindex.scanned() != 1
+                    || reindex.reindexed() != 0
+                    || reindex.skippedMatching() != 1
+                    || reindex.skippedTombstoned() != 0
+                    || reindex.deletedStale() != 0) {
+                    throw new AssertionError(
+                        "Reindex result was not mapped correctly: " + reindex
+                    );
+                }
+
+                PruneTombstonesResult prune = runtime.pruneTombstones(
+                    PruneTombstonesOptions.builder()
+                        .retentionSeconds(0.0).build());
+                if (prune.pruned() != 2 || prune.backfilled() != 0
+                    || runtime.embeddingIndexStatus().tombstones() != 0) {
+                    throw new AssertionError(
+                        "Prune tombstones result was not mapped correctly: "
+                            + prune
+                    );
                 }
 
                 assertIllegalArgument(
@@ -938,6 +1057,86 @@ public final class JniBoundarySmokeTest {
                 executor.shutdownNow();
             }
             awaitServerTask(serverTask, "Fake sync cancellation provider did not stop");
+        }
+    }
+
+    private static void verifySyncEmbeddingInterruptedByRuntimeClose()
+        throws IOException {
+        try (ServerSocket server = new ServerSocket(0)) {
+            CountDownLatch requestReceived = new CountDownLatch(1);
+            CountDownLatch connectionClosed = new CountDownLatch(1);
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            Future<?> serverTask = executor.submit(() -> {
+                try (Socket client = server.accept()) {
+                    readHttpRequestHeaders(client.getInputStream());
+                    requestReceived.countDown();
+                    while (client.getInputStream().read() >= 0) {
+                    }
+                } catch (IOException expectedAfterCancellation) {
+                    // Closing the provider socket is the expected cancellation signal.
+                } finally {
+                    connectionClosed.countDown();
+                }
+            });
+
+            AitherRuntime runtime = AitherRuntime.builder()
+                .embeddingProvider(EmbeddingProviderConfig.builder("ollama")
+                    .options(Map.of(
+                        "model", "sync-close-cancellation-test",
+                        "base_url", "http://127.0.0.1:" + server.getLocalPort()
+                    )).build())
+                .timeoutSeconds(10)
+                .build()
+                .start();
+            try {
+                Future<?> embedTask = executor.submit(() -> {
+                    runtime.embed("wait for the provider");
+                    return null;
+                });
+                if (!requestReceived.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError(
+                        "Sync embedding request did not reach the fake provider");
+                }
+                long closeStarted = System.nanoTime();
+                runtime.close();
+                long closeMillis = TimeUnit.NANOSECONDS.toMillis(
+                    System.nanoTime() - closeStarted
+                );
+                if (closeMillis > 3000) {
+                    throw new AssertionError(
+                        "Runtime.close waited for the in-flight embedding call: "
+                            + closeMillis + " ms"
+                    );
+                }
+                try {
+                    embedTask.get(3, TimeUnit.SECONDS);
+                    throw new AssertionError(
+                        "Interrupted sync embedding unexpectedly succeeded"
+                    );
+                } catch (ExecutionException expected) {
+                    // The cancelled provider call surfaces as a Runtime failure.
+                } catch (TimeoutException error) {
+                    throw new AssertionError(
+                        "Sync embedding did not return after Runtime.close", error
+                    );
+                }
+                if (!connectionClosed.await(3, TimeUnit.SECONDS)) {
+                    throw new AssertionError(
+                        "Runtime.close did not close the provider connection"
+                    );
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException(
+                    "Interrupted while testing sync embedding cancellation", error
+                );
+            } finally {
+                runtime.close();
+                server.close();
+                executor.shutdownNow();
+            }
+            awaitServerTask(
+                serverTask, "Fake sync embedding provider did not stop");
         }
     }
 
@@ -1250,6 +1449,107 @@ public final class JniBoundarySmokeTest {
         }
     }
 
+    interface StaleIdentityExtension {
+        String EXTENSION_NAME = "example.java-identity";
+        String EXTENSION_VERSION = "1.0.0";
+        int EXTENSION_COMPATIBILITY = 1;
+        Object ping();
+    }
+
+    interface MatchingIdentityExtension {
+        String EXTENSION_NAME = "example.java-identity";
+        String EXTENSION_VERSION = "2.0.0";
+        int EXTENSION_COMPATIBILITY = 1;
+        Object ping();
+    }
+
+    // A generated interface whose identity diverges from the
+    // extension package must fail before initialize runs, leaving
+    // nothing loaded, so the same Runtime can load the extension
+    // through a matching interface afterwards.
+    private static void verifyStaleInterfaceFailsBeforeInitialize()
+        throws IOException {
+        Path extension = Files.createTempDirectory(
+            "aither-test-identity-extension-");
+        Path marker = extension.resolve("initialized.txt");
+        Files.writeString(
+            extension.resolve("manifest.lua"),
+            "return {\n"
+                + "    name = \"example.java-identity\",\n"
+                + "    version = \"2.0.0\",\n"
+                + "    aither_version = \"0.9.0\",\n"
+                + "    compatibility = 1,\n"
+                + "    entrypoint = \"init\",\n"
+                + "    functions = \"functions\"\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            extension.resolve("functions.lua"),
+            "return {\n"
+                + "    ping = {\n"
+                + "        params = {},\n"
+                + "        returns = { type = \"table\", fields = {"
+                + " ok = \"boolean\" } }\n"
+                + "    }\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+        Files.writeString(
+            extension.resolve("init.lua"),
+            "return {\n"
+                + "    initialize = function(runtime, config)\n"
+                + "        local file = io.open(config.marker, \"w\")\n"
+                + "        file:write(\"initialized\")\n"
+                + "        file:close()\n"
+                + "        return {\n"
+                + "            ping = function(arguments)\n"
+                + "                return { ok = true }\n"
+                + "            end\n"
+                + "        }\n"
+                + "    end\n"
+                + "}\n",
+            StandardCharsets.UTF_8
+        );
+        String manifest = extension.resolve("manifest.lua").toString();
+        Map<String, Object> config =
+            Map.of("marker", marker.toAbsolutePath().toString());
+        try (AitherRuntime runtime = AitherRuntime.builder().build()) {
+            try {
+                runtime.loadExtension(
+                    manifest, config, StaleIdentityExtension.class);
+                throw new AssertionError(
+                    "Stale interface load should have failed");
+            } catch (AitherException divergence) {
+                if (!divergence.getMessage().contains("extension version")) {
+                    throw divergence;
+                }
+            }
+            if (Files.exists(marker)) {
+                throw new AssertionError(
+                    "Stale interface load ran initialize");
+            }
+            if (runtime.extensionDeclaration("example.java-identity")
+                    != null) {
+                throw new AssertionError(
+                    "Stale interface load left the extension loaded");
+            }
+            MatchingIdentityExtension handle = runtime.loadExtension(
+                manifest, config, MatchingIdentityExtension.class);
+            if (!Files.exists(marker)) {
+                throw new AssertionError(
+                    "Matching interface load did not run initialize");
+            }
+            runtime.start();
+            Object result = handle.ping();
+            if (!(result instanceof Map<?, ?> map)
+                    || !Boolean.TRUE.equals(map.get("ok"))) {
+                throw new AssertionError(
+                    "Matching interface handle did not dispatch ping");
+            }
+        }
+    }
+
     private static void createTemporaryExtension(Path extensionPath, String name)
         throws IOException {
         Files.createDirectories(extensionPath);
@@ -1538,13 +1838,13 @@ public final class JniBoundarySmokeTest {
     private static void assertIllegalState(Runnable operation, String expectedMessage) {
         try {
             operation.run();
-        } catch (IllegalStateException error) {
+        } catch (AitherException error) {
             if (error.getMessage().contains(expectedMessage)) {
                 return;
             }
             throw new AssertionError("Unexpected error message: " + error.getMessage(), error);
         }
-        throw new AssertionError("Expected IllegalStateException containing: " + expectedMessage);
+        throw new AssertionError("Expected AitherException containing: " + expectedMessage);
     }
 
     private static void assertIllegalArgument(Runnable operation, String expectedMessage) {

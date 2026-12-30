@@ -1,4 +1,5 @@
 local Contract = require("aither.core.chat.contract")
+local Cancellation = require("aither.transport.cancellation")
 
 local ChatStream = {}
 local Stream = {}
@@ -27,7 +28,13 @@ function Stream:next()
     end
 
     local ok, event = pcall(function()
+        Cancellation.check(self.options, self.provider_name)
         local next_event = self.source:next()
+        -- A provider that ignores cancellation or its total timeout
+        -- stops at this boundary: the event it produced after the
+        -- cancel or deadline is discarded, never delivered.
+        Cancellation.check_boundary(
+            self.options, self.provider_name, self.started_ms)
         if next_event == nil then
             error("Chat provider stream ended before completion", 2)
         end
@@ -72,8 +79,11 @@ function Stream:close()
 end
 
 ---@param source AitherChatModelStream
+---@param options table? Call options carrying cancellation and timeout.
+---@param provider_name string?
+---@param started_ms integer? Deadline origin from Cancellation.now_ms.
 ---@return AitherChatStream
-function ChatStream.new(source)
+function ChatStream.new(source, options, provider_name, started_ms)
     if type(source) ~= "table"
         or type(source.next) ~= "function"
         or type(source.close) ~= "function" then
@@ -81,6 +91,9 @@ function ChatStream.new(source)
     end
     return setmetatable({
         source = source,
+        options = options,
+        provider_name = provider_name or "chat",
+        started_ms = started_ms,
         completed = false,
         closed = false
     }, Stream)

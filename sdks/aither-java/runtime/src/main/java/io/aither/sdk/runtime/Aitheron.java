@@ -3,6 +3,8 @@ package io.aither.sdk.runtime;
 import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatOptions;
 import io.aither.sdk.chat.ChatResponse;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -182,12 +184,12 @@ public final class Aitheron implements AutoCloseable {
         try (AgentStream stream = agentStream(message, options)) {
             while (stream.hasNext()) {
                 AgentEvent event = stream.next();
-                if (event.type().equals("completed")
-                    || event.type().equals("stopped")) {
+                if (event.type() == AgentEvent.Type.COMPLETED
+                    || event.type() == AgentEvent.Type.STOPPED) {
                     return event.result();
                 }
             }
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aitheron agent stream ended without a terminal event");
         }
     }
@@ -255,7 +257,8 @@ public final class Aitheron implements AutoCloseable {
 
     private void ensureOpen() {
         if (closed) {
-            throw new IllegalStateException("Aitheron has been closed");
+            throw new AitherException(
+                AitherErrorCode.RUNTIME_CLOSED, "Aitheron has been closed");
         }
     }
 }

@@ -57,6 +57,9 @@ COPY --from=build /app/native/.deps/lua-5.5.1/lua /usr/local/bin/lua
 COPY --from=build --chown=10001:10001 /app/build/native/liblua5.5.so.0 /app/build/native/liblua5.5.so.0
 COPY --from=build --chown=10001:10001 /app/build/native/lua /app/build/native/lua
 COPY --chown=10001:10001 src /app/src
+# The image ships the Lua binaries and the Aither sources, so it
+# carries both licenses, like every other packaged artifact.
+COPY --chown=10001:10001 LICENSE LUA-LICENSE.txt /app/
 COPY --chown=10001:10001 scripts/aither-service.lua /app/scripts/aither-service.lua
 
 ENV AITHER_SERVICE_DEPLOYMENT=DOCKER

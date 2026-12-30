@@ -36,12 +36,26 @@ local function validate_limits(limits)
     return true
 end
 
+local CONCURRENCY_KEYS = {
+    max_in_flight = true,
+    max_queued = true,
+    max_pending_events = true,
+    worker_count = true,
+    provider_limits = true
+}
+
 local function validate_concurrency(config)
     if config == nil then
         return true
     end
     if type(config) ~= "table" then
         return false, "concurrency must be a table"
+    end
+    for key in pairs(config) do
+        if not CONCURRENCY_KEYS[key] then
+            return false, "concurrency contains an unsupported option: "
+                .. tostring(key)
+        end
     end
     if not Validation.is_positive_integer(config.max_in_flight) then
         return false, "concurrency.max_in_flight must be a positive integer"
@@ -295,11 +309,48 @@ local function validate_chat_providers(chat_providers)
     return true
 end
 
+-- Every top-level Runtime configuration key. Unknown keys are rejected
+-- instead of silently dropped, so a typo cannot quietly discard the
+-- declared limit, provider, or policy.
+local CONFIG_KEYS = {
+    max_resident_aitherons = true,
+    max_aitheron_history_turns = true,
+    aitherons_enabled = true,
+    timeout = true,
+    total_timeout = true,
+    embedding_provider = true,
+    vector_store = true,
+    session_store = true,
+    chat_provider = true,
+    chat_providers = true,
+    chat = true,
+    provider_configs = true,
+    tools = true,
+    concurrency = true,
+    limits = true,
+    max_tool_steps = true,
+    max_tool_result_bytes = true,
+    observability = true,
+    token_counter = true
+}
+
 ---@param config AitherConfig
+---@param internal boolean? True when revalidating a constructed Config
+--- instance, whose keys were already checked at construction and which
+--- carries internal fields (such as the observability tracker) that a
+--- host configuration must not declare.
 ---@return boolean, string?
-function Config.validate(config)
+function Config.validate(config, internal)
     if type(config) ~= "table" then
         return false, "config must be a table"
+    end
+    if not internal then
+        for key in pairs(config) do
+            if not CONFIG_KEYS[key] then
+                return false, tostring(key)
+                    .. " is not a supported configuration option"
+            end
+        end
     end
     if config.provider_configs ~= nil then
         if type(config.provider_configs) ~= "table" then
@@ -324,11 +375,6 @@ function Config.validate(config)
 
     if config.aitherons_enabled ~= nil and type(config.aitherons_enabled) ~= "boolean" then
         return false, "aitherons_enabled must be a boolean"
-    end
-    for _, key in ipairs({ "agentic", "max_resident_agents", "max_agents", "debug", "events" }) do
-        if config[key] ~= nil then
-            return false, key .. " is not a supported configuration option"
-        end
     end
     local max_resident_aitherons = config.max_resident_aitherons
     if max_resident_aitherons ~= nil
@@ -386,6 +432,12 @@ function Config.validate(config)
     if config.tools ~= nil then
         if type(config.tools) ~= "table" then
             return false, "tools must be a table"
+        end
+        for key in pairs(config.tools) do
+            if key ~= "allow" and key ~= "host" then
+                return false, "tools contains an unsupported option: "
+                    .. tostring(key)
+            end
         end
         if config.tools.allow ~= nil then
             if type(config.tools.allow) ~= "table" then
@@ -588,17 +640,80 @@ end
 ---@field model string Embedding model for the query vector.
 ---@field dimensions integer Query vector dimensionality.
 ---@field filter table<string, string|number|boolean>? Metadata equality filter (AND).
+---@field min_score number? Inclusive minimum score in the store's own score scale; requires supports_min_score.
 
 ---@class AitherVectorSearchResult
 ---@field document AitherDocument
 ---@field score number Adapter-defined score; results are returned in relevance order.
 
+---@class AitherScannedEntry
+---@field document AitherDocument Stored document, including text and metadata.
+---@field model string Embedding model that generated the stored vector.
+---@field dimensions integer Stored vector dimensionality.
+
+---@class AitherScanEntriesOptions : AitherVectorStoreOptions
+---@field limit integer Maximum entries plus tombstoned IDs per page.
+---@field cursor string? Opaque cursor from the previous page.
+---@field allow_missing boolean? Scan a not-yet-created table or collection as empty without creating it; used for the target snapshot of a source migration.
+
+---@class AitherScanEntriesPage
+---@field entries AitherScannedEntry[]
+---@field tombstoned_ids string[]? IDs deleted from this store and not present as entries; entries plus tombstoned IDs stay within the page limit and share the cursor. Stores without tombstones omit the field.
+---@field next_cursor string? Present when another page exists.
+
+---@class AitherPruneTombstonesOptions
+---@field retention_seconds number? Override the store retention window for this call; zero prunes every timestamped tombstone.
+---@field now_epoch_seconds number? Pin the clock for this call, for tests and backfill runs.
+
+---@class AitherPruneTombstonesResult
+---@field pruned integer Tombstones removed because they were older than the retention window.
+---@field backfilled integer Tombstones recorded before timestamps existed that gained a deletion time instead of being dropped.
+
+---@class AitherEmbeddingMigrationOptions
+---@field source table? Old VectorStore configuration or instance; omit to inspect or reindex the configured store in place.
+---@field batch_size integer? Scan page and embedding batch size; defaults to 32.
+---@field model string? Expected embedding model; provide with dimensions as an assertion verified against the provider probe.
+---@field dimensions integer? Expected embedding dimensions; provide with model and verified the same way.
+
+---@class AitherReindexEmbeddingsOptions : AitherEmbeddingMigrationOptions
+---@field delete_stale boolean? With source, delete migrated entries that are still on the old model in the source after success.
+
+---@class AitherStaleModelCount
+---@field model string
+---@field dimensions integer
+---@field count integer
+
+---@class AitherEmbeddingIndexStatus
+---@field model string Current embedding model.
+---@field dimensions integer Current embedding dimensions.
+---@field total integer Stored entries scanned.
+---@field matching integer Entries already on the current model and dimensions.
+---@field stale integer Entries search cannot match with the current model.
+---@field tombstones integer Tombstoned IDs recorded in the scanned store.
+---@field stale_models AitherStaleModelCount[] Stale entries grouped by model and dimensions.
+---@field store_dimensions integer? Fixed dimensions of the configured store, when it declares them.
+---@field target_accepts_dimensions boolean False when the configured store is fixed at other dimensions.
+
+---@class AitherReindexEmbeddingsResult
+---@field model string Embedding model entries were reindexed with.
+---@field dimensions integer Embedding dimensions entries were reindexed with.
+---@field scanned integer Stored entries scanned in the source.
+---@field reindexed integer Entries embedded and upserted into the configured store.
+---@field skipped_matching integer Entries already current in the target and left untouched.
+---@field skipped_tombstoned integer Source entries skipped because the ID was deleted from the target store, which recorded a tombstone.
+---@field deleted_stale integer Source entries deleted after migration when delete_stale was set.
+
 ---@class AitherVectorStore
 ---@field upsert fun(self: AitherVectorStore, entries: AitherVectorStoreEntry[], options?: AitherVectorStoreOptions)
 ---@field search fun(self: AitherVectorStore, vector: number[], options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
----@field delete? fun(self: AitherVectorStore, document_ids: string[], options?: AitherVectorStoreOptions): integer, string? Number of documents actually deleted.
----@field delete_matching? fun(self: AitherVectorStore, filter: table, options?: table): integer, string? Delete documents whose metadata matches the equality filter, honoring options.exclude_ids.
+---@field delete? fun(self: AitherVectorStore, document_ids: string[], options?: AitherVectorStoreOptions): integer, string? Delete documents by ID and record a tombstone for every requested ID, even one not present, so a later source migration does not re-add it; returns the number of documents actually present and removed. An explicit upsert clears the tombstone.
+---@field delete_matching? fun(self: AitherVectorStore, filter: table, options?: table): integer, string? Delete documents whose metadata matches the equality filter, honoring options.exclude_ids, and record a tombstone for every document removed.
+---@field scan_entries? fun(self: AitherVectorStore, options: AitherScanEntriesOptions): AitherScanEntriesPage Page stored documents with their embedding model and dimensions, without vectors, plus tombstoned IDs, for embedding migration.
+---@field prune_tombstones? fun(self: AitherVectorStore, options?: AitherPruneTombstonesOptions): AitherPruneTombstonesResult Remove tombstones older than the retention window (tombstone_retention_seconds store option, default 30 days) and backfill a deletion time onto tombstones recorded before timestamps existed. Built-in stores also prune opportunistically on writes.
+---@field tombstone_retention_seconds? number Configured tombstone retention window in seconds, when the store prunes tombstones.
+---@field dimensions? integer Fixed vector dimensions of the store, when the backend enforces one size.
 ---@field supports_metadata_filter? boolean True when search honors options.filter.
+---@field supports_min_score? boolean True when search honors options.min_score inclusively in its own score scale.
 ---@field close? fun(self: AitherVectorStore)
 
 ---@class AitherSessionStoreOptions
@@ -667,7 +782,7 @@ end
 ---@field oldest_pending_sequence integer?
 ---@field last_error string?
 ---@field bytes integer
----@field max_bytes integer
+---@field max_bytes integer?
 
 ---@class AitherChatModel
 ---@field supports_worker_transport? boolean
@@ -752,7 +867,7 @@ end
 ---@field tool_retries table<string, integer>? Per-tool retry budget for execution failures; defaults to 0.
 ---@field on_event fun(event: AitherChatStreamEvent)? Lua run_agent step event observer.
 
----@alias AitherAgentStopReason "completed"|"max_steps"|"approval_denied"|"tool_budget_exhausted"|"token_budget_exhausted"|"deadline_exceeded"|"provider_error"
+---@alias AitherAgentStopReason "completed"|"max_steps"|"approval_denied"|"tool_budget_exhausted"|"token_budget_exhausted"|"deadline_exceeded"|"cancelled"|"provider_error"
 
 ---@class AitherAgentRunError
 ---@field code string

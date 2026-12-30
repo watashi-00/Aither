@@ -1,6 +1,8 @@
 package io.aither.sdk.runtime;
 
+import io.aither.sdk.error.AitherErrorCode;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /**
  * One completed observability span from the Runtime: a provider call,
@@ -9,7 +11,9 @@ import java.util.Map;
  * Prompt and tool payloads are absent unless the host opted in through
  * {@link ObservabilityConfig}.
  *
- * @param type event type, for example {@code provider} or {@code tool}
+ * @param type event type, for example {@code provider} or {@code tool};
+ *     telemetry names are open strings, not a closed set, so a newer
+ *     Runtime can emit new span kinds without breaking older hosts
  * @param operation operation name, for example {@code chat} or {@code run}
  * @param id event identifier; the tool call id for tool events
  * @param sequence monotonic sequence within the Runtime
@@ -23,9 +27,9 @@ import java.util.Map;
  * @param model model name, when applicable
  * @param toolName tool name for tool events
  * @param durationMs span duration in milliseconds
- * @param outcome {@code success}, {@code error}, {@code timeout}, or
- *                {@code cancelled}
- * @param errorCode stable error category; messages are never exported
+ * @param outcome span outcome, when reported
+ * @param errorCode structured error code, when the span failed;
+ *     messages are never exported
  * @param attempt retry or tool attempt number, when applicable
  * @param finishReason provider finish reason, when reported
  * @param stopReason agent run stop reason, when applicable
@@ -40,35 +44,74 @@ import java.util.Map;
  * @param payload bounded payload, only with host opt-in
  */
 public record ObservabilityEvent(
-    String type,
-    String operation,
-    String id,
-    Long sequence,
-    Long timestamp,
-    String traceId,
-    String spanId,
-    String parentSpanId,
-    Long aitheronId,
-    Long step,
-    String provider,
-    String model,
-    String toolName,
-    Double durationMs,
-    String outcome,
-    String errorCode,
-    Long attempt,
-    String finishReason,
-    String stopReason,
-    Long steps,
-    Long toolCalls,
-    Long inputCount,
-    Long resultCount,
-    Long documentCount,
-    Long dimensions,
-    Usage usage,
-    Cost cost,
-    Map<String, Object> payload
+    @Nullable String type,
+    @Nullable String operation,
+    @Nullable String id,
+    @Nullable Long sequence,
+    @Nullable Long timestamp,
+    @Nullable String traceId,
+    @Nullable String spanId,
+    @Nullable String parentSpanId,
+    @Nullable Long aitheronId,
+    @Nullable Long step,
+    @Nullable String provider,
+    @Nullable String model,
+    @Nullable String toolName,
+    @Nullable Double durationMs,
+    @Nullable Outcome outcome,
+    @Nullable AitherErrorCode errorCode,
+    @Nullable Long attempt,
+    @Nullable String finishReason,
+    @Nullable AgentStopReason stopReason,
+    @Nullable Long steps,
+    @Nullable Long toolCalls,
+    @Nullable Long inputCount,
+    @Nullable Long resultCount,
+    @Nullable Long documentCount,
+    @Nullable Long dimensions,
+    @Nullable Usage usage,
+    @Nullable Cost cost,
+    @Nullable Map<String, Object> payload
 ) {
+    /** Outcome of a completed observability span. */
+    public enum Outcome {
+        /** The span completed successfully. */
+        SUCCESS("success"),
+        /** The span failed. */
+        ERROR("error"),
+        /** The span timed out. */
+        TIMEOUT("timeout"),
+        /** The span was cancelled. */
+        CANCELLED("cancelled"),
+        /** An outcome from a newer Runtime that this SDK does not know. */
+        UNKNOWN("unknown");
+
+        private final String wireName;
+
+        Outcome(String wireName) {
+            this.wireName = wireName;
+        }
+
+        /** Returns the Runtime wire name, for example {@code success}. */
+        public String wireName() {
+            return wireName;
+        }
+
+        /**
+         * Resolves a Runtime wire name. An unrecognized or null wire
+         * name resolves to {@link #UNKNOWN} instead of throwing:
+         * telemetry must never fail the operation it describes.
+         */
+        public static Outcome fromWireName(String wireName) {
+            for (Outcome outcome : values()) {
+                if (outcome.wireName.equals(wireName)) {
+                    return outcome;
+                }
+            }
+            return UNKNOWN;
+        }
+    }
+
     /**
      * Provider-reported token usage. Fields the provider did not report
      * stay {@code null}; they are never estimated.
@@ -78,9 +121,9 @@ public record ObservabilityEvent(
      * @param totalTokens total tokens, when reported
      */
     public record Usage(
-        Long promptTokens,
-        Long completionTokens,
-        Long totalTokens
+        @Nullable Long promptTokens,
+        @Nullable Long completionTokens,
+        @Nullable Long totalTokens
     ) {}
 
     /**

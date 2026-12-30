@@ -36,6 +36,12 @@ public final class QuickstartServer implements AutoCloseable {
         Pattern.compile("^/api/sessions/([^/]+)$");
     private static final Pattern DOCUMENT =
         Pattern.compile("^/api/documents/([^/]+)$");
+    // Documents are split into chunks here, mirroring the JavaScript
+    // quickstart, so this example compiles and runs against the
+    // published SDK release pinned in pom.xml as well as the source
+    // tree. Each chunk is stored as <document id>:<index>.
+    static final int CHUNK_SIZE = 1_200;
+    static final int CHUNK_OVERLAP = 120;
 
     private final AitherRuntime runtime;
     private final WorkspaceStore store;
@@ -183,20 +189,14 @@ public final class QuickstartServer implements AutoCloseable {
             validateFileName(name);
 
             String documentId = java.util.UUID.randomUUID().toString();
-            List<Document> chunks = chunkDocument(documentId, name, text);
-            int indexed = runtime.indexDocuments(chunks);
-            if (indexed != chunks.size()) {
-                throw new IllegalStateException(
-                    "Aither indexed " + indexed + " of " + chunks.size() + " file chunks."
-                );
-            }
+            List<String> chunkIds = indexDocument(documentId, name, text);
             StoredDocument document = new StoredDocument(
                 documentId,
                 name,
                 text,
                 text.getBytes(StandardCharsets.UTF_8).length,
                 Instant.now().toString(),
-                chunks.stream().map(Document::id).toList()
+                chunkIds
             );
             sendJson(exchange, 201, store.addDocument(document));
             return;
@@ -225,21 +225,60 @@ public final class QuickstartServer implements AutoCloseable {
         serveFrontend(exchange, path);
     }
 
-    private void restoreDocuments() {
+    private void restoreDocuments() throws IOException {
         for (StoredDocument document : store.documentRecords()) {
-            List<Document> chunks = chunkDocument(document.id(), document.name(), document.text());
-            if (chunks.size() != document.chunkIds().size()) {
-                throw new IllegalStateException(
-                    "Saved document " + document.name() + " has an invalid chunk index."
-                );
-            }
-            int indexed = runtime.indexDocuments(chunks);
-            if (indexed != chunks.size()) {
-                throw new IllegalStateException(
-                    "Aither could not restore all chunks for " + document.name() + "."
-                );
+            List<String> chunkIds = indexDocument(
+                document.id(), document.name(), document.text()
+            );
+            // Workspaces saved by an older quickstart may carry chunk
+            // IDs in another format; persist the IDs that were just
+            // indexed so a later delete removes exactly those chunks.
+            if (!chunkIds.equals(document.chunkIds())) {
+                store.updateDocumentChunkIds(document.id(), chunkIds);
             }
         }
+    }
+
+    private List<String> indexDocument(String id, String name, String text) {
+        List<Document> chunks = chunkDocument(id, name, text);
+        int indexed = runtime.indexDocuments(chunks);
+        if (indexed != chunks.size()) {
+            throw new IllegalStateException(
+                "Aither indexed " + indexed + " of " + chunks.size()
+                    + " file chunks."
+            );
+        }
+        return chunks.stream().map(Document::id).toList();
+    }
+
+    static List<Document> chunkDocument(String id, String name, String text) {
+        List<Document> chunks = new ArrayList<>();
+        int start = 0;
+        while (start < text.length()) {
+            int end = Math.min(start + CHUNK_SIZE, text.length());
+            if (end < text.length()) {
+                int boundary = Math.max(
+                    text.lastIndexOf('\n', end),
+                    text.lastIndexOf(' ', end)
+                );
+                if (boundary > start + CHUNK_SIZE * 0.6) {
+                    end = boundary;
+                }
+            }
+            String chunk = text.substring(start, end).trim();
+            if (!chunk.isEmpty()) {
+                chunks.add(Document.builder()
+                    .id(id + ":" + chunks.size())
+                    .text(chunk)
+                    .metadata(Map.of("source_id", id, "name", name))
+                    .build());
+            }
+            if (end == text.length()) {
+                break;
+            }
+            start = Math.max(end - CHUNK_OVERLAP, start + 1);
+        }
+        return chunks;
     }
 
     private void serveFrontend(HttpExchange exchange, String requestPath) throws IOException {
@@ -315,31 +354,6 @@ public final class QuickstartServer implements AutoCloseable {
         if (Path.of(name).getFileName().toString().equals(name) == false) {
             throw new HttpError(400, "File name must not contain a path.");
         }
-    }
-
-    static List<Document> chunkDocument(String id, String name, String text) {
-        int chunkSize = 1_200;
-        int overlap = 120;
-        List<Document> chunks = new ArrayList<>();
-        int start = 0;
-        while (start < text.length()) {
-            int end = Math.min(start + chunkSize, text.length());
-            if (end < text.length()) {
-                int boundary = Math.max(text.lastIndexOf('\n', end), text.lastIndexOf(' ', end));
-                if (boundary > start + (int) (chunkSize * 0.6)) end = boundary;
-            }
-            String content = text.substring(start, end).trim();
-            if (!content.isEmpty()) {
-                chunks.add(Document.builder()
-                    .id(id + ":" + chunks.size())
-                    .text(content)
-                    .metadata(Map.of("source_id", id, "name", name))
-                    .build());
-            }
-            if (end == text.length()) break;
-            start = Math.max(end - overlap, start + 1);
-        }
-        return chunks;
     }
 
     private static String contentType(Path file) {

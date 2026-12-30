@@ -12,6 +12,7 @@ local ProviderFactory = require("aither.providers.factory")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local Hooks = require("aither.core.chat.hooks")
 local Validation = require("aither.utils.validation")
+local Array = require("aither.utils.array")
 local AsyncTools = require("aither.core.runtime.async_tools")
 local Events = require("aither.core.events")
 local Observability = require("aither.core.observability")
@@ -24,22 +25,29 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field state AitherRuntimeState
 ---@field aitherons AitheronManager?
 ---@field extensions AitherExtensionManager
----@field tool_call_events table[]? Tool events of the most recent tool-loop turn.
+---@field tool_call_events table[]? Bounded Runtime-wide tool event log, oldest first.
 ---@field transport_monotonic_ms (fun(): integer)? Clock override for deterministic tests.
 ---@field status fun(self: AitherRuntime): AitherRuntimeState
 ---@field retry_persistence fun(self: AitherRuntime, options?: table): table
 ---@field persistence_status fun(self: AitherRuntime): table
 ---@field start fun(self: AitherRuntime): AitherRuntime
 ---@field stop fun(self: AitherRuntime)
----@field embed fun(self: AitherRuntime, input: string): AitherEmbeddingResponse
----@field embed_many fun(self: AitherRuntime, inputs: string[]): AitherEmbeddingResponse[]
+---@field embed fun(self: AitherRuntime, input: string, options?: table): AitherEmbeddingResponse
+---@field embed_many fun(self: AitherRuntime, inputs: string[], options?: table): AitherEmbeddingResponse[]
 ---@field embed_async fun(self: AitherRuntime, input: string, transport: AitherTransport): AitherEmbeddingResponse
 ---@field embed_many_async fun(self: AitherRuntime, inputs: string[], transport: AitherTransport): AitherEmbeddingResponse[]
 ---@field index_documents fun(self: AitherRuntime, documents: AitherDocument[], options?: AitherIndexOptions): integer
 ---@field index_documents_async fun(self: AitherRuntime, documents: AitherDocument[], transport: AitherTransport, options?: AitherIndexOptions): integer
----@field delete_documents fun(self: AitherRuntime, document_ids: string[]): integer
+---@field delete_documents fun(self: AitherRuntime, document_ids: string[], options?: table): integer
+---@field delete_documents_async fun(self: AitherRuntime, document_ids: string[], transport: AitherTransport): integer
+---@field prune_tombstones fun(self: AitherRuntime, options?: AitherPruneTombstonesOptions): AitherPruneTombstonesResult
+---@field prune_tombstones_async fun(self: AitherRuntime, options: AitherPruneTombstonesOptions?, transport: AitherTransport): AitherPruneTombstonesResult
 ---@field retrieve fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions): AitherVectorSearchResult[]
 ---@field retrieve_async fun(self: AitherRuntime, query: string, options: AitherVectorStoreSearchOptions, transport: AitherTransport): AitherVectorSearchResult[]
+---@field embedding_index_status fun(self: AitherRuntime, options?: AitherEmbeddingMigrationOptions): AitherEmbeddingIndexStatus
+---@field embedding_index_status_async fun(self: AitherRuntime, options: AitherEmbeddingMigrationOptions?, transport: AitherTransport): AitherEmbeddingIndexStatus
+---@field reindex_embeddings fun(self: AitherRuntime, options?: AitherReindexEmbeddingsOptions): AitherReindexEmbeddingsResult
+---@field reindex_embeddings_async fun(self: AitherRuntime, options: AitherReindexEmbeddingsOptions?, transport: AitherTransport): AitherReindexEmbeddingsResult
 ---@field chat fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatResponse
 ---@field run_agent fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherAgentRunResult
 ---@field agent_stream fun(self: AitherRuntime, messages: AitherChatMessage[], options: table?): AitherChatStream
@@ -74,7 +82,7 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field delete_aitheron_session fun(self: AitherRuntime, session_id: string)
 ---@field destroy_aitheron fun(self: AitherRuntime, id: integer)
 ---@field aitheron_context_usage fun(self: AitherRuntime, id: integer): table
----@field aitheron_remember fun(self: AitherRuntime, id: integer, text: string): string
+---@field aitheron_remember fun(self: AitherRuntime, id: integer, text: string, options?: table): string
 ---@field chat_streams AitherChatStreams
 ---@field scheduler AitherScheduler?
 ---@field worker_pool AitherNativeWorkerPool?
@@ -142,6 +150,34 @@ local function initialize_aitherons(self)
             self.config
         )
     end
+end
+
+-- Internal per-call tool allowlist used by the standalone service:
+-- _aither_allowed_tools is a set of registered tool names this call
+-- may offer the provider. It is stripped before provider options are
+-- built, so it never reaches a provider or a client. Absent means the
+-- historical behavior: every operator-allowlisted tool is offered.
+local function extract_allowed_tools(options)
+    if type(options) ~= "table"
+        or options._aither_allowed_tools == nil then
+        return options, nil
+    end
+    local allowed = options._aither_allowed_tools
+    if type(allowed) ~= "table" then
+        error("_aither_allowed_tools must be a set of tool names", 3)
+    end
+    for name, enabled in pairs(allowed) do
+        if type(name) ~= "string" or enabled ~= true then
+            error("_aither_allowed_tools must map tool names to true", 3)
+        end
+    end
+    local copy = {}
+    for key, value in pairs(options) do
+        if key ~= "_aither_allowed_tools" then
+            copy[key] = value
+        end
+    end
+    return copy, allowed
 end
 
 ---@param token_id integer
@@ -284,13 +320,19 @@ function Runtime:prepare()
     if self.state ~= RuntimeState.CREATED then
         error("Runtime can only be prepared from CREATED state", 2)
     end
-    for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
-        Providers.resolve(self, capability, false)
-    end
-    Providers.resolve_named_chat(self, false)
-    Providers.validate_chat(self)
-    initialize_aitherons(self)
-    return self
+    -- Provider factories registered by extensions may require the
+    -- extension's internal modules when they are resolved here, so
+    -- the loaded extensions' search paths apply for this call only
+    -- instead of staying on package.path after loading.
+    return self.extensions:with_package_paths(function()
+        for _, capability in ipairs(Providers.CAPABILITY_ORDER) do
+            Providers.resolve(self, capability, false)
+        end
+        Providers.resolve_named_chat(self, false)
+        Providers.validate_chat(self)
+        initialize_aitherons(self)
+        return self
+    end)
 end
 
 --- Names of the declared named chat providers, sorted. An Aitheron
@@ -428,6 +470,93 @@ function Runtime:concurrency_diagnostics()
     return Executions.concurrency_diagnostics(self)
 end
 
+-- Registration snapshot for extension loading. An extension registers
+-- providers, tools, token counters, hooks and event callbacks from
+-- initialize; when loading then fails, the loader restores this
+-- snapshot so no partial registration remains and the load can be
+-- retried after the cause is fixed. Only the documented registration
+-- surfaces are covered; arbitrary mutation of Runtime state by
+-- trusted extension code is not transactional.
+local function copy_entries(entries)
+    local copy = {}
+    for name, entry in pairs(entries) do
+        copy[name] = entry
+    end
+    return copy
+end
+
+local function copy_array(values)
+    local copy = {}
+    for index, value in ipairs(values) do
+        copy[index] = value
+    end
+    return copy
+end
+
+function Runtime:_snapshot_registrations()
+    local providers = {}
+    for capability, registry in pairs(self.provider_registries) do
+        providers[capability] = {
+            entries = copy_entries(registry.entries),
+            frozen = registry.frozen
+        }
+    end
+    local hooks = {}
+    for point, callbacks in pairs(self.hooks) do
+        hooks[point] = copy_array(callbacks)
+    end
+    return {
+        providers = providers,
+        tools = {
+            entries = copy_entries(self.tool_registry.entries),
+            frozen = self.tool_registry.frozen
+        },
+        token_counters = {
+            entries = copy_entries(self.token_counter_registry.entries),
+            frozen = self.token_counter_registry.frozen
+        },
+        hooks = hooks,
+        event_callbacks = copy_array(self.events.callbacks)
+    }
+end
+
+local function restore_registry(registry, snapshot)
+    for name in pairs(registry.entries) do
+        registry.entries[name] = nil
+    end
+    for name, entry in pairs(snapshot.entries) do
+        registry.entries[name] = entry
+    end
+    registry.frozen = snapshot.frozen
+end
+
+local function restore_array(values, snapshot)
+    for index = #values, 1, -1 do
+        values[index] = nil
+    end
+    for index, value in ipairs(snapshot) do
+        values[index] = value
+    end
+end
+
+function Runtime:_restore_registrations(snapshot)
+    for capability, registry in pairs(self.provider_registries) do
+        local saved = snapshot.providers[capability]
+        if saved then
+            restore_registry(registry, saved)
+        end
+    end
+    restore_registry(self.tool_registry, snapshot.tools)
+    restore_registry(self.token_counter_registry, snapshot.token_counters)
+    for point, callbacks in pairs(self.hooks) do
+        local saved = snapshot.hooks[point]
+        if saved then
+            restore_array(callbacks, saved)
+        end
+    end
+    restore_array(self.events.callbacks, snapshot.event_callbacks)
+end
+
 function Runtime:register_provider(name, entry, capability)
     if self.state ~= RuntimeState.CREATED then
         error("registry_frozen: provider registry is frozen", 2)
@@ -492,7 +621,7 @@ end
 ---@return table batch { events = table[], dropped = integer }
 function Runtime:poll_observability_events()
     local events, dropped = self.events:poll()
-    setmetatable(events, { __aither_array = true })
+    Array.mark(events)
     return { events = events, dropped = dropped }
 end
 
@@ -846,24 +975,66 @@ function Runtime:dispose_unstarted()
     end
 end
 
+-- Reserved cancellation options an SDK or host may attach to an
+-- embedding, retrieval, or indexing call. Anything else in the options
+-- table is rejected so a misspelled option cannot silently disable
+-- cancellation.
+local function cancellation_context(options, operation)
+    if options == nil then
+        return nil
+    end
+    if type(options) ~= "table" then
+        error(operation .. " options must be a table", 3)
+    end
+    for key in pairs(options) do
+        if key ~= "_aither_cancel_token"
+            and key ~= "_aither_is_cancelled" then
+            error("Unsupported " .. operation .. " option: "
+                .. tostring(key), 3)
+        end
+    end
+    if options._aither_cancel_token == nil
+        and options._aither_is_cancelled == nil then
+        return nil
+    end
+    return {
+        cancel_token = options._aither_cancel_token,
+        is_cancelled = options._aither_is_cancelled
+    }
+end
+
+-- Worker-pool and service executions carry their cancellation as a
+-- predicate on the transport, so synchronous stretches between async
+-- stages can observe a disconnect or an execution cancel.
+local function transport_context(transport)
+    if type(transport) == "table"
+        and type(transport.is_cancelled) == "function" then
+        return { is_cancelled = transport.is_cancelled }
+    end
+    return nil
+end
+
 ---@param input string
+---@param options table?
 ---@return AitherEmbeddingResponse
-function Runtime:embed(input)
+function Runtime:embed(input, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to create embeddings", 2)
     end
 
-    return Embeddings.generate(self.config, input)
+    return Embeddings.generate(
+        self.config, input, cancellation_context(options, "embed"))
 end
 
 ---@param inputs string[]
 ---@return AitherEmbeddingResponse[]
-function Runtime:embed_many(inputs)
+function Runtime:embed_many(inputs, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to create embeddings", 2)
     end
 
-    return Embeddings.generate_many(self.config, inputs)
+    return Embeddings.generate_many(
+        self.config, inputs, cancellation_context(options, "embed_many"))
 end
 
 ---@param input string
@@ -874,7 +1045,8 @@ function Runtime:embed_async(input, transport)
         error("Runtime must be RUNNING to create embeddings", 2)
     end
 
-    return Embeddings.generate_async(self.config, input, transport)
+    return Embeddings.generate_async(
+        self.config, input, transport, transport_context(transport))
 end
 
 ---@param inputs string[]
@@ -885,7 +1057,8 @@ function Runtime:embed_many_async(inputs, transport)
         error("Runtime must be RUNNING to create embeddings", 2)
     end
 
-    return Embeddings.generate_many_async(self.config, inputs, transport)
+    return Embeddings.generate_many_async(
+        self.config, inputs, transport, transport_context(transport))
 end
 
 ---@param documents AitherDocument[]
@@ -908,17 +1081,78 @@ function Runtime:index_documents_async(documents, transport, options)
         error("Runtime must be RUNNING to index documents", 2)
     end
 
-    return Retrieval.index_documents_async(self.config, documents, transport, options)
+    return Retrieval.index_documents_async(
+        self.config, documents, transport, options,
+        transport_context(transport))
 end
 
 ---@param document_ids string[]
 ---@return integer
-function Runtime:delete_documents(document_ids)
+function Runtime:delete_documents(document_ids, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to delete documents", 2)
     end
 
-    return Retrieval.delete_documents(self.config, document_ids)
+    return Retrieval.delete_documents(
+        self.config, document_ids,
+        cancellation_context(options, "delete_documents"))
+end
+
+---@param document_ids string[]
+---@param transport AitherTransport
+---@return integer
+function Runtime:delete_documents_async(document_ids, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to delete documents", 2)
+    end
+
+    return Retrieval.delete_documents_async(
+        self.config, document_ids, transport,
+        transport_context(transport))
+end
+
+---@param options AitherPruneTombstonesOptions?
+---@return AitherPruneTombstonesResult
+function Runtime:prune_tombstones(options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to prune tombstones", 2)
+    end
+
+    local cancel_options
+    local prune_options = options
+    if type(options) == "table" then
+        cancel_options = {
+            _aither_cancel_token = options._aither_cancel_token,
+            _aither_is_cancelled = options._aither_is_cancelled
+        }
+        prune_options = {
+            retention_seconds = options.retention_seconds,
+            now_epoch_seconds = options.now_epoch_seconds
+        }
+        -- Keep unknown keys visible so Retrieval rejects them.
+        for key, value in pairs(options) do
+            if key ~= "_aither_cancel_token"
+                and key ~= "_aither_is_cancelled" then
+                prune_options[key] = value
+            end
+        end
+    end
+    return Retrieval.prune_tombstones(
+        self.config, prune_options,
+        cancellation_context(cancel_options, "prune_tombstones"))
+end
+
+---@param options AitherPruneTombstonesOptions?
+---@param transport AitherTransport
+---@return AitherPruneTombstonesResult
+function Runtime:prune_tombstones_async(options, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to prune tombstones", 2)
+    end
+
+    return Retrieval.prune_tombstones_async(
+        self.config, options, transport,
+        transport_context(transport))
 end
 
 ---@param query string
@@ -941,7 +1175,88 @@ function Runtime:retrieve_async(query, options, transport)
         error("Runtime must be RUNNING to retrieve documents", 2)
     end
 
-    return Retrieval.retrieve_async(self.config, query, options, transport)
+    return Retrieval.retrieve_async(
+        self.config, query, options, transport,
+        transport_context(transport))
+end
+
+-- A migration source arrives either as a VectorStore instance supplied
+-- by a Lua host or as a provider configuration (the shape Java and
+-- JavaScript can pass). Configurations are instantiated for the call
+-- and closed afterwards, even when the migration fails.
+local function with_migration_source(self, options, operation)
+    if type(options) ~= "table" or options.source == nil
+        or (type(options.source) == "table"
+            and type(options.source.upsert) == "function"
+            and type(options.source.search) == "function") then
+        return operation(options)
+    end
+    local source = Providers.instantiate_vector_store(self, options.source)
+    local resolved = {}
+    for key, value in pairs(options) do
+        resolved[key] = value
+    end
+    resolved.source = source
+    local ok, result = pcall(operation, resolved)
+    local close_error = Providers.close_storage(source, {})
+    if not ok then
+        error(result, 0)
+    end
+    if close_error then
+        error("Source VectorStore close failed after migration: "
+            .. close_error, 2)
+    end
+    return result
+end
+
+---@param options AitherEmbeddingMigrationOptions?
+---@return AitherEmbeddingIndexStatus
+function Runtime:embedding_index_status(options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to inspect the embedding index", 2)
+    end
+    return with_migration_source(self, options, function(resolved)
+        return Retrieval.embedding_index_status(self.config, resolved)
+    end)
+end
+
+---@param options AitherEmbeddingMigrationOptions?
+---@param transport AitherTransport
+---@return AitherEmbeddingIndexStatus
+function Runtime:embedding_index_status_async(options, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to inspect the embedding index", 2)
+    end
+    return with_migration_source(self, options, function(resolved)
+        return Retrieval.embedding_index_status_async(
+            self.config, resolved, transport,
+            transport_context(transport))
+    end)
+end
+
+---@param options AitherReindexEmbeddingsOptions?
+---@return AitherReindexEmbeddingsResult
+function Runtime:reindex_embeddings(options)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to reindex embeddings", 2)
+    end
+    return with_migration_source(self, options, function(resolved)
+        return Retrieval.reindex_embeddings(self.config, resolved)
+    end)
+end
+
+---@param options AitherReindexEmbeddingsOptions?
+---@param transport AitherTransport
+---@return AitherReindexEmbeddingsResult
+function Runtime:reindex_embeddings_async(options, transport)
+    if self.state ~= RuntimeState.RUNNING then
+        error("Runtime must be RUNNING to reindex embeddings", 2)
+    end
+    return with_migration_source(self, options, function(resolved)
+        return Retrieval.reindex_embeddings_async(
+            self.config, resolved, transport,
+            transport_context(transport))
+    end)
 end
 
 ---@param messages AitherChatMessage[]
@@ -952,7 +1267,9 @@ function Runtime:chat(messages, options)
         error("Runtime must be RUNNING to send chat messages", 2)
     end
 
-    return ToolLoop.complete(self, messages, options)
+    local chat_options, allowed_tools = extract_allowed_tools(options)
+    return ToolLoop.complete(
+        self, messages, chat_options, nil, allowed_tools)
 end
 
 function Runtime:tool_events()
@@ -966,7 +1283,9 @@ function Runtime:run_agent(messages, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to run an agent", 2)
     end
-    return ToolLoop.run_agent(self, messages, options)
+    local agent_options, allowed_tools = extract_allowed_tools(options)
+    return ToolLoop.run_agent(
+        self, messages, agent_options, allowed_tools)
 end
 
 ---@param messages AitherChatMessage[]
@@ -976,8 +1295,10 @@ function Runtime:open_agent_stream(messages, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to open an agent stream", 2)
     end
+    local agent_options, allowed_tools = extract_allowed_tools(options)
     return self.chat_streams:add(
-        ToolLoop.open_agent_stream(self, messages, options)
+        ToolLoop.open_agent_stream(
+            self, messages, agent_options, allowed_tools)
     )
 end
 
@@ -1036,8 +1357,9 @@ function Runtime:open_chat_stream(messages, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to open a chat stream", 2)
     end
+    local chat_options, allowed_tools = extract_allowed_tools(options)
     return self.chat_streams:add(
-        ToolLoop.open_stream(self, messages, options)
+        ToolLoop.open_stream(self, messages, chat_options, allowed_tools)
     )
 end
 
@@ -1304,13 +1626,14 @@ end
 ---@param id integer
 ---@param text string
 ---@return string document_id
-function Runtime:aitheron_remember(id, text)
+function Runtime:aitheron_remember(id, text, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to write Aitheron memory", 2)
     end
     local aitherons = require_aitherons(self, 2)
     ensure_aitheron_has_no_execution(self, id)
-    return aitherons:remember(id, text)
+    return aitherons:remember(
+        id, text, cancellation_context(options, "aitheron_remember"))
 end
 
 ---@param id integer

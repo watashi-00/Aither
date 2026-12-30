@@ -26,13 +26,6 @@ local function validate_module_name(name)
     return true
 end
 
-local function prepend_path(current, prefix)
-    if not current:find(prefix, 1, true) then
-        return prefix .. current
-    end
-    return current
-end
-
 ---@class AitherLuarocksSource: AitherExtensionSource
 ---@field tree string
 ---@field namespace string
@@ -71,6 +64,10 @@ function LuaRocksSource.new(tree, namespace)
     }, LuaRocksSource)
 end
 
+-- Computes the tree search path prefixes without applying them.
+-- The loader prepends them only while extension code from this
+-- source runs, so configuring a source never leaves the tree on
+-- package.path or package.cpath after loading.
 function LuaRocksSource:configure()
     local namespace_path = self.namespace:gsub("%.", "/")
     local extension_root = join_path(self.share_path, namespace_path)
@@ -83,9 +80,13 @@ function LuaRocksSource:configure()
         error("Could not determine the Lua C module extension from package.cpath", 2)
     end
     local c_path_prefix = normalized_lib .. "/?" .. c_module_suffix .. ";"
-    package.path = prepend_path(package.path, share_prefix)
-    package.cpath = prepend_path(package.cpath, c_path_prefix)
     self.extension_root = extension_root
+    self.package_path_prefix = share_prefix
+    self.package_cpath_prefix = c_path_prefix
+    return {
+        path = share_prefix,
+        cpath = c_path_prefix
+    }
 end
 
 ---@return table[]

@@ -1,6 +1,7 @@
 local Embeddings = {}
 local Validation = require("aither.utils.validation")
 local Observability = require("aither.core.observability")
+local Cancellation = require("aither.transport.cancellation")
 
 local function validate_input(input, index)
     if not Validation.is_non_empty_string(input) then
@@ -24,11 +25,22 @@ local function normalize_response(response)
         error("Embedding provider returned an invalid vector shape", 3)
     end
 
+    local is_zero = true
     for index = 1, dimensions do
         local value = response.vector[index]
         if not Validation.is_finite_number(value) then
             error("Embedding provider returned an invalid vector value at index " .. index, 3)
         end
+        if value ~= 0 then
+            is_zero = false
+        end
+    end
+    -- A zero vector has no direction: cosine stores (PostgreSQL,
+    -- Qdrant) reject it, so reject it here once instead of letting
+    -- indexing or retrieval succeed against one store and fail
+    -- against another with the same provider response.
+    if is_zero then
+        error("Embedding provider returned a zero vector", 3)
     end
 
     if not Validation.is_non_empty_string(response.model) then
@@ -59,6 +71,30 @@ local function validate_inputs(inputs)
     return count
 end
 
+-- One batch is one embedding space. A provider that answers part of
+-- a batch with a different model or dimension count (a fallback
+-- route, a mid-batch model swap) would index entries search can
+-- never match together, because search filters by the query model
+-- and dimensions; reject the batch before anything is written.
+local function validate_batch_uniform(embeddings)
+    local first = embeddings[1]
+    if not first then
+        return embeddings
+    end
+    for index = 2, #embeddings do
+        local embedding = embeddings[index]
+        if embedding.model ~= first.model
+            or embedding.dimensions ~= first.dimensions then
+            error("Embedding provider returned inconsistent models or dimensions in "
+                .. "batch: '" .. first.model .. "' with "
+                .. first.dimensions .. " dimensions and '"
+                .. embedding.model .. "' with "
+                .. embedding.dimensions .. " dimensions", 3)
+        end
+    end
+    return embeddings
+end
+
 local function validate_batch_responses(responses, expected_count)
     if type(responses) ~= "table" then
         error("Embedding provider must return one response per input", 3)
@@ -71,44 +107,69 @@ local function validate_batch_responses(responses, expected_count)
 end
 
 -- Observability is optional at this layer: direct module callers without
--- a Runtime tracker simply get no events. When a tracker is present the
--- context correlates the embedding call with its parent operation.
-local function observed(config, context, provider, input_count, payload, fn, batch)
+-- a Runtime tracker simply get no events. The call options are built
+-- either way, so timeout and cancellation reach the provider whether or
+-- not a tracker is present. When a tracker is present the context
+-- correlates the embedding call with its parent operation.
+--
+-- Cancellation is checked before the provider call and again after it
+-- returns: a provider that ignores the token, or a synchronous stretch
+-- the socket interrupt cannot reach, must not hand back a result the
+-- caller already cancelled. On the worker transport the native token is
+-- withheld, because that transport owns cancellation through the
+-- execution and rejects token-bearing requests; the predicate form
+-- still checks between stages.
+local function observed(
+    config, context, provider, input_count, payload, fn, batch, worker
+)
     local tracker = config._observability
-    if not tracker then
-        return fn({})
-    end
     context = context or {}
+    local provider_name = Observability.provider_identity(provider)
+    local options = {
+        timeout = config.timeout,
+        total_timeout = config.total_timeout,
+        _aither_cancel_token = not worker and context.cancel_token or nil,
+        _aither_is_cancelled = context.is_cancelled
+    }
+    if not tracker then
+        Cancellation.check(options, provider_name)
+        local started_ms = Cancellation.now_ms(options)
+        local result = fn(options)
+        Cancellation.check_boundary(options, provider_name, started_ms)
+        return result
+    end
     if not context.trace_id then
         context.trace_id = tracker:new_trace(context.aitheron_id).trace_id
     end
     local span_id = tracker:new_span_id()
     local started = tracker:now_ms()
-    local options = {
-        timeout = config.timeout,
-        total_timeout = config.total_timeout,
-        on_retry = function(attempt, delay_ms, last_error)
-            local provider_name, model =
-                Observability.provider_identity(provider)
-            tracker:emit({
-                type = "retry",
-                operation = "embedding",
-                trace_id = context.trace_id,
-                parent_span_id = span_id,
-                aitheron_id = context.aitheron_id,
-                provider = provider_name,
-                model = model,
-                duration_ms = delay_ms,
-                outcome = "error",
-                error_code = Observability.error_code(
-                    last_error, "provider_error"),
-                attempt = attempt
-            })
-        end
-    }
-    local ok, result = pcall(fn, options)
+    options.on_retry = function(attempt, delay_ms, last_error)
+        local name, model =
+            Observability.provider_identity(provider)
+        tracker:emit({
+            type = "retry",
+            operation = "embedding",
+            trace_id = context.trace_id,
+            parent_span_id = span_id,
+            aitheron_id = context.aitheron_id,
+            provider = name,
+            model = model,
+            duration_ms = delay_ms,
+            outcome = "error",
+            error_code = Observability.error_code(
+                last_error, "provider_error"),
+            attempt = attempt
+        })
+    end
+    local ok, result = pcall(function()
+        Cancellation.check(options, provider_name)
+        local started_ms = Cancellation.now_ms(options)
+        local value = fn(options)
+        Cancellation.check_boundary(options, provider_name, started_ms)
+        return value
+    end)
     local duration_ms = math.max(0, tracker:now_ms() - started)
-    local provider_name, model = Observability.provider_identity(provider)
+    local name, model = Observability.provider_identity(provider)
     if not ok then
         local code = Observability.error_code(result, "provider_error")
         tracker:emit({
@@ -118,7 +179,7 @@ local function observed(config, context, provider, input_count, payload, fn, bat
             span_id = span_id,
             parent_span_id = context.parent_span_id,
             aitheron_id = context.aitheron_id,
-            provider = provider_name,
+            provider = name,
             model = model,
             duration_ms = duration_ms,
             outcome = code == "cancelled" and "cancelled"
@@ -139,7 +200,7 @@ local function observed(config, context, provider, input_count, payload, fn, bat
         span_id = span_id,
         parent_span_id = context.parent_span_id,
         aitheron_id = context.aitheron_id,
-        provider = provider_name,
+        provider = name,
         model = (batch and result[1] and result[1].model)
             or result.model or model,
         duration_ms = duration_ms,
@@ -201,7 +262,7 @@ function Embeddings.generate_many(config, inputs, context)
                     embeddings[index] =
                         normalize_response(responses[index])
                 end
-                return embeddings
+                return validate_batch_uniform(embeddings)
             end, true)
     end
 
@@ -209,7 +270,7 @@ function Embeddings.generate_many(config, inputs, context)
     for index = 1, count do
         embeddings[index] = Embeddings.generate(config, inputs[index], context)
     end
-    return embeddings
+    return validate_batch_uniform(embeddings)
 end
 
 ---@param config AitherConfig
@@ -233,8 +294,9 @@ function Embeddings.generate_async(config, input, transport, context)
 
     return observed(config, context, provider, 1, input, function(options)
         options._aither_transport = transport
+        Cancellation.with_predicate(options)
         return normalize_response(provider:embed_async(input, options))
-    end)
+    end, false, true)
 end
 
 ---@param config AitherConfig
@@ -266,6 +328,7 @@ function Embeddings.generate_many_async(config, inputs, transport, context)
         return observed(
             config, context, provider, count, inputs, function(options)
                 options._aither_transport = transport
+                Cancellation.with_predicate(options)
                 local responses =
                     provider:embed_many_async(inputs, options)
                 validate_batch_responses(responses, count)
@@ -274,15 +337,15 @@ function Embeddings.generate_many_async(config, inputs, transport, context)
                     embeddings[index] =
                         normalize_response(responses[index])
                 end
-                return embeddings
-            end, true)
+                return validate_batch_uniform(embeddings)
+            end, true, true)
     end
 
     local embeddings = {}
     for index = 1, count do
         embeddings[index] = Embeddings.generate_async(config, inputs[index], transport, context)
     end
-    return embeddings
+    return validate_batch_uniform(embeddings)
 end
 
 return Embeddings

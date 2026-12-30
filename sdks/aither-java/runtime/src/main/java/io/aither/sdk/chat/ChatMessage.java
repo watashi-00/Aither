@@ -1,5 +1,7 @@
 package io.aither.sdk.chat;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -13,10 +15,10 @@ import java.util.Objects;
  * tool-result data. Text-only responses keep plain string content;
  * responses carrying reasoning keep the typed part list.</p>
  *
- * @param role conversation role, such as {@code system}, {@code user}, or {@code assistant}
+ * @param role conversation role
  * @param content text, typed content parts, or structured tool content
  */
-public record ChatMessage(String role, Object content) {
+public record ChatMessage(Role role, Object content) {
     public ChatMessage {
         Objects.requireNonNull(role, "role");
         Objects.requireNonNull(content, "content");
@@ -54,20 +56,6 @@ public record ChatMessage(String role, Object content) {
             throw new IllegalArgumentException(
                 "Unsupported chat message role: " + wireName);
         }
-    }
-
-    /** Creates a message with a typed role. */
-    public ChatMessage(Role role, Object content) {
-        this(Objects.requireNonNull(role, "role").wireName(), content);
-    }
-
-    /**
-     * The typed role of this value. Throws
-     * {@link IllegalArgumentException} for a value outside the closed
-     * set, which {@link #role()} still returns verbatim.
-     */
-    public Role typedRole() {
-        return Role.fromWireName(role);
     }
 
     /** Creates a system message. */
@@ -119,7 +107,8 @@ public record ChatMessage(String role, Object content) {
                 } else if (entry instanceof Map<?, ?> map) {
                     parts.add(ContentPart.fromMap(map));
                 } else {
-                    throw new IllegalStateException(
+                    throw new AitherException(
+                        AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                         "Chat message content contains an invalid part");
                 }
             }
@@ -135,7 +124,7 @@ public record ChatMessage(String role, Object content) {
         }
         StringBuilder builder = new StringBuilder();
         for (ContentPart part : parts()) {
-            if (ContentPart.Type.TEXT.wireName().equals(part.type())
+            if (part.type() == ContentPart.Type.TEXT
                 && part.text() != null) {
                 builder.append(part.text());
             }

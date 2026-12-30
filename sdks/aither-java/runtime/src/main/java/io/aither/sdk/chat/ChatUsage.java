@@ -1,5 +1,7 @@
 package io.aither.sdk.chat;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * Token counts reported by a chat provider.
  *
@@ -7,4 +9,4 @@ package io.aither.sdk.chat;
  * @param completionTokens number of completion tokens, when supplied by the provider
  * @param totalTokens total token count, when supplied by the provider
  */
-public record ChatUsage(Long promptTokens, Long completionTokens, Long totalTokens) {}
+public record ChatUsage(@Nullable Long promptTokens, @Nullable Long completionTokens, @Nullable Long totalTokens) {}

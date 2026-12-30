@@ -31,8 +31,12 @@ setup_toolchain() {
 
 setup_openssl() {
   # Pinned vcpkg OpenSSL built for macOS 11, instead of the Homebrew
-  # bottle whose minimum version tracks the runner OS.
-  if [ ! -f "$OPENSSL_ROOT/lib/libssl.3.dylib" ]; then
+  # bottle whose minimum version tracks the runner OS. A restored
+  # cache tree is verified against the content manifest the previous
+  # release recorded inside it before it is reused.
+  if [ -f "$OPENSSL_ROOT/lib/libssl.3.dylib" ]; then
+    python3 scripts/ci/cache_manifest.py verify "$OPENSSL_ROOT"
+  else
     git clone --filter=blob:none --no-checkout \
       https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
     git -C "$VCPKG_ROOT" fetch --depth 1 origin "$VCPKG_REVISION"
@@ -40,6 +44,7 @@ setup_openssl() {
     "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
     MACOSX_DEPLOYMENT_TARGET=11.0 VCPKG_OSX_DEPLOYMENT_TARGET=11.0 \
       "$VCPKG_ROOT/vcpkg" install openssl:arm64-osx-dynamic
+    python3 scripts/ci/cache_manifest.py write "$OPENSSL_ROOT"
   fi
 }
 
@@ -73,9 +78,11 @@ cmd_runtime() {
   setup_openssl
   if [ -f native/.deps/lua-5.5.1/include/lua.h ] && \
       [ -f native/.deps/lua-5.5.1/liblua5.5.dylib ]; then
+    python3 scripts/ci/cache_manifest.py verify native/.deps/lua-5.5.1
     echo "Reusing cached stock Lua 5.5.1 build"
   else
     bash native/scripts/setup_lua_macos.sh
+    python3 scripts/ci/cache_manifest.py write native/.deps/lua-5.5.1
   fi
   cmake -S native -B build/native -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \

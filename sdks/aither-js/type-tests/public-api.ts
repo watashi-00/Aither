@@ -4,9 +4,12 @@ import {
   fakeProvider,
   generateExtensionTypes,
   replayProvider,
+  type AgentStopReason,
   type ChatMessage,
   type ExtensionDeclarationDocument,
   type ExtensionFunctionDeclaration,
+  type PersistenceRetryResult,
+  type PersistenceStatus,
   type RuntimeAdapter
 } from "@aither-runtime/sdk-js";
 
@@ -15,6 +18,9 @@ const adapter: RuntimeAdapter<{ id: number }> = {
   invoke: async (_handle, method, args) => ({ method, args }),
   close: async () => {}
 };
+
+const cancelledStopReason: AgentStopReason = "cancelled";
+void cancelledStopReason;
 
 const messages: ChatMessage[] = [
   { role: "user", content: "Hello" },
@@ -71,7 +77,41 @@ async function verifyPublicTypes() {
     [{ id: "doc-1", text: "hello", metadata: { tenant: "acme" } }],
     { chunking: { max_chars: 100, overlap_chars: 10 } }
   );
-  await runtime.retrieve("hello", { limit: 3, filter: { tenant: "acme" } });
+  await runtime.retrieve("hello", {
+    limit: 3,
+    filter: { tenant: "acme" },
+    min_score: 0.5
+  });
+  // @ts-expect-error unknown retrieve options are rejected, not ignored
+  await runtime.retrieve("hello", { limit: 3, hybrid: true });
+  // @ts-expect-error the retrieve limit is required, as in the Runtime
+  await runtime.retrieve("hello", {});
+  // @ts-expect-error retrieve options are required, as in the Runtime
+  await runtime.retrieve("hello");
+  // @ts-expect-error native options cannot combine with a supplied adapter
+  await createRuntime({}, { adapter, nativeAddonPath: "/tmp/aither_napi.node" });
+  const controller = new AbortController();
+  await runtime.embed("hello", { signal: controller.signal });
+  await runtime.embedMany(["hello"], { signal: controller.signal });
+  await runtime.indexDocuments(
+    [{ id: "doc-2", text: "hello" }],
+    {},
+    { signal: controller.signal }
+  );
+  await runtime.deleteDocuments(["doc-2"], { signal: controller.signal });
+  await runtime.retrieve(
+    "hello", { limit: 1 }, { signal: controller.signal });
+  await runtime.embeddingIndexStatus({}, { signal: controller.signal });
+  await runtime.reindexEmbeddings({}, { signal: controller.signal });
+  const embeddingStatus = await runtime.embeddingIndexStatus();
+  const staleCount: number = embeddingStatus.stale;
+  void staleCount;
+  const reindexResult = await runtime.reindexEmbeddings({
+    source: { provider: "memory" },
+    delete_stale: true
+  });
+  const reindexedCount: number = reindexResult.reindexed;
+  void reindexedCount;
   const explicitCoreRuntime = await AitherRuntime.create(
     { embedding: { provider: "test", model: "fake" } },
     { adapter }
@@ -148,6 +188,37 @@ async function verifyPublicTypes() {
     if (event.type === "memory_write") void event.document_id;
   }
   void snapshot.usage?.total_tokens;
+  const persistenceStatuses: Record<string, PersistenceStatus> =
+    await runtime.persistenceStatus();
+  const sessionStatus: PersistenceStatus | undefined =
+    persistenceStatuses.session_store;
+  const statusLastError: string | null | undefined = sessionStatus?.last_error;
+  void statusLastError;
+  const minimalStatus: PersistenceStatus = { pending: 0, failed: 0, bytes: 0 };
+  const nullOptionalStatus: PersistenceStatus = {
+    pending: 1,
+    failed: 1,
+    oldest_pending_sequence: null,
+    last_error: null,
+    bytes: 64,
+    max_bytes: null
+  };
+  void minimalStatus;
+  void nullOptionalStatus;
+  const retryResults: Record<string, PersistenceRetryResult> =
+    await runtime.retryPersistence({ force: true });
+  const sessionRetry: PersistenceRetryResult | undefined =
+    retryResults.session_store;
+  const retryAttempted: number | undefined = sessionRetry?.attempted;
+  const retryLastError: string | null | undefined = sessionRetry?.last_error;
+  void retryAttempted;
+  void retryLastError;
+  const minimalRetry: PersistenceRetryResult = {
+    attempted: 0,
+    delivered: 0,
+    remaining: 0
+  };
+  void minimalRetry;
   const unsubscribe = runtime.onEvent((event) => void event.cost?.amount);
   unsubscribe();
   const drained = await runtime.pollObservabilityEvents();

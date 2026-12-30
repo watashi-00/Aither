@@ -8,10 +8,21 @@ import com.sun.net.httpserver.HttpsServer;
 import io.aither.sdk.chat.ChatEventStream;
 import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatOptions;
-import io.aither.sdk.embedding.EmbeddingProviderConfig;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
+import io.aither.sdk.internal.runtime.RuntimeValueMapper;
+import io.aither.sdk.retrieval.ChunkingOptions;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.EmbeddingMigrationOptions;
+import io.aither.sdk.retrieval.IndexDocumentsOptions;
+import io.aither.sdk.retrieval.PruneTombstonesOptions;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
+import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
+import io.aither.sdk.retrieval.RetrieveOptions;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AitherRuntime;
 import io.aither.sdk.runtime.PersistenceStatus;
@@ -54,6 +65,8 @@ public final class AitherClientSmokeTest {
         AtomicInteger requestCount = new AtomicInteger();
         AtomicReference<String> authorizationHeader = new AtomicReference<>();
         AtomicReference<String> requestIdHeader = new AtomicReference<>();
+        AtomicReference<JsonNode> lastIndexRequest = new AtomicReference<>();
+        AtomicReference<JsonNode> lastRetrieveRequest = new AtomicReference<>();
         HttpServer server = HttpServer.create(
             new InetSocketAddress("127.0.0.1", 0),
             0
@@ -86,8 +99,15 @@ public final class AitherClientSmokeTest {
                             "pending", 2,
                             "failed", 1,
                             "oldest_pending_sequence", 8,
+                            "last_error", "connection lost",
                             "bytes", 4096,
                             "max_bytes", 16777216
+                        ),
+                        "session_store",
+                        Map.of(
+                            "pending", 0,
+                            "failed", 0,
+                            "bytes", 128
                         )
                     )
                 );
@@ -121,10 +141,47 @@ public final class AitherClientSmokeTest {
                     response = Map.of("embeddings", embeddings);
                 }
             } else if (path.equals("/v1/documents/index")) {
-                response = Map.of("indexed", request.withArray("documents").size());
+                lastIndexRequest.set(request);
+                int documents = request.withArray("documents").size();
+                boolean chunking = request.path("options").has("chunking");
+                response = Map.of("indexed", chunking ? documents + 2 : documents);
             } else if (path.equals("/v1/documents/delete")) {
                 response = Map.of("deleted", request.withArray("ids").size());
+            } else if (path.equals("/v1/documents/embedding-index-status")) {
+                check(request.path("options").path("batch_size").asInt() == 2,
+                    "migration status batch size");
+                response = Map.of(
+                    "model", "service-model",
+                    "dimensions", 2,
+                    "total", 3,
+                    "matching", 1,
+                    "stale", 2,
+                    "tombstones", 1,
+                    "stale_models", List.of(Map.of(
+                        "model", "old-model",
+                        "dimensions", 3,
+                        "count", 2
+                    )),
+                    "store_dimensions", 2,
+                    "target_accepts_dimensions", true
+                );
+            } else if (path.equals("/v1/documents/reindex")) {
+                response = Map.of(
+                    "model", "service-model",
+                    "dimensions", 2,
+                    "scanned", 3,
+                    "reindexed", 2,
+                    "skipped_matching", 1,
+                    "skipped_tombstoned", 0,
+                    "deleted_stale", 0
+                );
+            } else if (path.equals("/v1/documents/prune-tombstones")) {
+                check(request.path("options")
+                        .path("retention_seconds").asDouble() == 60.0,
+                    "prune retention sent to the service");
+                response = Map.of("pruned", 2, "backfilled", 1);
             } else if (path.equals("/v1/retrieve")) {
+                lastRetrieveRequest.set(request);
                 response = Map.of(
                     "results",
                     List.of(Map.of(
@@ -197,8 +254,10 @@ public final class AitherClientSmokeTest {
             "http://127.0.0.1:" + server.getAddress().getPort()
         );
         try {
+            testMigrationDimensionRange();
             testDeploymentConfiguration();
-            testServiceOnly(serviceUri, requestCount, requestIdHeader);
+            testServiceOnly(serviceUri, requestCount, requestIdHeader,
+                lastIndexRequest, lastRetrieveRequest);
             testBearerToken(serviceUri, authorizationHeader, requestIdHeader);
             testBearerTokenSecurityPolicy();
             testHttpsServiceClient();
@@ -214,6 +273,25 @@ public final class AitherClientSmokeTest {
             System.out.println("Java AitherClient smoke tests passed");
         } finally {
             server.stop(0);
+        }
+    }
+
+    private static void testMigrationDimensionRange() {
+        try {
+            RuntimeValueMapper.readEmbeddingIndexStatus(Map.of(
+                "model", "service-model",
+                "dimensions", 3_000_000_000L,
+                "total", 0L,
+                "matching", 0L,
+                "stale", 0L,
+                "tombstones", 0L,
+                "stale_models", List.of(),
+                "target_accepts_dimensions", true
+            ));
+            throw new AssertionError("Expected dimension range failure");
+        } catch (AitherException expected) {
+            check(expected.getMessage().contains("no greater than"),
+                "dimension range message");
         }
     }
 
@@ -238,7 +316,9 @@ public final class AitherClientSmokeTest {
     private static void testServiceOnly(
         URI serviceUri,
         AtomicInteger requestCount,
-        AtomicReference<String> requestIdHeader
+        AtomicReference<String> requestIdHeader,
+        AtomicReference<JsonNode> lastIndexRequest,
+        AtomicReference<JsonNode> lastRetrieveRequest
     ) {
         try (AitherClient client = AitherClient.builder()
             .mode(AitherClient.Mode.SERVICE_ONLY)
@@ -262,6 +342,16 @@ public final class AitherClientSmokeTest {
             check(persistenceStatus.bytes() == 4096, "persistence byte size");
             check(persistenceStatus.maxBytes() == 16777216,
                 "persistence maximum byte size");
+            check("connection lost".equals(persistenceStatus.lastError()),
+                "persistence last error");
+            PersistenceStatus sessionStatus = statuses.get("session_store");
+            check(sessionStatus != null, "service session persistence status");
+            check(sessionStatus.oldestPendingSequence() == null,
+                "persistence omitted oldest pending sequence");
+            check(sessionStatus.lastError() == null,
+                "persistence omitted last error");
+            check(sessionStatus.maxBytes() == null,
+                "persistence omitted maximum byte size");
             check("client-trace-123".equals(requestIdHeader.get()),
                 "service request includes optional request ID");
 
@@ -284,6 +374,83 @@ public final class AitherClientSmokeTest {
             check(results.get(0).document().id().equals("doc-1"), "retrieved document id");
             check(results.get(0).document().metadata().get("source").equals("test"),
                 "retrieved metadata");
+            check(!lastRetrieveRequest.get().has("min_score"),
+                "plain retrieve sends no min_score");
+
+            List<VectorSearchResult> thresholded = client.retrieve(
+                "query",
+                RetrieveOptions.builder()
+                    .limit(5)
+                    .filter("source", "test")
+                    .minScore(0.5)
+                    .build()
+            );
+            check(thresholded.size() == 1, "thresholded retrieval count");
+            check(lastRetrieveRequest.get().get("min_score").asDouble() == 0.5,
+                "retrieve sends min_score");
+            check("test".equals(
+                    lastRetrieveRequest.get().get("filter")
+                        .get("source").asText()),
+                "retrieve sends filter");
+
+            EmbeddingIndexStatus indexStatus = client.embeddingIndexStatus(
+                EmbeddingMigrationOptions.builder().batchSize(2).build()
+            );
+            check(indexStatus.model().equals("service-model"),
+                "migration status model");
+            check(indexStatus.total() == 3 && indexStatus.stale() == 2,
+                "migration status counts");
+            check(indexStatus.staleModels().get(0).dimensions() == 3,
+                "migration stale model dimensions");
+            check(indexStatus.storeDimensions() == 2,
+                "migration store dimensions");
+            check(indexStatus.tombstones() == 1,
+                "migration tombstone count");
+            PruneTombstonesResult prune = client.pruneTombstones(
+                PruneTombstonesOptions.builder()
+                    .retentionSeconds(60.0).build());
+            check(prune.pruned() == 2 && prune.backfilled() == 1,
+                "prune tombstones result counts");
+            ReindexEmbeddingsResult reindex = client.reindexEmbeddings();
+            check(reindex.scanned() == 3 && reindex.reindexed() == 2
+                && reindex.skippedMatching() == 1
+                && reindex.skippedTombstoned() == 0,
+                "reindex result counts");
+            try {
+                client.reindexEmbeddings(
+                    EmbeddingMigrationOptions.builder().batchSize(65).build()
+                );
+                throw new AssertionError("Expected service batch size cap");
+            } catch (IllegalArgumentException expected) {
+                check(expected.getMessage().contains("between 1 and 64"),
+                    "service batch size cap message");
+            }
+            check(client.indexDocuments(
+                List.of(new Document("doc-2", "chunked text")),
+                IndexDocumentsOptions.builder()
+                    .chunking(ChunkingOptions.of(1000, 100))
+                    .embeddingBatchSize(2)
+                    .build()
+            ) == 3, "chunked indexing returns the chunk count");
+            JsonNode indexOptions = lastIndexRequest.get().path("options");
+            check(indexOptions.path("chunking").path("max_chars").asInt() == 1000,
+                "chunking max_chars sent to the service");
+            check(indexOptions.path("chunking").path("overlap_chars").asInt() == 100,
+                "chunking overlap_chars sent to the service");
+            check(indexOptions.path("embedding_batch_size").asInt() == 2,
+                "embedding batch size sent to the service");
+
+            check(client.retrieve(
+                "query",
+                RetrieveOptions.builder().limit(5).filter("source", "test").build()
+            ).size() == 1, "filtered retrieval result count");
+            check(lastRetrieveRequest.get().path("filter").path("source")
+                    .asText().equals("test"),
+                "metadata filter sent to the service");
+            expectIllegalArgument(
+                () -> client.retrieve("query", RetrieveOptions.of(101)),
+                "limit must be between 1 and 100"
+            );
 
             var chat = client.chat(
                 List.of(ChatMessage.user("hello")),
@@ -297,11 +464,11 @@ public final class AitherClientSmokeTest {
                 List.of(ChatMessage.user("hello"))
             )) {
                 ChatStreamEvent first = stream.next();
-                check(first.type().equals("delta"), "first service stream event");
+                check(first.type() == ChatStreamEvent.Type.DELTA, "first service stream event");
                 check(first.content().equals("service "), "service stream delta");
                 check(stream.next().content().equals("stream"), "second service stream delta");
                 ChatStreamEvent completed = stream.next();
-                check(completed.type().equals("completed"), "service stream completion event");
+                check(completed.type() == ChatStreamEvent.Type.COMPLETED, "service stream completion event");
                 check(
                     completed.response().message().content().equals("service stream"),
                     "service stream completion response"
@@ -316,7 +483,7 @@ public final class AitherClientSmokeTest {
                     stream.hasNext();
                     throw new AssertionError("Expected service chat stream error");
                 } catch (AitherClient.ServiceException error) {
-                    check(error.errorCode().equals("provider_unavailable"),
+                    check(error.errorCode() == AitherErrorCode.PROVIDER_UNAVAILABLE,
                         "service stream error code");
                 }
             }
@@ -338,14 +505,17 @@ public final class AitherClientSmokeTest {
                 throw new AssertionError("Expected service operation failure");
             } catch (AitherClient.ServiceException error) {
                 check(error.statusCode() == 500, "service error status");
-                check(error.errorCode().equals("runtime_error"), "service error code");
+                check(error.errorCode() == AitherErrorCode.INTERNAL_ERROR,
+                    "service error code");
+                check(error.rawErrorCode().equals("runtime_error"),
+                    "service raw error code");
                 check(
                     error.requestId().equals("service-generated-request-id"),
                     "service error request ID"
                 );
             }
         }
-        check(requestCount.get() == 13, "SERVICE_ONLY request count");
+        check(requestCount.get() == 19, "SERVICE_ONLY request count");
     }
 
     private static void testServiceOnlyFailsWhenUnavailable() throws IOException {
@@ -363,9 +533,14 @@ public final class AitherClientSmokeTest {
             try {
                 client.embed("unavailable");
                 throw new AssertionError("Expected unavailable service failure");
-            } catch (IllegalStateException error) {
-                check(error.getMessage().equals("Could not call the Aither service"),
-                    "SERVICE_ONLY unavailable error");
+            } catch (AitherException error) {
+                check(error.getMessage().contains(
+                        "Could not connect to the Aither service at 127.0.0.1:"
+                            + unusedPort),
+                    "SERVICE_ONLY unavailable error names the service host");
+                check(error.getMessage().contains(
+                        "Check that the service is running"),
+                    "SERVICE_ONLY unavailable error names the next step");
             }
         }
     }
@@ -375,7 +550,7 @@ public final class AitherClientSmokeTest {
         AtomicReference<String> authorizationHeader,
         AtomicReference<String> requestIdHeader
     ) {
-        String token = "java-client-smoke-token";
+        String token = "java-client-smoke-token-0123456789";
         AitherClient.Builder builder = AitherClient.builder();
         builder.bearerToken(token);
         check(!builder.toString().contains(token), "builder does not expose bearer token");
@@ -400,6 +575,16 @@ public final class AitherClientSmokeTest {
         }
 
         try {
+            AitherClient.builder().bearerToken("too-short");
+            throw new AssertionError("Bearer token accepted a short value");
+        } catch (IllegalArgumentException error) {
+            check(
+                error.getMessage().contains("between 32 and 1024"),
+                "short bearer token names the minimum length"
+            );
+        }
+
+        try {
             AitherClient.builder().bearerToken("invalid\n" + token);
             throw new AssertionError("Bearer token accepted a line break");
         } catch (IllegalArgumentException error) {
@@ -412,7 +597,7 @@ public final class AitherClientSmokeTest {
             () -> AitherClient.builder()
                 .mode(AitherClient.Mode.SERVICE_ONLY)
                 .serviceUri("http://192.0.2.1:8080")
-                .bearerToken("test-token")
+                .bearerToken("test-token-0123456789-abcdefghij")
                 .build(),
             "Bearer tokens may only be sent over HTTPS or loopback HTTP"
         );
@@ -425,7 +610,7 @@ public final class AitherClientSmokeTest {
             try (AitherClient client = AitherClient.builder()
                 .mode(AitherClient.Mode.SERVICE_ONLY)
                 .serviceUri(endpoint)
-                .bearerToken("test-token")
+                .bearerToken("test-token-0123456789-abcdefghij")
                 .build()) {
                 check(client.transport() == AitherClient.Transport.SERVICE,
                     "loopback bearer endpoint accepted");
@@ -490,7 +675,7 @@ public final class AitherClientSmokeTest {
             int port = server.getAddress().getPort();
             SSLParameters parameters = new SSLParameters();
             parameters.setEndpointIdentificationAlgorithm(null);
-            String token = "tls-client-smoke-token";
+            String token = "tls-client-smoke-token-0123456789";
             try (AitherClient client = AitherClient.builder()
                 .mode(AitherClient.Mode.SERVICE_ONLY)
                 .serviceUri("https://localhost:" + port)
@@ -737,7 +922,7 @@ public final class AitherClientSmokeTest {
             try {
                 client.embed("after-close");
                 throw new AssertionError("Closed client accepted a new operation");
-            } catch (IllegalStateException expected) {
+            } catch (AitherException expected) {
                 check(expected.getMessage().equals("Aither client has been closed"),
                     "closed client error");
             }
@@ -822,14 +1007,14 @@ public final class AitherClientSmokeTest {
     private static void expectIllegalState(Runnable action, String message) {
         try {
             action.run();
-        } catch (IllegalStateException error) {
+        } catch (AitherException error) {
             check(
                 error.getMessage().contains(message),
                 "expected state message containing '" + message + "', got: " + error.getMessage()
             );
             return;
         }
-        throw new AssertionError("Expected IllegalStateException");
+        throw new AssertionError("Expected AitherException");
     }
 
     private static void expectTlsFailure(Runnable action, String description) {

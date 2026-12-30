@@ -1,17 +1,19 @@
 package io.aither.spring.ai;
 
 import io.aither.sdk.client.AitherClient;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.springframework.ai.chat.metadata.EmptyUsage;
 import org.springframework.ai.embedding.Embedding;
+import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.embedding.EmbeddingOptions;
 import org.springframework.ai.embedding.EmbeddingRequest;
 import org.springframework.ai.embedding.EmbeddingResponse;
 import org.springframework.ai.embedding.EmbeddingResponseMetadata;
-import org.springframework.ai.embedding.EmbeddingModel;
 
 /** Spring AI embedding adapter backed by the context's {@link AitherClient}. */
 public final class AitherEmbeddingModel implements EmbeddingModel {
@@ -83,7 +85,8 @@ public final class AitherEmbeddingModel implements EmbeddingModel {
                 throw AitherModelErrors.map(failure);
             }
             if (batchResults.size() != batch.size()) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     "Aither returned an embedding count that does not match the request"
                 );
             }
@@ -158,7 +161,8 @@ public final class AitherEmbeddingModel implements EmbeddingModel {
         Objects.requireNonNull(embedding, "embedding");
         List<Double> values = embedding.vector();
         if (values.isEmpty()) {
-            throw new IllegalStateException("Aither returned an empty embedding vector");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Aither returned an empty embedding vector");
         }
         int expectedDimensions = dimensions.get();
         if (expectedDimensions == 0) {
@@ -166,7 +170,7 @@ public final class AitherEmbeddingModel implements EmbeddingModel {
             expectedDimensions = dimensions.get();
         }
         if (values.size() != expectedDimensions) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Aither returned an embedding with inconsistent dimensions"
             );
         }

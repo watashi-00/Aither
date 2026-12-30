@@ -76,13 +76,62 @@ provider available to the host.
 
 ## Quickstart
 
-Prerequisites: Node.js 22+, a supported platform from the table above, and a model provider.
-For a fully local first run, install [Ollama](https://ollama.com), then:
+Prerequisites: Node.js 22+ and a supported platform from the table
+above. No API key, no Ollama, and no provider account are needed for
+the first run: the scripted fake provider drives the same Runtime
+tool loop a real provider would.
 
 ```bash
-ollama pull llama3.2
 npm install @aither-runtime/sdk-js
 ```
+
+```js
+import { createRuntime, fakeProvider } from "@aither-runtime/sdk-js";
+
+const runtime = await createRuntime({
+  chat: fakeProvider([
+    {
+      content: "",
+      tool_calls: [{ name: "get_weather", arguments: { city: "Springfield" } }],
+    },
+    { content: "It is 18°C in Springfield.", match_contains: "18°C" },
+  ]),
+}, {
+  tools: [{
+    name: "get_weather",
+    description: "Get the current temperature for a city",
+    inputSchema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+    handler: async () => "18°C",
+  }],
+});
+
+try {
+  await runtime.start();
+  const response = await runtime.chat([
+    { role: "user", content: "What is the weather in Springfield?" },
+  ]);
+  console.log(response.message.content);
+} finally {
+  await runtime.close();
+}
+```
+
+This prints `It is 18°C in Springfield.` The same program runs as
+cloned from the repository with `npm ci --prefix
+examples/quickstart/javascript` and `npm run hello --prefix
+examples/quickstart/javascript`. The fake provider is also the testing
+surface; see [Testing with the fake provider](#testing-with-the-fake-provider)
+below and the [testing guide](../../docs/testing.md).
+
+### Then connect a real provider
+
+Swap only the provider configuration; tools, lifecycle, and chat calls
+stay as above. For a fully local model, install
+[Ollama](https://ollama.com), run `ollama pull llama3.2`, and use:
 
 ```js
 import { createRuntime } from "@aither-runtime/sdk-js";
@@ -120,7 +169,9 @@ Hosted OpenAI and Anthropic providers work the same way with
 `provider: "openai"` or `provider: "anthropic"` plus `model` and `api_key`
 (read from your secret manager or environment, never committed). Embeddings
 and retrieval additionally need an embedding model, e.g.
-`ollama pull nomic-embed-text`; see the retrieval example below.
+`ollama pull nomic-embed-text`, or the same `openai_compatible` provider
+pointed at a compatible server's Embeddings API; see the retrieval
+example below.
 
 ## Public API
 
@@ -132,7 +183,7 @@ and retrieval additionally need an embedding model, e.g.
 | `ChatStream`                                                                                                               | Async iterator for incremental chat events.                                            |
 | `AitherError`                                                                                                              | Normalized provider/native-operation error with a `code` property.                     |
 | `NapiAdapter`                                                                                                              | Default adapter that connects JavaScript to the native Shim.                           |
-| `AitheronConfiguration`, `AitheronCompactionConfiguration`, `AitheronMemoryConfiguration`, `ContextUsageSnapshot`, `ObservabilityConfiguration`, `ObservabilityEvent`, `UsageSnapshot`, `PersistenceStatus`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results.                                           |
+| `AitheronConfiguration`, `AitheronCompactionConfiguration`, `AitheronMemoryConfiguration`, `ContextUsageSnapshot`, `ObservabilityConfiguration`, `ObservabilityEvent`, `UsageSnapshot`, `PersistenceStatus`, `PersistenceRetryResult`, `ChatMessage`, `ChatResponse`, `Embedding`, `Document`, `VectorSearchResult` | TypeScript contracts for inputs and results.                                           |
 
 The `AitherRuntime` methods are grouped by capability:
 
@@ -141,7 +192,7 @@ The `AitherRuntime` methods are grouped by capability:
 | Lifecycle   | `start()`, `stop()`, `close()`, and read-only `status`                                         |
 | Chat        | `chat(messages, options)` and `chatStream(messages, options, streamOptions)`                   |
 | Embeddings  | `embed(input)` and `embedMany(inputs)`                                                         |
-| Retrieval   | `indexDocuments(documents)`, `deleteDocuments(ids)`, and `retrieve(query, options)`            |
+| Retrieval   | `indexDocuments(documents)`, `deleteDocuments(ids)`, `retrieve(query, options)`, `embeddingIndexStatus(options)`, `reindexEmbeddings(options)`, and `pruneTombstones(options)`            |
 | Persistence | `persistenceStatus()` and `retryPersistence(options)`                                          |
 | Aitherons   | `createAitheron(configuration)` and `deleteAitheronSession(sessionId)`                         |
 | Extensions  | `loadExtension(...)`, `loadExtensions(...)`, `extensionCapabilities()`, and invocation methods |
@@ -224,8 +275,12 @@ socket is closed), interrupts retry backoff, and rejects with an
 another provider, and a cancelled Aitheron turn is not committed to history.
 An already-aborted signal rejects before the provider is called. Closing the
 Runtime, or `stop({ mode: "cancel" })`, also cancels in-flight chats.
-Embedding, retrieval, and indexing calls do not accept a signal yet, and a
-host tool that is already executing cannot be interrupted.
+`embed`, `embedMany`, `indexDocuments`, `deleteDocuments`, `retrieve`,
+`embeddingIndexStatus`, `reindexEmbeddings`, and Aitheron `remember` accept
+the same optional signal, with the same semantics; indexing and reindexing
+are not atomic across batches, so batches already persisted stay persisted
+when a later batch is aborted. A host tool that is already executing cannot
+be interrupted.
 
 Application-owned tools can be registered separately from the host
 configuration:
@@ -311,7 +366,9 @@ batch: approvals are decided before anything in the batch executes, host
 handlers run in parallel, and tool results reach the model in the original
 call order. A denied or timed-out approval, or a batch that does not fit
 `maxToolCalls`, executes nothing. `toolRetries` retries execution failures
-per tool; enable it only for idempotent tools. `runtime.agentStream(...)`
+per tool; enable it only for idempotent tools. `step_started` is delivered
+before the provider call it names, and a throwing `onEvent` observer never
+fails the run or destroys its terminal result. `runtime.agentStream(...)`
 exposes the same run as an async iterable of step events, and
 `aitheron.run(message, options)` / `aitheron.agentStream(...)` run the loop
 for a resident Aitheron, committing history only when the run completes.
@@ -343,8 +400,10 @@ await runtime.deleteAitheronSession("support-session-1");
 
 `aitheron.chatStream(...)` returns the same async-iterable event type as
 `runtime.chatStream(...)`. Closing an Aitheron closes its active streams before
-destroying its resident handle. `persistenceStatus()` reports store outbox
-counts, while `retryPersistence({ force })` retries pending writes.
+destroying its resident handle. `persistenceStatus()` reports typed `PersistenceStatus` values keyed by
+store capability, including the optional `last_error` diagnostic, while
+`retryPersistence({ force })` retries pending writes and returns typed
+`PersistenceRetryResult` values.
 
 ## Per-Aitheron provider and tool policy
 
@@ -498,6 +557,9 @@ const matches = await runtime.retrieve("What is Aither?", {
   // Optional metadata equality filter; stores without filter support
   // fail explicitly instead of ignoring it.
   filter: { tenant: "acme" },
+  // Optional inclusive minimum score in the store's own scale;
+  // unknown retrieve options are rejected, never ignored.
+  min_score: 0.5,
 });
 for (const match of matches) {
   console.log(match.score, match.document.id, match.document.text);
@@ -506,7 +568,12 @@ for (const match of matches) {
 
 The built-in `memory` VectorStore is volatile and loses its data when the
 Runtime closes. Search scores are defined by the selected store; use result
-ordering rather than comparing score values across providers.
+ordering rather than comparing score values across providers. Deletes record
+a timestamped tombstone so a source migration rerun skips IDs deleted only
+from the target; tombstones prune automatically on writes past the store
+`tombstone_retention_seconds` window (default 30 days), and
+`pruneTombstones(options)` runs the prune explicitly, backfilling a deletion
+time onto tombstones recorded before timestamps existed.
 
 ## Streaming chat
 
@@ -542,8 +609,9 @@ contains stream controls. Aborting the signal while the stream is still
 opening (waiting for provider response headers) also interrupts the
 provider request and rejects with an `AbortError`. Provider support for
 streaming and prompt cancellation depends on the configured provider and
-transport; a custom Lua provider that ignores cancellation stops only at
-the next step boundary.
+transport; a custom Lua provider that ignores cancellation stops at the
+next step boundary, where its late result is discarded with an explicit
+cancelled or timeout error instead of being delivered.
 
 ### Cross-provider chat options
 
@@ -559,7 +627,10 @@ support fails explicitly rather than being silently ignored:
 | `seed`              | Yes    | No     | No                    | Yes                   |
 | `stop`              | Yes    | No     | No                    | Yes                   |
 
-Provider-specific options continue to live under the `options` key, e.g.
+On Anthropic and OpenAI-compatible, `max_output_tokens` and the
+provider-specific `max_tokens` name the same field: pass one, or the same
+value for both; differing values fail explicitly. Provider-specific
+options continue to live under the `options` key, e.g.
 `{ options: { num_ctx: 4096 } }` for Ollama generation options.
 
 ### Retry policy
@@ -755,7 +826,11 @@ separate Runtime instances when independent native execution is required.
 `closed`.
 
 Provider and native-operation failures reject as `AitherError` values with a
-`code`. JavaScript-side lifecycle and argument checks can reject with standard
+`code`. A provider connection failure names the configured provider host and
+the next step, for example `Could not connect to provider ollama at
+127.0.0.1:11434. Check that the provider is running and reachable, and that
+base_url in the host configuration points at it, then retry.` JavaScript-side
+lifecycle and argument checks can reject with standard
 `Error` or `TypeError` values. A stream aborted through its signal rejects with
 an `AbortError` whose code is `ABORT_ERR`. Errors are not converted into empty
 results.
@@ -814,6 +889,14 @@ deno test --no-check --allow-ffi --allow-read --allow-env tests
 3. The prebuilt addon in the installed platform package, or the corresponding
    local `platforms/<platform>/prebuilds/` directory during development.
 4. `build/native/aither_napi.node` in the repository, for development.
+
+An explicitly configured `nativeAddonPath` or `AITHER_NODE_ADDON` that does
+not exist, or is not a file, fails immediately naming the path instead of
+falling through to the next candidate. Native adapter options passed to
+`createRuntime` configure the built-in Node-API adapter, so combining them
+with a supplied `adapter` fails naming the options instead of silently
+ignoring them; pass them to `new NapiAdapter(...)` and supply that adapter
+instead.
 
 Its other path options are `bootstrapPath`, `runtimeSourcePath`, `luaPath`,
 `luaCPath`, and `luaNativePath`. In an installed package, the adapter uses the

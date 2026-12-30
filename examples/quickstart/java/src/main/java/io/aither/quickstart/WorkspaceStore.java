@@ -151,6 +151,29 @@ public final class WorkspaceStore {
         return update(next -> next.documents.removeIf(document -> document.id().equals(id)));
     }
 
+    public synchronized boolean updateDocumentChunkIds(
+        String id,
+        List<String> chunkIds
+    ) throws IOException {
+        return update(next -> {
+            for (int index = 0; index < next.documents.size(); index++) {
+                StoredDocument document = next.documents.get(index);
+                if (document.id().equals(id)) {
+                    next.documents.set(index, new StoredDocument(
+                        document.id(),
+                        document.name(),
+                        document.text(),
+                        document.bytes(),
+                        document.createdAt(),
+                        List.copyOf(chunkIds)
+                    ));
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
     public synchronized long toolCallCount() {
         return state.toolCalls;
     }

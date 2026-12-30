@@ -74,14 +74,33 @@ function createAdapter(overrides = {}) {
       if (method === "persistence_status") {
         return {
           session_store: {
+            pending: 2,
+            failed: 1,
+            oldest_pending_sequence: 8,
+            last_error: "connection lost",
+            bytes: 4096,
+            max_bytes: 16777216
+          },
+          vector_store: {
             pending: 0,
             failed: 0,
-            bytes: 0
+            bytes: 128
           }
         };
       }
       if (method === "retry_persistence") {
-        return { session_store: { delivered: 1, remaining: 0 } };
+        return {
+          session_store: {
+            attempted: 1,
+            delivered: 0,
+            remaining: 2,
+            last_error: "connection lost"
+          },
+          vector_store: { attempted: 0, delivered: 0, remaining: 0 }
+        };
+      }
+      if (method === "retrieve" || method === "embed_many") {
+        return [];
       }
       if (method === "next_chat_stream") {
         return { type: "completed", response: { model: "fake" } };
@@ -209,9 +228,27 @@ test("runtime exposes typed Aitheron and persistence operations", async () => {
   assert.equal(response.message.content, "remembered");
   await aitheron.clearHistory();
   const statuses = await runtime.persistenceStatus();
-  assert.equal(statuses.session_store.pending, 0);
+  assert.deepEqual(statuses, {
+    session_store: {
+      pending: 2,
+      failed: 1,
+      oldest_pending_sequence: 8,
+      last_error: "connection lost",
+      bytes: 4096,
+      max_bytes: 16777216
+    },
+    vector_store: { pending: 0, failed: 0, bytes: 128 }
+  });
   const retry = await runtime.retryPersistence({ force: true });
-  assert.equal(retry.session_store.delivered, 1);
+  assert.deepEqual(retry, {
+    session_store: {
+      attempted: 1,
+      delivered: 0,
+      remaining: 2,
+      last_error: "connection lost"
+    },
+    vector_store: { attempted: 0, delivered: 0, remaining: 0 }
+  });
   await aitheron.close();
   await runtime.deleteAitheronSession("conversation-1");
   await runtime.close();
@@ -397,7 +434,8 @@ test("aitheron compaction and memory validation, propagation, and remember", asy
     ({ method }) => method === "aitheron_remember");
   assert.deepEqual(rememberCall.args, [
     9,
-    "The customer deploys on Friday afternoons"
+    "The customer deploys on Friday afternoons",
+    {}
   ]);
   await assert.rejects(aitheron.remember("  "), TypeError);
   await assert.rejects(aitheron.remember(42), TypeError);
@@ -1003,7 +1041,105 @@ test("adapter create failures reject as AitherError", async () => {
   );
 });
 
-test("indexDocuments and retrieve forward chunking and filter options", async () => {
+test("explicit native options with a supplied adapter fail instead of being ignored", async () => {
+  const { adapter } = createAdapter();
+  await assert.rejects(
+    createRuntime({}, { adapter, nativeAddonPath: "/tmp/aither_napi.node" }),
+    (error) => error instanceof TypeError
+      && error.message.includes("nativeAddonPath")
+      && error.message.includes("cannot be combined with a supplied adapter")
+      && error.message.includes("new NapiAdapter(...)")
+  );
+  await assert.rejects(
+    createRuntime({}, { adapter, luaPath: "/tmp/lua", bootstrapPath: "/tmp/b.lua" }),
+    /luaPath, bootstrapPath|bootstrapPath, luaPath/
+  );
+  await assert.rejects(
+    createRuntime({}, { adapter, nativeAddonpath: "/tmp/aither_napi.node" }),
+    /Unknown createRuntime option: nativeAddonpath/
+  );
+});
+
+test("retrieve without a positive integer limit fails before the adapter", async () => {
+  const { adapter, calls } = createAdapter();
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+
+  await assert.rejects(runtime.retrieve("hello"), /options are required/);
+  await assert.rejects(runtime.retrieve("hello", {}), /limit is required/);
+  await assert.rejects(runtime.retrieve("hello", { limit: 0 }), /positive integer/);
+  await assert.rejects(runtime.retrieve("hello", { limit: 1.5 }), /positive integer/);
+  await assert.rejects(
+    runtime.retrieve("hello", { limit: 3, hybrid: true }),
+    /Unknown retrieve option: hybrid/
+  );
+  assert.equal(calls.some(({ method }) => method === "retrieve"), false);
+  await runtime.close();
+});
+
+test("connection errors name the provider host and the next step", async () => {
+  const failure = new Error("chat: transport: connection failed");
+  failure.code = "LUA_ERROR";
+  const { adapter } = createAdapter({
+    invoke: async (_handle, method) => {
+      if (method === "chat") {
+        throw failure;
+      }
+      return null;
+    }
+  });
+  const runtime = await AitherRuntime.create(
+    { chat: { provider: "ollama", model: "llama3.2:latest" } },
+    { adapter }
+  );
+  await runtime.start();
+
+  await assert.rejects(
+    runtime.chat([{ role: "user", content: "hi" }]),
+    (error) => error instanceof AitherError
+      && error.code === "transport"
+      && error.message.includes("ollama at 127.0.0.1:11434")
+      && error.message.includes("Check that the provider is running")
+      && error.message.includes("base_url")
+  );
+  await runtime.close();
+});
+
+test("connection errors name an explicit base_url host without its credentials", async () => {
+  const failure = new Error("embed: transport: name resolution failed");
+  failure.code = "LUA_ERROR";
+  const { adapter } = createAdapter({
+    invoke: async (_handle, method) => {
+      if (method === "embed") {
+        throw failure;
+      }
+      return null;
+    }
+  });
+  const runtime = await AitherRuntime.create(
+    {
+      embedding: {
+        provider: "openai_compatible",
+        model: "embed",
+        base_url: "https://user:secret@embed.example.test:8443/v1?key=secret"
+      }
+    },
+    { adapter }
+  );
+  await runtime.start();
+
+  await assert.rejects(
+    runtime.embed("hello"),
+    (error) => error instanceof AitherError
+      && error.code === "transport"
+      && error.message.includes(
+        "openai_compatible at embed.example.test:8443")
+      && !error.message.includes("secret")
+  );
+  await runtime.close();
+});
+
+test("indexDocuments and retrieve forward chunking, filter, and min_score options", async () => {
   const { adapter, calls } = createAdapter();
   const runtime = await AitherRuntime.create({}, { adapter });
   await runtime.start();
@@ -1012,7 +1148,11 @@ test("indexDocuments and retrieve forward chunking and filter options", async ()
     [{ id: "doc-1", text: "hello", metadata: { tenant: "acme" } }],
     { chunking: { max_chars: 100, overlap_chars: 10 }, embedding_batch_size: 4 }
   );
-  await runtime.retrieve("hello", { limit: 3, filter: { tenant: "acme" } });
+  await runtime.retrieve("hello", {
+    limit: 3,
+    filter: { tenant: "acme" },
+    min_score: 0.5
+  });
   await runtime.close();
 
   assert.deepEqual(
@@ -1027,8 +1167,59 @@ test("indexDocuments and retrieve forward chunking and filter options", async ()
       },
       {
         method: "retrieve",
-        args: ["hello", { limit: 3, filter: { tenant: "acme" } }]
+        args: ["hello", { limit: 3, filter: { tenant: "acme" }, min_score: 0.5 }]
       }
+    ]
+  );
+});
+
+test("empty embedMany and retrieve results normalize to empty arrays", async () => {
+  // An empty Lua table crosses the native boundary as an empty
+  // object; the typed surface promises arrays.
+  const { adapter } = createAdapter({
+    invoke: async () => ({})
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+  assert.deepEqual(await runtime.embedMany([]), []);
+  assert.deepEqual(
+    await runtime.retrieve("nothing", { limit: 5, min_score: 2 }), []);
+  await runtime.close();
+});
+
+test("embedding migration forwards status and reindex options", async () => {
+  const { adapter, calls } = createAdapter();
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+
+  await runtime.embeddingIndexStatus({ batch_size: 8 });
+  await runtime.reindexEmbeddings({
+    source: { provider: "postgres", table_name: "old_documents", dimensions: 768 },
+    delete_stale: true,
+    batch_size: 16
+  });
+  await runtime.pruneTombstones({ retention_seconds: 60 });
+  await runtime.close();
+
+  assert.deepEqual(
+    calls.filter(({ method }) =>
+      ["embedding_index_status", "reindex_embeddings",
+        "prune_tombstones"].includes(method)),
+    [
+      { method: "embedding_index_status", args: [{ batch_size: 8 }] },
+      {
+        method: "reindex_embeddings",
+        args: [{
+          source: {
+            provider: "postgres",
+            table_name: "old_documents",
+            dimensions: 768
+          },
+          delete_stale: true,
+          batch_size: 16
+        }]
+      },
+      { method: "prune_tombstones", args: [{ retention_seconds: 60 }] }
     ]
   );
 });
@@ -1171,6 +1362,73 @@ test("runAgent rejects invalid options before opening a stream", async () => {
   await assert.rejects(
     runtime.runAgent([], { maxSteps: 0 }),
     /maxSteps/);
+  assert.ok(!calls.some(({ method }) => method === "open_agent_stream"));
+  await runtime.close();
+});
+
+test("runAgent throwing onEvent observer keeps the terminal result", async () => {
+  const events = [
+    { type: "step_started", step: 1 },
+    {
+      type: "completed",
+      step: 1,
+      response: { model: "fake", message: { role: "assistant", content: "done" } },
+      result: {
+        stop_reason: "completed",
+        steps: 1,
+        tool_calls: 0,
+        response: { model: "fake", message: { role: "assistant", content: "done" } },
+        last_response: { model: "fake", message: { role: "assistant", content: "done" } },
+        tool_messages: [],
+        messages: [],
+        usage: null,
+        error: null
+      }
+    }
+  ];
+  const { adapter } = createAdapter({
+    invoke: async (_handle, method) => {
+      if (method === "open_agent_stream") return 41;
+      if (method === "next_chat_stream") return events.shift() ?? null;
+      return null;
+    },
+    createCancellationToken: () => ({ id: 41 }),
+    registerCancellationToken: async () => {},
+    unregisterCancellationToken: async () => {},
+    cancelCancellationToken: () => {},
+    destroyCancellationToken: () => {}
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+  const result = await runtime.runAgent(
+    [{ role: "user", content: "go" }],
+    {
+      onEvent: () => {
+        throw new Error("observer boom");
+      }
+    }
+  );
+  assert.equal(result.stopReason, "completed");
+  assert.equal(result.response.message.content, "done");
+  await runtime.close();
+});
+
+test("unknown Aitheron configuration and chatOptions agent keys reject", async () => {
+  const { adapter, calls } = createAdapter({
+    createCancellationToken: () => ({ id: 1 }),
+    registerCancellationToken: async () => {},
+    unregisterCancellationToken: async () => {},
+    cancelCancellationToken: () => {},
+    destroyCancellationToken: () => {}
+  });
+  const runtime = await AitherRuntime.create({}, { adapter });
+  await runtime.start();
+  await assert.rejects(
+    runtime.createAitheron({ name: "bad", instruction: "be nice" }),
+    /Unknown Aitheron configuration option: instruction/);
+  await assert.rejects(
+    runtime.runAgent([], { chatOptions: { max_steps: 99 } }),
+    /agent run option/);
   assert.ok(!calls.some(({ method }) => method === "open_agent_stream"));
   await runtime.close();
 });

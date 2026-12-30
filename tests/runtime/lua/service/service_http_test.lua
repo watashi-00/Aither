@@ -107,6 +107,54 @@ assert(tostring(synchronous_embedding_error):find(
 ))
 async_only_runtime:stop()
 
+-- Public /readyz probes the providers, so it is rate limited: a
+-- burst of 60 probes passes, the next one is a 429 that never
+-- reaches the provider, and /healthz stays unlimited.
+local Health = require("aither.service.handlers.health")
+local readiness_probes = 0
+local rate_limited_health = Health.new({
+    status = function()
+        return "RUNNING"
+    end,
+    config = {
+        timeout = 1,
+        embedding_provider = {
+            ready_async = function()
+                readiness_probes = readiness_probes + 1
+                return true
+            end
+        }
+    }
+})
+for _ = 1, 60 do
+    local probe_status = rate_limited_health.ready(
+        { request_id = "rate-limit-test" },
+        {}
+    )
+    assert(probe_status == 200)
+end
+local limited_status, limited_body, limited_headers =
+    rate_limited_health.ready({ request_id = "rate-limit-test" }, {})
+assert(limited_status == 429)
+assert(limited_body.error.code == "rate_limited")
+assert(limited_headers["Retry-After"] == "1")
+assert(readiness_probes == 60)
+local live_status = rate_limited_health.live()
+assert(live_status == 200)
+
+-- A configured service token below 32 bytes is rejected at startup.
+local short_token_ok, short_token_error = pcall(function()
+    return HTTPServer.new(function()
+        return 200, { status = "ok" }
+    end, {
+        host = "127.0.0.1",
+        port = 0,
+        service_token = "too-short"
+    })
+end)
+assert(not short_token_ok)
+assert(tostring(short_token_error):find("between 32 and 1024 bytes", 1, true))
+
 -- Chunked indexing against a store without delete_matching is an explicit
 -- 400 chunking_unsupported, never a generic 500.
 local unchunked_runtime = Aither.new({
@@ -138,7 +186,139 @@ local chunking_status, chunking_body = unchunked_routes({
 }, {})
 assert(chunking_status == 400)
 assert(chunking_body.error.code == "chunking_unsupported")
+
+-- Reserved aither_ metadata is caller input the Runtime rejects
+-- during indexing validation; over HTTP that is a 400
+-- invalid_request naming the key, never the generic provider
+-- error, chunked or not.
+local reserved_status, reserved_body = unchunked_routes({
+    method = "POST",
+    path = "/v1/documents/index",
+    body = JSON.encode({
+        documents = JSON.array({
+            { id = "spoof", text = "spoofed chunk",
+              metadata = { aither_source_id = "victim" } }
+        })
+    })
+}, {})
+assert(reserved_status == 400)
+assert(reserved_body.error.code == "invalid_request")
+assert(reserved_body.error.message:find("aither_source_id", 1, true))
+assert(reserved_body.error.message:find("reserved for the Runtime", 1, true))
+local reserved_chunked_status, reserved_chunked_body = unchunked_routes({
+    method = "POST",
+    path = "/v1/documents/index",
+    body = JSON.encode({
+        documents = JSON.array({
+            { id = "spoof", text = "spoofed chunk",
+              metadata = { aither_chunk_index = 1 } }
+        }),
+        options = { chunking = { max_chars = 10 } }
+    })
+}, {})
+assert(reserved_chunked_status == 400)
+assert(reserved_chunked_body.error.code == "invalid_request")
+assert(reserved_chunked_body.error.message:find(
+    "aither_chunk_index", 1, true))
 unchunked_runtime:stop()
+
+-- Reindexing into a fixed-dimension store with a model that returns
+-- other dimensions is an explicit 409 with migration guidance.
+local fixed_dimension_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        supports_worker_transport = true,
+        embed_async = function()
+            return { vector = { 1, 0, 0 }, model = "new-model" }
+        end,
+        embed_many_async = function(_, inputs)
+            local responses = {}
+            for index in ipairs(inputs) do
+                responses[index] = { vector = { 1, 0, 0 }, model = "new-model" }
+            end
+            return responses
+        end
+    },
+    vector_store = {
+        dimensions = 2,
+        upsert = function() end,
+        search = function()
+            return {}
+        end,
+        scan_entries = function()
+            return { entries = {} }
+        end
+    }
+})
+fixed_dimension_runtime:start()
+local fixed_dimension_routes = Routes.new(fixed_dimension_runtime)
+local fixed_status, fixed_body = fixed_dimension_routes({
+    method = "POST",
+    path = "/v1/documents/reindex",
+    body = "{}"
+}, {})
+assert(fixed_status == 409)
+assert(fixed_body.error.code == "vector_dimension_mismatch")
+assert(fixed_body.error.message:find("new collection", 1, true))
+-- Migration batch_size is capped at the service batch limit, and a
+-- retrieve whose query dimensions do not match the store is a 409,
+-- not a generic 500.
+local capped_routes = Routes.new(fixed_dimension_runtime, {
+    max_batch_size = 4
+})
+local capped_status, capped_body = capped_routes({
+    method = "POST",
+    path = "/v1/documents/reindex",
+    body = JSON.encode({ options = { batch_size = 5 } })
+}, {})
+assert(capped_status == 400)
+assert(capped_body.error.code == "invalid_request")
+assert(capped_body.error.message:find("between 1 and 4", 1, true))
+local capped_index_status, capped_index_body = capped_routes({
+    method = "POST",
+    path = "/v1/documents/index",
+    body = JSON.encode({
+        documents = JSON.array({
+            { id = "doc", text = "hello" }
+        }),
+        options = { embedding_batch_size = 100000 }
+    })
+}, {})
+assert(capped_index_status == 400)
+assert(capped_index_body.error.message:find(
+    "embedding_batch_size must be an integer between 1 and 4", 1, true))
+
+local mismatch_retrieve_runtime = Aither.new({
+    timeout = 1,
+    embedding_provider = {
+        supports_worker_transport = true,
+        embed_async = function()
+            return { vector = { 1, 0, 0 }, model = "new-model" }
+        end
+    },
+    vector_store = {
+        dimensions = 2,
+        upsert = function() end,
+        search = function()
+            error("PostgreSQL VectorStore query dimension does not "
+                .. "match the collection", 0)
+        end,
+        scan_entries = function()
+            return { entries = {} }
+        end
+    }
+})
+mismatch_retrieve_runtime:start()
+local mismatch_retrieve_routes = Routes.new(mismatch_retrieve_runtime)
+local mismatch_status, mismatch_body = mismatch_retrieve_routes({
+    method = "POST",
+    path = "/v1/retrieve",
+    body = JSON.encode({ query = "alpha", limit = 1 })
+}, {})
+assert(mismatch_status == 409)
+assert(mismatch_body.error.code == "vector_dimension_mismatch")
+mismatch_retrieve_runtime:stop()
+fixed_dimension_runtime:stop()
 
 local sync_only_runtime = Aither.new({
     timeout = 1,
@@ -708,12 +888,14 @@ status, response = post("/v1/documents/index", {
 })
 assert(status == 409 and response.error.code == "vector_store_capacity_exceeded")
 
+-- The in-memory store accepts mixed dimensions, so this fails on
+-- capacity (the store already holds two documents), not dimensions.
 status, response = post("/v1/documents/index", {
     documents = JSON.array({
         { id = "wrong-dimensions", text = "different-dimension" }
     })
 })
-assert(status == 409 and response.error.code == "vector_dimension_mismatch")
+assert(status == 409 and response.error.code == "vector_store_capacity_exceeded")
 
 status, response = post("/v1/retrieve", {
     query = "second",
@@ -739,10 +921,81 @@ status, response = post("/v1/retrieve", {
 })
 assert(status == 400 and response.error.code == "invalid_request")
 
+-- min_score thresholds in the store's own scale; unknown fields are
+-- rejected instead of silently ignored.
+status, response = post("/v1/retrieve", {
+    query = "second",
+    limit = 2,
+    min_score = -100
+})
+assert(status == 200 and #response.results == 2)
+status, response = post("/v1/retrieve", {
+    query = "second",
+    limit = 2,
+    min_score = 100
+})
+assert(status == 200 and #response.results == 0)
+status, response = post("/v1/retrieve", {
+    query = "second",
+    limit = 2,
+    min_score = "high"
+})
+assert(status == 400 and response.error.code == "invalid_request")
+status, response = post("/v1/retrieve", {
+    query = "second",
+    limit = 2,
+    hybrid = true
+})
+assert(status == 400 and response.error.code == "invalid_request")
+assert(response.error.message:find("hybrid", 1, true))
+
+status, response = post("/v1/documents/embedding-index-status", {})
+assert(status == 200)
+assert(response.model == "service-test-model")
+assert(response.dimensions == 2)
+assert(response.total == 2 and response.matching == 2)
+assert(response.stale == 0 and JSON.is_array(response.stale_models))
+assert(response.tombstones == 0)
+assert(response.target_accepts_dimensions == true)
+
+status, response = post("/v1/documents/reindex", {
+    options = { batch_size = 1 }
+})
+assert(status == 200)
+assert(response.scanned == 2 and response.reindexed == 0)
+assert(response.skipped_matching == 2 and response.deleted_stale == 0)
+assert(response.skipped_tombstoned == 0)
+
+status, response = post("/v1/documents/reindex", {
+    options = { source = { provider = "postgres" } }
+})
+assert(status == 400 and response.error.code == "invalid_request")
+assert(response.error.message:find("embedded Runtime", 1, true))
+
 status, response = post("/v1/documents/delete", {
     ids = JSON.array({ "first", "second" })
 })
 assert(status == 200 and response.deleted == 2)
+
+-- Tombstones from the delete above are visible in status and prune
+-- only past the retention window.
+status, response = post("/v1/documents/embedding-index-status", {})
+assert(status == 200 and response.tombstones == 2)
+status, response = post("/v1/documents/prune-tombstones", {
+    options = { retention_seconds = 100000000 }
+})
+assert(status == 200 and response.pruned == 0)
+assert(response.backfilled == 0)
+status, response = post("/v1/documents/prune-tombstones", {
+    options = { retention_seconds = -1 }
+})
+assert(status == 400 and response.error.code == "invalid_request")
+status, response = post("/v1/documents/prune-tombstones", {
+    options = { retention_seconds = 0 }
+})
+assert(status == 200 and response.pruned == 2)
+status, response = post("/v1/documents/embedding-index-status", {})
+assert(status == 200 and response.tombstones == 0)
 
 status, response = post("/v1/documents/delete", {
     ids = JSON.array({ "first", "first" })
@@ -825,7 +1078,7 @@ assert(status == 400 and response.error.code == "invalid_request")
 status, response = post("/v1/chat", {
     messages = JSON.array({ { role = "user", content = { "multimodal" } } })
 })
-assert(status == 400 and response.error.code == "invalid_request")
+assert(status == 400 and response.error.code == "invalid_content")
 status, response = post("/v1/chat", {
     messages = JSON.array({ { role = "user", content = "x" } }),
     options = { tools = JSON.array() }
@@ -859,7 +1112,7 @@ status, response = chat_routes({
     path = "/v1/chat",
     body = oversized_chat
 }, {})
-assert(status == 400 and response.error.message:find("aggregate content size", 1, true))
+assert(status == 400 and response.error.message:find("aggregate text size", 1, true))
 
 status, response = post("/v1/chat", {
     messages = JSON.array({ { role = "user", content = "provider-failure" } })
@@ -1290,7 +1543,7 @@ local external_server = HTTPServer.new(
         request_timeout_ms = 1000,
         metrics = external_metrics,
         log_format = "keyvalue",
-        service_token = "service-test-token"
+        service_token = "service-test-token-0123456789abcdef"
     }
 )
 local external_pool = NativeTransport.new_worker_pool(1, 1, 8)
@@ -1313,6 +1566,26 @@ status, response = exchange(
     external_pool
 )
 assert(status == 200 and response.status == "ok")
+-- A query string on a public probe must not break routing or turn the
+-- request into an authenticated one.
+status, response = exchange(
+    "GET /healthz?probe=1 HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. external_port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "external health check with query string",
+    external_server,
+    external_pool
+)
+assert(status == 200 and response.status == "ok")
+status, response = exchange(
+    "GET /readyz?probe=1 HTTP/1.1\r\n"
+        .. "Host: 127.0.0.1:" .. external_port .. "\r\n"
+        .. "Content-Length: 0\r\n\r\n",
+    "external readiness check with query string",
+    external_server,
+    external_pool
+)
+assert(status == 200 and response.status == "ready")
 local external_chat_body = JSON.encode({
     messages = JSON.array({ { role = "user", content = "authorized-chat" } })
 })
@@ -1332,7 +1605,7 @@ assert(status == 401 and response.error.code == "unauthorized")
 status, response = exchange(
     "POST /v1/chat HTTP/1.1\r\n"
         .. "Host: 127.0.0.1:" .. external_port .. "\r\n"
-        .. "Authorization: Bearer service-test-token\r\n"
+        .. "Authorization: Bearer service-test-token-0123456789abcdef\r\n"
         .. "Content-Type: application/json\r\n"
         .. "Content-Length: " .. #external_chat_body .. "\r\n\r\n"
         .. external_chat_body,
@@ -1437,6 +1710,36 @@ for _, route in ipairs({ "/v1/chat", "/v1/chat/stream" }) do
     assert(elapsed < 1500,
         "disconnect did not cancel the in-flight provider call for "
             .. route .. " (took " .. elapsed .. " ms)")
+end
+
+-- The same disconnect contract covers retrieval: the query embedding
+-- is cancelled in flight instead of running to the provider delay.
+do
+    local retrieve_body = JSON.encode({ query = "slow", limit = 1 })
+    local client = NativeTransport.open_tcp("127.0.0.1", port, 1000)
+    client:send(
+        "POST /v1/retrieve HTTP/1.1\r\n"
+            .. "Host: 127.0.0.1:" .. port .. "\r\n"
+            .. "Content-Type: application/json\r\n"
+            .. "Content-Length: " .. #retrieve_body .. "\r\n\r\n"
+            .. retrieve_body,
+        1000
+    )
+    local disconnect_started = NativeTransport.monotonic_ms()
+    client:close()
+    local deadline = disconnect_started + 2000
+    while server.active_count > 0
+        and NativeTransport.monotonic_ms() < deadline do
+        server:serve_once()
+        delayed_provider_server:serve_once()
+        NativeTransport.sleep_ms(5)
+    end
+    local elapsed = NativeTransport.monotonic_ms() - disconnect_started
+    assert(server.active_count == 0,
+        "disconnected retrieve task did not finish")
+    assert(elapsed < 350,
+        "disconnect did not cancel the in-flight query embedding (took "
+            .. elapsed .. " ms)")
 end
 
 local all_service_logs = captured_json_logs .. captured_keyvalue_logs

@@ -65,10 +65,13 @@ function Documents.new(runtime, max_batch_size)
                 end
             end
             if payload.options.embedding_batch_size ~= nil
-                and not Validation.is_positive_integer(
-                    payload.options.embedding_batch_size) then
+                and (not Validation.is_positive_integer(
+                        payload.options.embedding_batch_size)
+                    or payload.options.embedding_batch_size
+                        > max_batch_size) then
                 return Utils.error_response(400, "invalid_request",
-                    "options.embedding_batch_size must be a positive integer")
+                    "options.embedding_batch_size must be an integer "
+                        .. "between 1 and " .. max_batch_size)
             end
             local chunking = payload.options.chunking
             if chunking ~= nil then
@@ -124,6 +127,21 @@ function Documents.new(runtime, max_batch_size)
                     "chunking_unsupported",
                     "Configured VectorStore does not support chunked indexing"
                 )
+            end
+            -- Reserved aither_ metadata keys are rejected by the
+            -- Runtime's indexing validation, which owns the rule;
+            -- the handler only maps that caller input error to a
+            -- 400 instead of letting it fall through to the generic
+            -- provider error. The validation message is reused
+            -- without its source location prefix.
+            local reserved_start = type(indexed) == "string"
+                and indexed:find("Document", 1, true)
+                or nil
+            if reserved_start
+                and indexed:find(
+                    "is reserved for the Runtime", reserved_start, true) then
+                return Utils.error_response(
+                    400, "invalid_request", indexed:sub(reserved_start))
             end
             error(indexed, 0)
         end

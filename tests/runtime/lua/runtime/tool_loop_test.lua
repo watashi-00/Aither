@@ -560,14 +560,20 @@ local sse_source = {
     close = function() end
 }
 local sse = ChatCommon.sse_stream(sse_source, nil, "/v1/chat/stream")
+local started_frame = sse:next()
+local finished_frame = sse:next()
 local delta_frame = sse:next()
 local second_delta_frame = sse:next()
 local completed_frame = sse:next()
+assert(started_frame:find("event: tool_call_started", 1, true))
+assert(finished_frame:find("event: tool_call_finished", 1, true))
 assert(delta_frame:find("event: delta", 1, true))
 assert(second_delta_frame:find("event: delta", 1, true))
 assert(completed_frame:find("event: completed", 1, true))
-assert(not delta_frame:find("tool_call", 1, true))
-assert(not completed_frame:find("tool_call", 1, true))
+-- Tool lifecycle frames carry identity only, never arguments or
+-- results.
+assert(not started_frame:find("input-secret", 1, true))
+assert(not finished_frame:find("output-secret", 1, true))
 streaming_runtime:stop()
 
 local concurrent_runtime = Aither.new({
@@ -624,7 +630,25 @@ local concurrent_stream_b = concurrent_runtime:chat_stream({
 assert(concurrent_stream_a:next().id == "call-a")
 assert(concurrent_stream_b:next().id == "call-b")
 assert(concurrent_stream_a:next().id == "call-a")
+-- tool_events() is the Runtime-wide log in recording order:
+-- interleaved streams keep each other's events instead of the most
+-- recently opened stream clobbering the view.
+local function recorded_tool_events(runtime)
+    local seen = {}
+    for _, event in ipairs(runtime:tool_events()) do
+        seen[event.id .. ":" .. event.type] = true
+    end
+    return seen
+end
+local interleaved_events = recorded_tool_events(concurrent_runtime)
+assert(interleaved_events["call-a:tool_call_started"])
+assert(interleaved_events["call-a:tool_call_finished"])
+assert(interleaved_events["call-b:tool_call_started"])
+assert(not interleaved_events["call-b:tool_call_finished"])
 assert(concurrent_stream_b:next().id == "call-b")
+interleaved_events = recorded_tool_events(concurrent_runtime)
+assert(interleaved_events["call-a:tool_call_finished"])
+assert(interleaved_events["call-b:tool_call_finished"])
 concurrent_stream_a:close()
 concurrent_stream_b:close()
 concurrent_runtime:stop()

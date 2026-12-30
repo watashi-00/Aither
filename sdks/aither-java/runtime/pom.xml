@@ -4,10 +4,10 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
     <name>Aither Java SDK</name>
-    <description>Java SDK for the embeddable Aither AI Runtime.</description>
-    <url>https://github.com/watashi-00/Aither</url>
+    <description>Embeddable LLM runtime for Java: chat, streaming, tools, embeddings and RAG inside the JVM, no Python.</description>
+    <url>https://aither-site.pages.dev/docs/java-sdk/</url>
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -36,6 +36,14 @@
         <tag>HEAD</tag>
     </scm>
     <dependencies>
+        <!-- Nullability annotations only (CLASS retention): the public
+             API is @NullMarked with @Nullable where null is part of
+             the contract. No runtime behavior depends on it. -->
+        <dependency>
+            <groupId>org.jspecify</groupId>
+            <artifactId>jspecify</artifactId>
+            <version>1.0.0</version>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

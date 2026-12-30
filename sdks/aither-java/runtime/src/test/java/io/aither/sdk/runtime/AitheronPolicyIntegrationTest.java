@@ -9,6 +9,7 @@ import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatProviderConfig;
 import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.embedding.EmbeddingProviderConfig;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.retrieval.VectorStoreConfig;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,7 +33,7 @@ final class AitheronPolicyIntegrationTest {
             .start()) {
 
             assertThrows(
-                IllegalStateException.class,
+                AitherException.class,
                 () -> runtime.createAitheron(AitheronConfig.builder()
                     .name("agent-with-unknown-provider")
                     .instructions("instructions")
@@ -184,7 +185,7 @@ final class AitheronPolicyIntegrationTest {
             .start()) {
 
             assertThrows(
-                IllegalStateException.class,
+                AitherException.class,
                 () -> runtime.createAitheron(AitheronConfig.builder()
                     .name("agent-with-unknown-counter")
                     .instructions("instructions")
@@ -279,7 +280,7 @@ final class AitheronPolicyIntegrationTest {
                     .build())
                 .build());
             assertThrows(
-                IllegalStateException.class,
+                AitherException.class,
                 () -> readOnly.remember("must be refused"));
 
             // Without memory declared, remember fails and the snapshot
@@ -289,7 +290,7 @@ final class AitheronPolicyIntegrationTest {
                 .instructions("instructions")
                 .build());
             assertThrows(
-                IllegalStateException.class,
+                AitherException.class,
                 () -> plain.remember("must be refused"));
             Map<String, Object> plainSnapshot = plain.contextUsageSnapshot();
             assertTrue(!plainSnapshot.containsKey("compaction"));

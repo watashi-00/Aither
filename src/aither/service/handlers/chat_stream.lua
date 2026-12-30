@@ -15,17 +15,21 @@ function ChatStream.new(runtime, metrics)
             )
         end
 
-        local messages, options, validation_error =
-            ChatCommon.validate_request(request, provider.service_option_allowlist)
-        if not messages then
-            return Utils.error_response(400, "invalid_request", validation_error)
+        local spec, code, validation_error = ChatCommon.validate_request(
+            request, provider, runtime, "stream")
+        if not spec then
+            return Utils.error_response(400, code, validation_error)
+        end
+        local scope_status, scope_body, scope_headers =
+            ChatCommon.tools_scope_error(request, spec)
+        if scope_status then
+            return scope_status, scope_body, scope_headers
         end
 
         local ok, stream = pcall(
             ChatCommon.open_stream,
             runtime,
-            messages,
-            options,
+            spec,
             transport
         )
         if not ok then

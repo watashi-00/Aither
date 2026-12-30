@@ -1,8 +1,13 @@
 local Content = require("aither.core.chat.content")
 local Contract = require("aither.core.chat.contract")
 local ChatStream = require("aither.core.chat.stream")
+local Cancellation = require("aither.transport.cancellation")
 
 local Chat = {}
+
+local function provider_name(provider)
+    return provider.provider_name or provider.model or "chat"
+end
 
 ---@param config AitherConfig|AitherChatConfig
 ---@param messages AitherChatMessage[]
@@ -24,10 +29,16 @@ function Chat.complete(config, messages, options, validated)
         Content.validate_provider_support(provider, messages)
     end
 
-    local response = provider:chat(
-        messages,
-        Contract.copy_options(options, config.timeout)
-    )
+    local call_options = Cancellation.with_predicate(
+        Contract.copy_options(options, config.timeout))
+    -- A custom provider that ignores its options cannot be interrupted
+    -- mid-call; the boundary checks keep a cancelled or over-deadline
+    -- call from handing back a silent late success.
+    Cancellation.check(call_options, provider_name(provider))
+    local started_ms = Cancellation.now_ms(call_options)
+    local response = provider:chat(messages, call_options)
+    Cancellation.check_boundary(
+        call_options, provider_name(provider), started_ms)
     return Contract.validate_response(response)
 end
 
@@ -51,10 +62,35 @@ function Chat.open_stream(config, messages, options, validated)
         Content.validate_provider_support(provider, messages)
     end
 
-    return ChatStream.new(provider:chat_stream(
-        messages,
-        Contract.copy_options(options, config.timeout, config.total_timeout)
-    ))
+    local call_options = Cancellation.with_predicate(Contract.copy_options(
+        options, config.timeout, config.total_timeout))
+    Cancellation.check(call_options, provider_name(provider))
+    local started_ms = Cancellation.now_ms(call_options)
+    local source = provider:chat_stream(messages, call_options)
+    local ok, stream = pcall(
+        ChatStream.new, source, call_options, provider_name(provider),
+        started_ms)
+    if not ok then
+        if type(source) == "table" and type(source.close) == "function" then
+            pcall(function()
+                source:close()
+            end)
+        end
+        error(stream, 0)
+    end
+    -- Cancellation or the deadline landing while the provider opened
+    -- the stream closes it instead of delivering its first event.
+    local boundary_ok, boundary_error = pcall(function()
+        Cancellation.check_boundary(
+            call_options, provider_name(provider), started_ms)
+    end)
+    if not boundary_ok then
+        pcall(function()
+            stream:close()
+        end)
+        error(boundary_error, 0)
+    end
+    return stream
 end
 
 return Chat

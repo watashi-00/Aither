@@ -18,6 +18,31 @@ assert(request.path == "/v1/chat")
 assert(request.headers["content-type"] == "application/json")
 assert(request.body == "{}")
 
+assert(request.query == nil)
+
+-- A query string must not leak into the path routing and auth compare
+-- against, so public probes such as /healthz?probe=1 stay public.
+local health = assert(parse(
+    "GET /healthz?probe=1 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n"
+))
+assert(health.path == "/healthz", health.path)
+assert(health.query == "probe=1", tostring(health.query))
+
+local ready = assert(parse(
+    "GET /readyz? HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n"
+))
+assert(ready.path == "/readyz" and ready.query == "")
+
+local health_line = assert(HTTPParser.parse_request_line(
+    "GET /healthz?probe=1 HTTP/1.1"
+))
+assert(health_line.path == "/healthz" and health_line.query == "probe=1")
+
+local no_path, no_path_status = parse(
+    "GET ?probe=1 HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n"
+)
+assert(no_path == nil and no_path_status == 400)
+
 local incomplete, incomplete_status = parse("GET /healthz HTTP/1.1\r\n")
 assert(incomplete == nil and incomplete_status == 400)
 

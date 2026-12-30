@@ -1,12 +1,36 @@
 local Aither = require("aither")
 
+-- Every host configuration key the SDKs may send. Unknown keys fail
+-- here instead of being silently dropped, so a typo cannot quietly
+-- discard the declared limit, provider, or policy.
+local HOST_CONFIG_KEYS = {
+    aitherons_enabled = true,
+    max_resident_aitherons = true,
+    max_aitheron_history_turns = true,
+    timeout = true,
+    total_timeout = true,
+    concurrency = true,
+    limits = true,
+    max_tool_steps = true,
+    max_tool_result_bytes = true,
+    token_counter = true,
+    observability = true,
+    tools = true,
+    chat_providers = true,
+    chat = true,
+    embedding = true,
+    vector_store = true,
+    session_store = true
+}
+
 return function(config)
     if type(config) ~= "table" then
         error("Host configuration must be a table", 2)
     end
-    for _, key in ipairs({ "agentic", "max_resident_agents", "max_agents", "debug", "events" }) do
-        if config[key] ~= nil then
-            error(key .. " is not a supported host configuration option", 2)
+    for key in pairs(config) do
+        if not HOST_CONFIG_KEYS[key] then
+            error(tostring(key)
+                .. " is not a supported host configuration option", 2)
         end
     end
 

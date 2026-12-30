@@ -12,7 +12,7 @@ independent capabilities.
 | Ollama | Yes | Yes | Yes | Local by default; optional Ollama Cloud |
 | OpenAI | Yes | Yes | Yes | Responses API for chat; Embeddings API for vectors |
 | Anthropic | Yes | Yes | No | Messages API; model-supported tools and structured output |
-| OpenAI-compatible | Yes | Yes | No | Chat Completions API at a configurable `base_url` |
+| OpenAI-compatible | Yes | Yes | Yes | Chat Completions and Embeddings APIs at a configurable `base_url` |
 | Fake | Yes | Yes | Yes | Deterministic scripted provider for tests; no network. See [testing](testing.md) |
 
 Streaming support and request features are provider-specific. Unsupported
@@ -35,7 +35,10 @@ across the bundled chat providers:
 Each provider declares which neutral options it supports via
 `supported_chat_options`. Requesting a neutral option the provider does not
 support fails explicitly with `Unsupported chat option: <name>` rather than
-being silently ignored.
+being silently ignored. On Anthropic and OpenAI-compatible,
+`max_output_tokens` and the provider-specific `max_tokens` name the same
+payload field: pass one of them, or the same value for both. Differing
+values fail explicitly instead of one silently winning.
 
 Provider-specific generation options live under the `options` sub-table (each
 provider's `GENERATION_OPTIONS`). For example, Ollama generation options such as
@@ -67,7 +70,7 @@ form, unchanged) or an array of provider-neutral typed parts:
 | --- | --- | --- |
 | `text` | `text` | any |
 | `image` | `media_type` + base64 `data`, or https `url` | user |
-| `audio` | `media_type` + base64 `data` | user |
+| `audio` | `media_type` (`audio/wav`, `audio/x-wav`, `audio/mpeg`, or `audio/mp3`) + base64 `data` | user |
 | `reasoning` | `text?`, `provider?`, `provider_state?` | assistant |
 
 Inline media is at most 5 MiB decoded per part and 32 parts per
@@ -102,8 +105,10 @@ Reasoning text, provider state, and inline media data are excluded
 from observability event payloads even when payload capture is opted
 in, and from recorded fixtures (see [testing](testing.md)). They are
 also excluded from compaction summaries and memory queries. The
-standalone HTTP service stays text-only: it rejects multimodal input
-and strips reasoning from its responses and SSE stream.
+standalone HTTP service accepts text, image, and audio parts within
+its request limits, refuses reasoning parts explicitly with
+`unsupported_content`, and strips reasoning from its responses and
+SSE stream; see [service.md](service.md).
 
 Java hosts build parts with `ContentPart` factories and read them with
 `ChatMessage.parts()` / `textContent()`; JavaScript hosts use the
@@ -178,8 +183,17 @@ Semantics:
   carries a cancellation signal (for example a JavaScript `AbortSignal` or a
   cancelled Java future), cancelling closes the in-flight provider socket,
   interrupts retry backoff, and prevents any further attempt. Retry backoff
-  inside asynchronous worker-pool executions carries no cancellation token,
-  so cancellation there takes effect after the backoff ends.
+  inside asynchronous worker-pool executions and standalone service calls
+  observes the execution or disconnect predicate between sleep slices, so
+  cancellation there also stops the backoff instead of waiting it out. A
+  custom provider that ignores its options cannot be interrupted mid-call;
+  a result it produces after cancellation or the total deadline is
+  discarded with an explicit `cancelled` or `timeout` error, never
+  returned as a late success and never retried or fallen back. Embedding
+  calls carry the same signal, and VectorStore operations receive the
+  reserved cancellation options plus, for adapters declaring
+  `supports_worker_transport`, the worker transport; see the
+  [retrieval guide](retrieval.md#cancellation).
 - **Circuit breaker** state is per configured provider. Consecutive
   retryable failures open it at `failure_threshold`; after `reset_timeout`
   seconds it becomes half-open and admits `half_open_max_calls` probes. A
@@ -342,12 +356,13 @@ local provider = OpenAIChat.new({
 
 ## OpenAI-compatible
 
-The `openai_compatible` provider speaks the Chat Completions API and is
-separate from the OpenAI Responses adapter above. Point `base_url` at any
-compatible endpoint (hosted gateways, local servers such as llama.cpp or
-vLLM); it defaults to `https://api.openai.com/v1`. `api_key` is optional
-and is sent as a bearer token when configured; keys over HTTP are allowed
-only for loopback URLs.
+The `openai_compatible` provider speaks the Chat Completions and
+Embeddings APIs and is separate from the OpenAI Responses adapter above.
+Point `base_url` at any compatible endpoint (hosted gateways, local
+servers such as llama.cpp or vLLM); it defaults to
+`https://api.openai.com/v1`. `api_key` is optional and is sent as a
+bearer token when configured; keys over HTTP are allowed only for
+loopback URLs.
 
 ```lua
 local CompatibleChat = require("aither.providers.openai_compatible.chat")
@@ -359,21 +374,56 @@ local provider = CompatibleChat.new({
 })
 ```
 
-Supported subset: text, image, and wav/mp3 audio messages, reasoning
-content, streaming SSE with fragmented tool-call deltas, Runtime function
-tools, token usage (streaming requests ask for the final usage chunk via
-`stream_options.include_usage`), and structured output through
-`response_format` JSON Schema (`strict = false`). Servers that do not
-implement part of this subset fail explicitly at request time.
-Embeddings are not exposed by this provider; use the OpenAI or Ollama
-embedding adapters, or a host provider.
+Supported chat subset: text, image, and wav/mp3 audio messages,
+reasoning content, streaming SSE with fragmented tool-call deltas,
+Runtime function tools, token usage (streaming requests ask for the
+final usage chunk via `stream_options.include_usage`), and structured
+output through `response_format` JSON Schema (`strict = false`).
+Servers that do not implement part of this subset fail explicitly at
+request time.
+
+Embeddings use the same provider name and configuration shape, through
+`POST /embeddings` under `base_url`:
+
+```lua
+local runtime = HostBootstrap({
+    embedding = {
+        provider = "openai_compatible",
+        model = "your-embedding-model",
+        base_url = "http://127.0.0.1:8080/v1"
+        -- api_key = "...", -- optional
+        -- dimensions = 768 -- optional, only when the server honors it
+    }
+})
+```
+
+The embedding adapter is tolerant of local compatible servers, which do
+not all return the full OpenAI envelope: a missing, empty, or `null`
+response `model` falls back to the configured model, and a missing or
+`null` per-item `index` means the items answer in input order (items
+that do carry `index` are restored to input order). The request omits
+`encoding_format`, since float is the Embeddings API default and strict
+local servers reject fields they do not implement, and sends
+`dimensions` only when the host configured it; a response whose vector
+size differs from the configured `dimensions` fails explicitly instead
+of silently indexing a different space. There is no client-side batch
+cap: the server enforces its own limit. Readiness checks the model list
+(`GET /models`) for the configured model, because local servers
+commonly implement the list without `GET /models/{id}`. Malformed
+responses (wrong count, duplicate or incomplete indexes, inconsistent
+dimensions, non-vector items, an error payload) still fail explicitly.
+The OpenAI adapter above keeps requiring the complete envelope from
+`api.openai.com`; point it at OpenAI and this provider at compatible
+servers.
 
 ## Anthropic
 
 The Anthropic adapter uses the versioned Messages API for text and image
 chat, thinking blocks, streaming, Runtime function tools, and JSON Schema
 output on supported models. It defaults
-to `max_tokens = 1024`; pass a larger value when needed. This API version does
+to `max_tokens = 1024`; pass a larger value when needed, either as the
+provider-neutral `max_output_tokens` or as Anthropic `max_tokens` (the
+same value for both when both are set). This API version does
 not accept `temperature`, `top_p`, or `top_k`. Anthropic embeddings are not
 supported.
 

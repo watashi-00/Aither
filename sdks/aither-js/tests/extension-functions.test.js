@@ -438,3 +438,30 @@ test("explicit declaration name overrides the field name", () => {
   assert.match(types, /export interface RecordParams \{\n  cost: EventCost;\n\}/);
   assert.match(types, /export interface SnapshotParams \{\n  cost: Cost;\n\}/);
 });
+
+test("declarations the loader rejects are rejected, not generated", () => {
+  const cases = [
+    [{ f: { params: {}, bogus: 1 } }, /unknown declaration option bogus/],
+    [{ f: { params: { x: { type: "string", bogus: true } } } },
+      /unknown type option bogus/],
+    [{ f: { params: { x: "array" } } }, /has unknown type array/],
+    [{ f: { params: { x: { type: "array" } } } },
+      /array type requires items/],
+    [{ f: { returns: { type: "table", fields: {} } } },
+      /fields must declare at least one field/],
+    [{ f: { params: { x: { type: "integer", min: 10, max: 1 } } } },
+      /min must not exceed max/],
+    [{ f: { params: { x: { type: "string", optional: "yes" } } } },
+      /optional must be a boolean/],
+    [{ f: { description: 42, params: {} } },
+      /description must be a string/],
+    [{ "bad-name": { params: {} } },
+      /function names must be valid identifiers/]
+  ];
+  for (const [invalid, pattern] of cases) {
+    assert.throws(
+      () => generateExtensionTypes("example.invalid", invalid, "Invalid"),
+      pattern
+    );
+  }
+});

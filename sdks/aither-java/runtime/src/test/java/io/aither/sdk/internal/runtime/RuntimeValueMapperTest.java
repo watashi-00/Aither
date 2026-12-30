@@ -4,8 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import io.aither.sdk.chat.ChatMessage;
 import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
+import io.aither.sdk.runtime.AgentRunResult;
+import io.aither.sdk.runtime.AgentStopReason;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,12 +39,28 @@ final class RuntimeValueMapperTest {
     }
 
     @Test
+    void mapsEmptyNativeResultLists() {
+        // An empty Lua table crosses the native boundary as an empty map.
+        assertEquals(
+            List.of(),
+            RuntimeValueMapper.readVectorSearchResults(Map.of())
+        );
+        assertEquals(List.of(), RuntimeValueMapper.readEmbeddings(Map.of()));
+        assertThrows(
+            AitherException.class,
+            () -> RuntimeValueMapper.readVectorSearchResults(
+                Map.of("document", Map.of())
+            )
+        );
+    }
+
+    @Test
     void mapsToolLifecycleStreamEvents() {
         for (String type : List.of("tool_call_started", "tool_call_finished")) {
             ChatStreamEvent event = RuntimeValueMapper.readChatStreamEvent(
                 Map.of("type", type, "id", "call-1", "name", "get_weather")
             );
-            assertEquals(type, event.type());
+            assertEquals(type, event.type().wireName());
             assertNull(event.content());
             assertNull(event.response());
         }
@@ -51,7 +72,7 @@ final class RuntimeValueMapperTest {
             Map.of("type", "delta", "content", "\n\n")
         );
 
-        assertEquals("delta", event.type());
+        assertEquals(ChatStreamEvent.Type.DELTA, event.type());
         assertEquals("\n\n", event.content());
         assertNull(event.response());
     }
@@ -62,7 +83,7 @@ final class RuntimeValueMapperTest {
             Map.of("type", "reasoning_delta", "content", "looking")
         );
 
-        assertEquals("reasoning_delta", event.type());
+        assertEquals(ChatStreamEvent.Type.REASONING_DELTA, event.type());
         assertEquals("looking", event.content());
         assertNull(event.response());
     }
@@ -75,7 +96,7 @@ final class RuntimeValueMapperTest {
             nativeChatResponse(parsed)
         );
 
-        assertEquals("assistant", response.message().role());
+        assertEquals(ChatMessage.Role.ASSISTANT, response.message().role());
         assertEquals("test-model", response.model());
         assertEquals("stop", response.finishReason());
         assertEquals(parsed, response.parsed());
@@ -113,8 +134,28 @@ final class RuntimeValueMapperTest {
 
         ChatStreamEvent streamEvent = RuntimeValueMapper.readChatStreamEvent(event);
 
-        assertEquals("completed", streamEvent.type());
+        assertEquals(ChatStreamEvent.Type.COMPLETED, streamEvent.type());
         assertEquals(parsed, streamEvent.response().parsed());
+    }
+
+    @Test
+    void mapsCancelledAgentRunResult() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("stop_reason", "cancelled");
+        result.put("steps", 1);
+        result.put("tool_calls", 0);
+        result.put("error", Map.of(
+            "code", "cancelled",
+            "message", "Agent run was cancelled"
+        ));
+
+        AgentRunResult mapped = RuntimeValueMapper.readAgentRunResult(result);
+
+        assertEquals(AgentStopReason.CANCELLED, mapped.stopReason());
+        assertEquals("cancelled", mapped.stopReason().wireName());
+        assertEquals(AitherErrorCode.CANCELLED, mapped.error().code());
+        assertEquals("cancelled", mapped.error().rawCode());
+        assertNull(mapped.response());
     }
 
     @Test
@@ -123,7 +164,7 @@ final class RuntimeValueMapperTest {
         response.remove("model");
 
         assertThrows(
-            IllegalStateException.class,
+            AitherException.class,
             () -> RuntimeValueMapper.readChatResponse(response)
         );
     }

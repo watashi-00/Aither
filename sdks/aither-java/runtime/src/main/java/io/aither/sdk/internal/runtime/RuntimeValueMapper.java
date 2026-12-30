@@ -5,7 +5,12 @@ import io.aither.sdk.chat.ChatResponse;
 import io.aither.sdk.chat.ChatStreamEvent;
 import io.aither.sdk.chat.ChatUsage;
 import io.aither.sdk.embedding.Embedding;
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import io.aither.sdk.retrieval.Document;
+import io.aither.sdk.retrieval.EmbeddingIndexStatus;
+import io.aither.sdk.retrieval.PruneTombstonesResult;
+import io.aither.sdk.retrieval.ReindexEmbeddingsResult;
 import io.aither.sdk.retrieval.VectorSearchResult;
 import io.aither.sdk.runtime.AgentApprovalRequest;
 import io.aither.sdk.runtime.AgentEvent;
@@ -15,10 +20,11 @@ import io.aither.sdk.runtime.AgentStopReason;
 import io.aither.sdk.runtime.AsyncToolResult;
 import io.aither.sdk.runtime.ObservabilityEvent;
 import io.aither.sdk.runtime.ObservabilityEventBatch;
+import io.aither.sdk.runtime.PersistenceRetryResult;
 import io.aither.sdk.runtime.PersistenceStatus;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Internal conversions between native Runtime values and SDK result types. */
@@ -39,23 +45,27 @@ public final class RuntimeValueMapper {
             // so they must not go through the non-blank requireString check.
             String content = optionalString(event.get("content"), "chat stream delta");
             if (content == null) {
-                throw new IllegalStateException("Expected a string for chat stream delta");
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a string for chat stream delta");
             }
-            return new ChatStreamEvent(type, content, null);
+            return new ChatStreamEvent(
+                ChatStreamEvent.Type.fromWireName(type), content, null);
         }
         if (type.equals("tool_call_started") || type.equals("tool_call_finished")) {
             // Tool lifecycle events pass through to the stream consumer,
             // matching the JavaScript SDK. They carry no delta content.
-            return new ChatStreamEvent(type, null, null);
+            return new ChatStreamEvent(
+                ChatStreamEvent.Type.fromWireName(type), null, null);
         }
         if (type.equals("completed")) {
             return new ChatStreamEvent(
-                type,
+                ChatStreamEvent.Type.COMPLETED,
                 null,
                 readChatResponse(event.get("response"))
             );
         }
-        throw new IllegalStateException("Unsupported chat stream event type: " + type);
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Unsupported chat stream event type: " + type);
     }
 
     /**
@@ -70,13 +80,14 @@ public final class RuntimeValueMapper {
         String role = requireString(message.get("role"), "chat message role");
         Object content = message.get("content");
         if (content == null) {
-            throw new IllegalStateException("Chat response is missing message content");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Chat response is missing message content");
         }
 
         Object rawUsage = response.get("usage");
         ChatUsage usage = rawUsage == null ? null : readUsage(rawUsage);
         return new ChatResponse(
-            new ChatMessage(role, content),
+            new ChatMessage(readRole(role), content),
             requireString(response.get("model"), "chat model"),
             optionalString(response.get("finish_reason"), "finish reason"),
             usage,
@@ -94,13 +105,15 @@ public final class RuntimeValueMapper {
         Map<?, ?> response = requireMap(result, "embedding response");
         Object rawVector = response.get("vector");
         if (!(rawVector instanceof List<?> values)) {
-            throw new IllegalStateException("Embedding response is missing its vector");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Embedding response is missing its vector");
         }
 
         List<Double> vector = new ArrayList<>(values.size());
         for (Object value : values) {
             if (!(value instanceof Number number)) {
-                throw new IllegalStateException("Embedding vector contains a non-number value");
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Embedding vector contains a non-number value");
             }
             vector.add(number.doubleValue());
         }
@@ -117,9 +130,7 @@ public final class RuntimeValueMapper {
      * @return converted embeddings in provider order
      */
     public static List<Embedding> readEmbeddings(Object result) {
-        if (!(result instanceof List<?> values)) {
-            throw new IllegalStateException("Embedding batch response must be a list");
-        }
+        List<?> values = requireList(result, "embedding batch response");
 
         List<Embedding> embeddings = new ArrayList<>(values.size());
         for (Object value : values) {
@@ -137,9 +148,7 @@ public final class RuntimeValueMapper {
     public static List<VectorSearchResult> readVectorSearchResults(
         Object result
     ) {
-        if (!(result instanceof List<?> values)) {
-            throw new IllegalStateException("VectorStore search response must be a list");
-        }
+        List<?> values = requireList(result, "VectorStore search response");
 
         List<VectorSearchResult> results = new ArrayList<>(values.size());
         for (Object value : values) {
@@ -147,11 +156,76 @@ public final class RuntimeValueMapper {
             Document document = readDocument(entry.get("document"));
             Object rawScore = entry.get("score");
             if (!(rawScore instanceof Number number) || !Double.isFinite(number.doubleValue())) {
-                throw new IllegalStateException("VectorStore search score must be finite");
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, "VectorStore search score must be finite");
             }
             results.add(new VectorSearchResult(document, number.doubleValue()));
         }
         return List.copyOf(results);
+    }
+
+    /** Converts an embedding index status returned by the Lua Runtime. */
+    public static EmbeddingIndexStatus readEmbeddingIndexStatus(Object value) {
+        Map<?, ?> status = requireMap(value, "embedding index status");
+        List<EmbeddingIndexStatus.StaleModel> staleModels = new ArrayList<>();
+        for (Object entry : requireList(
+                status.get("stale_models"), "stale embedding models")) {
+            Map<?, ?> staleModel = requireMap(entry, "stale embedding model");
+            staleModels.add(new EmbeddingIndexStatus.StaleModel(
+                requireString(staleModel.get("model"), "stale embedding model"),
+                requirePositiveInt(
+                    staleModel.get("dimensions"), "stale embedding dimensions"),
+                requirePositiveLong(staleModel.get("count"), "stale entry count")
+            ));
+        }
+        Long storeDimensions = optionalLong(
+            status.get("store_dimensions"), "store dimensions");
+        if (!(status.get("target_accepts_dimensions") instanceof Boolean accepts)) {
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
+                "Expected a boolean for target_accepts_dimensions"
+            );
+        }
+        return new EmbeddingIndexStatus(
+            requireString(status.get("model"), "embedding model"),
+            requirePositiveInt(status.get("dimensions"), "embedding dimensions"),
+            requireNonNegativeLong(status.get("total"), "total entry count"),
+            requireNonNegativeLong(status.get("matching"), "matching entry count"),
+            requireNonNegativeLong(status.get("stale"), "stale entry count"),
+            requireNonNegativeLong(status.get("tombstones"), "tombstone count"),
+            staleModels,
+            storeDimensions == null ? null
+                : requirePositiveInt(storeDimensions, "store dimensions"),
+            accepts
+        );
+    }
+
+    /** Converts a tombstone prune result returned by the Lua Runtime. */
+    public static PruneTombstonesResult readPruneTombstonesResult(
+        Object value
+    ) {
+        Map<?, ?> result = requireMap(value, "prune tombstones result");
+        return new PruneTombstonesResult(
+            requireNonNegativeLong(result.get("pruned"), "pruned count"),
+            requireNonNegativeLong(
+                result.get("backfilled"), "backfilled count")
+        );
+    }
+
+    /** Converts a reindex result returned by the Lua Runtime. */
+    public static ReindexEmbeddingsResult readReindexEmbeddingsResult(Object value) {
+        Map<?, ?> result = requireMap(value, "reindex embeddings result");
+        return new ReindexEmbeddingsResult(
+            requireString(result.get("model"), "embedding model"),
+            requirePositiveInt(result.get("dimensions"), "embedding dimensions"),
+            requireNonNegativeLong(result.get("scanned"), "scanned entry count"),
+            requireNonNegativeLong(result.get("reindexed"), "reindexed entry count"),
+            requireNonNegativeLong(
+                result.get("skipped_matching"), "skipped matching entry count"),
+            requireNonNegativeLong(
+                result.get("skipped_tombstoned"),
+                "skipped tombstoned entry count"),
+            requireNonNegativeLong(result.get("deleted_stale"), "deleted stale count")
+        );
     }
 
     /** Converts persistence status maps returned by the Lua Runtime. */
@@ -170,6 +244,7 @@ public final class RuntimeValueMapper {
                         status.get("oldest_pending_sequence"),
                         "oldest pending sequence"
                     ),
+                    optionalString(status.get("last_error"), "persistence last error"),
                     requireNonNegativeLong(status.get("bytes"), "persistence byte size"),
                     optionalLong(status.get("max_bytes"), "maximum persistence bytes")
                 )
@@ -178,23 +253,24 @@ public final class RuntimeValueMapper {
         return Map.copyOf(statuses);
     }
 
-    /** Converts retry result maps while validating their public string-keyed shape. */
-    public static Map<String, Map<String, Object>> readPersistenceRetryResults(
+    /** Converts persistence retry results returned by the Lua Runtime. */
+    public static Map<String, PersistenceRetryResult> readPersistenceRetryResults(
         Object value
     ) {
         Map<?, ?> rawResults = requireMap(value, "persistence retry results");
-        Map<String, Map<String, Object>> results = new java.util.LinkedHashMap<>();
+        Map<String, PersistenceRetryResult> results = new java.util.LinkedHashMap<>();
         for (Map.Entry<?, ?> entry : rawResults.entrySet()) {
             String capability = requireString(entry.getKey(), "persistence capability");
-            Map<?, ?> rawResult = requireMap(entry.getValue(), "persistence retry result");
-            Map<String, Object> fields = new java.util.LinkedHashMap<>();
-            for (Map.Entry<?, ?> field : rawResult.entrySet()) {
-                fields.put(
-                    requireString(field.getKey(), "persistence retry result field"),
-                    field.getValue()
-                );
-            }
-            results.put(capability, Map.copyOf(fields));
+            Map<?, ?> result = requireMap(entry.getValue(), "persistence retry result");
+            results.put(
+                capability,
+                new PersistenceRetryResult(
+                    requireNonNegativeLong(result.get("attempted"), "attempted count"),
+                    requireNonNegativeLong(result.get("delivered"), "delivered count"),
+                    requireNonNegativeLong(result.get("remaining"), "remaining count"),
+                    optionalString(result.get("last_error"), "persistence last error")
+                )
+            );
         }
         return Map.copyOf(results);
     }
@@ -212,43 +288,44 @@ public final class RuntimeValueMapper {
             event.get("step"), "agent stream event step");
         return switch (type) {
             case "step_started" -> new AgentEvent(
-                type, step, null, null, 0, null, null, null, null, null,
+                AgentEvent.Type.fromWireName(type), step, null, null, 0, null, null, null, null, null,
                 null, null, null);
             case "step_completed" -> new AgentEvent(
-                type, step, null, null, 0, null, null, null,
+                AgentEvent.Type.fromWireName(type), step, null, null, 0, null, null, null,
                 (int) requireNonNegativeLong(
                     event.get("tool_calls"), "agent step tool calls"),
                 optionalString(event.get("finish_reason"), "finish reason"),
                 null, null, null);
             case "tool_call_started" -> new AgentEvent(
-                type, step,
+                AgentEvent.Type.fromWireName(type), step,
                 requireString(event.get("id"), "tool call id"),
                 requireString(event.get("name"), "tool name"),
                 (int) requirePositiveLong(event.get("attempt"), "tool attempt"),
                 null, null, null, null, null, null, null, null);
             case "tool_call_finished" -> new AgentEvent(
-                type, step,
+                AgentEvent.Type.fromWireName(type), step,
                 requireString(event.get("id"), "tool call id"),
                 requireString(event.get("name"), "tool name"),
                 (int) requirePositiveLong(event.get("attempt"), "tool attempt"),
                 requireBoolean(event.get("ok"), "tool call outcome"),
                 requireNonNegativeLong(
                     event.get("duration_ms"), "tool call duration"),
-                optionalString(event.get("error_code"), "tool error code"),
+                readErrorCode(event.get("error_code")),
                 null, null, null, null, null);
             case "approval_requested" -> new AgentEvent(
-                type, step, null, null, 0, null, null, null, null, null,
+                AgentEvent.Type.fromWireName(type), step, null, null, 0, null, null, null, null, null,
                 readApprovalRequests(event.get("approvals"), step),
                 null, null);
             case "completed" -> new AgentEvent(
-                type, step, null, null, 0, null, null, null, null, null,
+                AgentEvent.Type.fromWireName(type), step, null, null, 0, null, null, null, null, null,
                 null,
                 readChatResponse(event.get("response")),
                 readAgentRunResult(event.get("result")));
             case "stopped" -> new AgentEvent(
-                type, step, null, null, 0, null, null, null, null, null,
+                AgentEvent.Type.fromWireName(type), step, null, null, 0, null, null, null, null, null,
                 null, null, readAgentRunResult(event.get("result")));
-            default -> throw new IllegalStateException(
+            default -> throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Unsupported agent stream event type: " + type);
         };
     }
@@ -323,7 +400,8 @@ public final class RuntimeValueMapper {
         Map<String, Object> result = new java.util.LinkedHashMap<>();
         for (Map.Entry<?, ?> entry : raw.entrySet()) {
             if (!(entry.getKey() instanceof String key)) {
-                throw new IllegalStateException(
+                throw new AitherException(
+                    AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                     description + " keys must be strings");
             }
             result.put(key, entry.getValue());
@@ -361,14 +439,16 @@ public final class RuntimeValueMapper {
 
     private static AsyncToolResult.AsyncToolState requireAsyncToolState(Object value) {
         if (!(value instanceof String state)) {
-            throw new IllegalStateException("Async tool result state must be a string");
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Async tool result state must be a string");
         }
         return switch (state) {
             case "SUCCEEDED" -> AsyncToolResult.AsyncToolState.SUCCEEDED;
             case "FAILED" -> AsyncToolResult.AsyncToolState.FAILED;
             case "TIMED_OUT" -> AsyncToolResult.AsyncToolState.TIMED_OUT;
             case "CANCELLED" -> AsyncToolResult.AsyncToolState.CANCELLED;
-            default -> throw new IllegalStateException(
+            default -> throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                 "Unsupported async tool result state: " + state
             );
         };
@@ -440,11 +520,11 @@ public final class RuntimeValueMapper {
             optionalString(event.get("model"), "event model"),
             optionalString(event.get("tool_name"), "event tool name"),
             durationMs,
-            optionalString(event.get("outcome"), "event outcome"),
-            optionalString(event.get("error_code"), "event error code"),
+            readOutcome(event.get("outcome")),
+            readErrorCode(event.get("error_code")),
             optionalLong(event.get("attempt"), "event attempt"),
             optionalString(event.get("finish_reason"), "event finish reason"),
-            optionalString(event.get("stop_reason"), "event stop reason"),
+            readStopReason(event.get("stop_reason")),
             optionalLong(event.get("steps"), "event steps"),
             optionalLong(event.get("tool_calls"), "event tool calls"),
             optionalLong(event.get("input_count"), "event input count"),
@@ -454,6 +534,36 @@ public final class RuntimeValueMapper {
             usage,
             cost,
             payload);
+    }
+
+
+    private static ChatMessage.Role readRole(String role) {
+        try {
+            return ChatMessage.Role.fromWireName(role);
+        } catch (IllegalArgumentException unknown) {
+            throw new AitherException(
+                AitherErrorCode.INVALID_RUNTIME_RESPONSE,
+                "Unsupported chat message role: " + role,
+                unknown);
+        }
+    }
+
+    private static AitherErrorCode readErrorCode(Object value) {
+        String rawCode = optionalString(value, "error code");
+        return rawCode == null
+            ? null : AitherErrorCode.fromWireName(rawCode);
+    }
+
+    private static ObservabilityEvent.Outcome readOutcome(Object value) {
+        String outcome = optionalString(value, "event outcome");
+        return outcome == null
+            ? null : ObservabilityEvent.Outcome.fromWireName(outcome);
+    }
+
+    private static AgentStopReason readStopReason(Object value) {
+        String stopReason = optionalString(value, "event stop reason");
+        return stopReason == null
+            ? null : AgentStopReason.fromWireName(stopReason);
     }
 
     /**
@@ -467,7 +577,8 @@ public final class RuntimeValueMapper {
         if (value instanceof Boolean booleanValue) {
             return booleanValue;
         }
-        throw new IllegalStateException("Expected a boolean for " + description);
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a boolean for " + description);
     }
 
     /**
@@ -487,7 +598,8 @@ public final class RuntimeValueMapper {
                 return (long)numericValue;
             }
         }
-        throw new IllegalStateException("Expected a positive integer for " + description);
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a positive integer for " + description);
     }
 
     /**
@@ -507,7 +619,8 @@ public final class RuntimeValueMapper {
                 return (long)numericValue;
             }
         }
-        throw new IllegalStateException("Expected a non-negative integer for " + description);
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a non-negative integer for " + description);
     }
 
     private static Document readDocument(Object value) {
@@ -519,7 +632,8 @@ public final class RuntimeValueMapper {
             metadata = new java.util.LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : values.entrySet()) {
                 if (!(entry.getKey() instanceof String key)) {
-                    throw new IllegalStateException(
+                    throw new AitherException(
+                        AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
                         "Document metadata keys must be strings"
                     );
                 }
@@ -537,21 +651,29 @@ public final class RuntimeValueMapper {
         if (value instanceof Map<?, ?> map) {
             return map;
         }
-        throw new IllegalStateException("Expected a map for " + description);
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a map for " + description);
     }
 
     private static List<?> requireList(Object value, String description) {
         if (value instanceof List<?> list) {
             return list;
         }
-        throw new IllegalStateException("Expected a list for " + description);
+        // An empty Lua table crosses the native boundary as an empty map,
+        // so an empty result list arrives here as Map.of().
+        if (value instanceof Map<?, ?> map && map.isEmpty()) {
+            return List.of();
+        }
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a list for " + description);
     }
 
     private static String requireString(Object value, String description) {
         if (value instanceof String string && !string.isBlank()) {
             return string;
         }
-        throw new IllegalStateException("Expected a non-empty string for " + description);
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a non-empty string for " + description);
     }
 
     private static String optionalString(Object value, String description) {
@@ -561,7 +683,8 @@ public final class RuntimeValueMapper {
         if (value instanceof String string) {
             return string;
         }
-        throw new IllegalStateException("Expected a string for " + description);
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a string for " + description);
     }
 
     private static ChatUsage readUsage(Object value) {
@@ -571,6 +694,19 @@ public final class RuntimeValueMapper {
             optionalLong(usage.get("completion_tokens"), "completion token count"),
             optionalLong(usage.get("total_tokens"), "total token count")
         );
+    }
+
+    // Dimensions cross into int-typed records; a long outside the int
+    // range must fail instead of truncating into a plausible value.
+    private static int requirePositiveInt(Object value, String description) {
+        long number = requirePositiveLong(value, description);
+        if (number > Integer.MAX_VALUE) {
+            throw new AitherException(AitherErrorCode.INVALID_RUNTIME_RESPONSE, 
+                "Expected " + description + " no greater than "
+                    + Integer.MAX_VALUE + " but got " + number
+            );
+        }
+        return (int) number;
     }
 
     private static Long optionalLong(Object value, String description) {
@@ -586,6 +722,7 @@ public final class RuntimeValueMapper {
                 return (long)numericValue;
             }
         }
-        throw new IllegalStateException("Expected a non-negative integer for " + description);
+        throw new AitherException(
+            AitherErrorCode.INVALID_RUNTIME_RESPONSE, "Expected a non-negative integer for " + description);
     }
 }

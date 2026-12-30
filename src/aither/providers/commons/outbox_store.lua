@@ -1,6 +1,9 @@
 local FileSystem = require("aither.fs")
 local JSON = require("aither.codecs.json")
 local Validation = require("aither.utils.validation")
+local Cancellation = require("aither.transport.cancellation")
+local MetadataFilter = require(
+    "aither.providers.commons.metadata_filter")
 
 local OutboxStore = {}
 
@@ -135,7 +138,8 @@ local function validate_state(state, kind)
                 error("Outbox state contains invalid session tool messages", 3)
             end
         else
-            if operation.action ~= "upsert" and operation.action ~= "delete" then
+            if operation.action ~= "upsert" and operation.action ~= "delete"
+                and operation.action ~= "delete_matching" then
                 error("Outbox state contains an unsupported vector operation", 3)
             end
             local arguments = operation.arguments
@@ -147,6 +151,12 @@ local function validate_state(state, kind)
             end
             if operation.action == "delete" and type(arguments.document_ids) ~= "table" then
                 error("Outbox state contains invalid vector document IDs", 3)
+            end
+            if operation.action == "delete_matching"
+                and (type(arguments.filter) ~= "table"
+                    or type(arguments.exclude_ids) ~= "table") then
+                error("Outbox state contains invalid delete_matching "
+                    .. "arguments", 3)
             end
         end
         previous_sequence = operation.sequence
@@ -205,9 +215,20 @@ local function operation_options(operation)
     return result
 end
 
-local function call_remote(kind, remote, operation)
+local function call_remote(kind, remote, operation, call_options)
     local arguments = operation.arguments
     local options = operation_options(operation)
+    if type(call_options) == "table" then
+        -- The synchronous first delivery attempt inside enqueue runs
+        -- under the caller's cancellation; later retries have no
+        -- caller left to cancel them and deliver as queued.
+        options = options or {}
+        options._aither_cancel_token =
+            call_options._aither_cancel_token
+        options._aither_is_cancelled =
+            call_options._aither_is_cancelled
+        options._aither_transport = call_options._aither_transport
+    end
     local ok, result, failure = pcall(function()
         if kind == "session" then
             if operation.action == "append_turn" then
@@ -226,6 +247,14 @@ local function call_remote(kind, remote, operation)
 
         if operation.action == "upsert" then
             return remote:upsert(arguments.entries, options)
+        end
+        if operation.action == "delete_matching" then
+            local exclude_ids = {}
+            for _, id in ipairs(arguments.exclude_ids) do
+                exclude_ids[id] = true
+            end
+            options.exclude_ids = exclude_ids
+            return remote:delete_matching(arguments.filter, options)
         end
         return remote:delete(arguments.document_ids, options)
     end)
@@ -363,10 +392,17 @@ function OutboxStore.new(kind, remote, options)
         if not valid then
             fail_initialization(tostring(state_error))
         end
-        if kind == "vector" and type(remote.delete) ~= "function" then
+        if kind == "vector" then
             for _, operation in ipairs(state.operations) do
-                if operation.action == "delete" then
+                if operation.action == "delete"
+                    and type(remote.delete) ~= "function" then
                     fail_initialization("Outbox state has pending deletes but remote VectorStore does not support delete")
+                end
+                if operation.action == "delete_matching"
+                    and type(remote.delete_matching) ~= "function" then
+                    fail_initialization("Outbox state has pending "
+                        .. "delete_matching operations but remote "
+                        .. "VectorStore does not support delete_matching")
                 end
             end
         end
@@ -391,7 +427,7 @@ function OutboxStore.new(kind, remote, options)
         return false, save_error
     end
 
-    local function flush(force)
+    local function flush(force, call_options)
         if closed then
             error("Outbox store is closed", 3)
         end
@@ -405,7 +441,8 @@ function OutboxStore.new(kind, remote, options)
                 break
             end
             attempted = attempted + 1
-            local succeeded, remote_error, remote_result = call_remote(kind, remote, operation)
+            local succeeded, remote_error, remote_result =
+                call_remote(kind, remote, operation, call_options)
             local next_state = copy_state(state)
             if succeeded then
                 last_delivered_sequence = operation.sequence
@@ -459,6 +496,13 @@ function OutboxStore.new(kind, remote, options)
         if closed then
             error("Outbox store is closed", 3)
         end
+        -- A call cancelled before enqueue queues nothing. Once queued,
+        -- the write is durable and a later cancel does not retract it;
+        -- only the synchronous first delivery attempt below still runs
+        -- under the caller's cancellation.
+        Cancellation.check(arguments.options, "Outbox store")
+        local call_options = arguments.options
+        arguments.options = Cancellation.strip(arguments.options)
         local stable_arguments, snapshot_error = snapshot(arguments)
         if not stable_arguments then
             return false, "Outbox operation is not JSON-serializable: " .. snapshot_error
@@ -482,8 +526,9 @@ function OutboxStore.new(kind, remote, options)
         if not saved then
             return false, save_error
         end
-        local flush_result = flush(false)
-        if kind == "vector" and action == "delete" then
+        local flush_result = flush(false, call_options)
+        if kind == "vector"
+            and (action == "delete" or action == "delete_matching") then
             if flush_result.last_delivered_sequence == sequence
                 and type(flush_result.last_delivered_result) == "number" then
                 return flush_result.last_delivered_result
@@ -545,14 +590,92 @@ function OutboxStore.new(kind, remote, options)
             })
         end
         store.search = function(_, vector, options)
+            Cancellation.check(options, "Outbox store")
             flush(false)
             return remote:search(vector, options)
+        end
+        store.dimensions = remote.dimensions
+        store.supports_metadata_filter = remote.supports_metadata_filter
+        store.supports_worker_transport =
+            remote.supports_worker_transport
+        store.supports_min_score = remote.supports_min_score
+        store.tombstone_retention_seconds =
+            remote.tombstone_retention_seconds
+        if type(remote.prune_tombstones) == "function" then
+            store.prune_tombstones = function(_, options)
+                Cancellation.check(options, "Outbox store")
+                flush(false)
+                if #state.operations > 0 then
+                    error("VectorStore outbox has " .. #state.operations
+                        .. " pending writes; retry_persistence must drain "
+                        .. "the queue before prune_tombstones can see "
+                        .. "every accepted delete", 2)
+                end
+                return remote:prune_tombstones(options)
+            end
+        end
+        if type(remote.scan_entries) == "function" then
+            store.scan_entries = function(_, options)
+                Cancellation.check(options, "Outbox store")
+                flush(false)
+                if #state.operations > 0 then
+                    error("VectorStore outbox has " .. #state.operations
+                        .. " pending writes; retry_persistence must drain "
+                        .. "the queue before scan_entries can see every "
+                        .. "accepted document", 2)
+                end
+                return remote:scan_entries(options)
+            end
         end
         if type(remote.delete) == "function" then
             store.delete = function(_, document_ids, options)
                 return enqueue("delete", {
                     document_ids = document_ids,
                     options = options
+                })
+            end
+        end
+        -- delete_matching queues like delete, so chunked indexing
+        -- stale-chunk cleanup and chunk deletion on delete_documents
+        -- keep their ordering behind queued upserts instead of the
+        -- wrapper hiding the capability. The exclude_ids set is
+        -- stored as a sorted array, the JSON form of the set.
+        if type(remote.delete_matching) == "function" then
+            store.delete_matching = function(_, filter, options)
+                local normalized = MetadataFilter.validate(
+                    filter, "Outbox VectorStore")
+                if normalized == nil then
+                    error("Outbox VectorStore delete_matching requires "
+                        .. "a filter", 2)
+                end
+                local exclude_ids = {}
+                local exclude_set = options and options.exclude_ids
+                if exclude_set ~= nil then
+                    if type(exclude_set) ~= "table" then
+                        error("Outbox VectorStore delete_matching "
+                            .. "exclude_ids must be a set of document "
+                            .. "IDs", 2)
+                    end
+                    for id in pairs(exclude_set) do
+                        if not Validation.is_non_empty_string(id) then
+                            error("Outbox VectorStore delete_matching "
+                                .. "exclude_ids must be a set of "
+                                .. "document IDs", 2)
+                        end
+                        exclude_ids[#exclude_ids + 1] = id
+                    end
+                    table.sort(exclude_ids)
+                end
+                local call_options = {}
+                for key, value in pairs(options or {}) do
+                    if key ~= "exclude_ids" then
+                        call_options[key] = value
+                    end
+                end
+                return enqueue("delete_matching", {
+                    filter = normalized,
+                    exclude_ids = JSON.array(exclude_ids),
+                    options = call_options
                 })
             end
         end
@@ -569,7 +692,15 @@ function OutboxStore.new(kind, remote, options)
             and type(retry_options.force) ~= "boolean" then
             error("Outbox retry force must be a boolean", 2)
         end
-        return flush(retry_options and retry_options.force == true)
+        local result = flush(retry_options and retry_options.force == true)
+        -- last_delivered_* is internal flush plumbing for enqueue callers;
+        -- the public retry contract is AitherPersistenceRetryResult.
+        return {
+            attempted = result.attempted,
+            delivered = result.delivered,
+            remaining = result.remaining,
+            last_error = result.last_error
+        }
     end
 
     store.status = function()

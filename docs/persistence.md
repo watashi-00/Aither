@@ -77,7 +77,10 @@ completes. `timeout` and `total_timeout` are in seconds; adapters must enforce
 both and must not silently retry. This contract has no asynchronous store
 methods and no cancellation token. Cancelling a stream before completion
 prevents the append; once the synchronous append begins, Runtime cancellation
-cannot interrupt it. Adapter failures are surfaced, with no local fallback.
+cannot interrupt it, and a cancellation that lands during the append is
+reported with the structured `cancelled` error declaring
+`history_committed` instead of returning the turn as a success. Adapter
+failures are surfaced, with no local fallback.
 
 ## Write policy and durable outbox
 
@@ -123,19 +126,27 @@ and apply their data-retention policy.
 In outbox mode, each mutation is persisted locally before it is acknowledged;
 the remote write is then attempted immediately. Failed deliveries remain
 pending and use exponential backoff capped by `retry_max_delay`. Session
-appends carry a stable persisted idempotency key; vector upserts and deletes
-are replayed in order. `Runtime:start()` attempts to recover due work after a
-restart. Hosts should call `Runtime:retry_persistence()` periodically to keep
+appends carry a stable persisted idempotency key; vector upserts, deletes,
+and `delete_matching` operations are replayed in order. `Runtime:start()`
+attempts to recover due work after a restart. Hosts should call `Runtime:retry_persistence()` periodically to keep
 retrying while idle; the core does not create a background thread. Retry
 results and pending/failure state are available through
-`Runtime:retry_persistence()` and `Runtime:persistence_status()`.
+`Runtime:retry_persistence()` and `Runtime:persistence_status()`. Both return
+a table keyed by capability (`vector_store`, `session_store`). A status entry
+carries `pending`, `failed`, `bytes`, and the optional
+`oldest_pending_sequence`, `last_error`, and `max_bytes`. A retry entry
+carries `attempted`, `delivered`, `remaining`, and the optional `last_error`;
+optional fields are absent when they have no value. The Java and JavaScript
+SDKs expose the same fields as typed `PersistenceStatus` and
+`PersistenceRetryResult` values.
 
 The outbox is not a local read fallback. Session loads still go to the
 configured remote store and fail while that session has undelivered writes.
 Vector searches always go to the remote VectorStore; pending vectors are never
-searched locally. A queued vector deletion returns zero until a remote
-deletion count is confirmed. `index_documents` counts documents accepted by
-the configured store, which in outbox mode means durably accepted locally,
+searched locally. A queued vector deletion or `delete_matching` returns zero
+until a remote deletion count is confirmed, so chunked indexing and deleting
+a chunked source keep working through the outbox, in queue order.
+`index_documents` counts documents accepted by the configured store, which in outbox mode means durably accepted locally,
 not necessarily delivered remotely yet. `clear` and `delete` session mutations
 are also queued and delivered in order.
 
@@ -185,6 +196,14 @@ An API key is sent using Qdrant's `api-key` header and requires HTTPS except
 for loopback URLs. Keep credentials in host-managed secrets. The reproducible
 Qdrant 1.20.3 integration setup is in
 [examples/runtime/persistence/qdrant](../examples/runtime/persistence/qdrant/README.md).
+
+Search uses Qdrant's approximate HNSW index by default. Setting
+`exact_search = true` in the adapter options sends Qdrant's
+`params.exact`, so every search scores all points the filter admits
+instead of traversing the index. Exact search costs a full scan per
+query; it fits small collections and measurements that need a
+reproducible ranking rather than an ANN approximation. The default
+keeps existing configurations on approximate search unchanged.
 
 ## First-party SQL decision
 
@@ -267,7 +286,13 @@ local runtime = HostBootstrap({
 
 The vector provider requires a collection dimension from 1 through 2000, the
 pgvector HNSW limit for the indexed `vector` type. Use a distinct table for
-each dimension. Search filters by the query embedding's model and dimensions,
+each dimension. Changing the embedding model orphans entries indexed with
+the old model because search filters by model and dimensions; see
+[Changing the embedding model](retrieval.md#changing-the-embedding-model)
+for `embedding_index_status`, in-place reindexing at the same dimensions,
+and source-to-target migration into a new table or collection when the
+dimensions change. The in-memory store has no fixed dimensions and accepts
+entries from different embedding spaces, so it can always reindex in place. Search filters by the query embedding's model and dimensions,
 then ranks the complete matching set exactly; this avoids approximate HNSW
 filtering returning fewer than the requested number of results. A B-tree index
 supports the model/dimension filter, while HNSW is retained for future
@@ -293,6 +318,7 @@ Adapter behavior is covered at two levels:
   `tests/integration/lua/live_persistence_integration_test.lua`
   whenever retrieval, persistence providers, or workflows change.
   It exercises vector upsert, ranked search, metadata filtering,
+  `min_score` thresholds,
   `delete_matching` reindex cleanup, delete, and the PostgreSQL
   session-store round trip against the real APIs and schemas.
 

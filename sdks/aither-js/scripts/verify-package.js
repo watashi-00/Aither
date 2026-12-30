@@ -82,6 +82,7 @@ function verifyPlatformPackage(platform) {
     "package.json",
     "README.md",
     "LICENSE",
+    "LUA-LICENSE.txt",
     ...platformFiles[platform].map((file) => path.join("prebuilds", file)),
   ];
 

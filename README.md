@@ -2,11 +2,18 @@
 
 **Run AI inside your application, in the language you already use.**
 
+Aither is an embeddable LLM runtime for Java and TypeScript.
+[Documentation](https://aither-site.pages.dev/docs/quickstart/) · [Benchmarks](https://aither-site.pages.dev/benchmarks/) · [FAQ](https://aither-site.pages.dev/faq/)
+
 ![Aither streaming chat demo](docs/public/demo.gif)
 
 [![CI](https://github.com/watashi-00/Aither/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/watashi-00/Aither/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/watashi-00/Aither)](https://github.com/watashi-00/Aither/releases)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.watashi-00/aither-sdk?logo=apachemaven)](https://central.sonatype.com/artifact/io.github.watashi-00/aither-sdk)
+
+> **Release status:** The latest published release is 0.9.0, served by
+> npm, Maven Central, and Docker Hub. See
+> [Project status and roadmap](#project-status-and-roadmap) below.
 
 Aither embeds chat, streaming, embeddings, and retrieval in host applications
 through one shared Runtime. Use the typed **Java** or **TypeScript/JavaScript**
@@ -30,26 +37,50 @@ PostgreSQL wire protocol itself over the bundled native transport, with no exter
 the [SDK guides](#documentation), and the
 [source-build guide](docs/BUILDING.md) for contributor setup.
 
-## Quickstart (JavaScript/TypeScript)
+## Quickstart: first success with no key and no model
 
-Prerequisites: Node.js 22+, Windows x86_64, Linux x86_64 or ARM64, or
-macOS arm64 (Apple Silicon, macOS 11 or newer), and a model provider, for
-example [Ollama](https://ollama.com) with `ollama pull llama3.2`.
+No API key, no Ollama, and no provider account are needed for the first
+run. The
+scripted fake provider drives the same Runtime tool loop a real provider
+would, so the code below is the real integration shape with a
+deterministic answer. Prerequisites are Node.js 22+ or JDK 17+ on
+Windows x86_64, Linux x86_64 or ARM64, or macOS arm64 (Apple Silicon,
+macOS 11 or newer).
+
+JavaScript/TypeScript:
 
 ```bash
 npm install @aither-runtime/sdk-js
 ```
 
 ```js
-import { createRuntime } from "@aither-runtime/sdk-js";
+import { createRuntime, fakeProvider } from "@aither-runtime/sdk-js";
 
 const runtime = await createRuntime({
-  chat: { provider: "ollama", model: "llama3.2:latest" }
+  chat: fakeProvider([
+    {
+      content: "",
+      tool_calls: [{ name: "get_weather", arguments: { city: "Springfield" } }],
+    },
+    { content: "It is 18°C in Springfield.", match_contains: "18°C" },
+  ]),
+}, {
+  tools: [{
+    name: "get_weather",
+    description: "Get the current temperature for a city",
+    inputSchema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+    handler: async () => "18°C",
+  }],
 });
+
 try {
   await runtime.start();
   const response = await runtime.chat([
-    { role: "user", content: "What is Aither?" }
+    { role: "user", content: "What is the weather in Springfield?" },
   ]);
   console.log(response.message.content);
 } finally {
@@ -57,8 +88,66 @@ try {
 }
 ```
 
-Hosted and OpenAI-compatible endpoints work through the same configuration;
-see the [JavaScript SDK guide](sdks/aither-js/README.md#quickstart).
+Java, with `io.github.watashi-00:aither-sdk` on the classpath (Maven
+coordinates in the [Java SDK guide](sdks/aither-java/README.md#quickstart)):
+
+```java
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.AitherTool;
+import io.aither.sdk.testing.FakeProvider;
+import java.util.List;
+import java.util.Map;
+
+public class Hello {
+    public static void main(String[] args) {
+        AitherTool getWeather = AitherTool.builder("get_weather")
+            .description("Get the current temperature for a city")
+            .inputSchema(Map.of(
+                "type", "object",
+                "properties", Map.of("city", Map.of("type", "string")),
+                "required", List.of("city")))
+            .handler(arguments -> "18°C")
+            .build();
+
+        try (AitherRuntime runtime = AitherRuntime.builder()
+                .chatProvider(FakeProvider.chat(List.of(
+                    FakeProvider.toolCall(
+                        "get_weather", Map.of("city", "Springfield")),
+                    FakeProvider.respond("It is 18°C in Springfield."))))
+                .tool(getWeather)
+                .build()
+                .start()) {
+            var response = runtime.chat(List.of(
+                ChatMessage.user("What is the weather in Springfield?")));
+            System.out.println(response.message().content());
+        }
+    }
+}
+```
+
+Both print `It is 18°C in Springfield.` The same programs live in the
+repository and run as cloned, with no provider setup:
+`npm ci --prefix examples/quickstart/javascript` then
+`npm run hello --prefix examples/quickstart/javascript`, or
+`mvn -f examples/quickstart/java/pom.xml compile exec:java -Dexec.mainClass=io.aither.quickstart.Hello`.
+The fake provider is also the testing surface: scripted tool calls,
+streaming deltas, errors, and record/replay run in CI with zero network
+and zero cost; see the [testing guide](docs/testing.md).
+
+### Then connect a real provider
+
+Swap only the provider configuration; tools, lifecycle, and chat calls
+stay as above. For a fully local model, install
+[Ollama](https://ollama.com), run `ollama pull llama3.2`, and use
+`chat: { provider: "ollama", model: "llama3.2:latest" }` in JavaScript
+or `.chatProvider("ollama", "llama3.2:latest")` in Java. Hosted OpenAI
+and Anthropic providers and OpenAI-compatible endpoints work through the
+same configuration with your own key; see the
+[JavaScript SDK guide](sdks/aither-js/README.md#quickstart) and the
+[Java SDK guide](sdks/aither-java/README.md#quickstart). The
+[quickstart workspace applications](examples/quickstart/README.md) build
+on this with conversations, uploads, and retrieval against Ollama.
 
 ## How it fits
 
@@ -82,10 +171,10 @@ consistent Runtime API while the host chooses models, credentials, and storage.
 | Capability | Included options |
 | --- | --- |
 | Chat | Ollama, OpenAI, Anthropic, and OpenAI-compatible; streaming where supported |
-| Embeddings | Ollama and OpenAI |
+| Embeddings | Ollama, OpenAI, and OpenAI-compatible |
 | Retrieval | In-memory, PostgreSQL, and Qdrant VectorStores |
 | Conversation persistence | In-memory and PostgreSQL SessionStores |
-| Extensions | Trusted Lua extensions, with typed function declarations on `main`, loaded by the Runtime |
+| Extensions | Trusted Lua extensions, with typed function declarations, loaded by the Runtime |
 | Host integration | Java and JavaScript/TypeScript SDKs; generic native C ABI |
 
 Memory stores are volatile. The PostgreSQL and Qdrant stores are usable
@@ -105,18 +194,25 @@ operations in `functions.lua`, and the Java and
 TypeScript/JavaScript SDKs generate a typed interface or class from that
 declaration, so declared calls return generated types instead of `Object`
 or untyped maps. The declaration types keep `integer` distinct from
-`float`, because `number` is ambiguous in typed languages. Known
-limitation: Java still requires an initial generation and compilation step
-from the declaration before the typed interface exists on the classpath;
-linking the Lua extension alone does not create the Java types. The
-extension manifest declares three versions: the extension's own version,
-the Aither version it targets, and an integer compatibility level. The
+`float`, because `number` is ambiguous in typed languages. In Java,
+annotating a type with `@AitherExtensions("metrics")` is enough:
+the Aither Extension Processor shipped in the SDK generates the typed
+interface during the normal build, in the same `javac` invocation, with
+no separate generation or compilation step. Gradle consumers declare the
+same SDK artifact on `annotationProcessor` as well as `implementation`,
+and need no Gradle plugin; the `aither-maven-plugin` remains the explicit
+generation alternative for Maven builds that prefer a build step. An
+extension only discovered at runtime uses a developer-written interface
+instead, because no generated type can exist for already compiled code.
+The extension manifest declares three versions: the extension's own
+version, the Aither version it targets, and an integer compatibility
+level. The
 current Runtime compatibility level is `COMPATIBILITY_VERSION = 1`. An
 extension declaring a lower level still loads, with an explicit deprecation
 warning; an extension declaring a higher level is rejected with an explicit
 error naming both levels. Official extensions are distributed by name from
 the [aither-extensions](https://github.com/watashi-00/aither-extensions)
-repository, where the `metrics` extension is published at version 0.2.1.
+repository, where the `metrics` extension is published at version 0.2.2, also on LuaRocks as `aither-metrics`.
 See the [extension guide](docs/extensions.md) for the manifest, the
 declaration types, and the loading rules.
 
@@ -166,7 +262,7 @@ kept only as a historical baseline in that document.
 
 ## Project status and roadmap
 
-Aither is in early development. The latest published release is 0.8.0. It
+Aither is in early development. The latest published release is 0.9.0. It
 includes the Java SDK, service client, Spring Boot and Spring AI modules,
 and the JavaScript SDK with per-platform npm packages, for Windows x86_64,
 Linux x86_64 and ARM64, and macOS arm64 (Apple Silicon, macOS 11 or
@@ -175,8 +271,26 @@ Central, with the native Runtime for all four platforms in the JAR, and the
 JavaScript SDK is published to npm as five packages: the main package plus
 one per platform.
 
-The 0.8.0 release includes the typed extension declarations and the
-three-version extension manifest described above. The development CLI
+The source tree is being prepared for version `0.9.0`. It adds the
+Aither Extension Processor for Java, so `@AitherExtensions` generates the
+typed extension interface during the normal build, the
+`aither-maven-plugin` as the explicit generation alternative,
+cancellation that interrupts an in-flight provider call, guided
+embedding model migration (`embedding_index_status` and
+`reindex_embeddings`) with tombstones and pruning so changing the
+embedding model does not silently orphan or resurrect indexed
+documents, typed persistence status and retry results in both SDKs,
+`openai_compatible` embeddings, typed Java chunking and metadata
+filter parity, an inclusive `min_score` retrieval threshold, and a
+Qdrant store that needs no external Lua packages. Configuration and
+options are closed sets in 0.9.0: unknown keys and silently ignored
+options fail naming the key instead of being dropped. The full delta,
+breaking changes, and migration steps are in
+[docs/release-0.9.0.md](docs/release-0.9.0.md). Native builds
+now compile the bundled Lua 5.5.1 sources from the pinned Umbra fork
+commit, byte-identical to the upstream v5.5.1 tag, on every platform
+including the Windows `lua55.dll`. Umbra stays stock in these builds;
+language changes are planned only after 1.0.0. The development CLI
 lives in its own repository,
 [aither-cli](https://github.com/watashi-00/aither-cli), with Devkits,
 Extensions, Service, and Doctor; binaries for Linux, macOS, and Windows
@@ -184,7 +298,7 @@ are published in its
 [releases](https://github.com/watashi-00/aither-cli/releases). Official
 extensions are distributed by name from
 [aither-extensions](https://github.com/watashi-00/aither-extensions),
-where `metrics` 0.2.1 is published.
+where `metrics` 0.2.2 is published, also on LuaRocks as `aither-metrics`.
 
 Public 0.x APIs may change incompatibly before 1.0. The scheduler
 control-plane prototype is experimental; see the

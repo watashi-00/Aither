@@ -195,6 +195,83 @@ void aither_jni_throw_exception(JNIEnv *env, const char *class_name, const char 
     (*env)->DeleteLocalRef(env, exception_class);
 }
 
+
+/* Runtime failures cross the boundary as the typed
+   io.aither.sdk.error.AitherException, never as a bare
+   IllegalStateException with the code only in the message. If the
+   exception class cannot be loaded the pending class-loading error
+   stands, which is itself the failure to report. */
+void aither_jni_throw_aither_error(
+    JNIEnv *env,
+    const char *raw_code,
+    const char *message
+)
+{
+    jclass exception_class =
+        (*env)->FindClass(env, "io/aither/sdk/error/AitherException");
+    if (exception_class == NULL) {
+        return;
+    }
+    jstring code = aither_jni_new_string(env, raw_code, strlen(raw_code));
+    jstring detail = aither_jni_new_string(env, message, strlen(message));
+    if (code != NULL && detail != NULL) {
+        jmethodID constructor = (*env)->GetMethodID(
+            env,
+            exception_class,
+            "<init>",
+            "(Ljava/lang/String;Ljava/lang/String;)V"
+        );
+        if (constructor != NULL) {
+            jobject exception =
+                (*env)->NewObject(env, exception_class, constructor, code, detail);
+            if (exception != NULL) {
+                (*env)->Throw(env, (jthrowable)exception);
+                (*env)->DeleteLocalRef(env, exception);
+            }
+        }
+    }
+    if (code != NULL) {
+        (*env)->DeleteLocalRef(env, code);
+    }
+    if (detail != NULL) {
+        (*env)->DeleteLocalRef(env, detail);
+    }
+    (*env)->DeleteLocalRef(env, exception_class);
+}
+
+/* Converts a Shim failure message ("method: code: detail") through
+   AitherException.fromRuntimeMessage so the code, category, and
+   retryable flag are structured and internal prefixes are dropped. */
+static void aither_jni_throw_runtime_message(JNIEnv *env, const char *message)
+{
+    jclass exception_class =
+        (*env)->FindClass(env, "io/aither/sdk/error/AitherException");
+    if (exception_class == NULL) {
+        return;
+    }
+    jstring detail = aither_jni_new_string(env, message, strlen(message));
+    if (detail != NULL) {
+        jmethodID factory = (*env)->GetStaticMethodID(
+            env,
+            exception_class,
+            "fromRuntimeMessage",
+            "(Ljava/lang/String;)Lio/aither/sdk/error/AitherException;"
+        );
+        if (factory != NULL) {
+            jobject exception = (*env)->CallStaticObjectMethod(
+                env, exception_class, factory, detail);
+            if (exception != NULL && !(*env)->ExceptionCheck(env)) {
+                (*env)->Throw(env, (jthrowable)exception);
+            }
+            if (exception != NULL) {
+                (*env)->DeleteLocalRef(env, exception);
+            }
+        }
+        (*env)->DeleteLocalRef(env, detail);
+    }
+    (*env)->DeleteLocalRef(env, exception_class);
+}
+
 void aither_jni_throw_conversion_error(
     JNIEnv *env,
     const jni_arena *arena,
@@ -212,8 +289,9 @@ void aither_jni_throw_conversion_error(
 
 /* The Shim already prefixes Lua errors with the internal method name,
    so the operation here is the boundary operation ("create" or
-   "invoke"), never the method name. The shape matches the JavaScript
-   SDK: "Aither invoke failed: <method>: <detail>". */
+   "invoke"), never the method name. The composed message goes through
+   AitherException.fromRuntimeMessage, which extracts the structured
+   code and drops the internal prefixes. */
 void aither_jni_throw_shim_error(
     JNIEnv *env,
     const char *operation,
@@ -241,7 +319,7 @@ void aither_jni_throw_shim_error(
     memcpy(full_message + 7 + operation_length, " failed: ", 9);
     memcpy(full_message + 16 + operation_length, message, message_length);
     full_message[length] = '\0';
-    aither_jni_throw_exception(env, "java/lang/IllegalStateException", full_message);
+    aither_jni_throw_runtime_message(env, full_message);
     free(full_message);
 }
 
@@ -572,9 +650,9 @@ jobject aither_jni_convert_shim_value(
 )
 {
     if (depth > JNI_MAX_VALUE_DEPTH) {
-        aither_jni_throw_exception(
+        aither_jni_throw_aither_error(
             env,
-            "java/lang/IllegalStateException",
+            "invalid_runtime_response",
             "Shim result is nested too deeply"
         );
         return NULL;
@@ -696,9 +774,9 @@ jobject aither_jni_convert_shim_value(
         return result;
     }
     default:
-        aither_jni_throw_exception(
+        aither_jni_throw_aither_error(
             env,
-            "java/lang/IllegalStateException",
+            "invalid_runtime_response",
             "Shim returned a value with an unsupported type"
         );
         return NULL;

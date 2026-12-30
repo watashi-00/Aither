@@ -227,6 +227,21 @@ assert(openai_runtime.config.embedding_provider.base_url == "https://api.openai.
 openai_runtime:start()
 openai_runtime:stop()
 
+local compatible_runtime = HostBootstrap({
+    timeout = 3,
+    embedding = {
+        provider = "openai_compatible",
+        model = "host-compatible-embedding-model",
+        base_url = "http://127.0.0.1:8080/v1"
+    }
+})
+assert(compatible_runtime.config.embedding_provider.model
+    == "host-compatible-embedding-model")
+assert(compatible_runtime.config.embedding_provider.base_url
+    == "http://127.0.0.1:8080/v1")
+compatible_runtime:start()
+compatible_runtime:stop()
+
 local anthropic_host_runtime = HostBootstrap({
     timeout = 3,
     chat = {

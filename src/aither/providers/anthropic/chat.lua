@@ -9,10 +9,12 @@ local AnthropicChat = {}
 AnthropicChat.__index = AnthropicChat
 
 local SERVICE_OPTION_ALLOWLIST = {
+    max_output_tokens = true,
     max_tokens = true
 }
 
 local GENERATION_OPTIONS = {
+    max_output_tokens = true,
     max_tokens = true,
     thinking = true
 }
@@ -218,12 +220,31 @@ local function build_payload(self, messages, options, stream)
                 .. tostring(name), 3)
         end
     end
-    -- Provider-neutral max_tokens lives at the top level of options.
-    if options.max_tokens ~= nil then
-        payload.max_tokens = options.max_tokens
+    -- The provider-neutral max_output_tokens and the Anthropic
+    -- max_tokens name the same Messages API field. Either may be
+    -- passed at the top level or nested under options (the service
+    -- form), but differing values are a conflict, never a silent
+    -- precedence pick.
+    local nested = options.options or {}
+    local limit
+    for _, candidate in ipairs({
+        { value = options.max_output_tokens },
+        { value = nested.max_output_tokens },
+        { value = options.max_tokens },
+        { value = nested.max_tokens }
+    }) do
+        candidate = candidate.value
+        if candidate ~= nil then
+            if limit ~= nil and candidate ~= limit then
+                error("Anthropic max_output_tokens and max_tokens "
+                    .. "conflict: pass one output token limit, or the "
+                    .. "same value for both", 3)
+            end
+            limit = candidate
+        end
     end
-    if options.options and options.options.max_tokens ~= nil then
-        payload.max_tokens = options.options.max_tokens
+    if limit ~= nil then
+        payload.max_tokens = limit
     end
     -- Canonical placement is the top level (declared in
     -- top_level_options); the nested form stays accepted for direct
@@ -263,7 +284,7 @@ function AnthropicChat.new(options)
         thinking = true
     }
     config.supported_chat_options = {
-        max_tokens = true,
+        max_output_tokens = true,
     }
     return setmetatable(config, AnthropicChat)
 end

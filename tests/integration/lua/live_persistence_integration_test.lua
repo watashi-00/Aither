@@ -51,9 +51,11 @@ local function search_options(extra)
 end
 
 -- Shared VectorStore scenario: upsert, ranked search, metadata
--- filter, delete_matching with exclude_ids (reindex cleanup), delete.
+-- filter, delete_matching with exclude_ids (reindex cleanup), delete,
+-- and the tombstones those deletes leave for migration reruns.
 local function exercise_vector_store(name, store)
     assert(store.supports_metadata_filter == true, name)
+    assert(store.supports_min_score == true, name)
     local chunk1 = "live-chunk-1-" .. suffix
     local chunk2 = "live-chunk-2-" .. suffix
     local other = "live-other-" .. suffix
@@ -82,6 +84,40 @@ local function exercise_vector_store(name, store)
     }))
     assert(#none == 0, name .. " metadata filter no match")
 
+    local thresholded = store:search({ 1, 0, 0 }, search_options({
+        min_score = 0.5
+    }))
+    assert(#thresholded == 2, name .. " min_score count")
+    for _, result in ipairs(thresholded) do
+        assert(result.score >= 0.5, name .. " min_score threshold")
+    end
+    local above_all = store:search({ 1, 0, 0 }, search_options({
+        min_score = 1.1
+    }))
+    assert(#above_all == 0, name .. " min_score above all")
+
+    -- scan_entries pages every stored document with its embedding
+    -- model and dimensions, for embedding migration.
+    assert(store.dimensions == 3, name .. " declared dimensions")
+    local scanned = {}
+    local cursor
+    repeat
+        local page = store:scan_entries({ limit = 2, cursor = cursor })
+        assert(#page.entries <= 2, name .. " scan page size")
+        for _, scanned_entry in ipairs(page.entries) do
+            assert(scanned_entry.model == "live-embedding-model",
+                name .. " scan model")
+            assert(scanned_entry.dimensions == 3,
+                name .. " scan dimensions")
+            assert(scanned_entry.document.text ~= "",
+                name .. " scan text")
+            scanned[scanned_entry.document.id] = true
+        end
+        cursor = page.next_cursor
+    until cursor == nil
+    assert(scanned[chunk1] and scanned[chunk2] and scanned[other],
+        name .. " scan coverage")
+
     -- Reindex cleanup: remove stale chunks of the source, keeping the
     -- freshly written chunk1.
     local removed = store:delete_matching(
@@ -96,6 +132,53 @@ local function exercise_vector_store(name, store)
 
     assert(store:delete({ chunk1 }) == 1, name .. " delete")
     assert(store:delete({ chunk1 }) == 0, name .. " delete again")
+
+    -- Every delete above left a tombstone: delete_matching for chunk2
+    -- and other, delete for chunk1. Search stays empty and the scan
+    -- reports the three deleted IDs instead of entries, so a source
+    -- migration rerun would skip them.
+    assert(#store:search({ 1, 0, 0 }, search_options()) == 0,
+        name .. " search after deletes")
+    local tombstoned = {}
+    local tombstone_cursor
+    repeat
+        local page = store:scan_entries({
+            limit = 2, cursor = tombstone_cursor
+        })
+        assert(#page.entries == 0, name .. " tombstone scan entries")
+        assert(#page.tombstoned_ids <= 2,
+            name .. " tombstone scan page size")
+        for _, id in ipairs(page.tombstoned_ids) do
+            tombstoned[id] = true
+        end
+        tombstone_cursor = page.next_cursor
+    until tombstone_cursor == nil
+    assert(tombstoned[chunk1] and tombstoned[chunk2]
+        and tombstoned[other], name .. " tombstone coverage")
+
+    -- An explicit upsert clears the tombstone for that ID only.
+    assert(store:upsert({
+        entry(chunk1, "alpha document", "acme", { 1, 0, 0 })
+    }) == true, name .. " upsert after delete")
+    local revived = store:scan_entries({ limit = 10 })
+    assert(#revived.entries == 1, name .. " revived entry count")
+    assert(revived.entries[1].document.id == chunk1,
+        name .. " revived entry id")
+    assert(#revived.tombstoned_ids == 2,
+        name .. " remaining tombstones")
+    assert(store:delete({ chunk1 }) == 1, name .. " final delete")
+    -- Pruning inside the retention window removes nothing; a zero
+    -- retention operator prune removes every tombstone.
+    local prune_result = store:prune_tombstones({
+        retention_seconds = 100000000
+    })
+    assert(prune_result.pruned == 0, name .. " prune inside window")
+    prune_result = store:prune_tombstones({ retention_seconds = 0 })
+    assert(prune_result.pruned == 3, name .. " prune all tombstones: "
+        .. tostring(prune_result.pruned))
+    local pruned_page = store:scan_entries({ limit = 10 })
+    assert(#pruned_page.tombstoned_ids == 0,
+        name .. " tombstones after prune")
     if store.close then
         assert(store:close() == true, name .. " close")
     end
@@ -161,6 +244,17 @@ local function exercise_qdrant()
         api_key = os.getenv("AITHER_QDRANT_API_KEY"),
         collection = "aither_live_" .. suffix,
         dimensions = 3
+    }))
+    -- Exact search against the real server: params.exact must be
+    -- accepted and rank the same scenario. The first exercise deleted
+    -- its entries, so reusing the collection starts from tombstones
+    -- the upserts clear.
+    exercise_vector_store("Qdrant exact", QdrantVectorStore.new({
+        base_url = base_url,
+        api_key = os.getenv("AITHER_QDRANT_API_KEY"),
+        collection = "aither_live_" .. suffix,
+        dimensions = 3,
+        exact_search = true
     }))
 end
 

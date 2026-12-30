@@ -78,7 +78,7 @@ final class FakeProviderTest {
                     List.of(ChatMessage.user("Hello")))) {
                 while (stream.hasNext()) {
                     ChatStreamEvent event = stream.next();
-                    if (event.type().equals("delta")) {
+                    if (event.type() == ChatStreamEvent.Type.DELTA) {
                         deltas.add(event.content());
                     } else {
                         completed = event.response();

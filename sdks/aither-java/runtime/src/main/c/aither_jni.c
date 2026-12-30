@@ -10,7 +10,7 @@
 static aither_shim *get_shim(JNIEnv *env, jlong handle)
 {
     if (handle == 0) {
-        aither_jni_throw_exception(env, "java/lang/IllegalStateException", "Runtime is closed");
+        aither_jni_throw_aither_error(env, "runtime_closed", "Runtime has been closed");
         return NULL;
     }
     return (aither_shim *)(intptr_t)handle;

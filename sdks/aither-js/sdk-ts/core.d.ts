@@ -193,11 +193,96 @@ export interface IndexDocumentsOptions {
   embedding_batch_size?: number;
 }
 
+export interface EmbeddingMigrationOptions {
+  /**
+   * Old VectorStore configuration to inspect or migrate from. Omit to
+   * inspect or reindex the configured store in place. An outbox source
+   * is rejected; drain its queue and pass the plain configuration.
+   */
+  source?: ProviderConfiguration;
+  /** Scan page and embedding batch size (default 32). */
+  batch_size?: number;
+  /**
+   * Expected embedding model and dimensions. Provide both as an
+   * assertion the Runtime verifies against the configured embedding
+   * provider before scanning or writing.
+   */
+  model?: string;
+  dimensions?: number;
+}
+
+export interface ReindexEmbeddingsOptions extends EmbeddingMigrationOptions {
+  /**
+   * With `source`, delete migrated entries that are still on the old
+   * model in the source after the migration succeeds. Entries already
+   * on the current model in the source are left alone.
+   */
+  delete_stale?: boolean;
+}
+
+export interface EmbeddingIndexStatus {
+  model: string;
+  dimensions: number;
+  total: number;
+  matching: number;
+  /** Entries search cannot match with the current embedding model. */
+  stale: number;
+  /** Tombstoned IDs recorded in the scanned store. */
+  tombstones: number;
+  stale_models: Array<{ model: string; dimensions: number; count: number }>;
+  /** Fixed dimensions of the configured store, when it declares them. */
+  store_dimensions?: number;
+  target_accepts_dimensions: boolean;
+}
+
+export interface PruneTombstonesOptions {
+  /**
+   * Override the store retention window for this call. Zero prunes
+   * every timestamped tombstone. Built-in stores also prune
+   * opportunistically on writes past the configured
+   * `tombstone_retention_seconds` window (default 30 days).
+   */
+  retention_seconds?: number;
+  /** Pin the clock for this call, for tests and backfill runs. */
+  now_epoch_seconds?: number;
+}
+
+export interface PruneTombstonesResult {
+  /** Tombstones removed for being older than the retention window. */
+  pruned: number;
+  /**
+   * Tombstones recorded before timestamps existed that gained a
+   * deletion time instead of being dropped.
+   */
+  backfilled: number;
+}
+
+export interface ReindexEmbeddingsResult {
+  model: string;
+  dimensions: number;
+  scanned: number;
+  reindexed: number;
+  skipped_matching: number;
+  /**
+   * Source entries skipped because the ID was deleted from the target
+   * store, which recorded a tombstone.
+   */
+  skipped_tombstoned: number;
+  deleted_stale: number;
+}
+
 export interface RetrieveOptions {
-  limit?: number;
+  /** Maximum number of results; a positive integer, always required. */
+  limit: number;
   /** Metadata equality filter; every key must match. */
   filter?: Record<string, string | number | boolean>;
-  [option: string]: JsonValue | undefined;
+  /**
+   * Inclusive minimum score, in the configured store's own score
+   * scale (scores are not portable across stores). The store must
+   * declare min-score support; retrieval fails explicitly when it
+   * does not, and unknown options are rejected instead of ignored.
+   */
+  min_score?: number;
 }
 
 /**
@@ -476,8 +561,16 @@ export interface PersistenceStatus {
   pending: number;
   failed: number;
   oldest_pending_sequence?: number | null;
+  last_error?: string | null;
   bytes: number;
   max_bytes?: number | null;
+}
+
+export interface PersistenceRetryResult {
+  attempted: number;
+  delivered: number;
+  remaining: number;
+  last_error?: string | null;
 }
 
 export interface AsyncToolResult {
@@ -500,7 +593,8 @@ export interface AitherTool {
  * Provider-neutral typed content parts. Plain string content remains the
  * text-only form; an array of parts carries media or reasoning. Image
  * and audio parts are user-only, reasoning parts assistant-only.
- * Inline `data` is base64, at most 5 MiB decoded per part. Reasoning
+ * Inline `data` is base64, at most 5 MiB decoded per part. Audio parts
+ * carry wav or mp3 media types only. Reasoning
  * `provider_state` is opaque state issued by `provider` and replays
  * only to that provider; unsupported parts fail with a structured
  * `unsupported_content` error instead of being dropped.
@@ -519,9 +613,7 @@ export type ContentPart =
         | "audio/wav"
         | "audio/x-wav"
         | "audio/mpeg"
-        | "audio/mp3"
-        | "audio/ogg"
-        | "audio/flac";
+        | "audio/mp3";
       data: string;
     }
   | {
@@ -598,6 +690,7 @@ export type AgentStopReason =
   | "tool_budget_exhausted"
   | "token_budget_exhausted"
   | "deadline_exceeded"
+  | "cancelled"
   | "provider_error";
 
 export interface AgentApprovalRequest {
@@ -633,7 +726,11 @@ export interface AgentRunOptions {
   };
   /** Per-tool retry budget for execution failures (default 0; idempotent tools only). */
   toolRetries?: Record<string, number>;
-  /** Observe step events, including approval requests before the handler runs. */
+  /**
+   * Observe step events, including approval requests before the handler
+   * runs. A throwing observer never fails the run or destroys its
+   * terminal result.
+   */
   onEvent?: (event: AgentStreamEvent) => void;
   /** Provider generation options, in the same shape as chat options. */
   chatOptions?: Record<string, JsonValue>;
@@ -757,7 +854,10 @@ export class Aitheron {
    * deterministic memory document ID. This is the only memory write
    * path; remembering the same fact again upserts the same document.
    */
-  remember(text: string): Promise<string>;
+  remember(
+    text: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<string>;
   contextUsage(): Promise<number | null>;
   contextUsageSnapshot(): Promise<ContextUsageSnapshot>;
   close(): Promise<void>;
@@ -890,17 +990,51 @@ export class AitherRuntime<Handle = unknown, Token = unknown> {
     messages: ChatMessage[],
     options?: AgentRunOptions
   ): Promise<AgentStream>;
-  embed(input: string): Promise<Embedding>;
-  embedMany(inputs: string[]): Promise<Embedding[]>;
-  indexDocuments(documents: Document[], options?: IndexDocumentsOptions): Promise<number>;
-  deleteDocuments(documentIds: string[]): Promise<number>;
+  /**
+   * Embedding, indexing, and retrieval calls accept an optional
+   * AbortSignal: aborting interrupts the in-flight provider or
+   * VectorStore request and stops at the next batch or stage
+   * boundary. Indexing and reindexing are not atomic across batches.
+   */
+  embed(
+    input: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<Embedding>;
+  embedMany(
+    inputs: string[],
+    options?: { signal?: AbortSignal }
+  ): Promise<Embedding[]>;
+  indexDocuments(
+    documents: Document[],
+    options?: IndexDocumentsOptions,
+    callOptions?: { signal?: AbortSignal }
+  ): Promise<number>;
+  deleteDocuments(
+    documentIds: string[],
+    options?: { signal?: AbortSignal }
+  ): Promise<number>;
+  embeddingIndexStatus(
+    options?: EmbeddingMigrationOptions,
+    callOptions?: { signal?: AbortSignal }
+  ): Promise<EmbeddingIndexStatus>;
+  reindexEmbeddings(
+    options?: ReindexEmbeddingsOptions,
+    callOptions?: { signal?: AbortSignal }
+  ): Promise<ReindexEmbeddingsResult>;
+  pruneTombstones(
+    options?: PruneTombstonesOptions,
+    callOptions?: { signal?: AbortSignal }
+  ): Promise<PruneTombstonesResult>;
   persistenceStatus(): Promise<Record<string, PersistenceStatus>>;
-  retryPersistence(options?: { force?: boolean }): Promise<Record<string, JsonValue>>;
+  retryPersistence(
+    options?: { force?: boolean }
+  ): Promise<Record<string, PersistenceRetryResult>>;
   createAitheron(configuration: AitheronConfiguration): Promise<Aitheron>;
   deleteAitheronSession(sessionId: string): Promise<void>;
   retrieve(
     query: string,
-    options?: RetrieveOptions
+    options: RetrieveOptions,
+    callOptions?: { signal?: AbortSignal }
   ): Promise<VectorSearchResult[]>;
   chatStream(
     messages: ChatMessage[],

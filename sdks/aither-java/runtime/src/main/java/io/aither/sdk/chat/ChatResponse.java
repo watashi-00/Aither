@@ -1,5 +1,7 @@
 package io.aither.sdk.chat;
 
+import org.jspecify.annotations.Nullable;
+
 /**
  * A normalized response returned by a chat provider.
  *
@@ -21,7 +23,7 @@ package io.aither.sdk.chat;
 public record ChatResponse(
     ChatMessage message,
     String model,
-    String finishReason,
-    ChatUsage usage,
-    Object parsed
+    @Nullable String finishReason,
+    @Nullable ChatUsage usage,
+    @Nullable Object parsed
 ) {}

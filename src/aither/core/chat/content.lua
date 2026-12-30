@@ -22,9 +22,11 @@ local Validation = require("aither.utils.validation")
 --- it is replayed only to that same provider and any other target fails
 --- with `unsupported_content` instead of silently dropping it.
 ---
---- Image and audio parts are user-only. Inline base64 media is bounded
---- per part; exceeding the bound fails with `content_too_large` before
---- any provider is contacted. Malformed parts fail with
+--- Image and audio parts are user-only. Audio media types are the wav
+--- and mp3 family only (audio/wav, audio/x-wav, audio/mpeg, audio/mp3),
+--- the formats a bundled provider can represent. Inline base64 media is
+--- bounded per part; exceeding the bound fails with `content_too_large`
+--- before any provider is contacted. Malformed parts fail with
 --- `invalid_content`. All three are structured errors whose kind is the
 --- stable code and whose message starts with that code, so hosts can
 --- branch on it in every SDK.
@@ -62,9 +64,7 @@ local AUDIO_MEDIA_TYPES = {
     ["audio/wav"] = true,
     ["audio/x-wav"] = true,
     ["audio/mpeg"] = true,
-    ["audio/mp3"] = true,
-    ["audio/ogg"] = true,
-    ["audio/flac"] = true
+    ["audio/mp3"] = true
 }
 
 local function raise(code, message, fields)

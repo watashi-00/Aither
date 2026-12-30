@@ -66,8 +66,13 @@ function Validation.is_non_empty_string(value)
     return false
 end
 
+-- Service bearer tokens are the only credential on the standalone
+-- service, so a configured token must carry at least 32 bytes of
+-- material; shorter values are rejected at startup instead of
+-- being brute-forceable at request rate.
 function Validation.is_bearer_token(value)
     return type(value) == "string"
+        and #value >= 32
         and #value <= 1024
         and value:match("^[A-Za-z0-9._~+/%-]+=*$") ~= nil
 end

@@ -38,6 +38,10 @@
 /sdks/aither-js/runtime/
 /sdks/aither-js/LICENSE
 /sdks/aither-js/LUA-LICENSE.txt
+/sdks/aither-js/platforms/*/prebuilds/
+/sdks/aither-js/platforms/*/README.md
+/sdks/aither-js/platforms/*/LICENSE
+/sdks/aither-js/platforms/*/LUA-LICENSE.txt
 
 # IDE metadata
 .idea/

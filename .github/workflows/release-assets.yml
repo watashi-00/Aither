@@ -11,19 +11,57 @@ name: Attach published packages to GitHub Release
 # Maven Central deployment is still being published manually), the job fails
 # naming the missing artifacts and uploads nothing. Re-run it through
 # workflow_dispatch with the same tag once publishing has finished.
+#
+# A manual dispatch names the exact commit the tag must point at and
+# can dry-run: download and checksum everything, upload nothing. The
+# tag, the VERSION file at the tag, and the expected commit are
+# verified before any download.
 
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      expected_commit:
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        required: false
+        type: boolean
+        default: false
+      expected_hashes:
+        description: JSON map of artifact name to SHA-256 of the validated bytes.
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
     inputs:
       tag:
         description: Release tag to attach assets to, for example v0.6.0.
         required: true
         type: string
+      expected_commit:
+        description: Full commit SHA the tag must point at; required for manual dispatch.
+        required: false
+        type: string
+      dry_run:
+        description: Download and checksum the assets without uploading them.
+        required: false
+        type: boolean
+        default: false
+      expected_hashes:
+        description: JSON map of artifact name to SHA-256 of the validated bytes.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
+  # Lets cosign sign every attached asset keylessly through
+  # Sigstore; the bundles upload next to the assets they sign.
+  id-token: write
 
 concurrency:
   group: release-assets-${{ inputs.tag || github.event.release.tag_name }}
@@ -53,6 +91,43 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "Attaching published packages for $tag (version ${tag#v})."
+
+      # Check out the dispatch ref (the release tag on a release
+      # event) so this guard script exists even when re-running for
+      # an older tag; the tag itself is verified below.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag version and commit
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          publish=true
+          if [[ "$DRY_RUN" == "true" ]]; then
+            publish=false
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && -z "$EXPECTED_COMMIT" ]]; then
+            echo "::error::expected_commit is required for a manual dispatch; pass the full SHA the tag must point at."
+            exit 1
+          fi
+          tag_commit="$(git rev-list -n 1 "refs/tags/$TAG")"
+          git show "$TAG:VERSION" > "$RUNNER_TEMP/VERSION.tag"
+          python3 scripts/ci/verify_release_ref.py \
+            --event "$GITHUB_EVENT_NAME" \
+            --ref "refs/tags/$TAG" \
+            --sha "$tag_commit" \
+            --head "$tag_commit" \
+            --publish "$publish" \
+            --release-version "$VERSION" \
+            --release-commit "$EXPECTED_COMMIT" \
+            --version-file "$RUNNER_TEMP/VERSION.tag"
 
       - name: Download published packages from npm and Maven Central
         env:
@@ -107,7 +182,55 @@ jobs:
           cat SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
 
+      - name: Verify registry bytes against validated hashes and write release record
+        env:
+          EXPECTED_HASHES: ${{ inputs.expected_hashes }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          commit="$(git rev-list -n 1 "refs/tags/$TAG")"
+          if [[ -n "$EXPECTED_HASHES" && "$EXPECTED_HASHES" != "{}" ]]; then
+            printf '%s' "$EXPECTED_HASHES" > "$RUNNER_TEMP/expected-hashes.json"
+            python3 scripts/ci/release_gate.py manifest \
+              --directory release-assets --version "$VERSION" \
+              --commit "$commit" \
+              --expected "$RUNNER_TEMP/expected-hashes.json"
+          else
+            python3 scripts/ci/release_gate.py manifest \
+              --directory release-assets --version "$VERSION" \
+              --commit "$commit"
+          fi
+          cat release-assets/release-record.json
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+
+      # One keyless signature bundle per asset, SHA256SUMS.txt and
+      # the release record included, tied to this workflow identity.
+      # Consumers verify with cosign verify-blob; see
+      # CONTRIBUTING.md, "Verifying
+      # release artifacts".
+      - name: Sign release assets with cosign
+        run: |
+          set -euo pipefail
+          cd release-assets
+          for asset in *.tgz *.jar SHA256SUMS.txt release-record.json; do
+            cosign sign-blob --yes \
+              --bundle "${asset}.cosign.bundle" "$asset"
+          done
+          ls -lh
+
+      - name: Dry run summary
+        if: inputs.dry_run
+        run: |
+          echo "Dry run only: assets for ${{ steps.resolve.outputs.tag }} were downloaded and checksummed, not uploaded." >> "$GITHUB_STEP_SUMMARY"
+          ls -lh release-assets
+
       - name: Upload assets to the GitHub Release
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

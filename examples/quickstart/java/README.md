@@ -1,7 +1,30 @@
 # Java quickstart
 
+## First success: no key and no Ollama
+
+From the repository root:
+
+```sh
+mvn -f examples/quickstart/java/pom.xml compile exec:java -Dexec.mainClass=io.aither.quickstart.Hello
+```
+
+`Hello.java` runs the real Runtime tool loop against the scripted fake
+provider and prints `It is 18°C in Springfield.` No API key or model
+download is needed; JDK 17 or newer and Maven are the only
+requirements besides a supported platform (Windows x86_64, Linux x86_64
+or ARM64, or macOS arm64; macOS Intel is not built). To talk to a real
+model, swap the provider configuration as the comment in `Hello.java`
+describes.
+
+## Then: the workspace application
+
 Run the complete Aither workspace application with the Java SDK
-`io.github.watashi-00:aither-sdk:0.8.0` and the shared React interface.
+`io.github.watashi-00:aither-sdk` and the shared React interface.
+
+The `pom.xml` pins the published release, so it resolves as cloned;
+the latest published release on Maven Central is `0.9.0`. To run the
+code in this tree instead, install the local artifacts as described
+next and pass `-Daither.version=0.9.0` to the Maven command below.
 
 To run this quickstart against a repository checkout instead of Maven
 Central, build
@@ -19,7 +42,8 @@ anything to Maven Central.
 ## Requirements
 
 - JDK 17 or newer and Maven.
-- Windows or Linux on x86_64.
+- Windows x86_64, Linux x86_64 or ARM64, or macOS arm64 (Apple
+  Silicon, macOS 11 or newer); macOS Intel is not built.
 - Ollama running locally with `llama3.2:latest` and `nomic-embed-text:latest`.
 - The React interface built as described in the
   [quickstart overview](../README.md).

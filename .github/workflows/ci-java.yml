@@ -34,10 +34,10 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.matrix_include) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download native SDK resources
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.native-artifact }}
           path: build/native-platforms/${{ matrix.native-dir }}
@@ -45,7 +45,7 @@ jobs:
       # ARM64 legs use Microsoft OpenJDK: the ARM64 runner image has
       # no cached Temurin and the Adoptium API is its download path.
       # The Java version and the SDK proof are unchanged.
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: ${{ matrix.distribution || 'temurin' }}
           java-version: ${{ matrix.java-version }}
@@ -57,6 +57,26 @@ jobs:
 
       - name: Package Java SDK modules
         run: mvn -B -f sdks/aither-java/build/pom.xml clean install
+
+      # The frozen Java surface (#356): the checked-in listing must
+      # match the compiled classes, the error registry table must
+      # match the enum, and the Java guide examples must compile
+      # against the built SDK. One leg proves it; the surface is the
+      # same on every leg.
+      - name: Check Java API listing and guide examples
+        if: matrix.os == 'ubuntu-22.04' && matrix.java-version == '21'
+        shell: bash
+        run: |
+          python3 scripts/java-api-snapshot.py --check
+          mvn -B -q -f sdks/aither-java/build/pom.xml \
+            dependency:build-classpath \
+            -Dmdep.outputFile=target/guide-classpath.txt
+          classpath="$(find sdks/aither-java -path '*/target/classes' \
+            -type d | tr '\n' ':')"
+          classpath="${classpath}$(cat sdks/aither-java/runtime/target/guide-classpath.txt)"
+          classpath="${classpath}:$(cat sdks/aither-java/service-client/target/guide-classpath.txt)"
+          classpath="${classpath}:$(cat sdks/aither-java/spring-ai/target/guide-classpath.txt)"
+          python3 scripts/check-java-guides.py --classpath "$classpath"
 
       # Main-class smoke test, not a Surefire test: run it explicitly
       # on every matrix leg. This is the Java-to-native integration
@@ -80,8 +100,13 @@ jobs:
             throw "JNI boundary smoke test failed with code $LASTEXITCODE"
           }
 
+      # The quickstart pom pins the published release; override it so
+      # this proves the packaged SDK from this tree.
       - name: Test Java quickstart against packaged SDK
-        run: mvn -B -f examples/quickstart/java/pom.xml test
+        shell: bash
+        run: >-
+          mvn -B -f examples/quickstart/java/pom.xml
+          -Daither.version="$(cat VERSION)" test
 
       - name: Prepare service-client test classpath on Unix
         if: runner.os != 'Windows'

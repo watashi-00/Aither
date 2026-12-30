@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.aither.sdk.error.AitherException;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -56,10 +57,10 @@ class ExtensionDeclarationDocumentTest {
     @Test
     void malformedDocumentFails() {
         assertThrows(
-            IllegalStateException.class,
+            AitherException.class,
             () -> ExtensionDeclarationDocument.fromDocument(Map.of()));
         assertThrows(
-            IllegalStateException.class,
+            AitherException.class,
             () -> ExtensionDeclarationDocument.fromDocument(null));
     }
 }

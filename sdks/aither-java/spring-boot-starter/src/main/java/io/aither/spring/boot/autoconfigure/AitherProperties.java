@@ -1,5 +1,7 @@
 package io.aither.spring.boot.autoconfigure;
 
+import io.aither.sdk.error.AitherErrorCode;
+import io.aither.sdk.error.AitherException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -27,14 +29,16 @@ public class AitherProperties {
     /** Validates values before they are passed to an SDK builder. */
     public void validate() {
         if (transport == null) {
-            throw new IllegalStateException("aither.transport must not be null");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "aither.transport must not be null");
         }
         if (!Double.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
-            throw new IllegalStateException("aither.timeout-seconds must be finite and positive");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "aither.timeout-seconds must be finite and positive");
         }
         if (totalTimeoutSeconds != null
             && (!Double.isFinite(totalTimeoutSeconds) || totalTimeoutSeconds <= 0)) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "aither.total-timeout-seconds must be finite and positive"
             );
         }
@@ -49,7 +53,8 @@ public class AitherProperties {
 
     private static void validateProvider(String name, Provider provider) {
         if (provider == null) {
-            throw new IllegalStateException(name + " configuration must not be null");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, name + " configuration must not be null");
         }
         boolean hasOptions = provider.options != null && !provider.options.isEmpty();
         if (provider.provider == null || provider.provider.isBlank()) {
@@ -68,7 +73,7 @@ public class AitherProperties {
         if (provider.options != null
             && provider.options.containsKey("model")
             && !provider.model.equals(provider.options.get("model"))) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 name + ".options.model must match the configured model"
             );
         }
@@ -76,27 +81,32 @@ public class AitherProperties {
 
     private static void validateStore(String name, Store store) {
         if (store == null) {
-            throw new IllegalStateException(name + " configuration must not be null");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, name + " configuration must not be null");
         }
         boolean hasOptions = store.options != null && !store.options.isEmpty();
         if ((store.provider == null || store.provider.isBlank()) && hasOptions) {
-            throw new IllegalStateException(name + ".provider is required when options are set");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, name + ".provider is required when options are set");
         }
     }
 
     private void validateAitherons() {
         if (aitherons == null) {
-            throw new IllegalStateException("aither.aitherons configuration must not be null");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "aither.aitherons configuration must not be null");
         }
         if (aitherons.maxResident != null && aitherons.maxResident <= 0) {
-            throw new IllegalStateException("aither.aitherons.max-resident must be positive");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "aither.aitherons.max-resident must be positive");
         }
         if (aitherons.maxHistoryTurns != null && aitherons.maxHistoryTurns <= 0) {
-            throw new IllegalStateException("aither.aitherons.max-history-turns must be positive");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "aither.aitherons.max-history-turns must be positive");
         }
         if (!aitherons.enabled
             && (aitherons.maxResident != null || aitherons.maxHistoryTurns != null)) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "aither.aitherons.enabled must be true when Aitheron limits are configured"
             );
         }
@@ -104,7 +114,8 @@ public class AitherProperties {
 
     private void validateConcurrency() {
         if (concurrency == null) {
-            throw new IllegalStateException("aither.concurrency configuration must not be null");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "aither.concurrency configuration must not be null");
         }
         boolean configured = concurrency.maxInFlight != null
             || concurrency.maxQueued != null
@@ -114,12 +125,12 @@ public class AitherProperties {
             return;
         }
         if (concurrency.maxInFlight == null) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "aither.concurrency.max-in-flight is required when concurrency is configured"
             );
         }
         if (concurrency.maxPendingEvents != null && concurrency.workerCount == null) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "aither.concurrency.worker-count is required with max-pending-events"
             );
         }
@@ -127,21 +138,24 @@ public class AitherProperties {
 
     private void validateService() {
         if (service == null) {
-            throw new IllegalStateException("aither.service configuration must not be null");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "aither.service configuration must not be null");
         }
         if (service.connectTimeout == null || service.connectTimeout.isZero()
             || service.connectTimeout.isNegative()) {
-            throw new IllegalStateException("aither.service.connect-timeout must be positive");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "aither.service.connect-timeout must be positive");
         }
         if (service.requestTimeout == null || service.requestTimeout.isZero()
             || service.requestTimeout.isNegative()) {
-            throw new IllegalStateException("aither.service.request-timeout must be positive");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "aither.service.request-timeout must be positive");
         }
         boolean hasToken = service.bearerToken != null && !service.bearerToken.isBlank();
         boolean hasTokenFile = service.bearerTokenFile != null
             && !service.bearerTokenFile.isBlank();
         if (hasToken && hasTokenFile) {
-            throw new IllegalStateException(
+            throw new AitherException(AitherErrorCode.INVALID_CONFIGURATION, 
                 "Configure only one of aither.service.bearer-token and bearer-token-file"
             );
         }
@@ -150,7 +164,8 @@ public class AitherProperties {
             throw AitherConfigurationException.serviceUriRequired();
         }
         if (service.ssl == null) {
-            throw new IllegalStateException("aither.service.ssl configuration must not be null");
+            throw new AitherException(
+                AitherErrorCode.INVALID_CONFIGURATION, "aither.service.ssl configuration must not be null");
         }
         if (transport != Transport.EMBEDDED
             && service.ssl.bundle != null

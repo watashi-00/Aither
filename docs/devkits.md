@@ -185,6 +185,7 @@ python3 scripts/devkits/package_devkits.py \
   --js-platform win32-x64=sdks/aither-js/platforms/win32-x64 \
   --java-jar path/to/aither-sdk.jar \
   --license LICENSE \
+  --lua-license LUA-LICENSE.txt \
   --out /tmp/aither-devkits
 python3 scripts/devkits/publish_devkits.py --dir /tmp/aither-devkits --dry-run
 ```

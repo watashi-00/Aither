@@ -34,7 +34,14 @@ provider rate limits determine that ceiling.
 The Lua option `aitherons_enabled = true` enables Aitheron management;
 `max_resident_aitherons` limits the number of logical Aitherons held by Aither.
 `concurrency.max_in_flight` limits concurrent executions. Neither setting
-reports how many model weights a provider currently has loaded.
+reports how many model weights a provider currently has loaded. Runtime
+configuration, host configuration, `concurrency`, `tools`, and Aitheron
+configuration are closed sets: an unknown key fails at construction or
+creation instead of being silently dropped, so a typo cannot discard a
+declared limit or policy. Batch Aitheron creation counts only entries that
+were actually created against `max_resident_aitherons`; a batch that exactly
+fits the remaining capacity succeeds, failed entries consume no capacity,
+and no entry is admitted past the cap.
 
 ## Current implementation
 
@@ -363,7 +370,13 @@ deadline from `total_timeout` capped by `max_duration_ms`. Per-tool
 timeouts and the approval timeout are also capped by the remaining run
 deadline; a host result or approval decision that arrives after its
 deadline becomes a structured `tool_timeout` failure or an approval
-denial instead of executing late. Cancellation closes the stream and
+denial instead of executing late. The approval timeout is a wall-clock
+deadline for the whole batch, including the synchronous Lua approval
+handler, which runs under an instruction hook so a busy-waiting handler
+is interrupted and denied at the deadline. `step_started` is delivered
+to the stream consumer, and to the `on_event`/`onEvent` observer,
+before the provider call it names; a throwing observer is isolated and
+never fails the run or destroys its terminal result. Cancellation closes the stream and
 takes effect between steps and while parked on host dispatch; an
 in-flight provider call is bounded by its transport timeout rather than
 interrupted mid-call, because agent steps use the non-streaming provider

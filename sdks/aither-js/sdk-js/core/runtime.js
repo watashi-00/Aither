@@ -1,6 +1,6 @@
 import { AgentStream } from "./agent-stream.js";
 import { ChatStream } from "./chat-stream.js";
-import { normalizeError } from "./errors.js";
+import { normalizeError, providerEndpoints } from "./errors.js";
 import {
   createExtensionInterface,
   declarationFromLoadMetadata
@@ -12,6 +12,9 @@ const methods = {
   embedMany: "embed_many",
   indexDocuments: "index_documents",
   deleteDocuments: "delete_documents",
+  embeddingIndexStatus: "embedding_index_status",
+  reindexEmbeddings: "reindex_embeddings",
+  pruneTombstones: "prune_tombstones",
   retrieve: "retrieve",
   persistenceStatus: "persistence_status",
   retryPersistence: "retry_persistence",
@@ -73,6 +76,7 @@ export class AitherRuntime {
   #adapter;
   #handle;
   #hostTools;
+  #providerEndpoints;
   #state = "created";
   #queue = Promise.resolve();
   #streams = new Set();
@@ -86,10 +90,17 @@ export class AitherRuntime {
   #startPromise;
   #stopPromise;
 
-  constructor(adapter, handle, hostTools = new Map()) {
+  constructor(adapter, handle, hostTools = new Map(), endpoints = []) {
     this.#adapter = adapter;
     this.#handle = handle;
     this.#hostTools = hostTools;
+    this.#providerEndpoints = endpoints;
+  }
+
+  // Internal: streams normalize through the Runtime so a connection
+  // error names the configured provider host wherever it surfaces.
+  _normalizeError(error) {
+    return normalizeError(error, this.#providerEndpoints);
   }
 
   static async create(hostConfiguration, { adapter, tools, onEvent } = {}) {
@@ -144,13 +155,14 @@ export class AitherRuntime {
         host: [...hostTools.values()].map((tool) => tool.descriptor)
       };
     }
+    const endpoints = providerEndpoints(hostConfiguration);
     let handle;
     try {
       handle = await adapter.create(normalizedConfiguration);
     } catch (error) {
-      throw normalizeError(error);
+      throw normalizeError(error, endpoints);
     }
-    const runtime = new AitherRuntime(adapter, handle, hostTools);
+    const runtime = new AitherRuntime(adapter, handle, hostTools, endpoints);
     if (onEvent !== undefined) {
       runtime.onEvent(onEvent);
     }
@@ -173,7 +185,7 @@ export class AitherRuntime {
         return this;
       } catch (error) {
         this.#state = "created";
-        throw normalizeError(error);
+        throw this._normalizeError(error);
       } finally {
         this.#startPromise = undefined;
       }
@@ -225,7 +237,7 @@ export class AitherRuntime {
             this.#adapter.invoke(this.#handle, "stop", [options])
           );
         } catch (error) {
-          stopError = normalizeError(error);
+          stopError = this._normalizeError(error);
         } finally {
           this.#state = "stopped";
         }
@@ -264,7 +276,7 @@ export class AitherRuntime {
             this.#adapter.invoke(this.#handle, "stop", [options])
           );
         } catch (error) {
-          errors.push(normalizeError(error));
+          errors.push(this._normalizeError(error));
         }
       }
       await this.#drainEvents();
@@ -274,7 +286,7 @@ export class AitherRuntime {
         await this.#enqueue(() => this.#adapter.close(this.#handle));
         handleClosed = true;
       } catch (error) {
-        errors.push(normalizeError(error));
+        errors.push(this._normalizeError(error));
       }
       if (handleClosed) {
         for (const token of this.#retainedTokens) {
@@ -282,7 +294,7 @@ export class AitherRuntime {
             this.#adapter.destroyCancellationToken(token);
             this.#retainedTokens.delete(token);
           } catch (error) {
-            errors.push(normalizeError(error));
+            errors.push(this._normalizeError(error));
           }
         }
       }
@@ -381,23 +393,51 @@ export class AitherRuntime {
         await stream.return();
       }
     }
-    return this.#invokeChat(methods.chat, [messages, options], signal, 0);
+    return this.#invokeCancellable(methods.chat, [messages, options], signal, 0);
   }
 
-  async embed(input) {
-    return this.#call(methods.embed, [input]);
+  /**
+   * Embedding, indexing, and retrieval calls accept the same optional
+   * `signal` as chat: aborting it interrupts the in-flight provider
+   * or VectorStore request and stops the call at the next batch or
+   * stage boundary, rejecting with an AbortError. Indexing and
+   * reindexing are not atomic across batches; batches already
+   * persisted stay persisted when a later batch is aborted.
+   */
+  async embed(input, { signal } = {}) {
+    return this.#invokeCancellable(methods.embed, [input, {}], signal, 0);
   }
 
-  async embedMany(inputs) {
-    return this.#call(methods.embedMany, [inputs]);
+  async embedMany(inputs, { signal } = {}) {
+    return normalizeResultList(
+      await this.#invokeCancellable(
+        methods.embedMany, [inputs, {}], signal, 0),
+      "embedMany");
   }
 
-  async indexDocuments(documents, options = {}) {
-    return this.#call(methods.indexDocuments, [documents, options]);
+  async indexDocuments(documents, options = {}, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.indexDocuments, [documents, options], signal, 0);
   }
 
-  async deleteDocuments(documentIds) {
-    return this.#call(methods.deleteDocuments, [documentIds]);
+  async deleteDocuments(documentIds, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.deleteDocuments, [documentIds, {}], signal, 0);
+  }
+
+  async embeddingIndexStatus(options = {}, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.embeddingIndexStatus, [options], signal, 0);
+  }
+
+  async reindexEmbeddings(options = {}, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.reindexEmbeddings, [options], signal, 0);
+  }
+
+  async pruneTombstones(options = {}, { signal } = {}) {
+    return this.#invokeCancellable(
+      methods.pruneTombstones, [options], signal, 0);
   }
 
   async persistenceStatus() {
@@ -420,7 +460,7 @@ export class AitherRuntime {
     return new Aitheron(id, publicConfiguration, {
       chat: async (aitheronId, message, options, signal) => {
         if (this.#hostTools.size === 0) {
-          return this.#invokeChat(
+          return this.#invokeCancellable(
             methods.aitheronChat,
             [aitheronId, message, options],
             signal,
@@ -469,11 +509,13 @@ export class AitherRuntime {
         );
       },
       cancelActive: (aitheronId) => this.#cancelActiveTokens(aitheronId),
-      remember: async (aitheronId, text) => {
-        const result = await this.#call(methods.aitheronRemember, [
-          aitheronId,
-          text
-        ]);
+      remember: async (aitheronId, text, signal) => {
+        const result = await this.#invokeCancellable(
+          methods.aitheronRemember,
+          [aitheronId, text, {}],
+          signal,
+          aitheronId
+        );
         if (typeof result !== "string" || !result.trim()) {
           throw new Error(
             "Runtime returned an invalid memory document identifier");
@@ -513,8 +555,30 @@ export class AitherRuntime {
     return this.#call(methods.deleteAitheronSession, [sessionId]);
   }
 
-  async retrieve(query, options = {}) {
-    return this.#call(methods.retrieve, [query, options]);
+  async retrieve(query, options, { signal } = {}) {
+    // RetrieveOptions.limit is required in the TypeScript declarations
+    // and in the Runtime; fail here with the same contract instead of
+    // forwarding an empty options table for the Runtime to reject.
+    if (!isRecord(options)) {
+      throw new TypeError(
+        "retrieve options are required and must include limit, "
+          + "a positive integer");
+    }
+    for (const key of Object.keys(options)) {
+      if (key !== "limit" && key !== "filter" && key !== "min_score") {
+        throw new TypeError(
+          `Unknown retrieve option: ${key}. `
+            + "Supported options: limit, filter, min_score");
+      }
+    }
+    if (!Number.isSafeInteger(options.limit) || options.limit <= 0) {
+      throw new TypeError(
+        "retrieve options.limit is required and must be a positive integer");
+    }
+    return normalizeResultList(
+      await this.#invokeCancellable(
+        methods.retrieve, [query, options], signal, 0),
+      "retrieve");
   }
 
   async chatStream(messages, options = {}, { signal } = {}) {
@@ -565,7 +629,7 @@ export class AitherRuntime {
       && typeof this.#adapter.destroyCancellationToken === "function";
   }
 
-  // Interrupt every tracked in-flight chat call and stream opening,
+  // Interrupt every tracked in-flight call and stream opening,
   // optionally only those owned by one Aitheron. Open streams cancel
   // through their own close path and are not tracked here.
   #cancelActiveTokens(ownerId) {
@@ -582,13 +646,13 @@ export class AitherRuntime {
   }
 
   /**
-   * Run one non-streaming chat invocation under a native cancellation
+   * Run one synchronous invocation under a native cancellation
    * token. The abort listener is attached before the invocation is
    * queued, so aborting while it waits or while the provider call is
    * in flight interrupts the transport instead of waiting for the
    * provider to answer. Runtime/Aitheron close cancels the same token.
    */
-  async #invokeChat(method, args, signal, ownerId) {
+  async #invokeCancellable(method, args, signal, ownerId) {
     this.#ensureRunning();
     assertAbortSignal(signal);
     if (signal?.aborted) {
@@ -597,7 +661,7 @@ export class AitherRuntime {
     if (!this.#supportsCancellation()) {
       if (signal) {
         throw new TypeError(
-          "The selected adapter does not support chat cancellation");
+          "The selected adapter does not support cancellation");
       }
       return this.#call(method, args);
     }
@@ -652,7 +716,7 @@ export class AitherRuntime {
         } catch (cleanupError) {
           failure = failure
             ? new AggregateError(
-              [normalizeError(failure), normalizeError(cleanupError)],
+              [this._normalizeError(failure), this._normalizeError(cleanupError)],
               "Chat failed and its cancellation token could not be released")
             : cleanupError;
         }
@@ -664,7 +728,7 @@ export class AitherRuntime {
           && !(failure instanceof AggregateError)) {
         throw createAbortError(signal.reason);
       }
-      throw normalizeError(failure);
+      throw this._normalizeError(failure);
     }
     return result;
   }
@@ -730,7 +794,7 @@ export class AitherRuntime {
                 [streamId]
               );
             } catch (cleanupError) {
-              cleanupErrors.push(normalizeError(cleanupError));
+              cleanupErrors.push(this._normalizeError(cleanupError));
             }
           }
           if (registered) {
@@ -738,12 +802,12 @@ export class AitherRuntime {
               await this.#adapter.unregisterCancellationToken(this.#handle, token);
               registered = false;
             } catch (cleanupError) {
-              cleanupErrors.push(normalizeError(cleanupError));
+              cleanupErrors.push(this._normalizeError(cleanupError));
             }
           }
           if (cleanupErrors.length > 0) {
             throw new AggregateError(
-              [normalizeError(error), ...cleanupErrors],
+              [this._normalizeError(error), ...cleanupErrors],
               "Could not open chat stream or release its resources"
             );
           }
@@ -758,19 +822,19 @@ export class AitherRuntime {
         try {
           this.#adapter.destroyCancellationToken(token);
         } catch (cleanupError) {
-          cleanupErrors.push(normalizeError(cleanupError));
+          cleanupErrors.push(this._normalizeError(cleanupError));
         }
       }
       if (cleanupErrors.length > 0) {
         throw new AggregateError(
-          [normalizeError(error), ...cleanupErrors],
+          [this._normalizeError(error), ...cleanupErrors],
           "Could not open chat stream or release its cancellation token"
         );
       }
       if (signal?.aborted) {
         throw createAbortError(signal.reason);
       }
-      throw normalizeError(error);
+      throw this._normalizeError(error);
     } finally {
       signal?.removeEventListener("abort", abortListener);
       this.#activeTokens.delete(entry);
@@ -1071,7 +1135,7 @@ export class AitherRuntime {
         [streamId]
       ));
     } catch (error) {
-      errors.push(normalizeError(error));
+      errors.push(this._normalizeError(error));
     }
     let unregistered = false;
     try {
@@ -1081,14 +1145,14 @@ export class AitherRuntime {
       ));
       unregistered = true;
     } catch (error) {
-      errors.push(normalizeError(error));
+      errors.push(this._normalizeError(error));
       this.#retainedTokens.add(token);
     } finally {
       if (unregistered) {
         try {
           this.#adapter.destroyCancellationToken(token);
         } catch (error) {
-          errors.push(normalizeError(error));
+          errors.push(this._normalizeError(error));
         }
       }
       this.#streams.delete(stream);
@@ -1115,7 +1179,7 @@ export class AitherRuntime {
         args
       ));
     } catch (error) {
-      failure = normalizeError(error);
+      failure = this._normalizeError(error);
     }
     if (method !== methods.pollObservabilityEvents
         && method !== methods.usageSnapshot) {
@@ -1174,7 +1238,7 @@ export class AitherRuntime {
     const results = await Promise.allSettled(streams.map((stream) => stream.return()));
     return results
       .filter((result) => result.status === "rejected")
-      .map((result) => normalizeError(result.reason));
+      .map((result) => this._normalizeError(result.reason));
   }
 
   #ensureCanLoadExtensions() {
@@ -1345,12 +1409,12 @@ export class Aitheron {
    * Remembering the same fact again upserts the same document instead
    * of duplicating it.
    */
-  async remember(text) {
+  async remember(text, { signal } = {}) {
     this.#ensureOpen();
     if (typeof text !== "string" || !text.trim()) {
       throw new TypeError("Aitheron memory text must be a non-empty string");
     }
-    return this.#dispatch.remember(this.#id, text);
+    return this.#dispatch.remember(this.#id, text, signal);
   }
 
   async clearHistory() {
@@ -1649,9 +1713,30 @@ function normalizeMemory(memory) {
   return normalized;
 }
 
+const aitheronConfigurationKeys = new Set([
+  "name",
+  "instructions",
+  "sessionId",
+  "provider",
+  "providerOptions",
+  "tools",
+  "contextBudget",
+  "tokenCounter",
+  "compaction",
+  "memory"
+]);
+
 function normalizeAitheronConfiguration(configuration) {
   if (!isRecord(configuration)) {
     throw new TypeError("Aitheron configuration must be an object");
+  }
+  for (const key of Object.keys(configuration)) {
+    if (!aitheronConfigurationKeys.has(key)) {
+      throw new TypeError(
+        `Unknown Aitheron configuration option: ${key}. `
+          + "Supported options: "
+          + [...aitheronConfigurationKeys].join(", "));
+    }
   }
   if (typeof configuration.name !== "string" || !configuration.name.trim()) {
     throw new TypeError("Aitheron name must be a non-empty string");
@@ -1782,6 +1867,18 @@ function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+// An empty Lua table crosses the native boundary as an empty object,
+// so an empty result list arrives here as {} instead of [].
+function normalizeResultList(result, operation) {
+  if (Array.isArray(result)) {
+    return result;
+  }
+  if (isRecord(result) && Object.keys(result).length === 0) {
+    return [];
+  }
+  throw new Error(`Runtime returned an invalid ${operation} result`);
+}
+
 // Mirrors what the native boundary accepts: null, booleans, finite
 // numbers, strings without NUL, arrays, and objects with string keys,
 // nested at most 60 levels without cycles (the native boundary allows
@@ -1857,6 +1954,19 @@ const agentOptionKeys = new Set([
   "onEvent",
   "chatOptions",
   "signal"
+]);
+
+// Runtime names of the agent policy keys. A chatOptions entry using one
+// would silently overwrite the declared agent policy when both merge
+// into the Runtime options table, so it is rejected instead.
+const agentRuntimeOptionKeys = new Set([
+  "max_steps",
+  "max_tool_calls",
+  "max_total_tokens",
+  "max_duration_ms",
+  "approval",
+  "tool_retries",
+  "on_event"
 ]);
 
 /**
@@ -1961,6 +2071,11 @@ function normalizeAgentOptions(options) {
     for (const [key, value] of Object.entries(options.chatOptions)) {
       if (key.startsWith("_aither_")) {
         throw new TypeError(`Chat option ${key} is reserved for the Runtime`);
+      }
+      if (agentRuntimeOptionKeys.has(key)) {
+        throw new TypeError(
+          `Chat option ${key} is an agent run option; `
+            + "set it on the agent run options, not in chatOptions");
       }
       runtimeOptions[key] = value;
     }
