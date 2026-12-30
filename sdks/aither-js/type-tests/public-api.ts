@@ -1,10 +1,16 @@
 import {
+  AITHER_ERROR_CODES,
+  AitherError,
   AitherRuntime,
+  ChatStream,
   createRuntime,
   fakeProvider,
   generateExtensionTypes,
   replayProvider,
+  resolveErrorCode,
   type AgentStopReason,
+  type AitherErrorCategory,
+  type AitherErrorCode,
   type ChatMessage,
   type ExtensionDeclarationDocument,
   type ExtensionFunctionDeclaration,
@@ -264,3 +270,20 @@ const declarationDocument: ExtensionDeclarationDocument = {
 void declarationDocument.functions?.greet;
 
 void verifyPublicTypes;
+
+const errorCode: AitherErrorCode = resolveErrorCode("transport");
+const errorCategory: AitherErrorCategory =
+  AITHER_ERROR_CODES[errorCode].category;
+const typedError = new AitherError("down", "rate_limited");
+const retryable: boolean = typedError.retryable;
+void errorCategory;
+void retryable;
+// @ts-expect-error error codes are a closed registry, not free strings
+const invalidCode: AitherErrorCode = "transport";
+// @ts-expect-error the constructor only accepts registered codes
+new AitherError("down", "some_future_code");
+// @ts-expect-error runtimes are created through createRuntime or create
+new AitherRuntime();
+// @ts-expect-error streams are created by the runtime, not directly
+new ChatStream();
+void invalidCode;

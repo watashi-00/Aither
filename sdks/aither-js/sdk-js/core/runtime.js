@@ -1,6 +1,10 @@
 import { AgentStream } from "./agent-stream.js";
 import { ChatStream } from "./chat-stream.js";
-import { normalizeError, providerEndpoints } from "./errors.js";
+import {
+  normalizeError,
+  providerEndpoints,
+  resolveErrorCode
+} from "./errors.js";
 import {
   createExtensionInterface,
   declarationFromLoadMetadata
@@ -355,7 +359,10 @@ export class AitherRuntime {
       throw new Error("Runtime returned invalid observability events");
     }
     return {
-      events: result.events,
+      events: result.events.map((event) => event && typeof event === "object"
+          && typeof event.error_code === "string"
+        ? { ...event, error_code: resolveErrorCode(event.error_code) }
+        : event),
       dropped: result.dropped ?? 0
     };
   }
@@ -1116,7 +1123,7 @@ export class AitherRuntime {
         ok: false,
         error: {
           code: typeof failure.code === "string" && failure.code
-            ? failure.code
+            ? resolveErrorCode(failure.code)
             : "tool_failed",
           message: typeof failure.message === "string" && failure.message
             ? failure.message
@@ -2172,7 +2179,7 @@ function normalizeAgentResult(result) {
     usage: result.usage ?? null,
     error: result.error
       ? {
-          code: result.error.code,
+          code: resolveErrorCode(result.error.code),
           message: result.error.message,
           tool: result.error.tool ?? null,
           callId: result.error.call_id ?? null
@@ -2209,7 +2216,9 @@ function normalizeAgentEvent(event) {
         attempt: event.attempt,
         ok: event.ok,
         durationMs: event.duration_ms,
-        errorCode: event.error_code ?? null
+        errorCode: event.error_code == null
+          ? null
+          : resolveErrorCode(event.error_code)
       };
     case "approval_requested":
       return {

@@ -438,7 +438,7 @@ export interface ObservabilityEvent {
   tool_name?: string;
   duration_ms?: number;
   outcome?: "success" | "error" | "timeout" | "cancelled";
-  error_code?: string;
+  error_code?: AitherErrorCode;
   attempt?: number;
   finish_reason?: string;
   stop_reason?: AgentStopReason;
@@ -752,7 +752,7 @@ export interface AgentRunResult {
   messages: ChatMessage[];
   usage: ChatResponse["usage"];
   error: {
-    code: string;
+    code: AitherErrorCode;
     message: string;
     tool: string | null;
     callId: string | null;
@@ -782,7 +782,7 @@ export type AgentStreamEvent =
       attempt: number;
       ok: boolean;
       durationMs: number;
-      errorCode: string | null;
+      errorCode: AitherErrorCode | null;
     }
   | {
       type: "approval_requested";
@@ -803,12 +803,126 @@ export interface RuntimeAdapter<Handle = unknown, Token = unknown> {
   destroyCancellationToken?(token: Token): void;
 }
 
+/**
+ * Closed registry of stable error codes, mirroring the Java
+ * AitherErrorCode registry code for code. Wire names never change
+ * in 1.x; a code newer than this SDK resolves to "unknown" with the
+ * original string preserved as AitherError.rawCode.
+ */
+export type AitherErrorCode =
+  | "invalid_input"
+  | "invalid_agent_options"
+  | "unsupported_content"
+  | "invalid_content"
+  | "invalid_structured_output"
+  | "invalid_configuration"
+  | "provider_factory_invalid_entry"
+  | "registry_duplicate"
+  | "registry_frozen"
+  | "registry_invalid_entry"
+  | "registry_invalid_name"
+  | "runtime_not_started"
+  | "runtime_closed"
+  | "runtime_already_started"
+  | "busy"
+  | "provider_connection_failed"
+  | "provider_auth_failed"
+  | "rate_limited"
+  | "provider_error"
+  | "provider_unavailable"
+  | "upstream_error"
+  | "circuit_open"
+  | "timeout"
+  | "request_timeout"
+  | "deadline_exceeded"
+  | "tool_timeout"
+  | "approval_timeout"
+  | "cancelled"
+  | "tool_failed"
+  | "tool_not_available"
+  | "invalid_tool_result"
+  | "host_tool_call_id_mismatch"
+  | "host_tool_result_required"
+  | "invalid_tool_approval"
+  | "approval_denied"
+  | "approval_handler_error"
+  | "max_steps_exceeded"
+  | "tool_budget_exhausted"
+  | "token_budget_exhausted"
+  | "limit_exceeded"
+  | "hook_failed"
+  | "hook_aborted"
+  | "persistence_failed"
+  | "store_unavailable"
+  | "persistence_pending"
+  | "capacity_exceeded"
+  | "not_found"
+  | "retrieval_error"
+  | "dimension_mismatch"
+  | "vector_dimension_mismatch"
+  | "chunking_unsupported"
+  | "prune_unsupported"
+  | "target_conflict"
+  | "extension_error"
+  | "extension_declaration_mismatch"
+  | "invalid_request"
+  | "service_busy"
+  | "not_ready"
+  | "service_unavailable"
+  | "service_error"
+  | "invalid_runtime_response"
+  | "internal_error"
+  | "unknown";
+
+/** Coarse failure category hosts branch policy on. */
+export type AitherErrorCategory =
+  | "invalid_input"
+  | "configuration"
+  | "lifecycle"
+  | "provider_connection"
+  | "provider_auth"
+  | "provider_rate_limit"
+  | "provider"
+  | "timeout"
+  | "cancellation"
+  | "tool"
+  | "persistence"
+  | "retrieval"
+  | "extension"
+  | "service"
+  | "internal"
+  | "unknown";
+
+export interface AitherErrorCodeInfo {
+  category: AitherErrorCategory;
+  retryable: boolean;
+}
+
+/** Every registered code with its category and retryable flag. */
+export const AITHER_ERROR_CODES: Readonly<
+  Record<AitherErrorCode, AitherErrorCodeInfo>
+>;
+
+/** Resolves a wire code to its registered code; never throws. */
+export function resolveErrorCode(rawCode: string): AitherErrorCode;
+
 export class AitherError extends Error {
-  constructor(message: string, code?: string, options?: ErrorOptions);
-  readonly code: string;
+  constructor(
+    message: string,
+    code?: AitherErrorCode,
+    options?: ErrorOptions
+  );
+  /** Registered code; branch on this, never on message text. */
+  readonly code: AitherErrorCode;
+  /** Wire code exactly as sent, before alias or unknown resolution. */
+  readonly rawCode: string;
+  readonly category: AitherErrorCategory;
+  /** Whether retrying the same operation unchanged can succeed. */
+  readonly retryable: boolean;
 }
 
 export class ChatStream implements AsyncIterableIterator<ChatStreamEvent> {
+  private constructor();
   [Symbol.asyncIterator](): AsyncIterableIterator<ChatStreamEvent>;
   next(): Promise<IteratorResult<ChatStreamEvent>>;
   return(value?: unknown): Promise<IteratorResult<ChatStreamEvent>>;
@@ -816,6 +930,7 @@ export class ChatStream implements AsyncIterableIterator<ChatStreamEvent> {
 }
 
 export class AgentStream implements AsyncIterableIterator<AgentStreamEvent> {
+  private constructor();
   [Symbol.asyncIterator](): AsyncIterableIterator<AgentStreamEvent>;
   next(): Promise<IteratorResult<AgentStreamEvent>>;
   return(value?: unknown): Promise<IteratorResult<AgentStreamEvent>>;
@@ -949,6 +1064,7 @@ export function generateExtensionTypes(
 ): string;
 
 export class AitherRuntime<Handle = unknown, Token = unknown> {
+  private constructor();
   static create<Handle, Token>(
     hostConfiguration: RuntimeHostConfiguration,
     options: {
