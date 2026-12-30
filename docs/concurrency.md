@@ -273,8 +273,11 @@ delta and terminal batches inside the wait, and returns only projected
 completions (`id`, `state`, `result`, `error`, with chat responses
 projected to the fields the SDK reads) plus generic requests,
 cancellations and `tool_call_requested` events when present; empty
-arrays are omitted. Direct Lua consumers keep `wait_executions` and its
-full event shape. The coordinator runs bounded 10 ms slices back to back
+arrays are omitted. A slice never parks on the worker pool while a task is
+ready or a consumed batch carried stream events; it drains that ready work
+first, still bounded by the slice timeout. Direct Lua consumers keep
+`wait_executions` and its full event shape. The coordinator runs bounded
+10 ms slices back to back
 inside one owner-thread task while no other owner work is queued, and
 requeues behind queued owner work between slices, so queued submissions,
 cancellations, and shutdown are not delayed further than one slice. The

@@ -665,6 +665,15 @@ local function project_host_events(events, projected)
         or projected.stream_events ~= nil
 end
 
+local function has_ready_task(self)
+    for _, task in pairs(self.async_tasks) do
+        if task.state == "ready" then
+            return true
+        end
+    end
+    return false
+end
+
 -- Shared parking loop behind wait and wait_for_host. collect(events)
 -- folds one poll batch into the result and reports whether the result
 -- is ready to return; batches that are not ready are consumed inside
@@ -685,46 +694,56 @@ local function wait_loop(self, timeout_ms, collect)
                 return result
             end
         end
-        local deadline_ms = self.scheduler:next_deadline_ms()
-        if deadline_ms ~= nil then
-            local until_deadline_ms = deadline_ms - now_ms
-            if until_deadline_ms <= 0 then
-                -- poll above already advanced expiry. A deadline at or
-                -- before now with no events means progress now needs an
-                -- owner-thread call (for example acknowledging a cancel),
-                -- so return instead of parking or spinning.
-                return result
-            elseif park_ms == nil or until_deadline_ms < park_ms then
-                park_ms = until_deadline_ms
-            end
-        end
-        for _, task in pairs(self.async_tasks) do
-            if task.state == "waiting_sleep" and task.wake_ms ~= nil then
-                local until_wake_ms = task.wake_ms - now_ms
-                if until_wake_ms <= 0 then
-                    park_ms = 0
-                elseif park_ms == nil or until_wake_ms < park_ms then
-                    park_ms = until_wake_ms
-                end
-            end
-        end
-        if park_ms == nil then
-            -- No timeout and no deadline to wake for: nothing can arrive
-            -- while the owner thread is parked.
-            return result
-        end
-        if park_ms > 0 then
-            if self.worker_pool and type(self.worker_pool.wait) == "function" then
-                self.worker_pool:wait(park_ms)
-            else
-                -- No native pool: the only wakeup left is the deadline
-                -- itself, because cancellation and host tool results are
-                -- issued from this same owner thread.
-                local transport = require("aither.transport.native")
-                if type(transport.sleep_ms) ~= "function" then
+        -- poll() resumes tasks ready before worker events but does not
+        -- resume a task that became ready while processing a worker
+        -- event until the next poll. Consuming a projected delta batch
+        -- here therefore leaves that task ready; parking on the worker
+        -- pool would wait for an event that was already consumed (or
+        -- never comes again) until the slice timeout. Drain it now
+        -- instead, while the timeout above still bounds the wait.
+        local progressed = #events.stream_events > 0 or has_ready_task(self)
+        if not progressed then
+            local deadline_ms = self.scheduler:next_deadline_ms()
+            if deadline_ms ~= nil then
+                local until_deadline_ms = deadline_ms - now_ms
+                if until_deadline_ms <= 0 then
+                    -- poll above already advanced expiry. A deadline at or
+                    -- before now with no events means progress now needs an
+                    -- owner-thread call (for example acknowledging a cancel),
+                    -- so return instead of parking or spinning.
                     return result
+                elseif park_ms == nil or until_deadline_ms < park_ms then
+                    park_ms = until_deadline_ms
                 end
-                transport.sleep_ms(park_ms)
+            end
+            for _, task in pairs(self.async_tasks) do
+                if task.state == "waiting_sleep" and task.wake_ms ~= nil then
+                    local until_wake_ms = task.wake_ms - now_ms
+                    if until_wake_ms <= 0 then
+                        park_ms = 0
+                    elseif park_ms == nil or until_wake_ms < park_ms then
+                        park_ms = until_wake_ms
+                    end
+                end
+            end
+            if park_ms == nil then
+                -- No timeout and no deadline to wake for: nothing can arrive
+                -- while the owner thread is parked.
+                return result
+            end
+            if park_ms > 0 then
+                if self.worker_pool and type(self.worker_pool.wait) == "function" then
+                    self.worker_pool:wait(park_ms)
+                else
+                    -- No native pool: the only wakeup left is the deadline
+                    -- itself, because cancellation and host tool results are
+                    -- issued from this same owner thread.
+                    local transport = require("aither.transport.native")
+                    if type(transport.sleep_ms) ~= "function" then
+                        return result
+                    end
+                    transport.sleep_ms(park_ms)
+                end
             end
         end
     end
