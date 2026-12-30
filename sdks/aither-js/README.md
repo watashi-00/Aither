@@ -826,7 +826,9 @@ separate Runtime instances when independent native execution is required.
 `closed`.
 
 Provider and native-operation failures reject as `AitherError` values with a
-`code`. A provider connection failure names the configured provider host and
+structured `code` from the closed `AitherErrorCode` registry, plus its
+`category`, `retryable` flag, and the original wire string as `rawCode`.
+Branch on `code` or `category`, never on message text. A provider connection failure names the configured provider host and
 the next step, for example `Could not connect to provider ollama at
 127.0.0.1:11434. Check that the provider is running and reachable, and that
 base_url in the host configuration points at it, then retry.` JavaScript-side

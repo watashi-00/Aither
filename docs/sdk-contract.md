@@ -380,7 +380,9 @@ error code when it cannot accept work. The C Shim maps boundary failures to its
 status enum. Java argument validation uses Java exceptions; Runtime failures
 propagate as `io.aither.sdk.error.AitherException` with a structured
 `AitherErrorCode`, category, and retryable flag, frozen in
-[java-api-freeze.md](java-api-freeze.md). The HTTP service returns JSON
+[java-api-freeze.md](java-api-freeze.md). The TypeScript SDK carries
+the same registry as a closed union on `AitherError`, frozen in
+[typescript-api-freeze.md](typescript-api-freeze.md). The HTTP service returns JSON
 error codes and HTTP statuses, and intentionally redacts internal provider
 details. Wire error codes are shared across surfaces; each language client
 preserves failure-vs-success behavior and reports errors using its documented
