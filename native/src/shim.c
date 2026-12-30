@@ -905,12 +905,195 @@ static aither_shim_status table_shape(
     );
 }
 
+/*
+ * Shared-table memo for one result conversion. The same Lua table can
+ * be referenced from several places in a result (for example a response
+ * shared by a completion and a stream event); converting it once and
+ * copying the converted subtree avoids traversing the Lua table again
+ * for every reference. The converted value tree stays a tree with
+ * single ownership, so aither_shim_value_clear is unchanged. A table
+ * met again while its own conversion is still in progress is a cycle,
+ * which is rejected explicitly instead of by the depth limit.
+ */
+typedef struct {
+    const void *table;
+    const aither_shim_value *converted;
+    int in_progress;
+} table_memo_entry;
+
+/* Open-addressing hash by table pointer, so lookup stays constant time
+   for results with many tables instead of scanning every entry. */
+typedef struct {
+    table_memo_entry *slots;
+    size_t count;
+    size_t capacity;
+} table_memo;
+
+static size_t table_memo_slot(const table_memo *memo, const void *table)
+{
+    size_t mask = memo->capacity - 1;
+    size_t slot = (size_t)((uintptr_t)table >> 4) & mask;
+    while (memo->slots[slot].table != NULL
+        && memo->slots[slot].table != table) {
+        slot = (slot + 1) & mask;
+    }
+    return slot;
+}
+
+static table_memo_entry *table_memo_find(table_memo *memo, const void *table)
+{
+    if (memo->capacity == 0) {
+        return NULL;
+    }
+    table_memo_entry *entry = &memo->slots[table_memo_slot(memo, table)];
+    return entry->table == table ? entry : NULL;
+}
+
+static int table_memo_grow(table_memo *memo)
+{
+    size_t capacity = memo->capacity == 0 ? 64 : memo->capacity * 2;
+    if (capacity < memo->capacity
+        || capacity > SIZE_MAX / sizeof(table_memo_entry)) {
+        return 0;
+    }
+    table_memo_entry *slots =
+        (table_memo_entry *)calloc(capacity, sizeof(*slots));
+    if (slots == NULL) {
+        return 0;
+    }
+    table_memo grown = { slots, memo->count, capacity };
+    for (size_t index = 0; index < memo->capacity; index++) {
+        if (memo->slots[index].table != NULL) {
+            grown.slots[table_memo_slot(&grown, memo->slots[index].table)] =
+                memo->slots[index];
+        }
+    }
+    free(memo->slots);
+    *memo = grown;
+    return 1;
+}
+
+static table_memo_entry *table_memo_add(
+    table_memo *memo,
+    const void *table,
+    const aither_shim_value *converted
+)
+{
+    if ((memo->count + 1) * 10 >= memo->capacity * 7
+        && !table_memo_grow(memo)) {
+        return NULL;
+    }
+    table_memo_entry *entry = &memo->slots[table_memo_slot(memo, table)];
+    entry->table = table;
+    entry->converted = converted;
+    entry->in_progress = 1;
+    memo->count++;
+    return entry;
+}
+
+static aither_shim_status copy_shim_value(
+    aither_shim_value *out_value,
+    const aither_shim_value *source,
+    size_t *node_count,
+    aither_shim_error *error
+)
+{
+    *node_count += 1;
+    if (*node_count > AITHER_SHIM_MAX_VALUE_NODES) {
+        return set_error_text(
+            error,
+            AITHER_SHIM_INVALID_RESPONSE,
+            "Lua result contains too many values"
+        );
+    }
+    memset(out_value, 0, sizeof(*out_value));
+    out_value->type = source->type;
+    switch (source->type) {
+    case AITHER_SHIM_VALUE_STRING: {
+        char *copy = copy_string(
+            source->as.string.data, source->as.string.length);
+        if (copy == NULL) {
+            return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+        }
+        out_value->as.string.data = copy;
+        out_value->as.string.length = source->as.string.length;
+        return AITHER_SHIM_OK;
+    }
+    case AITHER_SHIM_VALUE_ARRAY: {
+        size_t count = source->as.array.count;
+        if (count > SIZE_MAX / sizeof(aither_shim_value)) {
+            return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+        }
+        aither_shim_value *values = count == 0
+            ? NULL
+            : (aither_shim_value *)calloc(count, sizeof(*values));
+        if (count > 0 && values == NULL) {
+            return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+        }
+        out_value->as.array.values = values;
+        out_value->as.array.count = count;
+        for (size_t index = 0; index < count; index++) {
+            aither_shim_status status = copy_shim_value(
+                &values[index],
+                &source->as.array.values[index],
+                node_count,
+                error
+            );
+            if (status != AITHER_SHIM_OK) {
+                return status;
+            }
+        }
+        return AITHER_SHIM_OK;
+    }
+    case AITHER_SHIM_VALUE_OBJECT: {
+        size_t count = source->as.object.count;
+        if (count > SIZE_MAX / sizeof(aither_shim_entry)) {
+            return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+        }
+        aither_shim_entry *entries = count == 0
+            ? NULL
+            : (aither_shim_entry *)calloc(count, sizeof(*entries));
+        if (count > 0 && entries == NULL) {
+            return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+        }
+        out_value->as.object.entries = entries;
+        out_value->as.object.count = count;
+        for (size_t index = 0; index < count; index++) {
+            const aither_shim_entry *source_entry =
+                &source->as.object.entries[index];
+            char *key_copy = copy_string(
+                source_entry->key, strlen(source_entry->key));
+            aither_shim_value *value =
+                (aither_shim_value *)calloc(1, sizeof(*value));
+            if (key_copy == NULL || value == NULL) {
+                free(key_copy);
+                free(value);
+                return set_error_text(
+                    error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+            }
+            entries[index].key = key_copy;
+            entries[index].value = value;
+            aither_shim_status status = copy_shim_value(
+                value, source_entry->value, node_count, error);
+            if (status != AITHER_SHIM_OK) {
+                return status;
+            }
+        }
+        return AITHER_SHIM_OK;
+    }
+    default:
+        *out_value = *source;
+        return AITHER_SHIM_OK;
+    }
+}
+
 static aither_shim_status read_lua_value(
     lua_State *state,
     int index,
     aither_shim_value *out_value,
     size_t depth,
     size_t *node_count,
+    table_memo *memo,
     aither_shim_error *error
 )
 {
@@ -974,6 +1157,23 @@ static aither_shim_status read_lua_value(
         return AITHER_SHIM_OK;
     }
     case LUA_TTABLE: {
+        const void *table = lua_topointer(state, index);
+        table_memo_entry *memo_entry = table_memo_find(memo, table);
+        if (memo_entry != NULL) {
+            if (memo_entry->in_progress) {
+                return set_error_text(
+                    error,
+                    AITHER_SHIM_INVALID_RESPONSE,
+                    "Lua result contains a cyclic table"
+                );
+            }
+            return copy_shim_value(
+                out_value, memo_entry->converted, node_count, error);
+        }
+        memo_entry = table_memo_add(memo, table, out_value);
+        if (memo_entry == NULL) {
+            return set_error_text(error, AITHER_SHIM_OUT_OF_MEMORY, NULL);
+        }
         size_t count = 0;
         int is_array = 0;
         aither_shim_status status = table_shape(
@@ -1001,12 +1201,13 @@ static aither_shim_status read_lua_value(
             out_value->as.array.count = count;
             for (size_t item = 0; item < count; item++) {
                 lua_rawgeti(state, index, (lua_Integer)(item + 1));
-                status = read_lua_value(state, -1, &values[item], depth + 1, node_count, error);
+                status = read_lua_value(state, -1, &values[item], depth + 1, node_count, memo, error);
                 lua_pop(state, 1);
                 if (status != AITHER_SHIM_OK) {
                     return status;
                 }
             }
+            table_memo_find(memo, table)->in_progress = 0;
             return AITHER_SHIM_OK;
         }
 
@@ -1046,7 +1247,7 @@ static aither_shim_status read_lua_value(
             }
             entries[entry_index].key = key_copy;
             entries[entry_index].value = value;
-            status = read_lua_value(state, -1, value, depth + 1, node_count, error);
+            status = read_lua_value(state, -1, value, depth + 1, node_count, memo, error);
             lua_pop(state, 1);
             if (status != AITHER_SHIM_OK) {
                 lua_pop(state, 1);
@@ -1054,6 +1255,7 @@ static aither_shim_status read_lua_value(
             }
             entry_index++;
         }
+        table_memo_find(memo, table)->in_progress = 0;
         return AITHER_SHIM_OK;
     }
     default:
@@ -1420,14 +1622,17 @@ static int invoke_protected(lua_State *state)
     );
     if (context->result != NULL) {
         size_t node_count = 0;
+        table_memo memo = { NULL, 0, 0 };
         context->status = read_lua_value(
             state,
             -1,
             context->result,
             0,
             &node_count,
+            &memo,
             context->error
         );
+        free(memo.slots);
         if (context->status != AITHER_SHIM_OK) {
             aither_shim_value_clear(context->result);
         }

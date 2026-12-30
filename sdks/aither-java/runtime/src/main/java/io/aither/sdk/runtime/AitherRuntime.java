@@ -73,6 +73,17 @@ public final class AitherRuntime implements AutoCloseable {
     private final List<Consumer<ObservabilityEvent>> eventListeners =
         new CopyOnWriteArrayList<>();
     private final AtomicBoolean drainingEvents = new AtomicBoolean();
+    /**
+     * Owner-thread operations submitted from other threads and not yet
+     * started. The async chat wait loop reads it between bounded wait
+     * slices: while no owner work is queued, slices continue inside the
+     * same owner task instead of round-tripping through the executor
+     * queue; as soon as work is queued, the loop requeues at the tail
+     * so submissions, cancellations and shutdown run before the next
+     * slice, keeping their delay bounded by one slice.
+     */
+    private final java.util.concurrent.atomic.AtomicInteger queuedOwnerWork =
+        new java.util.concurrent.atomic.AtomicInteger();
     private static final Set<String> EXTENSION_DISPATCH_METHODS =
         Set.of(
             "load_extension",
@@ -133,41 +144,48 @@ public final class AitherRuntime implements AutoCloseable {
 
                 @Override
                 public Runnable schedulePoll(java.util.function.BooleanSupplier poll) {
-                    // The poll operation itself parks in wait_executions
-                    // until an event or its bounded timeout, so no fixed
-                    // delay is added between runs: a delay would only add
-                    // latency to starting executions queued during a wait
-                    // and to delivering their completions. Requeueing at
-                    // the tail of the owner queue after each run lets
-                    // owner-thread work submitted during the wait run
-                    // before the next wait starts.
+                    // One owner task drives the bounded wait slices back
+                    // to back while no other owner work is queued: each
+                    // slice parks in the host-projected wait until an
+                    // event or its timeout, so empty slices cost no
+                    // executor round-trip and no fixed delay. When owner
+                    // work is queued during a slice, the loop requeues
+                    // at the tail of the owner queue so that work runs
+                    // before the next slice, which keeps submission,
+                    // cancellation and shutdown delay bounded by one
+                    // slice. A slice that returns empty without parking
+                    // (deadline reached with progress needing an owner
+                    // call) keeps a 1 ms delay so the loop cannot spin.
                     java.util.concurrent.atomic.AtomicBoolean active =
                         new java.util.concurrent.atomic.AtomicBoolean(true);
                     Runnable[] loop = new Runnable[1];
                     loop[0] = () -> {
-                        if (!active.get()) {
-                            return;
-                        }
-                        boolean delivered = poll.getAsBoolean();
-                        if (!active.get()) {
-                            return;
-                        }
-                        try {
-                            // Runs that delivered events requeue at
-                            // once so queued executions start without
-                            // added latency. Runs that only observed
-                            // timed out empty keep a 1 ms
-                            // delay, which batches owner work instead of
-                            // spinning through empty polls.
-                            if (delivered) {
-                                ownerExecutor.execute(loop[0]);
-                            } else {
-                                ownerExecutor.schedule(
-                                    loop[0], 1, TimeUnit.MILLISECONDS);
+                        while (active.get()) {
+                            long sliceStarted = System.nanoTime();
+                            boolean delivered = poll.getAsBoolean();
+                            if (!active.get()) {
+                                return;
                             }
-                        } catch (java.util.concurrent.RejectedExecutionException e) {
-                            // Owner executor is shutting down; polling ends.
-                            active.set(false);
+                            boolean parked = System.nanoTime() - sliceStarted
+                                >= java.util.concurrent.TimeUnit.MILLISECONDS
+                                    .toNanos(1);
+                            if (delivered || parked) {
+                                if (queuedOwnerWork.get() == 0) {
+                                    continue;
+                                }
+                            }
+                            try {
+                                if (parked || delivered) {
+                                    ownerExecutor.execute(loop[0]);
+                                } else {
+                                    ownerExecutor.schedule(
+                                        loop[0], 1, TimeUnit.MILLISECONDS);
+                                }
+                            } catch (java.util.concurrent.RejectedExecutionException e) {
+                                // Owner executor is shutting down; polling ends.
+                                active.set(false);
+                            }
+                            return;
                         }
                     };
                     ownerExecutor.execute(loop[0]);
@@ -204,7 +222,7 @@ public final class AitherRuntime implements AutoCloseable {
             }
             starting = true;
             currentHandle = handle;
-            operation = ownerExecutor.submit(
+            operation = submitOwnerWork(
                 () -> nativeInvoke(currentHandle, "start", new Object[0], false)
             );
         }
@@ -1473,7 +1491,7 @@ public final class AitherRuntime implements AutoCloseable {
                 handle = 0;
                 started = false;
                 starting = false;
-                closeOperation = ownerExecutor.submit(() -> {
+                closeOperation = submitOwnerWork(() -> {
                     try {
                         asyncAgentChats.cancelAllOnOwner(currentHandle);
                         if (stopRuntime) {
@@ -1611,7 +1629,9 @@ public final class AitherRuntime implements AutoCloseable {
                             throw error;
                         }
                     },
-                    ownerExecutor
+                    // Counted as queued owner work so the async wait
+                    // loop yields the owner thread to it between slices.
+                    this::executeOwnerWork
                 );
             } catch (RuntimeException | Error error) {
                 streamCancellation.finish(cancelToken);
@@ -2209,6 +2229,45 @@ public final class AitherRuntime implements AutoCloseable {
         streamCancellation.releaseAgent(aitheronId);
     }
 
+    private void executeOwnerWork(Runnable operation) {
+        queuedOwnerWork.incrementAndGet();
+        try {
+            ownerExecutor.execute(() -> {
+                queuedOwnerWork.decrementAndGet();
+                operation.run();
+            });
+        } catch (RuntimeException | Error error) {
+            queuedOwnerWork.decrementAndGet();
+            throw error;
+        }
+    }
+
+    private Future<?> submitOwnerWork(Runnable operation) {
+        queuedOwnerWork.incrementAndGet();
+        try {
+            return ownerExecutor.submit(() -> {
+                queuedOwnerWork.decrementAndGet();
+                operation.run();
+            });
+        } catch (RuntimeException | Error error) {
+            queuedOwnerWork.decrementAndGet();
+            throw error;
+        }
+    }
+
+    private <T> Future<T> submitOwnerWork(Callable<T> operation) {
+        queuedOwnerWork.incrementAndGet();
+        try {
+            return ownerExecutor.submit(() -> {
+                queuedOwnerWork.decrementAndGet();
+                return operation.call();
+            });
+        } catch (RuntimeException | Error error) {
+            queuedOwnerWork.decrementAndGet();
+            throw error;
+        }
+    }
+
     private boolean enqueueOnOwner(boolean requireStarted, LongConsumer operation) {
         long currentHandle;
         boolean runDirectly;
@@ -2221,7 +2280,7 @@ public final class AitherRuntime implements AutoCloseable {
             currentHandle = handle;
             runDirectly = Thread.currentThread() == ownerThread.get();
             if (!runDirectly) {
-                ownerExecutor.execute(() -> operation.accept(currentHandle));
+                executeOwnerWork(() -> operation.accept(currentHandle));
             }
         }
         if (runDirectly) {
@@ -2241,7 +2300,7 @@ public final class AitherRuntime implements AutoCloseable {
             }
             currentHandle = handle;
             if (Thread.currentThread() != ownerThread.get()) {
-                queuedOperation = ownerExecutor.submit(
+                queuedOperation = submitOwnerWork(
                     () -> operation.accept(currentHandle)
                 );
             }
@@ -2275,7 +2334,7 @@ public final class AitherRuntime implements AutoCloseable {
             if (Thread.currentThread() == ownerThread.get()) {
                 return nativeInvoke(currentHandle, method, arguments, captureResult);
             }
-            operation = ownerExecutor.submit(
+            operation = submitOwnerWork(
                 () -> nativeInvoke(currentHandle, method, arguments, captureResult)
             );
         }
@@ -2348,7 +2407,7 @@ public final class AitherRuntime implements AutoCloseable {
                 if (Thread.currentThread() == ownerThread.get()) {
                     queued = null;
                 } else {
-                    queued = ownerExecutor.submit(operation);
+                    queued = submitOwnerWork(operation);
                 }
             }
             if (queued == null) {

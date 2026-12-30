@@ -368,6 +368,39 @@ int main(int argc, char **argv)
         goto cleanup;
     }
 
+    aither_shim_value_clear(&result);
+
+    /* A table referenced twice converts both times with equal content
+       and single ownership per copy; clearing must not double-free. */
+    if (aither_shim_invoke(
+            shim, "shared_result", NULL, &result, &error) != AITHER_SHIM_OK
+        || result.type != AITHER_SHIM_VALUE_OBJECT
+        || result.as.object.count != 2) {
+        fprintf(stderr, "Shared table result conversion failed\n");
+        goto cleanup;
+    }
+    for (size_t index = 0; index < result.as.object.count; index++) {
+        const aither_shim_value *shared = result.as.object.entries[index].value;
+        if (shared->type != AITHER_SHIM_VALUE_OBJECT
+            || shared->as.object.count != 2) {
+            fprintf(stderr, "Shared table copy has wrong shape\n");
+            goto cleanup;
+        }
+    }
+    aither_shim_value_clear(&result);
+
+    /* A cyclic table is rejected explicitly, not by depth exhaustion. */
+    if (aither_shim_invoke(
+            shim, "cyclic_result", NULL, &result, &error)
+            != AITHER_SHIM_INVALID_RESPONSE
+        || error.message == NULL
+        || strstr(error.message, "cyclic") == NULL) {
+        fprintf(stderr, "Cyclic table was not rejected as cyclic\n");
+        goto cleanup;
+    }
+    aither_shim_error_clear(&error);
+    aither_shim_value_clear(&result);
+
     passed = 1;
 
 cleanup:

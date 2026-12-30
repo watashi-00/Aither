@@ -589,36 +589,100 @@ local function has_events(events)
         or #events.stream_events > 0
 end
 
---- Blocking form of poll: parks the owner thread until execution events
---- are available, the nearest execution deadline approaches, or
---- timeout_ms expires, then returns the same event table as poll.
---- A nil timeout_ms waits until the next event or deadline; with no
---- execution in flight it returns immediately instead of parking.
---- Cancellation and host tool results are owner-thread calls, so a host
---- that must issue them while executions run should pass a bounded
---- timeout_ms; the wait never parks past the nearest deadline, so total
---- deadlines are still enforced while parked.
----@param timeout_ms integer?
----@return table events
-function Executions.wait(self, timeout_ms)
-    ensure_scheduler(self)
-    if timeout_ms ~= nil
-        and (not Validation.is_non_negative_integer(timeout_ms)
-            or timeout_ms > 4294967295) then
-        error("wait_executions timeout_ms must be a non-negative integer", 3)
+-- Host projection of one poll batch, accumulated across the internal
+-- polls of a single wait_for_host call. The async SDK coordinator reads
+-- only completions (id, state, result, error), generic execution
+-- requests and cancellations it must acknowledge, and
+-- tool_call_requested stream events it must answer. Delta and terminal
+-- stream events duplicate the completion, and completion aitheron_id
+-- and provider have no host reader, so none of those cross the shim.
+-- Direct Lua consumers keep the full wait_executions shape.
+-- Chat responses are projected to the fields the SDK mapper reads
+-- (message, model, finish_reason, usage, parsed); response id and
+-- aitheron_id have no host reader. Results that are not chat responses
+-- cross unchanged, so generic executions lose nothing.
+local function project_result(result)
+    if type(result) ~= "table"
+        or type(result.message) ~= "table"
+        or type(result.model) ~= "string" then
+        return result
     end
+    local projected = {
+        message = result.message,
+        model = result.model
+    }
+    if result.finish_reason ~= nil then
+        projected.finish_reason = result.finish_reason
+    end
+    if result.usage ~= nil then
+        projected.usage = result.usage
+    end
+    if result.parsed ~= nil then
+        projected.parsed = result.parsed
+    end
+    return projected
+end
+
+local function project_host_events(events, projected)
+    for _, completion in ipairs(events.completions) do
+        local entry = {
+            id = completion.id,
+            state = completion.state
+        }
+        if completion.result ~= nil then
+            entry.result = project_result(completion.result)
+        end
+        if completion.error ~= nil then
+            entry.error = completion.error
+        end
+        projected.completions[#projected.completions + 1] = entry
+    end
+    if #events.requests > 0 then
+        projected.requests = projected.requests or {}
+        for _, request in ipairs(events.requests) do
+            projected.requests[#projected.requests + 1] = request
+        end
+    end
+    if #events.cancellations > 0 then
+        projected.cancellations = projected.cancellations or {}
+        for _, cancellation in ipairs(events.cancellations) do
+            projected.cancellations[#projected.cancellations + 1] = cancellation
+        end
+    end
+    for _, item in ipairs(events.stream_events) do
+        if item.event and item.event.type == "tool_call_requested" then
+            projected.stream_events = projected.stream_events or {}
+            projected.stream_events[#projected.stream_events + 1] = {
+                id = item.id,
+                aitheron_id = item.aitheron_id,
+                event = item.event
+            }
+        end
+    end
+    return #projected.completions > 0
+        or projected.requests ~= nil
+        or projected.cancellations ~= nil
+        or projected.stream_events ~= nil
+end
+
+-- Shared parking loop behind wait and wait_for_host. collect(events)
+-- folds one poll batch into the result and reports whether the result
+-- is ready to return; batches that are not ready are consumed inside
+-- the wait instead of round-tripping to the caller.
+local function wait_loop(self, timeout_ms, collect)
     local started_ms = self.scheduler.clock()
     while true do
         local events = Executions.poll(self)
-        if has_events(events) or self.scheduler:is_idle() then
-            return events
+        local ready, result = collect(events)
+        if ready or self.scheduler:is_idle() then
+            return result
         end
         local now_ms = self.scheduler.clock()
         local park_ms = nil
         if timeout_ms ~= nil then
             park_ms = timeout_ms - (now_ms - started_ms)
             if park_ms <= 0 then
-                return events
+                return result
             end
         end
         local deadline_ms = self.scheduler:next_deadline_ms()
@@ -629,7 +693,7 @@ function Executions.wait(self, timeout_ms)
                 -- before now with no events means progress now needs an
                 -- owner-thread call (for example acknowledging a cancel),
                 -- so return instead of parking or spinning.
-                return events
+                return result
             elseif park_ms == nil or until_deadline_ms < park_ms then
                 park_ms = until_deadline_ms
             end
@@ -647,7 +711,7 @@ function Executions.wait(self, timeout_ms)
         if park_ms == nil then
             -- No timeout and no deadline to wake for: nothing can arrive
             -- while the owner thread is parked.
-            return events
+            return result
         end
         if park_ms > 0 then
             if self.worker_pool and type(self.worker_pool.wait) == "function" then
@@ -658,12 +722,59 @@ function Executions.wait(self, timeout_ms)
                 -- issued from this same owner thread.
                 local transport = require("aither.transport.native")
                 if type(transport.sleep_ms) ~= "function" then
-                    return events
+                    return result
                 end
                 transport.sleep_ms(park_ms)
             end
         end
     end
+end
+
+local function validate_wait_timeout(timeout_ms)
+    if timeout_ms ~= nil
+        and (not Validation.is_non_negative_integer(timeout_ms)
+            or timeout_ms > 4294967295) then
+        error("wait_executions timeout_ms must be a non-negative integer", 4)
+    end
+end
+
+--- Blocking form of poll: parks the owner thread until execution events
+--- are available, the nearest execution deadline approaches, or
+--- timeout_ms expires, then returns the same event table as poll.
+--- A nil timeout_ms waits until the next event or deadline; with no
+--- execution in flight it returns immediately instead of parking.
+--- Cancellation and host tool results are owner-thread calls, so a host
+--- that must issue them while executions run should pass a bounded
+--- timeout_ms; the wait never parks past the nearest deadline, so total
+--- deadlines are still enforced while parked.
+---@param timeout_ms integer?
+---@return table events
+function Executions.wait(self, timeout_ms)
+    ensure_scheduler(self)
+    validate_wait_timeout(timeout_ms)
+    return wait_loop(self, timeout_ms, function(events)
+        return has_events(events), events
+    end)
+end
+
+--- Host-projected blocking wait for SDK coordinators. Parks like wait,
+--- but consumes poll batches that carry nothing the host reads (stream
+--- deltas and terminal events duplicating completions) inside the wait,
+--- and returns only completions projected to id/state/result/error,
+--- generic requests and cancellations when present, and
+--- tool_call_requested stream events. Empty batches never return to the
+--- caller before the timeout, so the shim converts one projected table
+--- per host-visible outcome instead of one full table per wakeup.
+--- wait_executions keeps the full shape for direct Lua consumers.
+---@param timeout_ms integer?
+---@return table events
+function Executions.wait_for_host(self, timeout_ms)
+    ensure_scheduler(self)
+    validate_wait_timeout(timeout_ms)
+    local projected = { completions = {} }
+    return wait_loop(self, timeout_ms, function(events)
+        return project_host_events(events, projected), projected
+    end)
 end
 
 ---@param id integer
