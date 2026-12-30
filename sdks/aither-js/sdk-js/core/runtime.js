@@ -1122,8 +1122,10 @@ export class AitherRuntime {
       return {
         ok: false,
         error: {
+          // Host tool failure codes are host-defined, not registry
+          // codes; they cross verbatim into the tool result.
           code: typeof failure.code === "string" && failure.code
-            ? resolveErrorCode(failure.code)
+            ? failure.code
             : "tool_failed",
           message: typeof failure.message === "string" && failure.message
             ? failure.message
