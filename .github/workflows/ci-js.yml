@@ -381,6 +381,15 @@ jobs:
           # optionalDependencies, so optional packages must be installed.
           npm ci --ignore-scripts
           npm run typecheck
+          python3 ../../scripts/js-api-snapshot.py --check
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.10
+
+      - name: Type-check declarations with Deno
+        working-directory: sdks/aither-js
+        run: deno check --unstable-sloppy-imports sdk-ts/index.d.ts
 
       - name: Build shared quickstart web application
         working-directory: examples/quickstart/web

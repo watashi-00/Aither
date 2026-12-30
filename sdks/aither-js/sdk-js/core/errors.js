@@ -1,8 +1,109 @@
+/**
+ * Closed registry of stable error codes crossing the SDK public
+ * boundary, mirroring the Java AitherErrorCode registry code for
+ * code. Wire names never change in 1.x. A code this SDK version does
+ * not know resolves to "unknown" and the original string stays
+ * available as rawCode, so a newer Runtime degrades to a documented
+ * category instead of a secondary failure.
+ */
+export const AITHER_ERROR_CODES = Object.freeze({
+  invalid_input: { category: "invalid_input", retryable: false },
+  invalid_agent_options: { category: "invalid_input", retryable: false },
+  unsupported_content: { category: "invalid_input", retryable: false },
+  invalid_content: { category: "invalid_input", retryable: false },
+  invalid_structured_output: { category: "invalid_input", retryable: false },
+  invalid_configuration: { category: "configuration", retryable: false },
+  provider_factory_invalid_entry: { category: "configuration", retryable: false },
+  registry_duplicate: { category: "configuration", retryable: false },
+  registry_frozen: { category: "configuration", retryable: false },
+  registry_invalid_entry: { category: "configuration", retryable: false },
+  registry_invalid_name: { category: "configuration", retryable: false },
+  runtime_not_started: { category: "lifecycle", retryable: false },
+  runtime_closed: { category: "lifecycle", retryable: false },
+  runtime_already_started: { category: "lifecycle", retryable: false },
+  busy: { category: "lifecycle", retryable: true },
+  provider_connection_failed: { category: "provider_connection", retryable: true },
+  provider_auth_failed: { category: "provider_auth", retryable: false },
+  rate_limited: { category: "provider_rate_limit", retryable: true },
+  provider_error: { category: "provider", retryable: true },
+  provider_unavailable: { category: "provider", retryable: true },
+  upstream_error: { category: "provider", retryable: true },
+  circuit_open: { category: "provider", retryable: true },
+  timeout: { category: "timeout", retryable: true },
+  request_timeout: { category: "timeout", retryable: true },
+  deadline_exceeded: { category: "timeout", retryable: false },
+  tool_timeout: { category: "timeout", retryable: true },
+  approval_timeout: { category: "timeout", retryable: false },
+  cancelled: { category: "cancellation", retryable: false },
+  tool_failed: { category: "tool", retryable: false },
+  tool_not_available: { category: "tool", retryable: false },
+  invalid_tool_result: { category: "tool", retryable: false },
+  host_tool_call_id_mismatch: { category: "tool", retryable: false },
+  host_tool_result_required: { category: "tool", retryable: false },
+  invalid_tool_approval: { category: "tool", retryable: false },
+  approval_denied: { category: "tool", retryable: false },
+  approval_handler_error: { category: "tool", retryable: false },
+  max_steps_exceeded: { category: "tool", retryable: false },
+  tool_budget_exhausted: { category: "tool", retryable: false },
+  token_budget_exhausted: { category: "tool", retryable: false },
+  limit_exceeded: { category: "tool", retryable: false },
+  hook_failed: { category: "tool", retryable: false },
+  hook_aborted: { category: "tool", retryable: false },
+  persistence_failed: { category: "persistence", retryable: true },
+  store_unavailable: { category: "persistence", retryable: true },
+  persistence_pending: { category: "persistence", retryable: true },
+  capacity_exceeded: { category: "persistence", retryable: false },
+  not_found: { category: "persistence", retryable: false },
+  retrieval_error: { category: "retrieval", retryable: true },
+  dimension_mismatch: { category: "retrieval", retryable: false },
+  vector_dimension_mismatch: { category: "retrieval", retryable: false },
+  chunking_unsupported: { category: "retrieval", retryable: false },
+  prune_unsupported: { category: "retrieval", retryable: false },
+  target_conflict: { category: "retrieval", retryable: false },
+  extension_error: { category: "extension", retryable: false },
+  extension_declaration_mismatch: { category: "extension", retryable: false },
+  invalid_request: { category: "service", retryable: false },
+  service_busy: { category: "service", retryable: true },
+  not_ready: { category: "service", retryable: true },
+  service_unavailable: { category: "service", retryable: true },
+  service_error: { category: "service", retryable: true },
+  invalid_runtime_response: { category: "internal", retryable: false },
+  internal_error: { category: "internal", retryable: false },
+  unknown: { category: "unknown", retryable: false },
+});
+
+// Runtime error kinds that predate the registry resolve to the
+// canonical code for the same failure, raw code preserved.
+const errorCodeAliases = new Map([
+  ["transport", "provider_connection_failed"],
+  ["upstream_http", "upstream_error"],
+  ["provider", "provider_error"],
+  ["runtime_error", "internal_error"],
+  ["RUNTIME_ERROR", "internal_error"],
+  ["LUA_ERROR", "unknown"],
+  ["vector_store", "retrieval_error"],
+  ["invalid_arguments", "invalid_input"],
+  ["http_error", "service_error"]
+]);
+
+/** Resolves a wire code to its registered code; never throws. */
+export function resolveErrorCode(rawCode) {
+  if (typeof rawCode === "string"
+      && Object.hasOwn(AITHER_ERROR_CODES, rawCode)) {
+    return rawCode;
+  }
+  return errorCodeAliases.get(rawCode) ?? "unknown";
+}
+
 export class AitherError extends Error {
-  constructor(message, code = "RUNTIME_ERROR", options = {}) {
+  constructor(message, code = "internal_error", options = {}) {
     super(message, options);
     this.name = "AitherError";
-    this.code = code;
+    this.rawCode = typeof code === "string" && code ? code : "unknown";
+    this.code = resolveErrorCode(this.rawCode);
+    const registered = AITHER_ERROR_CODES[this.code];
+    this.category = registered.category;
+    this.retryable = registered.retryable;
   }
 }
 
@@ -130,7 +231,7 @@ export function normalizeError(error, endpoints = []) {
   let code = error !== null && typeof error === "object"
       && typeof error.code === "string" && error.code
     ? error.code
-    : "RUNTIME_ERROR";
+    : "internal_error";
   if (code === "LUA_ERROR") {
     // Structured runtime errors lead the boundary message with their
     // stable code, after the operation prefix: surface it as the

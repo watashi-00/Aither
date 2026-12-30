@@ -1037,7 +1037,8 @@ test("adapter create failures reject as AitherError", async () => {
   });
   await assert.rejects(
     AitherRuntime.create({}, { adapter }),
-    (error) => error instanceof AitherError && error.code === "LUA_ERROR"
+    (error) => error instanceof AitherError && error.code === "unknown"
+      && error.rawCode === "LUA_ERROR"
   );
 });
 
@@ -1097,7 +1098,10 @@ test("connection errors name the provider host and the next step", async () => {
   await assert.rejects(
     runtime.chat([{ role: "user", content: "hi" }]),
     (error) => error instanceof AitherError
-      && error.code === "transport"
+      && error.code === "provider_connection_failed"
+      && error.rawCode === "transport"
+      && error.category === "provider_connection"
+      && error.retryable === true
       && error.message.includes("ollama at 127.0.0.1:11434")
       && error.message.includes("Check that the provider is running")
       && error.message.includes("base_url")
@@ -1131,7 +1135,10 @@ test("connection errors name an explicit base_url host without its credentials",
   await assert.rejects(
     runtime.embed("hello"),
     (error) => error instanceof AitherError
-      && error.code === "transport"
+      && error.code === "provider_connection_failed"
+      && error.rawCode === "transport"
+      && error.category === "provider_connection"
+      && error.retryable === true
       && error.message.includes(
         "openai_compatible at embed.example.test:8443")
       && !error.message.includes("secret")

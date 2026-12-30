@@ -2,6 +2,7 @@ import { AitherRuntime } from "./core/runtime.js";
 import { NapiAdapter } from "../bridge/napi/index.js";
 
 export {
+  AITHER_ERROR_CODES,
   AitherError,
   Aitheron,
   AitherRuntime,
@@ -11,6 +12,7 @@ export {
   fakeProvider,
   generateExtensionTypes,
   replayProvider,
+  resolveErrorCode,
   textContent
 } from "./core/index.js";
 export { NapiAdapter } from "../bridge/napi/index.js";

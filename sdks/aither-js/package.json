@@ -47,6 +47,7 @@
     "prepack": "node ./scripts/verify-package.js"
   },
   "devDependencies": {
+    "@types/node": "^22.20.8",
     "node-gyp": "^13.2.0",
     "typescript": "^7.1.2"
   },
