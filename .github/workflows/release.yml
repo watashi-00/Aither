@@ -36,13 +36,13 @@ on:
       central_quota_files:
         description: Remaining Maven Central quota in files this month.
         required: false
-        type: number
-        default: 544
+        type: string
+        default: "544"
       central_quota_bytes:
         description: Remaining Maven Central quota in bytes this month.
         required: false
-        type: number
-        default: 37900000
+        type: string
+        default: "37900000"
 
 permissions:
   contents: read
@@ -138,8 +138,8 @@ jobs:
       darwin_tag: ${{ needs.gate.outputs.darwin_tag }}
       include_darwin: ${{ needs.gate.outputs.darwin_tag != '' }}
       release_commit: ${{ inputs.release_commit || '' }}
-      central_quota_files: ${{ inputs.central_quota_files || 544 }}
-      central_quota_bytes: ${{ inputs.central_quota_bytes || 37900000 }}
+      central_quota_files: ${{ inputs.central_quota_files || '544' }}
+      central_quota_bytes: ${{ inputs.central_quota_bytes || '37900000' }}
     secrets:
       CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
       CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}

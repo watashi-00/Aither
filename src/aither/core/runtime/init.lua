@@ -12,6 +12,7 @@ local ProviderFactory = require("aither.providers.factory")
 local ToolLoop = require("aither.core.chat.tool_loop")
 local Hooks = require("aither.core.chat.hooks")
 local Validation = require("aither.utils.validation")
+local Array = require("aither.utils.array")
 local AsyncTools = require("aither.core.runtime.async_tools")
 local Events = require("aither.core.events")
 local Observability = require("aither.core.observability")
@@ -149,6 +150,34 @@ local function initialize_aitherons(self)
             self.config
         )
     end
+end
+
+-- Internal per-call tool allowlist used by the standalone service:
+-- _aither_allowed_tools is a set of registered tool names this call
+-- may offer the provider. It is stripped before provider options are
+-- built, so it never reaches a provider or a client. Absent means the
+-- historical behavior: every operator-allowlisted tool is offered.
+local function extract_allowed_tools(options)
+    if type(options) ~= "table"
+        or options._aither_allowed_tools == nil then
+        return options, nil
+    end
+    local allowed = options._aither_allowed_tools
+    if type(allowed) ~= "table" then
+        error("_aither_allowed_tools must be a set of tool names", 3)
+    end
+    for name, enabled in pairs(allowed) do
+        if type(name) ~= "string" or enabled ~= true then
+            error("_aither_allowed_tools must map tool names to true", 3)
+        end
+    end
+    local copy = {}
+    for key, value in pairs(options) do
+        if key ~= "_aither_allowed_tools" then
+            copy[key] = value
+        end
+    end
+    return copy, allowed
 end
 
 ---@param token_id integer
@@ -592,7 +621,7 @@ end
 ---@return table batch { events = table[], dropped = integer }
 function Runtime:poll_observability_events()
     local events, dropped = self.events:poll()
-    setmetatable(events, { __aither_array = true })
+    Array.mark(events)
     return { events = events, dropped = dropped }
 end
 
@@ -1238,7 +1267,9 @@ function Runtime:chat(messages, options)
         error("Runtime must be RUNNING to send chat messages", 2)
     end
 
-    return ToolLoop.complete(self, messages, options)
+    local chat_options, allowed_tools = extract_allowed_tools(options)
+    return ToolLoop.complete(
+        self, messages, chat_options, nil, allowed_tools)
 end
 
 function Runtime:tool_events()
@@ -1252,7 +1283,9 @@ function Runtime:run_agent(messages, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to run an agent", 2)
     end
-    return ToolLoop.run_agent(self, messages, options)
+    local agent_options, allowed_tools = extract_allowed_tools(options)
+    return ToolLoop.run_agent(
+        self, messages, agent_options, allowed_tools)
 end
 
 ---@param messages AitherChatMessage[]
@@ -1262,8 +1295,10 @@ function Runtime:open_agent_stream(messages, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to open an agent stream", 2)
     end
+    local agent_options, allowed_tools = extract_allowed_tools(options)
     return self.chat_streams:add(
-        ToolLoop.open_agent_stream(self, messages, options)
+        ToolLoop.open_agent_stream(
+            self, messages, agent_options, allowed_tools)
     )
 end
 
@@ -1322,8 +1357,9 @@ function Runtime:open_chat_stream(messages, options)
     if self.state ~= RuntimeState.RUNNING then
         error("Runtime must be RUNNING to open a chat stream", 2)
     end
+    local chat_options, allowed_tools = extract_allowed_tools(options)
     return self.chat_streams:add(
-        ToolLoop.open_stream(self, messages, options)
+        ToolLoop.open_stream(self, messages, chat_options, allowed_tools)
     )
 end
 

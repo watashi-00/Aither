@@ -65,6 +65,29 @@ least 32 random bytes, for example with `openssl rand -hex 32`, because a
 shorter token is rejected at startup. `/healthz` and `/readyz` remain public
 for health checks; all other routes require
 `Authorization: Bearer <token>` when a token is configured.
+
+Tokens carry scopes. The legacy `AITHER_SERVICE_TOKEN` carries every
+scope and stays valid for compatibility; prefer scoped tokens so a
+leaked credential reaches only its routes:
+
+| Scope | Routes |
+| --- | --- |
+| `observe` | `GET /metrics`, `GET /v1/persistence` |
+| `data` | `POST /v1/chat`, `POST /v1/chat/stream`, `POST /v1/agent/run`, `POST /v1/embeddings`, `POST /v1/documents/*`, `POST /v1/retrieve` |
+| `tools` | chat and agent routes, and additionally required when a request names tools to execute |
+| `admin` | `POST /v1/persistence/retry` and future operational routes |
+
+Issue one token per scope with `AITHER_SERVICE_OBSERVE_TOKEN`,
+`AITHER_SERVICE_DATA_TOKEN`, `AITHER_SERVICE_TOOLS_TOKEN`, and
+`AITHER_SERVICE_ADMIN_TOKEN`, each with the usual `_FILE` form, or
+declare `service_tokens = { { token = ..., scopes = { "data" } } }` in
+the trusted config module (keep token values in secret files or the
+environment, not in the repository). A token with several scopes is
+the same value issued under each scope, or one `service_tokens` entry
+listing them. A valid token without the route scope receives `403`
+with code `insufficient_scope`; a missing or invalid token receives
+`401`. With no token configured on loopback, every scope is allowed,
+matching the local-trust deployment.
 A query string does not change routing or authentication, so probes such as
 `/healthz?probe=1` reach the same public route.
 The Java service client sends a bearer token only over HTTPS or loopback HTTP.
@@ -206,7 +229,18 @@ Provider error text and credentials are intentionally omitted:
 ```
 
 Stores without an outbox are omitted. An empty `stores` object means no
-configured store currently exposes outbox status.
+configured store currently exposes outbox status. This route requires
+the `observe` scope.
+
+### `POST /v1/persistence/retry`
+
+Triggers one outbox retry pass now instead of waiting for
+`AITHER_SERVICE_PERSISTENCE_RETRY_INTERVAL_MS`. Requires the `admin`
+scope. The optional body is `{"force":true}` to retry operations
+before their backoff is due; unknown fields fail with `400`. The
+response carries per-store `attempted`, `delivered`, and `remaining`
+counts under `stores`, without provider error text. Stores without an
+outbox are omitted.
 
 ### `POST /v1/embeddings`
 
@@ -226,11 +260,20 @@ Single input:
 
 ### `POST /v1/chat`
 
-Runs one stateless text-chat request using the chat provider configured by the
+Runs one stateless chat request using the chat provider configured by the
 service operator. The request supplies the complete message history for that
-call; the service does not retain it. Use only `system`, `user`, and
-`assistant` roles with plain-text `content`. Requests may contain at most 128
-messages and 256 KiB of aggregate message content.
+call; the service does not retain it. Roles are `system`, `user`,
+`assistant`, and `tool`. Content is plain text or an array of typed
+`text`, `image`, and `audio` parts in the provider-neutral shape from
+the [provider guide](providers.md#multimodal-and-reasoning-content);
+assistant messages may carry `tool_calls` and tool messages carry
+`tool_call_id` with text or structured JSON content. Reasoning parts
+are refused with `400` `unsupported_content`: the service neither
+replays provider state nor returns reasoning. Requests may contain at
+most 128 messages, 256 KiB of aggregate text, and 768 KiB of
+aggregate inline media, inside the 1 MiB request body limit. A
+provider that cannot represent a part fails with `unsupported_content`
+before it is contacted.
 
 ```json
 {
@@ -243,9 +286,28 @@ messages and 256 KiB of aggregate message content.
 ```
 
 The optional `options` object is restricted to the configured provider's
-`service_option_allowlist`. Provider, model, base URL, credentials, tool calls,
-structured or multimodal content, and `_aither_*` keys cannot be selected by
-the request. The bundled Ollama provider currently allows `temperature`,
+`service_option_allowlist`. Provider, model, base URL, credentials, and
+`_aither_*` keys cannot be selected by the request. Two top-level
+fields extend the request:
+
+- `tools`: an array of names of Lua tools the operator registered and
+  allowlisted through `runtime.tools.allow` in the trusted service
+  config. The Runtime executes named tools in its tool loop and the
+  response is the final assistant message. Naming a tool requires the
+  `tools` token scope; with no `tools` field no tool is offered to the
+  provider. Client-defined tool definitions fail with
+  `tool_definitions_unsupported`, an unregistered or unallowlisted name
+  with `tool_not_available`, and a host tool with
+  `host_tool_unsupported`, because the service has no host dispatch
+  channel.
+- `response_format` with `type` `json_schema` and a `schema`, plus
+  optional `max_repairs` (0 to 8, default 1 here). The provider must
+  support structured output, otherwise the request fails with
+  `structured_output_unsupported` before the provider is contacted.
+  The validated value is returned as `parsed` beside the assistant
+  message. Repairs run as further streaming provider calls with a
+  repair instruction appended; exhausted repairs fail with `502`
+  `invalid_structured_output`. The bundled Ollama provider currently allows `temperature`,
 `top_p`, `top_k`, `seed`, `num_predict`, and `stop`. The normalized response
 contains the assistant `message` and selected `model`, with `finish_reason` and
 `usage` when supplied:
@@ -261,10 +323,17 @@ contains the assistant `message` and selected `model`, with `finish_reason` and
 
 ### `POST /v1/chat/stream`
 
-Accepts the same request shape and limits as `/v1/chat`, and returns
-Server-Sent Events with `Content-Type: text/event-stream`. Each content delta is
-an `event: delta` with a JSON `content` field. A successful response ends with
-one `event: completed` containing the normalized final response:
+Accepts the same request shape and limits as `/v1/chat`, except
+structured output does not repair while streaming: `max_repairs` must
+be 0, and a schema mismatch ends the stream with an `error` event
+carrying code `invalid_structured_output`. Returns Server-Sent Events
+with `Content-Type: text/event-stream`. Each content delta is an
+`event: delta` with a JSON `content` field. Tool execution emits
+`event: tool_call_started` and `event: tool_call_finished` with the
+call `id`, tool `name`, and on finish `ok` and `error_code`; tool
+arguments and results are not sent. Reasoning deltas are not sent. A
+successful response ends with one `event: completed` containing the
+normalized final response:
 
 ```text
 event: delta
@@ -288,6 +357,51 @@ retrieval, document indexing and deletion, and embedding migration
 routes: an in-flight provider request is cancelled, synchronous
 VectorStore stages are checked at their boundaries, and batches an
 indexing or reindexing call already persisted stay persisted.
+
+### `POST /v1/agent/run`
+
+Runs one stateless agent run: the Runtime agent loop over the
+streaming provider transport, so provider calls yield on the worker
+transport and health checks progress during a run. The request takes
+the `/v1/chat` fields plus agent policy: `max_steps` (1 to 32,
+default 8), `max_tool_calls` (0 to 64, default the Runtime
+`max_tool_steps`), `max_total_tokens`, `max_duration_ms` (1 to
+300000, never extending the configured total timeout), and
+`tool_retries` mapping a named tool to 0 to 10 retries. Structured
+output repairs default to 1 as in `/v1/chat`. A batch that does not
+fit the remaining tool budget executes nothing, tool failures return
+to the model as structured errors, and a token budget fails
+explicitly when the provider does not report usage.
+
+The response is the terminal result, always with HTTP `200` once the
+run starts:
+
+```json
+{
+  "stop_reason":"completed",
+  "steps":2,
+  "tool_calls":1,
+  "tool_events":[
+    {"type":"tool_call_started","step":1,"id":"call-1","name":"get_time","attempt":1},
+    {"type":"tool_call_finished","step":1,"id":"call-1","name":"get_time","attempt":1,"ok":true}
+  ],
+  "usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6},
+  "response":{"message":{"role":"assistant","content":"12:00 UTC"},"model":"configured-model","finish_reason":"stop"}
+}
+```
+
+Stop reasons are the Runtime set: `completed`, `max_steps`,
+`tool_budget_exhausted`, `token_budget_exhausted`,
+`deadline_exceeded`, `cancelled`, and `provider_error`, with an
+`error` object whose provider detail is redacted like the chat
+routes. This surface is deliberately narrower than the embedded
+agent loop: only operator-allowlisted Lua tools named by the request
+execute (under the `tools` scope), and there is no Aitheron history,
+no approval channel, no host tool dispatch, no `on_event` callback,
+no agent stream, and no transcript or tool results in the response.
+Naming `approval` or `on_event` fails with `400`
+`unsupported_agent_option` instead of being ignored. Client
+disconnect cancels the run like the chat routes.
 
 Batch input:
 
@@ -433,7 +547,8 @@ Errors use this JSON shape:
 
 The service responds with `400` for malformed JSON, invalid fields, or an
 untrusted `Host`; `401` for a missing or invalid bearer token when
-authentication is enabled; `404` for unknown routes; `405` for unsupported
+authentication is enabled; `403` with code `insufficient_scope` for a
+valid token without the route scope; `404` for unknown routes; `405` for unsupported
 methods; `408` when reading headers or a request body times out or a provider
 operation exceeds its deadline; `409` when indexed embeddings do not match a
 fixed-dimension VectorStore, the in-memory store has reached its document
@@ -562,12 +677,23 @@ The service's current HTTP routes use the VectorStore for document indexing and
 retrieval. SessionStore is passed to the Runtime, but the current standalone
 HTTP API does not expose Aitheron/session operations; hosts that manage
 Aitherons through Runtime APIs can use `runtime.session_store` independently.
+There is no admin, init, or extension hot-load route: loading an
+extension over HTTP is remote code execution by design and stays
+behind a separate design pass with its own admin credential and audit
+logging, tracked in issue #206. The `admin` scope above is the
+credential boundary that design will build on; it currently covers
+only the persistence retry.
 Connection options and credentials belong in host-managed environment
 variables or secret files, never in the repository or logs.
 
 For the service bearer token, set exactly one of `AITHER_SERVICE_TOKEN` or
-`AITHER_SERVICE_TOKEN_FILE`. The token must be between 32 and 1024 bytes.
-A token file may end with a newline. In Docker,
+`AITHER_SERVICE_TOKEN_FILE`, or issue scoped tokens as described under
+local-only networking. To let chat and agent requests execute tools,
+register the tools through an extension and allowlist them in the
+trusted config module with `runtime = { tools = { allow = { "get_time" } } }`;
+only `allow` is accepted, because host tools need an SDK dispatch
+channel. A request still has to name a tool and carry the `tools`
+scope before anything executes. Every token must be between 32 and 1024 bytes. A token file may end with a newline. In Docker,
 the token is mandatory unless `AITHER_SERVICE_ALLOW_NO_AUTH=1` is explicitly
 set; Compose uses a file-backed Docker secret:
 
