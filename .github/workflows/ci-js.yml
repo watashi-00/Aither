@@ -383,6 +383,14 @@ jobs:
           npm run typecheck
           python3 ../../scripts/js-api-snapshot.py --check
 
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.10
+
+      - name: Type-check declarations with Deno
+        working-directory: sdks/aither-js
+        run: deno check sdk-ts/index.d.ts
+
       - name: Build shared quickstart web application
         working-directory: examples/quickstart/web
         run: |
@@ -503,11 +511,6 @@ jobs:
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
         run: deno eval --allow-ffi --allow-read --allow-env "import { NapiAdapter } from './bridge/napi/index.js'; new NapiAdapter(); console.log('Aither N-API loaded');"
-
-      - name: Type-check declarations with Deno
-        if: matrix.runtime == 'deno'
-        working-directory: sdks/aither-js
-        run: deno check sdk-ts/index.d.ts
 
       - name: Test with Deno
         if: matrix.runtime == 'deno'
