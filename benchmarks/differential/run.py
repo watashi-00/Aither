@@ -237,10 +237,25 @@ def build_aither_jar(work: Path, env: dict) -> Path:
         str(p)
         for p in (ROOT / "sdks/aither-java/runtime/src/main/java").rglob("*.java")
     ]
+    # Resolve the SDK's own compile/runtime dependencies from its POM
+    # (JSpecify today) instead of compiling with an empty classpath, so
+    # a future SDK dependency does not break this harness again. The
+    # resolved classpath is also added to the contender runtime below.
+    sdk_cp_file = work / "aither-classpath.txt"
     subprocess.run(
-        ["javac", "--release", "17", "-d", str(classes), *sources],
+        [
+            "mvn", "-q", "-f", str(ROOT / "sdks/aither-java/runtime/pom.xml"),
+            "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath",
+            f"-Dmdep.outputFile={sdk_cp_file}",
+            "-DincludeScope=runtime",
+        ],
         env=env, check=True,
     )
+    sdk_classpath = sdk_cp_file.read_text().strip()
+    javac = ["javac", "--release", "17", "-d", str(classes)]
+    if sdk_classpath:
+        javac += ["-cp", sdk_classpath]
+    subprocess.run([*javac, *sources], env=env, check=True)
     runtime_res = classes / "META-INF/aither/runtime"
     shutil.copytree(ROOT / "src/aither", runtime_res / "aither")
     native_res = classes / "META-INF/aither/native/linux-x86_64"
@@ -318,12 +333,16 @@ def main() -> None:
                 env=env, check=True,
             )
         aither_jar = Path((work / "aither-jar.txt").read_text().strip())
+        sdk_cp_file = work / "aither-classpath.txt"
         classpath = os.pathsep.join(
-            [
+            part
+            for part in [
                 str(HERE / "java/target/classes"),
                 str(aither_jar),
+                sdk_cp_file.read_text().strip() if sdk_cp_file.exists() else "",
                 (work / "cp.txt").read_text().strip(),
             ]
+            if part
         )
 
     python_bin = sys.executable
