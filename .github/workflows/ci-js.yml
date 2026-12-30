@@ -377,7 +377,9 @@ jobs:
       - name: Type-check public SDK
         working-directory: sdks/aither-js
         run: |
-          npm ci --ignore-scripts --omit=optional
+          # TypeScript 7 ships its compiler as a platform package in
+          # optionalDependencies, so optional packages must be installed.
+          npm ci --ignore-scripts
           npm run typecheck
 
       - name: Build shared quickstart web application
