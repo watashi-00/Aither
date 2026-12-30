@@ -381,6 +381,7 @@ jobs:
           # optionalDependencies, so optional packages must be installed.
           npm ci --ignore-scripts
           npm run typecheck
+          python3 ../../scripts/js-api-snapshot.py --check
 
       - name: Build shared quickstart web application
         working-directory: examples/quickstart/web
@@ -502,6 +503,11 @@ jobs:
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/native:${{ github.workspace }}/native/.deps/lua-5.5.1
         run: deno eval --allow-ffi --allow-read --allow-env "import { NapiAdapter } from './bridge/napi/index.js'; new NapiAdapter(); console.log('Aither N-API loaded');"
+
+      - name: Type-check declarations with Deno
+        if: matrix.runtime == 'deno'
+        working-directory: sdks/aither-js
+        run: deno check sdk-ts/index.d.ts
 
       - name: Test with Deno
         if: matrix.runtime == 'deno'
