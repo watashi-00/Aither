@@ -11,10 +11,8 @@ Aither is an embeddable LLM runtime for Java and TypeScript.
 [![Latest release](https://img.shields.io/github/v/release/watashi-00/Aither)](https://github.com/watashi-00/Aither/releases)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.watashi-00/aither-sdk?logo=apachemaven)](https://central.sonatype.com/artifact/io.github.watashi-00/aither-sdk)
 
-> **Release status:** The latest published release is 0.8.0. This source
-> tree is prepared for version `0.9.0`, which has not been published yet,
-> so package registries still serve the published release and behavior
-> described from this tree may differ from the published packages. See
+> **Release status:** The latest published release is 0.9.0, served by
+> npm, Maven Central, and Docker Hub. See
 > [Project status and roadmap](#project-status-and-roadmap) below.
 
 Aither embeds chat, streaming, embeddings, and retrieval in host applications
@@ -39,26 +37,50 @@ PostgreSQL wire protocol itself over the bundled native transport, with no exter
 the [SDK guides](#documentation), and the
 [source-build guide](docs/BUILDING.md) for contributor setup.
 
-## Quickstart (JavaScript/TypeScript)
+## Quickstart: first success with no key and no model
 
-Prerequisites: Node.js 22+, Windows x86_64, Linux x86_64 or ARM64, or
-macOS arm64 (Apple Silicon, macOS 11 or newer), and a model provider, for
-example [Ollama](https://ollama.com) with `ollama pull llama3.2`.
+No API key, no Ollama, and no provider account are needed for the first
+run. The
+scripted fake provider drives the same Runtime tool loop a real provider
+would, so the code below is the real integration shape with a
+deterministic answer. Prerequisites are Node.js 22+ or JDK 17+ on
+Windows x86_64, Linux x86_64 or ARM64, or macOS arm64 (Apple Silicon,
+macOS 11 or newer).
+
+JavaScript/TypeScript:
 
 ```bash
 npm install @aither-runtime/sdk-js
 ```
 
 ```js
-import { createRuntime } from "@aither-runtime/sdk-js";
+import { createRuntime, fakeProvider } from "@aither-runtime/sdk-js";
 
 const runtime = await createRuntime({
-  chat: { provider: "ollama", model: "llama3.2:latest" }
+  chat: fakeProvider([
+    {
+      content: "",
+      tool_calls: [{ name: "get_weather", arguments: { city: "Springfield" } }],
+    },
+    { content: "It is 18°C in Springfield.", match_contains: "18°C" },
+  ]),
+}, {
+  tools: [{
+    name: "get_weather",
+    description: "Get the current temperature for a city",
+    inputSchema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+    handler: async () => "18°C",
+  }],
 });
+
 try {
   await runtime.start();
   const response = await runtime.chat([
-    { role: "user", content: "What is Aither?" }
+    { role: "user", content: "What is the weather in Springfield?" },
   ]);
   console.log(response.message.content);
 } finally {
@@ -66,8 +88,66 @@ try {
 }
 ```
 
-Hosted and OpenAI-compatible endpoints work through the same configuration;
-see the [JavaScript SDK guide](sdks/aither-js/README.md#quickstart).
+Java, with `io.github.watashi-00:aither-sdk` on the classpath (Maven
+coordinates in the [Java SDK guide](sdks/aither-java/README.md#quickstart)):
+
+```java
+import io.aither.sdk.chat.ChatMessage;
+import io.aither.sdk.runtime.AitherRuntime;
+import io.aither.sdk.runtime.AitherTool;
+import io.aither.sdk.testing.FakeProvider;
+import java.util.List;
+import java.util.Map;
+
+public class Hello {
+    public static void main(String[] args) {
+        AitherTool getWeather = AitherTool.builder("get_weather")
+            .description("Get the current temperature for a city")
+            .inputSchema(Map.of(
+                "type", "object",
+                "properties", Map.of("city", Map.of("type", "string")),
+                "required", List.of("city")))
+            .handler(arguments -> "18°C")
+            .build();
+
+        try (AitherRuntime runtime = AitherRuntime.builder()
+                .chatProvider(FakeProvider.chat(List.of(
+                    FakeProvider.toolCall(
+                        "get_weather", Map.of("city", "Springfield")),
+                    FakeProvider.respond("It is 18°C in Springfield."))))
+                .tool(getWeather)
+                .build()
+                .start()) {
+            var response = runtime.chat(List.of(
+                ChatMessage.user("What is the weather in Springfield?")));
+            System.out.println(response.message().content());
+        }
+    }
+}
+```
+
+Both print `It is 18°C in Springfield.` The same programs live in the
+repository and run as cloned, with no provider setup:
+`npm ci --prefix examples/quickstart/javascript` then
+`npm run hello --prefix examples/quickstart/javascript`, or
+`mvn -f examples/quickstart/java/pom.xml compile exec:java -Dexec.mainClass=io.aither.quickstart.Hello`.
+The fake provider is also the testing surface: scripted tool calls,
+streaming deltas, errors, and record/replay run in CI with zero network
+and zero cost; see the [testing guide](docs/testing.md).
+
+### Then connect a real provider
+
+Swap only the provider configuration; tools, lifecycle, and chat calls
+stay as above. For a fully local model, install
+[Ollama](https://ollama.com), run `ollama pull llama3.2`, and use
+`chat: { provider: "ollama", model: "llama3.2:latest" }` in JavaScript
+or `.chatProvider("ollama", "llama3.2:latest")` in Java. Hosted OpenAI
+and Anthropic providers and OpenAI-compatible endpoints work through the
+same configuration with your own key; see the
+[JavaScript SDK guide](sdks/aither-js/README.md#quickstart) and the
+[Java SDK guide](sdks/aither-java/README.md#quickstart). The
+[quickstart workspace applications](examples/quickstart/README.md) build
+on this with conversations, uploads, and retrieval against Ollama.
 
 ## How it fits
 
@@ -182,7 +262,7 @@ kept only as a historical baseline in that document.
 
 ## Project status and roadmap
 
-Aither is in early development. The latest published release is 0.8.0. It
+Aither is in early development. The latest published release is 0.9.0. It
 includes the Java SDK, service client, Spring Boot and Spring AI modules,
 and the JavaScript SDK with per-platform npm packages, for Windows x86_64,
 Linux x86_64 and ARM64, and macOS arm64 (Apple Silicon, macOS 11 or

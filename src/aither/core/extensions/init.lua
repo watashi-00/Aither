@@ -5,6 +5,7 @@ ExtensionManager.__index = ExtensionManager
 local LocalSource = require("aither.core.extensions.sources.local")
 local LuaRocksSource = require("aither.core.extensions.sources.luarocks")
 local Validation = require("aither.utils.validation")
+local Array = require("aither.utils.array")
 local Functions = require("aither.core.extensions.functions")
 
 -- Current extension compatibility level. Adding new extension-facing API
@@ -1086,7 +1087,7 @@ function ExtensionManager:load_all(options)
         end
     end
 
-    return setmetatable(results, { __aither_array = true })
+    return Array.mark(results)
 end
 
 -- The mode keeps declared functions on the typed SDK path: "declared"
@@ -1174,7 +1175,7 @@ function ExtensionManager:capabilities()
                 operations[#operations + 1] = operation
             end
             table.sort(operations)
-            setmetatable(operations, { __aither_array = true })
+            Array.mark(operations)
 
             for capability, provided_names in pairs(
                 rawget(loaded.manifest, "provides") or {}

@@ -558,6 +558,24 @@ static int compare_paths(const void *left, const void *right)
     return strcmp(*left_path, *right_path);
 }
 
+/* Shared array metatable per Lua state, as in the shim: the marker
+   is a shape tag, not per-array state. */
+static const char array_metatable_registry_key;
+
+static void push_array_metatable(lua_State *state)
+{
+    lua_rawgetp(state, LUA_REGISTRYINDEX, &array_metatable_registry_key);
+    if (lua_istable(state, -1)) {
+        return;
+    }
+    lua_pop(state, 1);
+    lua_createtable(state, 0, 1);
+    lua_pushboolean(state, 1);
+    lua_setfield(state, -2, "__aither_array");
+    lua_pushvalue(state, -1);
+    lua_rawsetp(state, LUA_REGISTRYINDEX, &array_metatable_registry_key);
+}
+
 static int push_manifests(lua_State *state, extension_manifests *manifests)
 {
     if (manifests->count > INT_MAX) {
@@ -574,9 +592,7 @@ static int push_manifests(lua_State *state, extension_manifests *manifests)
         );
     }
     lua_createtable(state, (int)manifests->count, 0);
-    lua_createtable(state, 0, 1);
-    lua_pushboolean(state, 1);
-    lua_setfield(state, -2, "__aither_array");
+    push_array_metatable(state);
     lua_setmetatable(state, -2);
     for (size_t index = 0; index < manifests->count; index++) {
         lua_pushstring(state, manifests->paths[index]);

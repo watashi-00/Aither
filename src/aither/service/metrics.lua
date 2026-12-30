@@ -6,11 +6,14 @@ local ROUTES = {
     ["/readyz"] = true,
     ["/metrics"] = true,
     ["/v1/persistence"] = true,
+    ["/v1/persistence/retry"] = true,
+    ["/v1/agent/run"] = true,
     ["/v1/embeddings"] = true,
     ["/v1/documents/index"] = true,
     ["/v1/documents/delete"] = true,
     ["/v1/documents/embedding-index-status"] = true,
     ["/v1/documents/reindex"] = true,
+    ["/v1/documents/prune-tombstones"] = true,
     ["/v1/retrieve"] = true,
     ["/v1/chat"] = true,
     ["/v1/chat/stream"] = true
@@ -63,7 +66,8 @@ end
 
 function Metrics:record_chat_operation(route, result)
     if not ROUTES[route]
-        or (route ~= "/v1/chat" and route ~= "/v1/chat/stream")
+        or (route ~= "/v1/chat" and route ~= "/v1/chat/stream"
+            and route ~= "/v1/agent/run")
         or not CHAT_RESULTS[result] then
         error("Chat operation metrics require a fixed route and result", 2)
     end

@@ -560,14 +560,20 @@ local sse_source = {
     close = function() end
 }
 local sse = ChatCommon.sse_stream(sse_source, nil, "/v1/chat/stream")
+local started_frame = sse:next()
+local finished_frame = sse:next()
 local delta_frame = sse:next()
 local second_delta_frame = sse:next()
 local completed_frame = sse:next()
+assert(started_frame:find("event: tool_call_started", 1, true))
+assert(finished_frame:find("event: tool_call_finished", 1, true))
 assert(delta_frame:find("event: delta", 1, true))
 assert(second_delta_frame:find("event: delta", 1, true))
 assert(completed_frame:find("event: completed", 1, true))
-assert(not delta_frame:find("tool_call", 1, true))
-assert(not completed_frame:find("tool_call", 1, true))
+-- Tool lifecycle frames carry identity only, never arguments or
+-- results.
+assert(not started_frame:find("input-secret", 1, true))
+assert(not finished_frame:find("output-secret", 1, true))
 streaming_runtime:stop()
 
 local concurrent_runtime = Aither.new({
