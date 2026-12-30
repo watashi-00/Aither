@@ -226,9 +226,15 @@ public final class AsyncAgentChatCoordinator {
     }
 
     private boolean waitOnOwner(long handle) {
+        // Host-projected wait: stream delta and terminal batches are
+        // consumed inside the Runtime wait, and only projected
+        // completions (plus generic requests, cancellations and
+        // tool_call_requested events when present) cross the shim.
+        // Empty slices return a single empty completions array instead
+        // of the full four-array wait shape.
         Object result = runtime.invoke(
             handle,
-            "wait_executions",
+            "wait_executions_for_host",
             new Object[] { WAIT_TIMEOUT_MILLIS },
             true
         );
@@ -257,10 +263,12 @@ public final class AsyncAgentChatCoordinator {
         if (pendingChats.isEmpty()) {
             stopPolling();
         }
-        Object rawStreamEvents = output.get("stream_events");
-        boolean streamEvents = rawStreamEvents instanceof List<?> values
-            && !values.isEmpty();
-        return !completions.isEmpty() || streamEvents;
+        // The projection omits empty arrays, so presence of any of
+        // these keys means host-visible work arrived in this slice.
+        boolean hostVisible = output.containsKey("stream_events")
+            || output.containsKey("requests")
+            || output.containsKey("cancellations");
+        return !completions.isEmpty() || hostVisible;
     }
 
     private static void completeChat(PendingChat pending, Map<?, ?> completion) {

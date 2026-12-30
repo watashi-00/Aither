@@ -93,6 +93,7 @@ local TokenCounter = require("aither.core.agents.token_counter")
 ---@field submit_execution fun(self: AitherRuntime, request: table, provider: string, deadline_ms: integer, aitheron_id: integer?): integer?, string?
 ---@field poll_executions fun(self: AitherRuntime): AitherExecutionEvents
 ---@field wait_executions fun(self: AitherRuntime, timeout_ms: integer?): AitherExecutionEvents
+---@field wait_executions_for_host fun(self: AitherRuntime, timeout_ms: integer?): table
 ---@field concurrency_diagnostics fun(self: AitherRuntime): AitherWorkerPoolStats
 ---@field complete_execution fun(self: AitherRuntime, id: integer, result: any, failure: any?)
 ---@field cancel_execution fun(self: AitherRuntime, id: integer): boolean, string?
@@ -453,6 +454,18 @@ end
 ---@return table events
 function Runtime:wait_executions(timeout_ms)
     return Executions.wait(self, timeout_ms)
+end
+
+--- Host-projected form of wait_executions for SDK coordinators: parks
+--- like wait_executions, consumes stream delta and terminal batches
+--- inside the wait, and returns only projected completions plus generic
+--- requests, cancellations and tool_call_requested events when present.
+--- Direct Lua consumers should keep using wait_executions, whose full
+--- event shape is unchanged.
+---@param timeout_ms integer?
+---@return table events
+function Runtime:wait_executions_for_host(timeout_ms)
+    return Executions.wait_for_host(self, timeout_ms)
 end
 
 --- Deliver a host tool result to a scheduled Aitheron chat stream that

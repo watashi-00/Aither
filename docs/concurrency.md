@@ -266,11 +266,19 @@ for executions still queued in the scheduler or the native pool. A nil
 when no execution is in flight. Cancellation and host tool results are
 owner-thread calls, so a host that must issue them while executions run
 should pass a bounded `timeout_ms`; those calls are delayed by at most that
-bound. The Java SDK async chat coordinator drives executions with this wait
-instead of a fixed polling interval, with the bound kept at the previous
-10 ms interval so queued submissions, cancellations, and shutdown are not
-delayed further than before. The JavaScript SDK has no `poll_executions`
-loop to convert.
+bound. The Java SDK async chat coordinator drives executions with the
+host-projected form, `wait_executions_for_host(timeout_ms)`, instead of a
+fixed polling interval. That wait parks the same way, consumes stream
+delta and terminal batches inside the wait, and returns only projected
+completions (`id`, `state`, `result`, `error`, with chat responses
+projected to the fields the SDK reads) plus generic requests,
+cancellations and `tool_call_requested` events when present; empty
+arrays are omitted. Direct Lua consumers keep `wait_executions` and its
+full event shape. The coordinator runs bounded 10 ms slices back to back
+inside one owner-thread task while no other owner work is queued, and
+requeues behind queued owner work between slices, so queued submissions,
+cancellations, and shutdown are not delayed further than one slice. The
+JavaScript SDK has no `poll_executions` loop to convert.
 
 For active worker-pool streams, the total deadline starts when the Runtime
 accepts the submission. Time spent in the scheduler queue, setting up the

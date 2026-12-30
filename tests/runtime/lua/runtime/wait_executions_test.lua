@@ -131,4 +131,90 @@ assert(events.completions[1].id == queued_id)
 assert(events.completions[1].state == "TIMED_OUT")
 queued_runtime:stop({ mode = "cancel" })
 
+-- Host projection: wait_executions_for_host returns only projected
+-- completions, omitting empty requests/cancellations/stream_events and
+-- the unread completion aitheron_id/provider fields, while
+-- wait_executions keeps the full four-array shape for direct Lua
+-- consumers.
+do
+    local host_runtime = new_runtime(2, 2)
+    local function count_keys(value)
+        local total = 0
+        for key, item in pairs(value) do
+            if type(key) == "string" then
+                total = total + 1
+            end
+            if type(item) == "table" then
+                total = total + count_keys(item)
+            end
+        end
+        return total
+    end
+    local response = {
+        id = "resp-1",
+        aitheron_id = 7,
+        model = "fake",
+        message = { role = "assistant", content = "done" },
+        finish_reason = "stop",
+        usage = {
+            prompt_tokens = 1,
+            completion_tokens = 2,
+            total_tokens = 3
+        }
+    }
+    local projected_id = assert(host_runtime:submit_execution(
+        { payload = "projected" }, "fake",
+        NativeTransport.monotonic_ms() + 10000))
+    events = host_runtime:poll_executions()
+    assert(#events.requests == 1 and events.requests[1].id == projected_id)
+    host_runtime:complete_execution(projected_id, response)
+    local projected = host_runtime:wait_executions_for_host(1000)
+    assert(projected.requests == nil, "empty requests must be omitted")
+    assert(projected.cancellations == nil,
+        "empty cancellations must be omitted")
+    assert(projected.stream_events == nil,
+        "empty stream_events must be omitted")
+    assert(#projected.completions == 1)
+    local completion = projected.completions[1]
+    assert(completion.id == projected_id)
+    assert(completion.state == "SUCCEEDED")
+    assert(completion.aitheron_id == nil, "aitheron_id must be projected out")
+    assert(completion.provider == nil, "provider must be projected out")
+    assert(completion.result.message == response.message)
+    assert(completion.result.model == "fake")
+    assert(completion.result.id == nil, "response id must be projected out")
+    assert(completion.result.aitheron_id == nil,
+        "response aitheron_id must be projected out")
+    -- completions + id/state/result + projected response fields.
+    assert(count_keys(projected) == 13,
+        "projected wait should cross 13 keys, got " .. count_keys(projected))
+
+    -- The public wait shape is unchanged: four arrays, full completion.
+    local full_id = assert(host_runtime:submit_execution(
+        { payload = "full" }, "fake",
+        NativeTransport.monotonic_ms() + 10000))
+    events = host_runtime:poll_executions()
+    assert(#events.requests == 1 and events.requests[1].id == full_id)
+    host_runtime:complete_execution(full_id, response)
+    local full = host_runtime:wait_executions(1000)
+    assert(type(full.requests) == "table" and #full.requests == 0)
+    assert(type(full.cancellations) == "table" and #full.cancellations == 0)
+    assert(type(full.stream_events) == "table" and #full.stream_events == 0)
+    assert(#full.completions == 1)
+    assert(full.completions[1].provider == "fake",
+        "wait_executions completion keeps provider")
+    assert(full.completions[1].result == response)
+
+    -- An idle host wait returns immediately with only completions.
+    started = NativeTransport.monotonic_ms()
+    local idle = host_runtime:wait_executions_for_host(5000)
+    assert(NativeTransport.monotonic_ms() - started < 1000,
+        "idle host wait should return immediately")
+    assert(#idle.completions == 0 and idle.requests == nil)
+
+    assert_error(function() host_runtime:wait_executions_for_host(-1) end,
+        "timeout_ms")
+    host_runtime:stop({ mode = "cancel" })
+end
+
 print("wait_executions tests passed")
