@@ -242,7 +242,7 @@ for (const scenario of matrix.scenarios) {
               `error leaks Lua path: ${error.message}`);
             assertNoDuplicatedErrorPrefix(error.message);
             if (scenario.expect.error_code !== undefined) {
-              assert.equal(error.code, scenario.expect.error_code);
+              assert.equal(error.rawCode, scenario.expect.error_code);
             }
             return true;
           });
@@ -382,7 +382,7 @@ for (const scenario of matrix.scenarios) {
           stopReason: result.stopReason,
           steps: result.steps,
           toolCallCount: result.toolCalls,
-          errorCode: result.error?.code,
+          errorCode: result.error?.rawCode,
           finishedTools
         });
       } else if (scenario.kind === "observability") {

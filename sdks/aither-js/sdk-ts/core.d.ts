@@ -753,6 +753,7 @@ export interface AgentRunResult {
   usage: ChatResponse["usage"];
   error: {
     code: AitherErrorCode;
+    rawCode: string;
     message: string;
     tool: string | null;
     callId: string | null;

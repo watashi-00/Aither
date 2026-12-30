@@ -2180,6 +2180,9 @@ function normalizeAgentResult(result) {
     error: result.error
       ? {
           code: resolveErrorCode(result.error.code),
+          rawCode: typeof result.error.code === "string"
+            ? result.error.code
+            : "unknown",
           message: result.error.message,
           tool: result.error.tool ?? null,
           callId: result.error.call_id ?? null
