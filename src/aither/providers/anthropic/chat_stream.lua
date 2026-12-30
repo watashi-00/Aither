@@ -10,6 +10,40 @@ local function valid_index(index)
     return Validation.is_non_negative_integer(index)
 end
 
+-- Block text, thinking, signature and tool input arrive as many small
+-- deltas. Appending each delta to the accumulated string copies the
+-- whole prefix every time, which is quadratic in the streamed length.
+-- Deltas are collected as parts and joined once when the block closes.
+local function append_part(self, index, field, value)
+    local by_field = self.block_parts[index]
+    if by_field == nil then
+        by_field = {}
+        self.block_parts[index] = by_field
+    end
+    local parts = by_field[field]
+    if parts == nil then
+        parts = {}
+        by_field[field] = parts
+    end
+    parts[#parts + 1] = value
+end
+
+local function materialize_block(self, index)
+    local by_field = self.block_parts[index]
+    if by_field == nil then
+        return
+    end
+    self.block_parts[index] = nil
+    local block = self.blocks[index]
+    for field, parts in pairs(by_field) do
+        if field == "partial_json" then
+            self.partial_json[index] = table.concat(parts)
+        elseif type(block) == "table" then
+            block[field] = table.concat(parts)
+        end
+    end
+end
+
 local function read_event(self)
     while true do
         local event = self.events:next()
@@ -47,6 +81,15 @@ local function read_event(self)
                 error("Anthropic API returned a duplicate content block index", 2)
             end
             self.blocks[index] = decoded.content_block
+            -- A block can start with initial text, thinking or
+            -- signature content; seed the parts with it so the join
+            -- at block close preserves it ahead of the deltas.
+            for _, field in ipairs({ "text", "thinking", "signature" }) do
+                local initial = decoded.content_block[field]
+                if type(initial) == "string" and initial ~= "" then
+                    append_part(self, index, field, initial)
+                end
+            end
             if decoded.content_block.type == "tool_use" then
                 self.partial_json[index] = ""
             end
@@ -64,7 +107,7 @@ local function read_event(self)
                 if type(decoded.delta.text) ~= "string" then
                     error("Anthropic API returned an invalid text delta", 2)
                 end
-                block.text = (block.text or "") .. decoded.delta.text
+                append_part(self, index, "text", decoded.delta.text)
                 if decoded.delta.text ~= "" then
                     return { type = "delta", content = decoded.delta.text }
                 end
@@ -74,8 +117,7 @@ local function read_event(self)
                         "Anthropic API returned an invalid thinking delta",
                         2)
                 end
-                block.thinking = (block.thinking or "")
-                    .. decoded.delta.thinking
+                append_part(self, index, "thinking", decoded.delta.thinking)
                 if decoded.delta.thinking ~= "" then
                     return {
                         type = "reasoning_delta",
@@ -88,14 +130,13 @@ local function read_event(self)
                         "Anthropic API returned an invalid signature delta",
                         2)
                 end
-                block.signature = (block.signature or "")
-                    .. decoded.delta.signature
+                append_part(self, index, "signature", decoded.delta.signature)
             elseif decoded.delta.type == "input_json_delta" then
                 if type(decoded.delta.partial_json) ~= "string" then
                     error("Anthropic API returned an invalid tool input delta", 2)
                 end
-                self.partial_json[index] =
-                    (self.partial_json[index] or "") .. decoded.delta.partial_json
+                append_part(
+                    self, index, "partial_json", decoded.delta.partial_json)
             end
         elseif event_type == "content_block_stop" then
             if not valid_index(decoded.index) then
@@ -106,6 +147,7 @@ local function read_event(self)
             if type(block) ~= "table" then
                 error("Anthropic API stopped an unknown content block", 2)
             end
+            materialize_block(self, index)
             if block.type == "tool_use" and self.partial_json[index] ~= "" then
                 local arguments_ok, arguments = pcall(
                     JSON.decode,
@@ -129,6 +171,12 @@ local function read_event(self)
             end
         elseif event_type == "message_stop" then
             self.finished = true
+            -- Blocks normally close before message_stop, but join any
+            -- parts left over so no streamed text is lost if a block
+            -- stop was omitted.
+            for index in pairs(self.block_parts) do
+                materialize_block(self, index)
+            end
             local response = ChatResponse.normalize({
                 id = self.id,
                 role = "assistant",
@@ -152,6 +200,7 @@ function ChatStream.new(response, model)
         read_event,
         {
             blocks = {},
+            block_parts = {},
             partial_json = {},
             input_tokens = 0,
             output_tokens = 0,

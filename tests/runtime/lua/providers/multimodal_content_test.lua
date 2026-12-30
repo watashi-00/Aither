@@ -299,6 +299,74 @@ do
     assert(part.provider_state.signature == "sig-9")
 end
 
+-- Anthropic streaming with many small deltas: block text and tool input
+-- are accumulated as parts and joined at block close, preserving any
+-- initial block text ahead of the deltas.
+do
+    local lines = {
+        'event: message_start',
+        'data: {"type":"message_start","message":{"id":"m","model":"anthropic-model","usage":{"input_tokens":1}}}',
+        "",
+        'event: content_block_start',
+        'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"start-"}}',
+        ""
+    }
+    for _ = 1, 500 do
+        lines[#lines + 1] = 'event: content_block_delta'
+        lines[#lines + 1] = 'data: {"type":"content_block_delta","index":0,'
+            .. '"delta":{"type":"text_delta","text":"x"}}'
+        lines[#lines + 1] = ""
+    end
+    lines[#lines + 1] = 'event: content_block_stop'
+    lines[#lines + 1] = 'data: {"type":"content_block_stop","index":0}'
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = 'event: content_block_start'
+    lines[#lines + 1] = 'data: {"type":"content_block_start","index":1,'
+        .. '"content_block":{"type":"tool_use","id":"t1","name":"lookup","input":{}}}'
+    lines[#lines + 1] = ""
+    for _, fragment in ipairs({ '{"ci', 'ty":"Par', 'is"}' }) do
+        lines[#lines + 1] = 'event: content_block_delta'
+        lines[#lines + 1] = 'data: {"type":"content_block_delta","index":1,'
+            .. '"delta":{"type":"input_json_delta","partial_json":'
+            .. JSON.encode(fragment) .. '}}'
+        lines[#lines + 1] = ""
+    end
+    lines[#lines + 1] = 'event: content_block_stop'
+    lines[#lines + 1] = 'data: {"type":"content_block_stop","index":1}'
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = 'event: message_delta'
+    lines[#lines + 1] = 'data: {"type":"message_delta",'
+        .. '"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}'
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = 'event: message_stop'
+    lines[#lines + 1] = 'data: {"type":"message_stop"}'
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = ""
+    local transport = make_transport({
+        http_response(table.concat(lines, "\n"), "text/event-stream")
+    })
+    local provider = AnthropicChat.new({
+        model = "anthropic-model",
+        base_url = "http://127.0.0.1:11434",
+        api_key = "test-key",
+        transport = transport
+    })
+    local stream = provider:chat_stream({ { role = "user", content = "hi" } })
+    local completed
+    while true do
+        local event = stream:next()
+        assert(event ~= nil, "stream ended before completion")
+        if event.type == "completed" then
+            completed = event
+            break
+        end
+    end
+    assert(completed.response.message.content
+        == "start-" .. string.rep("x", 500), "joined block text mismatch")
+    assert(completed.response.message.tool_calls[1].arguments.city == "Paris",
+        "joined tool input mismatch")
+end
+
 -- OpenAI Responses: input_image out, reasoning item in and back out.
 do
     local transport, state = make_transport({
