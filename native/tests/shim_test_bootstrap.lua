@@ -22,6 +22,15 @@ return function()
         end,
         deep_result = function()
             return deep_value
+        end,
+        shared_result = function()
+            local shared = { content = "done", usage = { total = 3 } }
+            return { first = shared, second = shared }
+        end,
+        cyclic_result = function()
+            local cyclic = { name = "loop" }
+            cyclic.self = cyclic
+            return cyclic
         end
     }
 end
