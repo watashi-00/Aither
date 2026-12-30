@@ -250,15 +250,32 @@ jobs:
               return 0
             fi
             echo "Publishing $package_name..."
+            publish_status=0
             npm publish "$GITHUB_WORKSPACE/$tarball" \
               --access public \
               --provenance \
-              --registry=https://registry.npmjs.org
-            published_integrity="$(npm view "$npm_name@$RELEASE_VERSION" \
-              dist.integrity --registry=https://registry.npmjs.org)"
-            python3 scripts/ci/release_gate.py npm-decision \
+              --registry=https://registry.npmjs.org || publish_status=$?
+            # npm can accept a publish before the new version is
+            # readable: an immediate npm view may still return 404
+            # while the registry propagates. Wait for the read, then
+            # require the registry bytes to match this tarball. The
+            # same check recovers a rerun that raced propagation and
+            # tried to publish a version npm had already accepted.
+            published_integrity="$(python3 scripts/ci/release_gate.py npm-wait \
+              --package "$npm_name@$RELEASE_VERSION" \
+              --registry=https://registry.npmjs.org \
+              --attempts 30 \
+              --delay-seconds 10)"
+            published_decision="$(python3 scripts/ci/release_gate.py npm-decision \
               --tarball "$tarball" \
-              --registry-integrity "$published_integrity" > /dev/null
+              --registry-integrity "$published_integrity")"
+            if [[ "$published_decision" != "skip" ]]; then
+              echo "::error::$npm_name@$RELEASE_VERSION is readable on npm but does not match the validated tarball."
+              exit 1
+            fi
+            if [[ "$publish_status" -ne 0 ]]; then
+              echo "$npm_name@$RELEASE_VERSION was already accepted by npm with identical bytes; continuing."
+            fi
           }
 
           publish_package "aither-runtime-sdk-js-linux-x64"

@@ -7,7 +7,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from release_gate import build_manifest, ci_green, npm_decision, tarball_integrity, verify_manifest
+from release_gate import (
+    build_manifest,
+    ci_green,
+    npm_decision,
+    tarball_integrity,
+    verify_manifest,
+    wait_for_npm_integrity,
+)
 
 SHA = "a" * 40
 
@@ -51,6 +58,63 @@ class NpmDecisionTest(unittest.TestCase):
             tarball = Path(tmp) / "pkg.tgz"
             tarball.write_bytes(b"bytes")
             self.assertTrue(tarball_integrity(tarball).startswith("sha512-"))
+
+
+class NpmWaitTest(unittest.TestCase):
+    def test_retries_until_registry_propagates(self):
+        responses = iter([
+            RuntimeError("npm error code E404"),
+            RuntimeError("npm error code E404"),
+            "sha512-published\n",
+        ])
+        sleeps = []
+        retries = []
+
+        def fetch():
+            response = next(responses)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        integrity = wait_for_npm_integrity(
+            fetch,
+            attempts=3,
+            delay_seconds=10,
+            sleep=sleeps.append,
+            on_retry=lambda attempt, attempts, error: retries.append(
+                (attempt, attempts, error)
+            ),
+        )
+
+        self.assertEqual(integrity, "sha512-published")
+        self.assertEqual(sleeps, [10, 10])
+        self.assertEqual([retry[0] for retry in retries], [1, 2])
+
+    def test_immediate_success_does_not_sleep(self):
+        sleeps = []
+        integrity = wait_for_npm_integrity(
+            lambda: "sha512-published",
+            attempts=3,
+            delay_seconds=10,
+            sleep=sleeps.append,
+        )
+        self.assertEqual(integrity, "sha512-published")
+        self.assertEqual(sleeps, [])
+
+    def test_timeout_reports_last_registry_error(self):
+        sleeps = []
+
+        def fetch():
+            raise RuntimeError("npm error code E404")
+
+        with self.assertRaisesRegex(TimeoutError, "after 3 attempts.*E404"):
+            wait_for_npm_integrity(
+                fetch,
+                attempts=3,
+                delay_seconds=10,
+                sleep=sleeps.append,
+            )
+        self.assertEqual(sleeps, [10, 10])
 
 
 class ManifestTest(unittest.TestCase):

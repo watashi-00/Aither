@@ -1,3 +1,4 @@
+local Agent = require("aither.service.handlers.agent")
 local Documents = require("aither.service.handlers.documents")
 local Chat = require("aither.service.handlers.chat")
 local ChatStream = require("aither.service.handlers.chat_stream")
@@ -65,6 +66,8 @@ function Routes.validate(runtime, options)
         or type(runtime.embedding_index_status_async) ~= "function"
         or type(runtime.reindex_embeddings_async) ~= "function"
         or type(runtime.prune_tombstones_async) ~= "function"
+        or type(runtime.agent_stream) ~= "function"
+        or type(runtime.retry_persistence) ~= "function"
         or type(runtime.retrieve_async) ~= "function"
         or type(runtime.status) ~= "function" then
         error("Service routes require a Runtime with embedding and retrieval operations", 2)
@@ -107,6 +110,12 @@ function Routes.new(runtime, options)
         },
         ["/v1/persistence"] = {
             GET = Persistence.new(runtime)
+        },
+        ["/v1/persistence/retry"] = {
+            POST = Persistence.retry(runtime)
+        },
+        ["/v1/agent/run"] = {
+            POST = Agent.new(runtime, metrics)
         },
         ["/v1/embeddings"] = {
             POST = Embeddings.new(runtime, max_batch_size)
