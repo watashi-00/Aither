@@ -389,7 +389,7 @@ jobs:
 
       - name: Type-check declarations with Deno
         working-directory: sdks/aither-js
-        run: deno check sdk-ts/index.d.ts
+        run: deno check --unstable-sloppy-imports sdk-ts/index.d.ts
 
       - name: Build shared quickstart web application
         working-directory: examples/quickstart/web
