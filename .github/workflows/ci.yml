@@ -73,6 +73,9 @@ jobs:
       - name: Test devkit packaging and retention scripts
         run: python3 -m unittest discover -s scripts/devkits -p 'test_*.py'
 
+      - name: Test differential benchmark fake provider
+        run: python3 -m unittest benchmarks.differential.test_fake_provider
+
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:

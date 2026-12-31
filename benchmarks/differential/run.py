@@ -36,6 +36,7 @@ ROOT = HERE.parents[1]
 REPLY = "Benchmark reply: the resident conversation is working as expected."
 SEED_DELAY_S = 0.005
 TURN_DELAY_S = 0.050
+FAKE_PROVIDER_BACKLOG = 512
 
 
 REQUEST_COUNT = [0]
@@ -137,6 +138,10 @@ class FakeProvider(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+
+class FakeProviderServer(ThreadingHTTPServer):
+    request_queue_size = FAKE_PROVIDER_BACKLOG
 
 
 def rss_kib(pid: int) -> int:
@@ -303,7 +308,7 @@ def main() -> None:
     work = HERE / ".work"
     work.mkdir(exist_ok=True)
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeProvider)
+    server = FakeProviderServer(("127.0.0.1", 0), FakeProvider)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base_url = f"http://127.0.0.1:{server.server_address[1]}"
