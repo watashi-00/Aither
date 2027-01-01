@@ -3,12 +3,16 @@ import json
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from release_gate import (
     build_manifest,
+    bundle_artifacts,
+    candidate_artifacts,
+    candidate_errors,
     ci_green,
     npm_decision,
     tarball_integrity,
@@ -128,6 +132,59 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(verify_manifest(directory, manifest), [])
             (directory / "a.jar").write_bytes(b"other")
             self.assertEqual(len(verify_manifest(directory, manifest)), 1)
+
+
+class CandidateBindingTest(unittest.TestCase):
+    def manifest(self, directory):
+        return {"version": "1.0.0", "commit": SHA,
+                "artifacts": candidate_artifacts(directory)}
+
+    def test_exact_set_passes_per_surface(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "a-1.0.0.tgz").write_bytes(b"tgz")
+            (directory / "a-1.0.0.jar").write_bytes(b"jar")
+            (directory / "a-1.0.0-sources.jar").write_bytes(b"src")
+            manifest = self.manifest(directory)
+            self.assertEqual(set(manifest["artifacts"]),
+                             {"a-1.0.0.tgz", "a-1.0.0.jar"})
+            actual = candidate_artifacts(directory)
+            self.assertEqual(candidate_errors(
+                manifest, actual, "1.0.0", SHA, ".tgz"), [])
+            self.assertEqual(candidate_errors(
+                manifest, actual, "1.0.0", SHA, ".jar"), [])
+
+    def test_tamper_missing_extra_and_divergence_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "a-1.0.0.tgz").write_bytes(b"tgz")
+            manifest = self.manifest(directory)
+            (directory / "a-1.0.0.tgz").write_bytes(b"tampered")
+            errors = candidate_errors(manifest,
+                                      candidate_artifacts(directory),
+                                      "1.0.0", SHA, ".tgz")
+            self.assertEqual(len(errors), 1)
+            self.assertIn("not the validated bytes", errors[0])
+            errors = candidate_errors(manifest, {}, "1.0.0", SHA)
+            self.assertTrue(any("missing" in e for e in errors))
+            errors = candidate_errors(
+                manifest, {"b-1.0.0.tgz": "0" * 64,
+                           **manifest["artifacts"]}, "1.0.0", SHA)
+            self.assertTrue(any("not in the candidate" in e for e in errors))
+            errors = candidate_errors(manifest, manifest["artifacts"],
+                                      "1.0.1", "b" * 40)
+            self.assertEqual(len(errors), 2)
+
+    def test_bundle_artifacts_reads_main_jars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "central-bundle.zip"
+            with zipfile.ZipFile(bundle, "w") as z:
+                z.writestr("io/github/watashi-00/a/1.0.0/a-1.0.0.jar", b"jar")
+                z.writestr("io/github/watashi-00/a/1.0.0/a-1.0.0-sources.jar",
+                           b"src")
+            self.assertEqual(
+                bundle_artifacts(bundle),
+                {"a-1.0.0.jar": hashlib.sha256(b"jar").hexdigest()})
 
 
 if __name__ == "__main__":
