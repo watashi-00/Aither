@@ -195,9 +195,28 @@ Dependabot proposes the bumps.
 
 ## Verifying release artifacts
 
-Every published artifact carries a keyless Sigstore signature or
-provenance attestation tied to the GitHub Actions workflow identity
-that produced it. No long-lived signing key exists.
+Decision (#185): published artifacts are signed or attested per
+channel, with the mechanism each registry supports natively. There
+is no long-lived cosign key; GitHub Actions OIDC identities are the
+signers where cosign is used. The R2 package channel named in the
+original #185 scope no longer exists in the release path and is out
+of scope. This matrix is the signing contract; a channel not listed
+here is not a published channel.
+
+| Artifact | Mechanism | Identity constraint |
+| --- | --- | --- |
+| npm tarballs (`@aither-runtime/*`) | Sigstore provenance attestation | npmjs.com attestation names this repository, the release commit, and the publish workflow run |
+| Java jars (Maven Central) | Project GPG signatures, as Central requires; the same jar bytes on the GitHub Release also carry a cosign bundle | GPG key published for `io.github.watashi-00`; cosign bundle identity below |
+| Docker image (`watashi00/aither`) | Cosign keyless signature by digest, plus SBOM and build provenance | `publish-docker.yml` workflow identity, GitHub Actions OIDC issuer |
+| GitHub Release assets, `SHA256SUMS.txt` included | Cosign keyless bundle next to every asset (`<asset>.cosign.bundle`) | `release-assets.yml` workflow identity, GitHub Actions OIDC issuer |
+
+The npm tarballs and Java jars are not additionally cosign-signed
+inside their registries: npm provenance and Central GPG are the
+registry-native proofs, and the byte-identical copies on the GitHub
+Release carry cosign bundles for anyone who wants a Sigstore check
+on the exact file. That combination is what "sign published
+artifacts" means for this project; it is a recorded decision, not
+an oversight.
 
 npm packages publish with provenance. Verify an installed tree with
 `npm audit signatures`, or inspect the attestation on the package
@@ -225,7 +244,29 @@ sha256sum --check SHA256SUMS.txt
 ```
 
 Java artifacts on Maven Central carry the project's GPG signatures,
-as Central requires. The native binaries inside the npm tarballs
+as Central requires. Verify a downloaded jar against the signed
+checksum list first, then its cosign bundle:
+
+```sh
+grep 'aither-sdk-<version>.jar' SHA256SUMS.txt | sha256sum --check -
+cosign verify-blob aither-sdk-<version>.jar \
+  --bundle aither-sdk-<version>.jar.cosign.bundle \
+  --certificate-identity-regexp \
+    'https://github.com/watashi-00/Aither/.github/workflows/release-assets.yml@.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Negative test: a tampered artifact must fail verification. Copy a
+downloaded asset, append one byte, and re-run both checks against
+the copy; `sha256sum --check` reports `FAILED` with a nonzero exit,
+and `cosign verify-blob` rejects the copy because its digest no
+longer matches the signed bundle. The checksum half of this
+negative test runs in CI as
+`scripts/ci/test_artifact_verification.py`; the cosign half needs a
+real bundle and transparency-log access, so run it by hand against
+a published release when changing this flow.
+
+The native binaries inside the npm tarballs
 and jars are ad-hoc signed on macOS and unsigned on Windows; see
 #365, which tracks Developer ID notarization and Authenticode
 signing; both wait on signing credentials the project does not
