@@ -1037,8 +1037,8 @@ test("adapter create failures reject as AitherError", async () => {
   });
   await assert.rejects(
     AitherRuntime.create({}, { adapter }),
-    (error) => error instanceof AitherError && error.code === "unknown"
-      && error.rawCode === "LUA_ERROR"
+    (error) => error instanceof AitherError && error.code === "internal_error"
+      && error.rawCode === "internal_error"
   );
 });
 

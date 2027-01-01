@@ -2,6 +2,7 @@ local NativeTransport = require("aither.transport.native")
 local Validation = require("aither.utils.validation")
 local Wire = require("aither.providers.postgres.wire")
 local Cancellation = require("aither.transport.cancellation")
+local Errors = require("aither.errors")
 
 -- The wire client runs over the native transport. Tests may substitute a
 -- transport double with the same surface; this is internal and not a
@@ -124,7 +125,12 @@ function PostgresCommon.with_connection(options, call_options, callback)
         call_options and call_options._aither_cancel_token or nil)
     if not client then
         Cancellation.check(call_options, "PostgreSQL store")
-        error("PostgreSQL connection failed: " .. tostring(connect_error), 2)
+        error(Errors.new("persistence_failed", {
+            provider = "postgres",
+            message = "PostgreSQL connection failed: "
+                .. tostring(connect_error),
+            retryable = true
+        }), 0)
     end
 
     local operation_ok, result = pcall(callback, client)
@@ -133,6 +139,12 @@ function PostgresCommon.with_connection(options, call_options, callback)
     if not operation_ok then
         if Cancellation.is_cancelled(call_options) then
             error(Cancellation.error("PostgreSQL store"), 0)
+        end
+        if Errors.is(result) then
+            -- A structured failure (persistence_failed from a query,
+            -- a coded validation error) keeps its code across the
+            -- connection boundary instead of flattening to a string.
+            error(result, 0)
         end
         local failure = tostring(result)
         if not close_ok then
@@ -150,7 +162,12 @@ end
 function PostgresCommon.query(client, statement, ...)
     local result, query_error = client:query(statement, ...)
     if result == nil then
-        error("PostgreSQL query failed: " .. tostring(query_error), 2)
+        error(Errors.new("persistence_failed", {
+            provider = "postgres",
+            message = "PostgreSQL query failed: "
+                .. tostring(query_error),
+            retryable = true
+        }), 0)
     end
     return result
 end

@@ -615,6 +615,13 @@ local function error_event(message)
     elseif result == "busy" then
         code = "service_busy"
         public_message = "The service is at its request capacity"
+    elseif Errors.is(message, "provider_auth_failed") then
+        code = "provider_auth_failed"
+        public_message =
+            "Chat provider rejected the configured credentials"
+    elseif Errors.is(message, "rate_limited") then
+        code = "rate_limited"
+        public_message = "Chat provider rate limited the request"
     elseif Errors.is(message, "transport")
         or (Errors.is(message, "upstream_http")
             and type(message.status) == "number"

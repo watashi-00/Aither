@@ -18,6 +18,7 @@ export const AITHER_ERROR_CODES = Object.freeze({
   registry_frozen: { category: "configuration", retryable: false },
   registry_invalid_entry: { category: "configuration", retryable: false },
   registry_invalid_name: { category: "configuration", retryable: false },
+  registry_unknown: { category: "configuration", retryable: false },
   runtime_not_started: { category: "lifecycle", retryable: false },
   runtime_closed: { category: "lifecycle", retryable: false },
   runtime_already_started: { category: "lifecycle", retryable: false },
@@ -29,6 +30,7 @@ export const AITHER_ERROR_CODES = Object.freeze({
   provider_unavailable: { category: "provider", retryable: true },
   upstream_error: { category: "provider", retryable: true },
   circuit_open: { category: "provider", retryable: true },
+  usage_unavailable: { category: "provider", retryable: false },
   timeout: { category: "timeout", retryable: true },
   request_timeout: { category: "timeout", retryable: true },
   deadline_exceeded: { category: "timeout", retryable: false },
@@ -38,11 +40,15 @@ export const AITHER_ERROR_CODES = Object.freeze({
   tool_failed: { category: "tool", retryable: false },
   tool_not_available: { category: "tool", retryable: false },
   invalid_tool_result: { category: "tool", retryable: false },
+  host_tool_requires_stream: { category: "tool", retryable: false },
+  invalid_host_tool_result: { category: "tool", retryable: false },
   host_tool_call_id_mismatch: { category: "tool", retryable: false },
   host_tool_result_required: { category: "tool", retryable: false },
   invalid_tool_approval: { category: "tool", retryable: false },
   approval_denied: { category: "tool", retryable: false },
   approval_handler_error: { category: "tool", retryable: false },
+  tool_approval_required: { category: "tool", retryable: false },
+  tool_approval_call_id_mismatch: { category: "tool", retryable: false },
   max_steps_exceeded: { category: "tool", retryable: false },
   tool_budget_exhausted: { category: "tool", retryable: false },
   token_budget_exhausted: { category: "tool", retryable: false },
@@ -53,6 +59,7 @@ export const AITHER_ERROR_CODES = Object.freeze({
   store_unavailable: { category: "persistence", retryable: true },
   persistence_pending: { category: "persistence", retryable: true },
   capacity_exceeded: { category: "persistence", retryable: false },
+  vector_store_capacity_exceeded: { category: "persistence", retryable: false },
   not_found: { category: "persistence", retryable: false },
   retrieval_error: { category: "retrieval", retryable: true },
   dimension_mismatch: { category: "retrieval", retryable: false },
@@ -63,8 +70,26 @@ export const AITHER_ERROR_CODES = Object.freeze({
   extension_error: { category: "extension", retryable: false },
   extension_declaration_mismatch: { category: "extension", retryable: false },
   invalid_request: { category: "service", retryable: false },
+  chat_not_configured: { category: "service", retryable: false },
+  content_too_large: { category: "service", retryable: false },
+  headers_too_large: { category: "service", retryable: false },
+  request_too_large: { category: "service", retryable: false },
+  invalid_host: { category: "service", retryable: false },
+  invalid_response_format: { category: "service", retryable: false },
+  structured_output_unsupported: { category: "service", retryable: false },
+  tool_definitions_unsupported: { category: "service", retryable: false },
+  tools_unsupported: { category: "service", retryable: false },
+  host_tool_unsupported: { category: "service", retryable: false },
+  unsupported_agent_option: { category: "service", retryable: false },
+  metadata_filter_unsupported: { category: "service", retryable: false },
+  min_score_unsupported: { category: "service", retryable: false },
+  method_not_allowed: { category: "service", retryable: false },
+  unsupported_media_type: { category: "service", retryable: false },
+  unauthorized: { category: "service", retryable: false },
+  insufficient_scope: { category: "service", retryable: false },
   service_busy: { category: "service", retryable: true },
   not_ready: { category: "service", retryable: true },
+  readiness_unavailable: { category: "service", retryable: true },
   service_unavailable: { category: "service", retryable: true },
   service_error: { category: "service", retryable: true },
   invalid_runtime_response: { category: "internal", retryable: false },
@@ -106,18 +131,6 @@ export class AitherError extends Error {
     this.retryable = registered.retryable;
   }
 }
-
-// Structured Runtime error kinds that are a single word. The boundary
-// message is "<operation>: <kind>: <message>", so these must be named
-// explicitly: a generic single-word match would also catch ordinary
-// message text after a colon.
-const singleWordErrorKinds = new Set([
-  "busy",
-  "cancelled",
-  "provider",
-  "timeout",
-  "transport"
-]);
 
 // Default provider endpoints, mirroring the bundled provider adapters.
 // Only used to name the host in a connection error when the host
@@ -223,29 +236,61 @@ function connectionGuidance(message, endpoints) {
     + "configuration points at it, then retry.";
 }
 
+// Lua raises coded errors as "code: detail". The Shim prefixes the
+// internal method name ("chat: transport: connection failed"), the
+// native layer prefixes the boundary operation ("Aither invoke
+// failed: chat: ..."), and the interpreter can prefix the raise
+// site ("path/to/file.lua:123: code: detail"). The SDK boundary
+// keeps the code and the detail and drops every internal prefix,
+// exactly like the Java AitherException.fromRuntimeMessage, so the
+// same failure carries the same code, category, retryable flag,
+// and clean message on both SDKs. Hosts never identify an error by
+// matching message text.
+const boundaryPrefix = /^Aither (?:invoke|create) failed: ([\s\S]*)$/;
+const pathPrefix = /^[^:\s]+\.lua:\d+: ([\s\S]*)$/;
+const codeToken = /^[a-z][a-z0-9_]*$/;
+
+function parseRuntimeMessage(message) {
+  let text = message;
+  text = boundaryPrefix.exec(text)?.[1] ?? text;
+  text = pathPrefix.exec(text)?.[1] ?? text;
+  const parts = text.split(": ");
+  if (parts.length >= 2 && codeToken.test(parts[0])) {
+    if (resolveErrorCode(parts[0]) !== "unknown"
+        || Object.hasOwn(AITHER_ERROR_CODES, parts[0])) {
+      return { code: parts[0], message: parts.slice(1).join(": ") };
+    }
+    if (parts.length >= 3 && codeToken.test(parts[1])) {
+      // "method: code: detail": the first token is the internal
+      // Shim method, the second is the code, known or from a
+      // newer Runtime.
+      return { code: parts[1], message: parts.slice(2).join(": ") };
+    }
+    // One unknown code-shaped token is the internal Shim method
+    // prefix of an uncoded Lua error, not a code.
+    return {
+      code: "internal_error",
+      message: parts.slice(1).join(": ")
+    };
+  }
+  return { code: "internal_error", message: text };
+}
+
 export function normalizeError(error, endpoints = []) {
   if (error instanceof AitherError) {
     return error;
   }
-  const message = error instanceof Error ? error.message : String(error);
+  const rawMessage = error instanceof Error
+    ? error.message : String(error);
   let code = error !== null && typeof error === "object"
       && typeof error.code === "string" && error.code
     ? error.code
     : "internal_error";
-  if (code === "LUA_ERROR") {
-    // Structured runtime errors lead the boundary message with their
-    // stable code, after the operation prefix: surface it as the
-    // error code so hosts branch without string matching.
-    const matches = [...message.matchAll(
-      /: ([a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?=: )/g)];
-    if (matches.length > 0) {
-      code = matches[matches.length - 1][1];
-    } else {
-      const kind = /^[^:]+: ([a-z]+): /.exec(message)?.[1];
-      if (kind !== undefined && singleWordErrorKinds.has(kind)) {
-        code = kind;
-      }
-    }
+  let message = rawMessage;
+  if (code === "LUA_ERROR" || code === "RUNTIME_ERROR") {
+    const parsed = parseRuntimeMessage(rawMessage);
+    code = parsed.code;
+    message = parsed.message;
   }
   return new AitherError(
     message + connectionGuidance(message, endpoints),

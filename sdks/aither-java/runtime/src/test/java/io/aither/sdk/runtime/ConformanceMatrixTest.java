@@ -98,6 +98,21 @@ final class ConformanceMatrixTest {
             builder.sessionStore(SessionStoreConfig.builder(
                 (String) scenario.get("session_store")).build());
         }
+        if (scenario.get("session_store_config") != null) {
+            Map<String, Object> storeConfig =
+                map(scenario.get("session_store_config"));
+            SessionStoreConfig.Builder storeBuilder =
+                SessionStoreConfig.builder(
+                    (String) storeConfig.get("provider"));
+            for (Map.Entry<String, Object> option
+                    : storeConfig.entrySet()) {
+                if (!"provider".equals(option.getKey())) {
+                    storeBuilder.option(
+                        option.getKey(), option.getValue());
+                }
+            }
+            builder.sessionStore(storeBuilder.build());
+        }
         if (scenario.get("max_tool_steps") instanceof Number maxToolSteps) {
             builder.maxToolSteps(maxToolSteps.intValue());
         }
@@ -149,14 +164,22 @@ final class ConformanceMatrixTest {
             return;
         }
         try (AitherRuntime runtime = builder.build().start()) {
-            if (expect.get("error_contains") != null) {
+            if (expect.get("error_contains") != null
+                    || (expect.get("typed_error") != null
+                        && "chat".equals(scenario.get("kind")))) {
                 AitherException error = assertThrows(AitherException.class,
                     () -> runtime.chat(messages(scenario), options(scenario)));
-                assertTrue(String.valueOf(error.getMessage())
-                        .contains((String) expect.get("error_contains"))
-                    || error.rawCode().equals(expect.get("error_contains")),
-                    () -> "unexpected error: " + error.rawCode()
-                        + ": " + error.getMessage());
+                if (expect.get("error_contains") != null) {
+                    assertTrue(String.valueOf(error.getMessage())
+                            .contains((String) expect.get("error_contains"))
+                        || error.rawCode()
+                            .equals(expect.get("error_contains")),
+                        () -> "unexpected error: " + error.rawCode()
+                            + ": " + error.getMessage());
+                }
+                assertTypedError(expect, error.code().wireName(),
+                    error.category().name().toLowerCase(),
+                    error.retryable(), error.getMessage());
                 assertTrue(!String.valueOf(error.getMessage())
                     .contains(".lua:"),
                     () -> "error leaks Lua path: " + error.getMessage());
@@ -240,6 +263,25 @@ final class ConformanceMatrixTest {
                 case "observability" ->
                     runObservabilityScenario(scenario, runtime, expect);
                 case "aitheron" -> {
+                    if (expect.get("typed_error") != null) {
+                        AitherException error = assertThrows(
+                            AitherException.class, () -> {
+                                Aitheron resident = runtime.createAitheron(
+                                    aitheronConfig(scenario));
+                                try {
+                                    resident.chat(ChatMessage.user(
+                                        (String) list(
+                                            scenario.get("turns")).get(0)));
+                                } finally {
+                                    resident.close();
+                                }
+                            });
+                        assertTypedError(expect,
+                            error.code().wireName(),
+                            error.category().name().toLowerCase(),
+                            error.retryable(), error.getMessage());
+                        return;
+                    }
                     ChatResponse response = null;
                     List<String> rememberIds = new ArrayList<>();
                     Aitheron aitheron = runtime.createAitheron(
@@ -459,6 +501,14 @@ final class ConformanceMatrixTest {
         }
         if (expect.get("error_code") != null) {
             assertEquals(expect.get("error_code"), result.error().rawCode());
+        }
+        if (expect.get("typed_error") != null) {
+            assertTrue(result.error() != null,
+                "agent run should carry a typed error");
+            assertTypedError(expect, result.error().code().wireName(),
+                result.error().code().category().name().toLowerCase(),
+                result.error().code().retryable(),
+                result.error().message());
         }
         if (expect.get("finished_tools") != null) {
             assertEquals(expect.get("finished_tools"), finishedTools);
@@ -833,6 +883,34 @@ final class ConformanceMatrixTest {
         return options == null
             ? ChatOptions.builder().build()
             : ChatOptions.builder().options((Map<String, Object>) options).build();
+    }
+
+    // Typed error conformance (#357): the same failure carries the
+    // same code, category, and retryable flag on both SDKs,
+    // identified by the structured fields, never by message text,
+    // and the message carries no internal path or boundary prefix.
+    private static void assertTypedError(
+            Map<String, Object> expect,
+            String code,
+            String category,
+            boolean retryable,
+            String message) {
+        Map<String, Object> typed = map(expect.get("typed_error"));
+        if (typed.isEmpty()) {
+            return;
+        }
+        assertEquals(typed.get("code"), code, "typed error code");
+        assertEquals(typed.get("category"), category,
+            "typed error category");
+        assertEquals(typed.get("retryable"), retryable,
+            "typed error retryable");
+        String text = String.valueOf(message);
+        assertFalse(text.contains(".lua"),
+            () -> "error leaks a Lua path: " + text);
+        assertFalse(text.contains("src/aither"),
+            () -> "error leaks an internal path: " + text);
+        assertFalse(text.contains("Aither invoke failed"),
+            () -> "error leaks the boundary prefix: " + text);
     }
 
     // The internal method name must appear at most once in an error
