@@ -41,6 +41,18 @@ cost absent (not zero) without a price table through the poll path,
 and payload redaction of prompt, tool arguments, tool results, and
 remembered facts.
 
+Typed error scenarios cover every category the audit named:
+invalid input, provider connection, provider auth, provider rate
+limit, timeout, cancellation (as an agent run error; stream
+cancellation itself surfaces the host AbortError or
+CancellationException by design), tool step limit, persistence
+failure against a real unreachable PostgreSQL session store, and
+internal error. Scripted fake-provider error kinds mirror the
+kinds the Runtime emits; the Lua provider and persistence tests
+prove the Runtime classification itself, and the service HTTP
+tests prove the standalone service returns the same code in its
+error body.
+
 Both runners already execute inside the existing SDK CI workflows
 (`ci-java.yml` through Maven, `ci-js.yml` through
 `npm test` and `bun test`); there is no separate conformance job to keep
@@ -82,8 +94,10 @@ in sync.
 5. For `aitheron` scenarios, `stream_turns` consumes each turn through
    the Aitheron chat stream instead of the synchronous chat call, and
    `aitheron_tools` sets the Aitheron tool
-   policy, and `session_store`, `session_id`, and `recreate_aitheron`
-   exercise persisted history: the resident Aitheron is destroyed and
+   policy, and `session_store` or `session_store_config` (a full
+   store configuration map, for example an unreachable PostgreSQL
+   session store proving the persistence category), `session_id`,
+   and `recreate_aitheron` exercise persisted history: the resident Aitheron is destroyed and
    recreated between turns with the same session id.
 6. For `aitheron` scenarios, optionally set `aitheron` with
    `instructions`, `context_budget`, and `token_counter` (a registered
@@ -123,7 +137,12 @@ in sync.
 9. State the normalized expectation in `expect`: `content`,
    `finish_reason`, `model`, `prompt_tokens`, `deltas`, `tool_calls`,
    `parsed`,
-   `error_contains` (the chat rejects), `stop_reason`, `steps`,
+   `error_contains` (the chat rejects), `typed_error` as
+   `{ code, category, retryable }` (the structured error surface
+   both SDKs must report for the same failure, asserted on the
+   thrown error for chat and Aitheron scenarios and on the agent
+   result error for agent scenarios, with no internal path or
+   boundary prefix in the message), `stop_reason`, `steps`,
    `tool_call_count`, `error_code`, `finished_tools` (agent runs),
    `remember_id_prefix`, `context_snapshot` and
    `peer_context_snapshot` (exact subset match against the context

@@ -1,6 +1,7 @@
 local JSON = require("aither.codecs.json")
 local NativeTransport = require("aither.transport.native")
 local Common = require("aither.providers.postgres.common")
+local Errors = require("aither.errors")
 
 -- Fake PostgreSQL server speaking the wire protocol over an injectable
 -- transport double. Crypto primitives are the real native ones, so the
@@ -1629,5 +1630,41 @@ assert(missing_scan_store:close() == true)
 
 -- Every opened channel was closed exactly once.
 assert(fake_state.sockets_closed == fake_state.connections_opened)
+
+-- Store failures carry the persistence_failed registry code so SDK
+-- hosts branch on the persistence category (#357), for a failed
+-- query and for a failed connection alike.
+fake_state.fail_query = "SELECT $1"
+local persistence_ok, persistence_error = pcall(function()
+    Common.with_connection(direct_options, direct_call, function(client)
+        Common.query(client, "SELECT $1", "x")
+    end)
+end)
+assert(not persistence_ok)
+assert(Errors.is(persistence_error, "persistence_failed"))
+assert(persistence_error.retryable == true)
+fake_state.fail_query = nil
+
+local refusing_transport = {
+    monotonic_ms = fake_transport.monotonic_ms,
+    open_tcp = function()
+        error("connection failed", 0)
+    end,
+    sha256 = NativeTransport.sha256,
+    md5 = NativeTransport.md5,
+    hmac_sha256 = NativeTransport.hmac_sha256,
+    pbkdf2_sha256 = NativeTransport.pbkdf2_sha256,
+    random_bytes = NativeTransport.random_bytes
+}
+Common._set_transport_for_tests(refusing_transport)
+local connect_ok, connect_error = pcall(function()
+    Common.with_connection(direct_options, direct_call, function() end)
+end)
+Common._set_transport_for_tests(fake_transport)
+assert(not connect_ok)
+assert(Errors.is(connect_error, "persistence_failed"))
+assert(connect_error.retryable == true)
+assert(tostring(connect_error):find(
+    "PostgreSQL connection failed", 1, true))
 
 print("PostgreSQL store adapter tests passed")
