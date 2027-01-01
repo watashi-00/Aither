@@ -271,36 +271,39 @@ Central, with the native Runtime for all four platforms in the JAR, and the
 JavaScript SDK is published to npm as five packages: the main package plus
 one per platform.
 
-The source tree is being prepared for version `0.9.0`. It adds the
-Aither Extension Processor for Java, so `@AitherExtensions` generates the
-typed extension interface during the normal build, the
-`aither-maven-plugin` as the explicit generation alternative,
-cancellation that interrupts an in-flight provider call, guided
-embedding model migration (`embedding_index_status` and
-`reindex_embeddings`) with tombstones and pruning so changing the
-embedding model does not silently orphan or resurrect indexed
-documents, typed persistence status and retry results in both SDKs,
-`openai_compatible` embeddings, typed Java chunking and metadata
-filter parity, an inclusive `min_score` retrieval threshold, and a
-Qdrant store that needs no external Lua packages. Configuration and
-options are closed sets in 0.9.0: unknown keys and silently ignored
-options fail naming the key instead of being dropped. The full delta,
-breaking changes, and migration steps are in
-[docs/release-0.9.0.md](docs/release-0.9.0.md). Native builds
-now compile the bundled Lua 5.5.1 sources from the pinned Umbra fork
-commit, byte-identical to the upstream v5.5.1 tag, on every platform
-including the Windows `lua55.dll`. Umbra stays stock in these builds;
-language changes are planned only after 1.0.0. The development CLI
-lives in its own repository,
-[aither-cli](https://github.com/watashi-00/aither-cli), with Devkits,
-Extensions, Service, and Doctor; binaries for Linux, macOS, and Windows
-are published in its
-[releases](https://github.com/watashi-00/aither-cli/releases). Official
-extensions are distributed by name from
+The source tree is being prepared for version `1.0.0`. It freezes
+the Java and TypeScript SDK surfaces recorded in
+[docs/java-api-freeze.md](docs/java-api-freeze.md) and
+[docs/typescript-api-freeze.md](docs/typescript-api-freeze.md), with
+the enumerated listings in
+[sdks/aither-java/api/java-api.txt](sdks/aither-java/api/java-api.txt)
+and
+[sdks/aither-js/api/typescript-api.txt](sdks/aither-js/api/typescript-api.txt).
+Both SDKs share the closed 88-code typed-error registry, checked in
+CI against the Runtime emissions and both listings. The full delta,
+breaking changes, migration steps, and known limitations, including
+the absence of macOS Developer ID notarization and Windows
+Authenticode signing, are in
+[docs/release-1.0.0.md](docs/release-1.0.0.md). Until the registries
+serve 1.0.0, the latest published release remains 0.9.0 and install
+snippets keep naming 0.9.0. Native builds compile the bundled Lua
+5.5.1 sources from the pinned Umbra fork commit, byte-identical to
+the upstream v5.5.1 tag, on every platform including the Windows
+`lua55.dll`. Umbra stays stock in these builds; language changes are
+planned only after 1.0.0. The development CLI lives in its own
+repository, [aither-cli](https://github.com/watashi-00/aither-cli),
+with Devkits, Extensions, Service, and Doctor; binaries for Linux,
+macOS, and Windows are published in its
+[releases](https://github.com/watashi-00/aither-cli/releases).
+Official extensions are distributed by name from
 [aither-extensions](https://github.com/watashi-00/aither-extensions),
-where `metrics` 0.2.2 is published, also on LuaRocks as `aither-metrics`.
+where `metrics` 0.2.2 is published, also on LuaRocks as
+`aither-metrics`.
 
-Public 0.x APIs may change incompatibly before 1.0. The scheduler
+Stable 1.x APIs follow Semantic Versioning once 1.0.0 is
+published; the experimental raw escape hatches named in the freeze
+documents may still change in a minor release with a migration note.
+The scheduler
 control-plane prototype is experimental; see the
 [concurrency guide](docs/concurrency.md) for its limits.
 Supported SDK platforms are listed in the [Java guide](sdks/aither-java/README.md)

@@ -261,9 +261,8 @@ the manifest compatibility level, not by each SDK.
 
 Java has three paths, and the annotation processor is the main one.
 The annotation processor and the `aither-maven-plugin` in this section
-are part of the upcoming 0.9.0 release: they are not in the published
-0.8.0 packages, so the `0.9.0` dependency snippets below resolve only
-from a CI-built artifact or a local install until 0.9.0 is published.
+ship in the published 0.9.0 packages and remain part of the 1.0.0
+surface; the dependency snippets below name the tree version.
 A static extension is declared in the consumer code itself:
 
 ```java no-compile
@@ -314,8 +313,8 @@ the `annotationProcessor` configuration as well as `implementation`:
 
 ```groovy
 dependencies {
-    implementation 'io.github.watashi-00:aither-sdk:0.9.0'
-    annotationProcessor 'io.github.watashi-00:aither-sdk:0.9.0'
+    implementation 'io.github.watashi-00:aither-sdk:1.0.0'
+    annotationProcessor 'io.github.watashi-00:aither-sdk:1.0.0'
 }
 ```
 
@@ -380,7 +379,7 @@ below.
 <plugin>
   <groupId>io.github.watashi-00</groupId>
   <artifactId>aither-maven-plugin</artifactId>
-  <version>0.9.0</version>
+  <version>1.0.0</version>
   <executions>
     <execution>
       <goals>

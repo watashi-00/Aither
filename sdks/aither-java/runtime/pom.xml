@@ -4,7 +4,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-sdk</artifactId>
-    <version>0.9.0</version>
+    <version>1.0.0</version>
     <name>Aither Java SDK</name>
     <description>Embeddable LLM runtime for Java: chat, streaming, tools, embeddings and RAG inside the JVM, no Python.</description>
     <url>https://aither-site.pages.dev/docs/java-sdk/</url>

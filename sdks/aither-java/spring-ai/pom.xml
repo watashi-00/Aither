@@ -4,7 +4,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.github.watashi-00</groupId>
     <artifactId>aither-spring-ai</artifactId>
-    <version>0.9.0</version>
+    <version>1.0.0</version>
     <name>Aither Spring AI</name>
     <description>Spring AI ChatModel and EmbeddingModel adapters for Aither, an embeddable LLM runtime.</description>
     <url>https://aither-site.pages.dev/docs/spring-ai/</url>
