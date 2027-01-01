@@ -2,7 +2,12 @@
 
 This document records the freeze decision for the TypeScript SDK
 public surface (#356) and the typed error contract that had to land
-before freezing it (#357). The Java surface froze separately in
+before freezing it (#357). The TypeScript surface froze on
+2026-12-30 in merge commit
+`cf0f1615d9f710a6b02fe66c6b2e10880a385ab1` (#383). The listing
+shipped in 1.0.0 is the listing in the 1.0.0 tree, which also records
+the 88-code error registry registered before the tag in #389. The
+Java surface froze separately in
 [java-api-freeze.md](java-api-freeze.md); the two SDKs share wire
 codes and Runtime semantics, not shapes.
 

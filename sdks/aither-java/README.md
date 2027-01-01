@@ -172,14 +172,14 @@ local Maven repository with its POM:
 for artifact in aither-sdk aither-service-client \
     aither-spring-boot-starter aither-spring-ai aither-maven-plugin; do
   mvn install:install-file \
-    -Dfile="${artifact}-0.9.0.jar" \
-    -DpomFile="${artifact}-0.9.0.pom"
+    -Dfile="${artifact}-1.0.0.jar" \
+    -DpomFile="${artifact}-1.0.0.pom"
 done
 ```
 
-Then depend on version `0.9.0` as usual; Maven resolves it from the local
+Then depend on version `1.0.0` as usual; Maven resolves it from the local
 repository. Only `aither-sdk` carries native assets. The npm tarball from
-the same run installs with `npm install ./aither-runtime-sdk-js-0.9.0.tgz`.
+the same run installs with `npm install ./aither-runtime-sdk-js-1.0.0.tgz`.
 
 ## Spring Boot integration
 
@@ -770,8 +770,8 @@ try (AitherRuntime runtime = AitherRuntime.builder()
 Indexing accepts the same chunking and metadata filter contract as the Lua
 Runtime, the JavaScript SDK, and the standalone HTTP service. The typed
 `IndexDocumentsOptions`, `ChunkingOptions`, and `RetrieveOptions` values in
-the example below are part of the upcoming 0.9.0 release and are not in the
-published 0.8.0 packages. Chunking is
+the example below shipped in the published 0.9.0 packages and remain
+part of the 1.0.0 surface. Chunking is
 opt-in; with it, `indexDocuments` returns the number of indexed chunks
 instead of the number of documents, each chunk is stored as
 `<document id>#chunk-<n>` with `aither_source_id` and chunk offset metadata,
@@ -1316,7 +1316,7 @@ and recreates selected generated build directories.
 
 The local Windows build produces the `aither-sdk`,
 `aither-service-client`, `aither-spring-boot-starter`, `aither-spring-ai`,
-and `aither-maven-plugin` JARs at version `0.9.0`. Only the core SDK JAR contains native Runtime assets;
+and `aither-maven-plugin` JARs at version `1.0.0`. Only the core SDK JAR contains native Runtime assets;
 the other artifacts depend on it without duplicating those assets. The release
 workflow combines the Windows and Linux native bundles in the core JAR.
 Examples and test fixtures stay outside the published JARs.
