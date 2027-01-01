@@ -24,7 +24,7 @@ test("error registry mirrors the Java AitherErrorCode registry", async () => {
     category: match[2].toLowerCase(),
     retryable: match[3] === "true"
   }]);
-  assert.equal(entries.length, 63);
+  assert.equal(entries.length, 88);
   assert.deepEqual(AITHER_ERROR_CODES, Object.fromEntries(entries));
 });
 
