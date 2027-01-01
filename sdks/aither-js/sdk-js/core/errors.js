@@ -132,18 +132,6 @@ export class AitherError extends Error {
   }
 }
 
-// Structured Runtime error kinds that are a single word. The boundary
-// message is "<operation>: <kind>: <message>", so these must be named
-// explicitly: a generic single-word match would also catch ordinary
-// message text after a colon.
-const singleWordErrorKinds = new Set([
-  "busy",
-  "cancelled",
-  "provider",
-  "timeout",
-  "transport"
-]);
-
 // Default provider endpoints, mirroring the bundled provider adapters.
 // Only used to name the host in a connection error when the host
 // configuration does not set base_url explicitly.
@@ -248,29 +236,61 @@ function connectionGuidance(message, endpoints) {
     + "configuration points at it, then retry.";
 }
 
+// Lua raises coded errors as "code: detail". The Shim prefixes the
+// internal method name ("chat: transport: connection failed"), the
+// native layer prefixes the boundary operation ("Aither invoke
+// failed: chat: ..."), and the interpreter can prefix the raise
+// site ("path/to/file.lua:123: code: detail"). The SDK boundary
+// keeps the code and the detail and drops every internal prefix,
+// exactly like the Java AitherException.fromRuntimeMessage, so the
+// same failure carries the same code, category, retryable flag,
+// and clean message on both SDKs. Hosts never identify an error by
+// matching message text.
+const boundaryPrefix = /^Aither (?:invoke|create) failed: ([\s\S]*)$/;
+const pathPrefix = /^[^:\s]+\.lua:\d+: ([\s\S]*)$/;
+const codeToken = /^[a-z][a-z0-9_]*$/;
+
+function parseRuntimeMessage(message) {
+  let text = message;
+  text = boundaryPrefix.exec(text)?.[1] ?? text;
+  text = pathPrefix.exec(text)?.[1] ?? text;
+  const parts = text.split(": ");
+  if (parts.length >= 2 && codeToken.test(parts[0])) {
+    if (resolveErrorCode(parts[0]) !== "unknown"
+        || Object.hasOwn(AITHER_ERROR_CODES, parts[0])) {
+      return { code: parts[0], message: parts.slice(1).join(": ") };
+    }
+    if (parts.length >= 3 && codeToken.test(parts[1])) {
+      // "method: code: detail": the first token is the internal
+      // Shim method, the second is the code, known or from a
+      // newer Runtime.
+      return { code: parts[1], message: parts.slice(2).join(": ") };
+    }
+    // One unknown code-shaped token is the internal Shim method
+    // prefix of an uncoded Lua error, not a code.
+    return {
+      code: "internal_error",
+      message: parts.slice(1).join(": ")
+    };
+  }
+  return { code: "internal_error", message: text };
+}
+
 export function normalizeError(error, endpoints = []) {
   if (error instanceof AitherError) {
     return error;
   }
-  const message = error instanceof Error ? error.message : String(error);
+  const rawMessage = error instanceof Error
+    ? error.message : String(error);
   let code = error !== null && typeof error === "object"
       && typeof error.code === "string" && error.code
     ? error.code
     : "internal_error";
-  if (code === "LUA_ERROR") {
-    // Structured runtime errors lead the boundary message with their
-    // stable code, after the operation prefix: surface it as the
-    // error code so hosts branch without string matching.
-    const matches = [...message.matchAll(
-      /: ([a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?=: )/g)];
-    if (matches.length > 0) {
-      code = matches[matches.length - 1][1];
-    } else {
-      const kind = /^[^:]+: ([a-z]+): /.exec(message)?.[1];
-      if (kind !== undefined && singleWordErrorKinds.has(kind)) {
-        code = kind;
-      }
-    }
+  let message = rawMessage;
+  if (code === "LUA_ERROR" || code === "RUNTIME_ERROR") {
+    const parsed = parseRuntimeMessage(rawMessage);
+    code = parsed.code;
+    message = parsed.message;
   }
   return new AitherError(
     message + connectionGuidance(message, endpoints),

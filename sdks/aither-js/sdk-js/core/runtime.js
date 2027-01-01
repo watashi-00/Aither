@@ -3,6 +3,7 @@ import { ChatStream } from "./chat-stream.js";
 import {
   normalizeError,
   providerEndpoints,
+  AITHER_ERROR_CODES,
   resolveErrorCode
 } from "./errors.js";
 import {
@@ -2185,6 +2186,10 @@ function normalizeAgentResult(result) {
           rawCode: typeof result.error.code === "string"
             ? result.error.code
             : "unknown",
+          category: AITHER_ERROR_CODES[
+            resolveErrorCode(result.error.code)].category,
+          retryable: AITHER_ERROR_CODES[
+            resolveErrorCode(result.error.code)].retryable,
           message: result.error.message,
           tool: result.error.tool ?? null,
           callId: result.error.call_id ?? null

@@ -334,7 +334,12 @@
         }
       ],
       "expect": {
-        "error_contains": "provider exploded"
+        "error_contains": "provider exploded",
+        "typed_error": {
+          "code": "upstream_error",
+          "category": "provider",
+          "retryable": true
+        }
       }
     },
     {
@@ -848,7 +853,12 @@
           "loop_tool",
           "loop_tool"
         ],
-        "error_code": "max_steps_exceeded"
+        "error_code": "max_steps_exceeded",
+        "typed_error": {
+          "code": "max_steps_exceeded",
+          "category": "tool",
+          "retryable": false
+        }
       }
     },
     {
@@ -1279,7 +1289,12 @@
         "tool_calls": [
           "loop_tool",
           "loop_tool"
-        ]
+        ],
+        "typed_error": {
+          "code": "max_steps_exceeded",
+          "category": "tool",
+          "retryable": false
+        }
       }
     },
     {
@@ -1378,7 +1393,12 @@
         "steps": 1,
         "tool_call_count": 0,
         "error_code": "approval_timeout",
-        "tool_calls": []
+        "tool_calls": [],
+        "typed_error": {
+          "code": "approval_timeout",
+          "category": "timeout",
+          "retryable": false
+        }
       }
     },
     {
@@ -1508,7 +1528,12 @@
         "steps": 1,
         "tool_call_count": 0,
         "error_code": "upstream_http",
-        "tool_calls": []
+        "tool_calls": [],
+        "typed_error": {
+          "code": "upstream_error",
+          "category": "provider",
+          "retryable": true
+        }
       }
     },
     {
@@ -2100,7 +2125,12 @@
       ],
       "expect": {
         "error_contains": "invalid_content",
-        "error_code": "invalid_content"
+        "error_code": "invalid_content",
+        "typed_error": {
+          "code": "invalid_content",
+          "category": "invalid_input",
+          "retryable": false
+        }
       }
     },
     {
@@ -2194,6 +2224,194 @@
         "tool_calls": [
           "lookup"
         ]
+      }
+    },
+    {
+      "id": "error-provider-connection",
+      "kind": "chat",
+      "script": [
+        {
+          "error": {
+            "message": "connection failed",
+            "kind": "transport",
+            "retryable": true
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "expect": {
+        "typed_error": {
+          "code": "provider_connection_failed",
+          "category": "provider_connection",
+          "retryable": true
+        }
+      }
+    },
+    {
+      "id": "error-provider-auth",
+      "kind": "chat",
+      "script": [
+        {
+          "error": {
+            "message": "provider rejected the configured credentials",
+            "kind": "provider_auth_failed",
+            "retryable": false,
+            "status": 401
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "expect": {
+        "typed_error": {
+          "code": "provider_auth_failed",
+          "category": "provider_auth",
+          "retryable": false
+        }
+      }
+    },
+    {
+      "id": "error-provider-rate-limit",
+      "kind": "chat",
+      "script": [
+        {
+          "error": {
+            "message": "slow down",
+            "kind": "rate_limited",
+            "retryable": true,
+            "status": 429
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "expect": {
+        "typed_error": {
+          "code": "rate_limited",
+          "category": "provider_rate_limit",
+          "retryable": true
+        }
+      }
+    },
+    {
+      "id": "error-provider-timeout",
+      "kind": "chat",
+      "script": [
+        {
+          "error": {
+            "message": "provider request timed out",
+            "kind": "timeout",
+            "retryable": true
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "expect": {
+        "typed_error": {
+          "code": "timeout",
+          "category": "timeout",
+          "retryable": true
+        }
+      }
+    },
+    {
+      "id": "error-internal",
+      "kind": "chat",
+      "script": [
+        {
+          "error": {
+            "message": "unexpected runtime failure",
+            "kind": "runtime_error",
+            "retryable": false
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "expect": {
+        "typed_error": {
+          "code": "internal_error",
+          "category": "internal",
+          "retryable": false
+        }
+      }
+    },
+    {
+      "id": "error-agent-cancelled",
+      "kind": "agent",
+      "script": [
+        {
+          "error": {
+            "message": "cancelled by caller",
+            "kind": "cancelled",
+            "retryable": false
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "expect": {
+        "stop_reason": "cancelled",
+        "error_code": "cancelled",
+        "typed_error": {
+          "code": "cancelled",
+          "category": "cancellation",
+          "retryable": false
+        }
+      }
+    },
+    {
+      "id": "error-persistence-failed",
+      "kind": "aitheron",
+      "aitherons_enabled": true,
+      "session_store_config": {
+        "provider": "postgres",
+        "host": "127.0.0.1",
+        "port": 1,
+        "database": "conformance",
+        "user": "conformance"
+      },
+      "session_id": "conformance-persistence",
+      "script": [
+        {
+          "content": "never reached"
+        }
+      ],
+      "turns": [
+        "hello"
+      ],
+      "expect": {
+        "typed_error": {
+          "code": "persistence_failed",
+          "category": "persistence",
+          "retryable": true
+        }
       }
     }
   ]

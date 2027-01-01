@@ -114,6 +114,36 @@ assert(Errors.is(client_error, "upstream_http"))
 assert(client_error.status == 400)
 assert(not client_error.retryable)
 
+-- Credential and rate-limit statuses carry their registry codes so
+-- hosts branch on category instead of parsing HTTP status text
+-- (#357); other statuses keep the legacy upstream_http kind above.
+for _, status in ipairs({ 401, 403 }) do
+    local auth_ok, auth_error = pcall(function()
+        ProviderHTTP.decode_json_response(
+            status,
+            '{"error":{"message":"bad credentials"}}',
+            "OpenAI chat provider"
+        )
+    end)
+    assert(not auth_ok)
+    assert(Errors.is(auth_error, "provider_auth_failed"))
+    assert(auth_error.status == status)
+    assert(not auth_error.retryable)
+end
+local rate_ok, rate_error = pcall(function()
+    ProviderHTTP.decode_json_response(
+        429,
+        '{"error":{"message":"slow down"}}',
+        "OpenAI chat provider",
+        { ["Retry-After"] = "7" }
+    )
+end)
+assert(not rate_ok)
+assert(Errors.is(rate_error, "rate_limited"))
+assert(rate_error.status == 429)
+assert(rate_error.retryable)
+assert(rate_error.retry_after == 7)
+
 local failed_transport_provider = OpenAIChat.new({
     model = "openai-transport-failure-model",
     base_url = "http://127.0.0.1:11434",

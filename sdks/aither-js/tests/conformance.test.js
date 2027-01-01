@@ -31,6 +31,28 @@ function assertNoDuplicatedErrorPrefix(message) {
     `error duplicates its prefix: ${message}`);
 }
 
+// Typed error conformance (#357): the same failure carries the same
+// code, category, and retryable flag on both SDKs, identified by
+// the structured fields, never by message text, and the message
+// carries no internal path or boundary prefix.
+function assertTypedError(error, scenario) {
+  const typed = scenario.expect.typed_error;
+  if (typed === undefined) return;
+  assert.equal(error.code, typed.code,
+    `${scenario.id}: code`);
+  assert.equal(error.category, typed.category,
+    `${scenario.id}: category`);
+  assert.equal(error.retryable, typed.retryable,
+    `${scenario.id}: retryable`);
+  const message = String(error.message);
+  assert.ok(!message.includes(".lua"),
+    `${scenario.id}: message leaks a Lua path: ${message}`);
+  assert.ok(!message.includes("src/aither"),
+    `${scenario.id}: message leaks an internal path: ${message}`);
+  assert.ok(!message.includes("Aither invoke failed"),
+    `${scenario.id}: message leaks the boundary prefix: ${message}`);
+}
+
 function hostTools(scenario, calls) {
   return (scenario.tools ?? []).map((tool) => {
     let failuresLeft = tool.fail_times ?? 0;
@@ -91,6 +113,9 @@ async function openRuntime(scenario, calls, observedEvents = []) {
   }
   if (scenario.session_store) {
     config.session_store = { provider: scenario.session_store };
+  }
+  if (scenario.session_store_config) {
+    config.session_store = scenario.session_store_config;
   }
   if (scenario.max_resident_aitherons !== undefined) {
     config.max_resident_aitherons = scenario.max_resident_aitherons;
@@ -176,6 +201,10 @@ function checkExpectations(scenario, outcome) {
   if (expect.error_code !== undefined && scenario.kind === "agent") {
     assert.equal(outcome.errorCode, expect.error_code);
   }
+  if (expect.typed_error !== undefined && scenario.kind === "agent") {
+    assert.ok(outcome.error, "agent run should carry a typed error");
+    assertTypedError(outcome.error, scenario);
+  }
   if (expect.finished_tools !== undefined) {
     assert.deepEqual(outcome.finishedTools, expect.finished_tools);
   }
@@ -232,12 +261,17 @@ for (const scenario of matrix.scenarios) {
     const observedEvents = [];
     const runtime = await openRuntime(scenario, calls, observedEvents);
     try {
-      if (scenario.expect.error_contains) {
+      if (scenario.expect.error_contains
+          || (scenario.expect.typed_error && scenario.kind === "chat")) {
         await assert.rejects(
           runtime.chat(scenario.messages, scenario.options ?? {}),
           (error) => {
-            assert.ok(String(error.message)
-              .includes(scenario.expect.error_contains));
+            if (scenario.expect.error_contains) {
+              assert.ok(String(error.message)
+                .includes(scenario.expect.error_contains)
+                || error.rawCode === scenario.expect.error_contains);
+            }
+            assertTypedError(error, scenario);
             assert.ok(!String(error.message).includes(".lua:"),
               `error leaks Lua path: ${error.message}`);
             assertNoDuplicatedErrorPrefix(error.message);
@@ -383,6 +417,7 @@ for (const scenario of matrix.scenarios) {
           steps: result.steps,
           toolCallCount: result.toolCalls,
           errorCode: result.error?.rawCode,
+          error: result.error,
           finishedTools
         });
       } else if (scenario.kind === "observability") {
@@ -522,6 +557,24 @@ for (const scenario of matrix.scenarios) {
             : {})
         });
         const aitheronConfig = buildConfig("conformance", scenario.session_id);
+        if (scenario.expect.typed_error) {
+          await assert.rejects(
+            (async () => {
+              const resident =
+                await runtime.createAitheron(aitheronConfig);
+              try {
+                await resident.chat(
+                  { role: "user", content: scenario.turns[0] });
+              } finally {
+                await resident.close().catch(() => {});
+              }
+            })(),
+            (error) => {
+              assertTypedError(error, scenario);
+              return true;
+            });
+          return;
+        }
         let aitheron = await runtime.createAitheron(aitheronConfig);
         let peer;
         try {

@@ -450,6 +450,22 @@ chat_provider.chat_stream = function(self, messages, options)
             retryable = false
         }), 0)
     end
+    if prompt == "auth-failure" then
+        error(Errors.new("provider_auth_failed", {
+            provider = "service-test",
+            status = 401,
+            message = "sensitive credential detail",
+            retryable = false
+        }), 0)
+    end
+    if prompt == "rate-limit-failure" then
+        error(Errors.new("rate_limited", {
+            provider = "service-test",
+            status = 429,
+            message = "sensitive rate limit detail",
+            retryable = true
+        }), 0)
+    end
     if prompt == "deadline" then
         error(Errors.new("timeout", {
             provider = "service-test",
@@ -1132,6 +1148,21 @@ status, response = post("/v1/chat", {
     })
 })
 assert(status == 503 and response.error.code == "provider_unavailable")
+-- The service error body carries the same registry code the
+-- embedded SDKs report for the same failure (#357), with the
+-- provider detail redacted.
+status, response = post("/v1/chat", {
+    messages = JSON.array({ { role = "user", content = "auth-failure" } })
+})
+assert(status == 502 and response.error.code == "provider_auth_failed")
+assert(not JSON.encode(response):find("sensitive credential detail", 1, true))
+status, response = post("/v1/chat", {
+    messages = JSON.array({
+        { role = "user", content = "rate-limit-failure" }
+    })
+})
+assert(status == 429 and response.error.code == "rate_limited")
+assert(not JSON.encode(response):find("sensitive rate limit detail", 1, true))
 status, response = post("/v1/chat", {
     messages = JSON.array({ { role = "user", content = "deadline" } })
 })
