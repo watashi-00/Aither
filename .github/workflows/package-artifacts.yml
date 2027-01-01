@@ -78,6 +78,12 @@ jobs:
   java-jars:
     needs: verify-release
     uses: ./.github/workflows/publish-java-bundle.yml
+    permissions:
+      contents: read
+      # Ceiling only: reusable-workflow validation requires granting
+      # what the publish job declares, even though it never runs here.
+      id-token: write
+      attestations: write
     with:
       publish_release: false
       release_version: ${{ inputs.release_version }}

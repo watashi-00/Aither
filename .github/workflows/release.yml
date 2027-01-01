@@ -43,6 +43,15 @@ on:
         required: false
         type: string
         default: "37900000"
+      candidate_hashes:
+        description: Candidate hash manifest JSON for the exact bytes validated in AitherTest; required to publish.
+        required: false
+        type: string
+      allow_unbound_release:
+        description: Publish without candidate hash binding. Explicit escape hatch, recorded in the run summary.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -91,6 +100,13 @@ jobs:
             fi
             require=(--require-darwin-tag)
           fi
+          if [[ "$publish" == "true" && -z "${{ inputs.candidate_hashes }}" && "${{ inputs.allow_unbound_release }}" != "true" ]]; then
+            echo "::error::Publishing requires candidate_hashes (the exact bytes validated in AitherTest) or explicit allow_unbound_release. See .github/PUBLISHING.md."
+            exit 1
+          fi
+          if [[ "$publish" == "true" && "${{ inputs.allow_unbound_release }}" == "true" ]]; then
+            echo "WARNING: unbound release, candidate hash binding explicitly waived." >> "$GITHUB_STEP_SUMMARY"
+          fi
           python3 scripts/ci/verify_release_ref.py \
             --event "$GITHUB_EVENT_NAME" \
             --ref "$GITHUB_REF" \
@@ -120,6 +136,8 @@ jobs:
       release_version: ${{ inputs.release_version || needs.gate.outputs.version }}
       darwin_tag: ${{ needs.gate.outputs.darwin_tag }}
       release_commit: ${{ inputs.release_commit || '' }}
+      candidate_hashes: ${{ inputs.candidate_hashes || '' }}
+      allow_unbound_release: ${{ inputs.allow_unbound_release || false }}
     secrets:
       NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
       CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
@@ -140,6 +158,8 @@ jobs:
       release_commit: ${{ inputs.release_commit || '' }}
       central_quota_files: ${{ inputs.central_quota_files || '544' }}
       central_quota_bytes: ${{ inputs.central_quota_bytes || '37900000' }}
+      candidate_hashes: ${{ inputs.candidate_hashes || '' }}
+      allow_unbound_release: ${{ inputs.allow_unbound_release || false }}
     secrets:
       CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
       CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
@@ -148,6 +168,10 @@ jobs:
       CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
     permissions:
       contents: read
+      # Ceiling for the reusable publish job, which attests the jar
+      # provenance through Sigstore before uploading to Central.
+      id-token: write
+      attestations: write
 
   docker:
     needs: [gate, java]
