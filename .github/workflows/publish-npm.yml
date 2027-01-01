@@ -22,6 +22,15 @@ on:
         description: Full commit SHA to publish; required when publishing, must match the dispatched ref.
         required: false
         type: string
+      candidate_hashes:
+        description: Candidate hash manifest JSON; required to publish unless allow_unbound_release.
+        required: false
+        type: string
+      allow_unbound_release:
+        description: Publish without candidate hash binding.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,6 +47,8 @@ jobs:
       release_version: ${{ inputs.release_version || '' }}
       darwin_tag: ${{ inputs.darwin_tag || '' }}
       release_commit: ${{ inputs.release_commit || '' }}
+      candidate_hashes: ${{ inputs.candidate_hashes || '' }}
+      allow_unbound_release: ${{ inputs.allow_unbound_release || false }}
     permissions:
       contents: read
       # Ceiling for the reusable publish job, which mints the OIDC

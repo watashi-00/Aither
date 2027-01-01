@@ -28,6 +28,16 @@ on:
         required: false
         type: string
         default: ""
+      candidate_hashes:
+        description: Candidate hash manifest JSON; required to publish unless allow_unbound_release.
+        required: false
+        type: string
+        default: ""
+      allow_unbound_release:
+        description: Publish without candidate hash binding.
+        required: false
+        type: boolean
+        default: false
     outputs:
       published:
         description: True only when the publish job actually published to npm, false for validation runs and fork runs without a token.
@@ -179,6 +189,19 @@ jobs:
               exit 0
             fi
             echo "Missing GitHub Actions secret NPM_TOKEN."
+            exit 1
+          fi
+
+          # Candidate binding (#347): the tarballs about to publish
+          # must be byte-identical to the validated candidates.
+          if [[ -n "${{ inputs.candidate_hashes }}" ]]; then
+            python3 scripts/ci/release_gate.py candidate-check \
+              --manifest '${{ inputs.candidate_hashes }}' \
+              --version "$RELEASE_VERSION" \
+              --commit "${{ needs.verify-release.outputs.commit }}" \
+              --include .tgz --directory npm-artifact
+          elif [[ "${{ inputs.allow_unbound_release }}" != "true" ]]; then
+            echo "::error::candidate_hashes is required to publish; see .github/PUBLISHING.md."
             exit 1
           fi
 
