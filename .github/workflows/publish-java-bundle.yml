@@ -53,6 +53,16 @@ on:
         required: false
         type: string
         default: "37900000"
+      candidate_hashes:
+        description: Candidate hash manifest JSON; required to publish unless allow_unbound_release.
+        required: false
+        type: string
+        default: ""
+      allow_unbound_release:
+        description: Publish without candidate hash binding.
+        required: false
+        type: boolean
+        default: false
     outputs:
       artifact_hashes:
         description: JSON map of jar name to SHA-256 of the signed bundle bytes.
@@ -798,6 +808,11 @@ jobs:
     needs: [verify-release, validate-package, publish-secrets]
     runs-on: ubuntu-22.04
     environment: maven-central
+    permissions:
+      contents: read
+      # Jar provenance attestation through Sigstore, before upload.
+      id-token: write
+      attestations: write
     outputs:
       artifact_hashes: ${{ steps.bundle.outputs.artifact_hashes }}
     env:
@@ -883,7 +898,7 @@ jobs:
               -DgenerateBackupPoms=false
           done
 
-      - name: Build, gate, and upload the exact signed bundle
+      - name: Build and gate the exact signed bundle
         id: bundle
         env:
           PUBLISH_SCOPE: ${{ inputs.publish_scope }}
@@ -942,5 +957,46 @@ jobs:
           PYEOF
           )"
           echo "artifact_hashes=$hashes" >> "$GITHUB_OUTPUT"
-          python3 scripts/ci/publish_central_bundle.py "$bundle" \
+          echo "bundle_path=$bundle" >> "$GITHUB_OUTPUT"
+          # Candidate binding (#347): bundle jars must be
+          # byte-identical to the validated candidates.
+          if [[ -n "${{ inputs.candidate_hashes }}" ]]; then
+            python3 scripts/ci/release_gate.py candidate-check \
+              --manifest '${{ inputs.candidate_hashes }}' \
+              --version "$VERSION" \
+              --commit "${{ needs.verify-release.outputs.commit }}" \
+              --include .jar --bundle "$bundle"
+          elif [[ "${{ inputs.allow_unbound_release }}" != "true" ]]; then
+            echo "::error::candidate_hashes is required to publish; see .github/PUBLISHING.md."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/attest-jars"
+          python3 - "$bundle" "$RUNNER_TEMP/attest-jars" <<'PYEOF'
+          import pathlib, sys, zipfile
+          bundle, out = sys.argv[1], pathlib.Path(sys.argv[2])
+          with zipfile.ZipFile(bundle) as z:
+              for name in z.namelist():
+                  base = name.rsplit("/", 1)[-1]
+                  if base.endswith(".jar") and "-sources" not in base \
+                          and "-javadoc" not in base:
+                      (out / base).write_bytes(z.read(name))
+          PYEOF
+
+      # Provenance attestation over the exact main jars in the signed
+      # bundle (#347). Fail-closed: no attestation, no upload.
+      # Verify with: gh attestation verify <jar> --repo watashi-00/Aither
+      - name: Attest jar provenance
+        if: steps.bundle.outputs.artifact_hashes != '{}'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/attest-jars/*.jar
+
+      - name: Upload the exact signed bundle
+        if: steps.bundle.outputs.artifact_hashes != '{}'
+        env:
+          VERSION: ${{ needs.verify-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/publish_central_bundle.py \
+            "${{ steps.bundle.outputs.bundle_path }}" \
             --name "aither-$VERSION"

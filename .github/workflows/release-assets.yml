@@ -174,11 +174,25 @@ jobs:
 
           ls -lh release-assets
 
+      # SBOM over the exact registry bytes (#347), signed and
+      # uploaded with the assets it describes.
+      - name: Generate SBOM
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          python3 ../scripts/ci/sbom.py generate \
+            --directory . --version "$VERSION" --commit "$COMMIT" \
+            --output "aither-$VERSION.cdx.json"
+          python3 ../scripts/ci/sbom.py validate "aither-$VERSION.cdx.json"
+
       - name: Generate SHA256SUMS.txt
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum *.tgz *.jar > SHA256SUMS.txt
+          sha256sum *.tgz *.jar *.cdx.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
 
@@ -217,7 +231,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          for asset in *.tgz *.jar SHA256SUMS.txt release-record.json; do
+          for asset in *.tgz *.jar *.cdx.json SHA256SUMS.txt release-record.json; do
             cosign sign-blob --yes \
               --bundle "${asset}.cosign.bundle" "$asset"
           done

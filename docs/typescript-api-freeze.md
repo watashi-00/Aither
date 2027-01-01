@@ -62,7 +62,12 @@ code newer than this SDK resolves to `unknown` with `rawCode`
 preserved, so a newer Runtime degrades to a documented category
 instead of a secondary failure. `AITHER_ERROR_CODES` exposes the
 whole registry and `resolveErrorCode` performs the same resolution
-for hosts that receive codes out of band. Agent run errors, agent
+for hosts that receive codes out of band. Every code with its
+category, retryable flag, and host action is listed in the
+registry table in [java-api-freeze.md](java-api-freeze.md); the
+table, both registries, the Runtime emissions, and the checked-in
+snapshot are kept in agreement by
+`scripts/check-error-registry.py` in CI. Agent run errors, agent
 stream events, and observability events carry registered codes on
 the same rule.
 

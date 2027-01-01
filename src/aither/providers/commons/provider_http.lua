@@ -392,7 +392,18 @@ local function decode_json_response(status, body, provider_name, headers)
                 end
             end
         end
-        error(Errors.new("upstream_http", fields), 3)
+        -- Credential and rate-limit failures carry their registry
+        -- codes so hosts branch on category (fix credentials, back
+        -- off) instead of parsing the HTTP status out of a message.
+        -- Other statuses keep the legacy upstream_http kind, which
+        -- the SDKs resolve to upstream_error.
+        local kind = "upstream_http"
+        if status == 401 or status == 403 then
+            kind = "provider_auth_failed"
+        elseif status == 429 then
+            kind = "rate_limited"
+        end
+        error(Errors.new(kind, fields), 3)
     end
     if not decoded_ok then
         error(provider_name .. " API returned invalid JSON: " .. tostring(decoded_body), 3)

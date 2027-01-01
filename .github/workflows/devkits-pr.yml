@@ -42,6 +42,10 @@ jobs:
       checkout_ref: ${{ github.event.pull_request.head.sha }}
     permissions:
       contents: read
+      # Ceiling only: reusable-workflow validation requires granting
+      # what the publish job declares, even though it never runs here.
+      id-token: write
+      attestations: write
 
   java-bundle:
     if: >-

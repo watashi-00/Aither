@@ -86,11 +86,63 @@ an npm access token authorized to publish `@aither-runtime/sdk-js`. The token
 is used only by the npm publish job; never put it in source control or workflow
 files.
 
+## Candidate hash binding, SBOM, and attestation
+
+Publishing is bound to the exact bytes validated before the tag
+(#347). The flow is: dispatch **Package artifacts** (or a Release dry
+run) on the release commit, download the `aither-npm-packages` and
+`aither-java-jars` run artifacts, validate those exact bytes in
+AitherTest, then generate the candidate manifest over them:
+
+```sh
+python3 scripts/ci/release_gate.py candidate-manifest \
+  --directory candidates --version X.Y.Z --commit <full-sha> \
+  --output candidate-hashes.json
+```
+
+Dispatch **Release** on the release tag with `publish_release`
+checked and the manifest JSON as `candidate_hashes`. The gate refuses
+to publish without it; the npm job checks every tarball and the Java
+job checks every main jar in the signed bundle against the manifest
+before publishing anything, so a rebuild that diverges from the
+validated bytes fails instead of shipping. Locally built candidates
+will be rejected: native bytes differ from CI builds, which is the
+binding working, not a bug. `allow_unbound_release` is the explicit
+escape hatch and is recorded in the run summary. A GitHub Release
+event alone carries no inputs, so it now fails at the gate; dispatch
+the workflow with the manifest instead.
+
+The assets step generates `aither-<version>.cdx.json`, a CycloneDX
+SBOM over the exact registry bytes (declared direct dependencies and
+bundled native binaries; transitive closure is resolved by consumers
+from the registries), includes it in `SHA256SUMS.txt` and
+`release-record.json`, and cosign-signs it with the other assets.
+Java jars additionally carry a Sigstore provenance attestation made
+over the exact main jars in the signed bundle before upload; verify
+with `gh attestation verify <jar> --repo watashi-00/Aither`. npm
+tarballs carry npm provenance and the Docker image is cosign-signed
+by digest with its own SBOM.
+
+Reproducibility, measured: npm tarballs pack byte-identically across
+runs (tar timestamps and ownership are normalized by npm), and Java
+jars pin `project.build.outputTimestamp` so entry timestamps do not
+come from the build clock. Not reproducible, by nature: the native
+binaries inside the artifacts (PE timestamps and checksums, macOS
+ad-hoc signatures, ELF build-ids and embedded paths, cached
+OpenSSL/Lua builds), GPG `.asc` signature timestamps (detached; jar
+bytes are unchanged), the Central bundle zip container timestamps
+(not published), and attestation/cosign bundles. That is why the
+candidate binding compares hashes instead of assuming a rebuild
+reproduces the validated bytes.
+
 ## Publish a release
 
-For a full release, publish a GitHub Release with a `vMAJOR.MINOR.PATCH` tag,
-for example `v0.3.0`, on a commit whose `ci-gate` is green. The **Release**
-workflow is the only automatic entry point and runs one declared order:
+For a full release, create the `vMAJOR.MINOR.PATCH` tag and dispatch
+the **Release** workflow on it with the candidate manifest above
+(or publish a GitHub Release and re-dispatch with the manifest; the
+release event alone fails the candidate gate). Example tag `v0.3.0`,
+on a commit whose `ci-gate` is green. The **Release**
+workflow is the only entry point and runs one declared order:
 CI gate on the exact commit, npm, Maven Central, Docker, GitHub Release
 assets, lockfile regeneration, and the site rebuild verified to name the
 new version. Nothing else triggers on the release or the tag, so registries,

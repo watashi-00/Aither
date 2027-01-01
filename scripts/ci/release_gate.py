@@ -11,6 +11,12 @@ Subcommands:
                 readable and print its registry integrity.
   manifest      Write or verify a SHA-256 manifest (release record)
                 over a directory of artifacts.
+  candidate-manifest
+                Write the candidate hash manifest for the exact
+                artifact bytes validated before publishing.
+  candidate-check
+                Fail unless the artifacts about to publish are
+                byte-identical to the candidate manifest.
 """
 
 from __future__ import annotations
@@ -22,6 +28,7 @@ import json
 import subprocess
 import sys
 import time
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -145,6 +152,67 @@ def verify_manifest(directory: Path, manifest: dict) -> list[str]:
     return errors
 
 
+CANDIDATE_SUFFIXES = (".tgz", ".jar")
+
+
+def candidate_artifacts(directory: Path) -> dict[str, str]:
+    return {
+        p.name: sha256_of(p)
+        for p in sorted(directory.iterdir())
+        if p.is_file() and p.name.endswith(CANDIDATE_SUFFIXES)
+        and "-sources" not in p.name and "-javadoc" not in p.name
+    }
+
+
+def bundle_artifacts(bundle: Path) -> dict[str, str]:
+    artifacts = {}
+    with zipfile.ZipFile(bundle) as z:
+        for name in z.namelist():
+            base = name.rsplit("/", 1)[-1]
+            if base.endswith(".jar") and "-sources" not in base \
+                    and "-javadoc" not in base:
+                artifacts[base] = hashlib.sha256(z.read(name)).hexdigest()
+    return artifacts
+
+
+def candidate_errors(manifest: dict, actual: dict[str, str],
+                     version: str, commit: str,
+                     include: str = "") -> list[str]:
+    """Exact-set comparison within the selected surface.
+
+    ``include`` selects one surface by suffix (.tgz or .jar) so the
+    npm job checks tarballs and the Java job checks jars against the
+    same full manifest.
+    """
+    errors = []
+    if manifest.get("version") != version:
+        errors.append(
+            f"candidate manifest version {manifest.get('version')} "
+            f"!= release version {version}")
+    if manifest.get("commit") != commit:
+        errors.append(
+            f"candidate manifest commit {manifest.get('commit')} "
+            f"!= release commit {commit}")
+    expected = {
+        name: digest
+        for name, digest in (manifest.get("artifacts") or {}).items()
+        if not include or name.endswith(include)
+    }
+    if not expected:
+        errors.append("candidate manifest selects no artifacts")
+    for name, digest in sorted(expected.items()):
+        if name not in actual:
+            errors.append(f"{name} is missing from the publish set")
+        elif actual[name] != digest:
+            errors.append(
+                f"{name} SHA-256 {actual[name]} != candidate {digest}; "
+                "the bytes about to publish are not the validated bytes")
+    for name in sorted(actual):
+        if (not include or name.endswith(include)) and name not in expected:
+            errors.append(f"{name} is not in the candidate manifest")
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -169,6 +237,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", required=True)
     p.add_argument("--commit", required=True)
     p.add_argument("--expected", type=Path, help="JSON file of name -> sha256 to verify against")
+
+    p = sub.add_parser("candidate-manifest")
+    p.add_argument("--directory", required=True, type=Path)
+    p.add_argument("--version", required=True)
+    p.add_argument("--commit", required=True)
+    p.add_argument("--output", required=True, type=Path)
+
+    p = sub.add_parser("candidate-check")
+    p.add_argument("--manifest", required=True,
+                   help="candidate manifest JSON, as a path or inline JSON")
+    p.add_argument("--version", required=True)
+    p.add_argument("--commit", required=True)
+    p.add_argument("--include", default="",
+                   help="only check artifacts with this suffix")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--directory", type=Path)
+    source.add_argument("--bundle", type=Path,
+                        help="Maven Central bundle zip")
 
     args = parser.parse_args(argv)
 
@@ -227,6 +313,39 @@ def main(argv: list[str] | None = None) -> int:
         out = args.directory / "release-record.json"
         out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote {out} with {len(manifest['artifacts'])} artifacts")
+        return 0
+
+    if args.command == "candidate-manifest":
+        artifacts = candidate_artifacts(args.directory)
+        if not artifacts:
+            return fail(f"no candidate artifacts in {args.directory}")
+        manifest = {"version": args.version, "commit": args.commit,
+                    "artifacts": artifacts}
+        args.output.write_text(json.dumps(manifest, indent=2) + "\n",
+                               encoding="utf-8")
+        print(json.dumps(manifest))
+        return 0
+
+    if args.command == "candidate-check":
+        raw = args.manifest
+        try:
+            manifest = json.loads(
+                Path(raw).read_text(encoding="utf-8")
+                if Path(raw).is_file() else raw)
+        except (OSError, json.JSONDecodeError) as error:
+            return fail(f"candidate manifest is not valid JSON: {error}")
+        if not isinstance(manifest, dict) or not isinstance(
+                manifest.get("artifacts"), dict):
+            return fail("candidate manifest has no artifacts map")
+        actual = (bundle_artifacts(args.bundle) if args.bundle
+                  else candidate_artifacts(args.directory))
+        errors = candidate_errors(manifest, actual, args.version,
+                                  args.commit, args.include)
+        if errors:
+            for error in errors:
+                print(f"::error::Release gate: {error}", file=sys.stderr)
+            return 1
+        print("Publish set is byte-identical to the validated candidates")
         return 0
 
     return 2

@@ -76,6 +76,21 @@ end
 
 local function handler_error_response(request, failure)
     if Errors.is(failure) then
+        if failure.kind == "provider_auth_failed" then
+            -- The body carries the same registry code the embedded
+            -- SDKs report for this failure; the provider detail and
+            -- credentials stay out of the message.
+            return 502, error_body(
+                "provider_auth_failed",
+                "Chat provider rejected the configured credentials"
+            )
+        end
+        if failure.kind == "rate_limited" then
+            return 429, error_body(
+                "rate_limited",
+                "Chat provider rate limited the request"
+            )
+        end
         if failure.kind == "busy" and is_chat_route(request) then
             return 503, error_body(
                 "service_busy",

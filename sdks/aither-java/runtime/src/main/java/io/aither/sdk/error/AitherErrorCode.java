@@ -57,6 +57,9 @@ public enum AitherErrorCode {
     /** A registry name is malformed. */
     REGISTRY_INVALID_NAME(
         "registry_invalid_name", AitherErrorCategory.CONFIGURATION, false),
+    /** A registry lookup named an entry that is not registered. */
+    REGISTRY_UNKNOWN(
+        "registry_unknown", AitherErrorCategory.CONFIGURATION, false),
     /** The Runtime has not been started yet. */
     RUNTIME_NOT_STARTED(
         "runtime_not_started", AitherErrorCategory.LIFECYCLE, false),
@@ -85,6 +88,9 @@ public enum AitherErrorCode {
     UPSTREAM_ERROR("upstream_error", AitherErrorCategory.PROVIDER, true),
     /** The provider circuit breaker is open. */
     CIRCUIT_OPEN("circuit_open", AitherErrorCategory.PROVIDER, true),
+    /** The provider did not report token usage for a budgeted run. */
+    USAGE_UNAVAILABLE(
+        "usage_unavailable", AitherErrorCategory.PROVIDER, false),
     /** A timeout elapsed before completion. */
     TIMEOUT("timeout", AitherErrorCategory.TIMEOUT, true),
     /** The request deadline elapsed before completion. */
@@ -107,6 +113,12 @@ public enum AitherErrorCode {
     /** A host tool returned a result the Runtime cannot use. */
     INVALID_TOOL_RESULT(
         "invalid_tool_result", AitherErrorCategory.TOOL, false),
+    /** A host tool was called outside the streaming dispatch path. */
+    HOST_TOOL_REQUIRES_STREAM(
+        "host_tool_requires_stream", AitherErrorCategory.TOOL, false),
+    /** A host tool result envelope is malformed. */
+    INVALID_HOST_TOOL_RESULT(
+        "invalid_host_tool_result", AitherErrorCategory.TOOL, false),
     /** A host tool result did not match the pending call. */
     HOST_TOOL_CALL_ID_MISMATCH(
         "host_tool_call_id_mismatch", AitherErrorCategory.TOOL, false),
@@ -121,6 +133,12 @@ public enum AitherErrorCode {
     /** The approval handler itself failed. */
     APPROVAL_HANDLER_ERROR(
         "approval_handler_error", AitherErrorCategory.TOOL, false),
+    /** A tool call needs an approval decision that was not supplied. */
+    TOOL_APPROVAL_REQUIRED(
+        "tool_approval_required", AitherErrorCategory.TOOL, false),
+    /** A tool approval decision does not match the pending call. */
+    TOOL_APPROVAL_CALL_ID_MISMATCH(
+        "tool_approval_call_id_mismatch", AitherErrorCategory.TOOL, false),
     /** The agent loop reached its step limit. */
     MAX_STEPS_EXCEEDED(
         "max_steps_exceeded", AitherErrorCategory.TOOL, false),
@@ -148,6 +166,9 @@ public enum AitherErrorCode {
     /** The store reached its configured capacity. */
     CAPACITY_EXCEEDED(
         "capacity_exceeded", AitherErrorCategory.PERSISTENCE, false),
+    /** The vector store reached its configured document capacity. */
+    VECTOR_STORE_CAPACITY_EXCEEDED(
+        "vector_store_capacity_exceeded", AitherErrorCategory.PERSISTENCE, false),
     /** The requested record does not exist. */
     NOT_FOUND("not_found", AitherErrorCategory.PERSISTENCE, false),
     /** Retrieval failed for a reason without a narrower code. */
@@ -175,10 +196,64 @@ public enum AitherErrorCode {
         AitherErrorCategory.EXTENSION, false),
     /** The standalone service rejected the request shape. */
     INVALID_REQUEST("invalid_request", AitherErrorCategory.SERVICE, false),
+    /** The standalone service has no chat provider configured. */
+    CHAT_NOT_CONFIGURED(
+        "chat_not_configured", AitherErrorCategory.SERVICE, false),
+    /** The request content exceeds the service size limit. */
+    CONTENT_TOO_LARGE(
+        "content_too_large", AitherErrorCategory.SERVICE, false),
+    /** The request headers exceed the service size limit. */
+    HEADERS_TOO_LARGE(
+        "headers_too_large", AitherErrorCategory.SERVICE, false),
+    /** The request body exceeds the service size limit. */
+    REQUEST_TOO_LARGE(
+        "request_too_large", AitherErrorCategory.SERVICE, false),
+    /** The request Host header is not accepted by the service. */
+    INVALID_HOST(
+        "invalid_host", AitherErrorCategory.SERVICE, false),
+    /** The requested response format is not valid for the service. */
+    INVALID_RESPONSE_FORMAT(
+        "invalid_response_format", AitherErrorCategory.SERVICE, false),
+    /** The configured provider does not support structured output. */
+    STRUCTURED_OUTPUT_UNSUPPORTED(
+        "structured_output_unsupported", AitherErrorCategory.SERVICE, false),
+    /** Client-defined tools are not executed by the standalone service. */
+    TOOL_DEFINITIONS_UNSUPPORTED(
+        "tool_definitions_unsupported", AitherErrorCategory.SERVICE, false),
+    /** The configured provider does not support tool calling. */
+    TOOLS_UNSUPPORTED(
+        "tools_unsupported", AitherErrorCategory.SERVICE, false),
+    /** A host tool cannot run through the standalone service. */
+    HOST_TOOL_UNSUPPORTED(
+        "host_tool_unsupported", AitherErrorCategory.SERVICE, false),
+    /** An agent run option is not supported by the service. */
+    UNSUPPORTED_AGENT_OPTION(
+        "unsupported_agent_option", AitherErrorCategory.SERVICE, false),
+    /** The configured store does not support metadata filters. */
+    METADATA_FILTER_UNSUPPORTED(
+        "metadata_filter_unsupported", AitherErrorCategory.SERVICE, false),
+    /** The configured store does not support a minimum score. */
+    MIN_SCORE_UNSUPPORTED(
+        "min_score_unsupported", AitherErrorCategory.SERVICE, false),
+    /** The HTTP method is not allowed on this service route. */
+    METHOD_NOT_ALLOWED(
+        "method_not_allowed", AitherErrorCategory.SERVICE, false),
+    /** The request content type is not accepted by the service. */
+    UNSUPPORTED_MEDIA_TYPE(
+        "unsupported_media_type", AitherErrorCategory.SERVICE, false),
+    /** The service request carries no valid credentials. */
+    UNAUTHORIZED(
+        "unauthorized", AitherErrorCategory.SERVICE, false),
+    /** The service credentials lack the scope for this route. */
+    INSUFFICIENT_SCOPE(
+        "insufficient_scope", AitherErrorCategory.SERVICE, false),
     /** The standalone service is busy and asks for a retry. */
     SERVICE_BUSY("service_busy", AitherErrorCategory.SERVICE, true),
     /** The standalone service is not ready to serve. */
     NOT_READY("not_ready", AitherErrorCategory.SERVICE, true),
+    /** The service readiness probe could not confirm a provider. */
+    READINESS_UNAVAILABLE(
+        "readiness_unavailable", AitherErrorCategory.SERVICE, true),
     /** The standalone service could not be reached. */
     SERVICE_UNAVAILABLE(
         "service_unavailable", AitherErrorCategory.SERVICE, true),
